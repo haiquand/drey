@@ -191,6 +191,9 @@ func (s *Server) buildRouter() http.Handler {
 	// SSE is a streaming endpoint, not a JSON request/response operation, so it
 	// stays a plain chi handler outside the Huma contract.
 	r.Get(apiPrefix+"/runs/{runID}/events", s.handleRunEvents)
+	// File download streams a file body, so it is a plain chi handler too. It is
+	// still behind the admin token because it lives under /api/v1.
+	r.Get(apiPrefix+"/repos/{repoID}/snapshots/{snapId}/file", s.handleDownloadSnapshotFile)
 
 	config := huma.DefaultConfig("Drey control plane API", s.specVersion)
 	config.OpenAPI.Info.Description = "Drey control plane. Repository passwords are always masked as *** and " +
@@ -236,6 +239,7 @@ func (s *Server) buildRouter() http.Handler {
 
 	s.humaAPI = humachi.New(r, config)
 	s.registerOperations(s.humaAPI)
+	s.registerMaintenanceOperations(s.humaAPI)
 	return r
 }
 

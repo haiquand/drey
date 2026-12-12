@@ -47,6 +47,71 @@ type fakeRestic struct {
 	// handler-level panic handling can be tested.
 	panicInit      any
 	panicSnapshots any
+
+	lsCalls      []core.LsOptions
+	lsOut        []core.TreeNode
+	lsErr        error
+	dumpCalls    []core.DumpOptions
+	dumpFn       func(ctx context.Context, repo core.Repository, opts core.DumpOptions, dst io.Writer) error
+	restoreCalls []core.RestoreOptions
+	restoreFn    func(ctx context.Context, repo core.Repository, opts core.RestoreOptions) (*core.RestoreResult, error)
+	unlockCalls  []core.UnlockOptions
+	unlockOut    *core.UnlockResult
+	unlockErr    error
+}
+
+// defaultDumpContent is what the fake writes for a snapshot file download.
+const defaultDumpContent = "snapshot file content\n"
+
+func (f *fakeRestic) Ls(_ context.Context, _ core.Repository, opts core.LsOptions) ([]core.TreeNode, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.lsCalls = append(f.lsCalls, opts)
+	return f.lsOut, f.lsErr
+}
+
+func (f *fakeRestic) Dump(ctx context.Context, repo core.Repository, opts core.DumpOptions, dst io.Writer) error {
+	f.mu.Lock()
+	f.dumpCalls = append(f.dumpCalls, opts)
+	fn := f.dumpFn
+	f.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, repo, opts, dst)
+	}
+	_, err := io.WriteString(dst, defaultDumpContent)
+	return err
+}
+
+func (f *fakeRestic) Restore(ctx context.Context, repo core.Repository, opts core.RestoreOptions) (*core.RestoreResult, error) {
+	f.mu.Lock()
+	f.restoreCalls = append(f.restoreCalls, opts)
+	fn := f.restoreFn
+	f.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, repo, opts)
+	}
+	return &core.RestoreResult{
+		CommandResult: core.CommandResult{RunID: opts.RunID, Operation: core.OperationRestore, Status: core.StatusCompleted},
+		SnapshotID:    opts.SnapshotID,
+		Summary:       &core.RestoreSummary{TotalFiles: 1, FilesRestored: 1},
+	}, nil
+}
+
+func (f *fakeRestic) Unlock(_ context.Context, _ core.Repository, opts core.UnlockOptions) (*core.UnlockResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.unlockCalls = append(f.unlockCalls, opts)
+	if f.unlockErr != nil {
+		return nil, f.unlockErr
+	}
+	if f.unlockOut != nil {
+		return f.unlockOut, nil
+	}
+	return &core.UnlockResult{CommandResult: core.CommandResult{
+		Operation: core.OperationUnlock,
+		Status:    core.StatusCompleted,
+		Output:    "unlock: no stale locks found",
+	}}, nil
 }
 
 func (f *fakeRestic) Init(_ context.Context, repo core.Repository, opts core.InitOptions) (*core.InitResult, error) {
