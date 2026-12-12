@@ -20,16 +20,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"runtime"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/danielgtaylor/huma/v2/adapters/humachi"
 	"github.com/go-chi/chi/v5"
 
 	"github.com/haiquand/drey/internal/core"
@@ -39,6 +39,8 @@ import (
 const (
 	// MaxRequestBodyBytes bounds every JSON request body.
 	MaxRequestBodyBytes = 1 << 20
+	// apiPrefix is the base path of the JSON control plane.
+	apiPrefix = "/api/v1"
 	// DefaultShutdownTimeout bounds how long Close waits for background runs.
 	DefaultShutdownTimeout = 20 * time.Second
 	// defaultRunListLimit is used when GET /api/v1/runs has no limit.
@@ -82,6 +84,9 @@ type Config struct {
 	InvalidateRepository InvalidateFunc
 	// Version is reported by GET /api/v1/version.
 	Version string
+	// SpecVersion is the OpenAPI info.version. Defaults to "1.0.0" so the
+	// generated document (and its golden file) does not change with the build.
+	SpecVersion string
 	// Logger receives operational logs. A discard logger is used when nil.
 	Logger *slog.Logger
 	// ShutdownTimeout bounds Close. Defaults to DefaultShutdownTimeout.
@@ -95,8 +100,13 @@ type Server struct {
 	events          *core.EventBus
 	invalidate      InvalidateFunc
 	version         string
+	specVersion     string
 	logger          *slog.Logger
 	shutdownTimeout time.Duration
+
+	routerOnce sync.Once
+	router     http.Handler
+	humaAPI    huma.API
 
 	baseCtx   context.Context
 	cancelAll context.CancelFunc
@@ -124,6 +134,9 @@ func New(cfg Config) (*Server, error) {
 	if cfg.ShutdownTimeout <= 0 {
 		cfg.ShutdownTimeout = DefaultShutdownTimeout
 	}
+	if cfg.SpecVersion == "" {
+		cfg.SpecVersion = "1.0.0"
+	}
 	baseCtx, cancel := context.WithCancel(context.Background())
 	return &Server{
 		store:           cfg.Store,
@@ -131,6 +144,7 @@ func New(cfg Config) (*Server, error) {
 		events:          cfg.Events,
 		invalidate:      cfg.InvalidateRepository,
 		version:         cfg.Version,
+		specVersion:     cfg.SpecVersion,
 		logger:          cfg.Logger,
 		shutdownTimeout: cfg.ShutdownTimeout,
 		baseCtx:         baseCtx,
@@ -139,40 +153,77 @@ func New(cfg Config) (*Server, error) {
 	}, nil
 }
 
-// Router builds the chi router serving /healthz and /api/v1.
+// Router builds the HTTP handler for /healthz, /api/v1 and the SSE stream.
+// It is built once and cached, because the Huma adapter registers routes.
 func (s *Server) Router() http.Handler {
+	s.routerOnce.Do(func() {
+		s.router = s.buildRouter()
+	})
+	return s.router
+}
+
+func (s *Server) buildRouter() http.Handler {
 	r := chi.NewRouter()
 	// accessLog is outermost so the recoverer runs inside the status recorder and
 	// can see whether the response was already started.
 	r.Use(s.accessLog)
 	r.Use(s.recoverPanics)
 	r.Get("/healthz", s.handleHealthz)
-	r.Route("/api/v1", func(r chi.Router) {
-		r.Get("/version", s.handleVersion)
+	// SSE is a streaming endpoint, not a JSON request/response operation, so it
+	// stays a plain chi handler outside the Huma contract.
+	r.Get(apiPrefix+"/runs/{runID}/events", s.handleRunEvents)
 
-		r.Get("/repos", s.handleListRepositories)
-		r.Post("/repos", s.handleCreateRepository)
-		r.Get("/repos/{repoID}", s.handleGetRepository)
-		r.Patch("/repos/{repoID}", s.handleUpdateRepository)
-		r.Delete("/repos/{repoID}", s.handleDeleteRepository)
-		r.Get("/repos/{repoID}/snapshots", s.handleListSnapshots)
-		r.Get("/repos/{repoID}/tokens", s.handleListTokens)
-		r.Post("/repos/{repoID}/tokens", s.handleCreateToken)
-		r.Delete("/repos/{repoID}/tokens/{tokenID}", s.handleRevokeToken)
+	config := huma.DefaultConfig("Drey control plane API", s.specVersion)
+	config.OpenAPI.Info.Description = "Drey control plane. Repository passwords are always masked as *** and " +
+		"Agent tokens are only returned once, on creation. When DREY_ADMIN_TOKEN / DREY_ADMIN_TOKEN_FILE is " +
+		"configured, every /api/v1 request requires `Authorization: Bearer <token>` (including the SSE stream " +
+		"and this document)."
+	config.OpenAPIPath = apiPrefix + "/openapi"
+	config.DocsPath = ""    // no Swagger UI / Stoplight bundle
+	config.SchemasPath = "" // schemas are inlined into the document
+	jsonFormat := huma.Format{
+		Marshal: func(w io.Writer, v any) error {
+			data, err := json.Marshal(v)
+			if err != nil {
+				return err
+			}
+			_, err = w.Write(data)
+			return err
+		},
+		// Keep rejecting unknown request fields, as the hand-written handlers did
+		// before the Huma migration. Huma resolves `application/problem+json`
+		// through the structured-syntax suffix, i.e. the "json" alias below.
+		Unmarshal: strictJSONUnmarshal,
+	}
+	config.Formats = map[string]huma.Format{
+		"application/json": jsonFormat,
+		"json":             jsonFormat,
+	}
+	config.OpenAPI.Components.SecuritySchemes = map[string]*huma.SecurityScheme{
+		"bearerAuth": {
+			Type:         "http",
+			Scheme:       "bearer",
+			BearerFormat: "drey admin token",
+			Description:  "Required when DREY_ADMIN_TOKEN or DREY_ADMIN_TOKEN_FILE is configured.",
+		},
+	}
+	config.OpenAPI.Security = []map[string][]string{{"bearerAuth": {}}}
 
-		r.Get("/plans", s.handleListPlans)
-		r.Post("/plans", s.handleCreatePlan)
-		r.Get("/plans/{planID}", s.handleGetPlan)
-		r.Patch("/plans/{planID}", s.handleUpdatePlan)
-		r.Delete("/plans/{planID}", s.handleDeletePlan)
-		r.Post("/plans/{planID}/backup", s.handleStartBackup)
-
-		r.Get("/runs", s.handleListRuns)
-		r.Get("/runs/{runID}", s.handleGetRun)
-		r.Post("/runs/{runID}/cancel", s.handleCancelRun)
-		r.Get("/runs/{runID}/events", s.handleRunEvents)
-	})
+	s.humaAPI = humachi.New(r, config)
+	s.registerOperations(s.humaAPI)
 	return r
+}
+
+// OpenAPIJSON returns the deterministic OpenAPI 3.1 document served at
+// GET /api/v1/openapi.json. The golden test in openapi_test.go compares it with
+// internal/api/openapi.json so schema drift is a test failure.
+func (s *Server) OpenAPIJSON() ([]byte, error) {
+	_ = s.Router() // ensure the Huma API exists
+	document, err := json.MarshalIndent(s.humaAPI.OpenAPI(), "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return append(document, '\n'), nil
 }
 
 // Close cancels every background run started by this server and waits for them
@@ -290,34 +341,6 @@ func sanitizeSecret(text string, secrets ...[]byte) string {
 	return out
 }
 
-// writeResticError reports a restic failure caused by the request payload (for
-// example a wrong password during attach).
-func writeResticError(w http.ResponseWriter, err error, secrets ...[]byte) {
-	writeResticErrorStatus(w, http.StatusUnprocessableEntity, err, secrets...)
-}
-
-// writeResticErrorStatus reports a restic failure with an explicit status.
-func writeResticErrorStatus(w http.ResponseWriter, status int, err error, secrets ...[]byte) {
-	message := strings.TrimSpace(sanitizeSecret(err.Error(), secrets...))
-	if message == "" {
-		message = "restic operation failed"
-	}
-	writeError(w, status, "restic_error", message)
-}
-
-func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) error {
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, MaxRequestBodyBytes))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(dst); err != nil {
-		return fmt.Errorf("invalid JSON body: %w", err)
-	}
-	// Reject a second JSON document so trailing garbage cannot be ignored.
-	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-		return errors.New("invalid JSON body: unexpected trailing data")
-	}
-	return nil
-}
-
 func (s *Server) invalidateRepo(name string) {
 	if s.invalidate != nil && name != "" {
 		s.invalidate(name)
@@ -401,19 +424,4 @@ func (s *Server) recoverPanics(next http.Handler) http.Handler {
 		}()
 		next.ServeHTTP(w, r)
 	})
-}
-
-func parseIntQuery(r *http.Request, key string, fallback, min, max int) (int, error) {
-	raw := strings.TrimSpace(r.URL.Query().Get(key))
-	if raw == "" {
-		return fallback, nil
-	}
-	value, err := strconv.Atoi(raw)
-	if err != nil {
-		return 0, fmt.Errorf("%s must be an integer", key)
-	}
-	if value < min || value > max {
-		return 0, fmt.Errorf("%s must be between %d and %d", key, min, max)
-	}
-	return value, nil
 }

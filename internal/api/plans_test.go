@@ -86,7 +86,8 @@ func TestPlanValidation(t *testing.T) {
 		"duplicate name":     {map[string]any{"name": "taken", "repo_id": repository.ID}, http.StatusConflict},
 		"blank source entry": {map[string]any{"name": "blank", "repo_id": repository.ID, "sources": []string{""}}, http.StatusBadRequest},
 		"invalid json":       {"{", http.StatusBadRequest},
-		"unknown field":      {`{"name":"x","repo_id":"` + repository.ID + `","unknown":1}`, http.StatusBadRequest},
+		// Huma classifies unknown body fields as a validation error (422).
+		"unknown field": {`{"name":"x","repo_id":"` + repository.ID + `","unknown":1}`, http.StatusUnprocessableEntity},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {

@@ -128,6 +128,10 @@ func (f *fakeRestic) counts() (init, verify, snapshots, backup int) {
 
 // --- test environment -------------------------------------------------------
 
+func envMap(values map[string]string) func(string) string {
+	return func(key string) string { return values[key] }
+}
+
 // syncBuffer is a goroutine-safe log sink for logger-capture tests.
 type syncBuffer struct {
 	mu  sync.Mutex
@@ -241,6 +245,17 @@ func (e *testEnv) request(method, path string, body any) *httptest.ResponseRecor
 func (e *testEnv) requestContext(ctx context.Context, method, path string) *httptest.ResponseRecorder {
 	e.t.Helper()
 	req := httptest.NewRequest(method, path, nil).WithContext(ctx)
+	rec := httptest.NewRecorder()
+	e.server.Router().ServeHTTP(rec, req)
+	return rec
+}
+
+func (e *testEnv) requestWithToken(method, path, token string) *httptest.ResponseRecorder {
+	e.t.Helper()
+	req := httptest.NewRequest(method, path, nil)
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
 	rec := httptest.NewRecorder()
 	e.server.Router().ServeHTTP(rec, req)
 	return rec
