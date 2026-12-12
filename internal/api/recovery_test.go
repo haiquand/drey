@@ -1,0 +1,102 @@
+package api
+
+import (
+	"io"
+	"log/slog"
+	"net/http"
+	"testing"
+	"time"
+
+	"github.com/haiquand/drey/internal/store"
+)
+
+func TestRecoverRunsMarksInterruptedWithoutRerunning(t *testing.T) {
+	env := newTestEnv(t)
+	repository := env.createRepositoryViaStore("recovery", "/srv/restic/recovery", "p")
+	ctx := t.Context()
+
+	running, err := env.store.CreateRun(ctx, store.CreateRunParams{RepoID: repository.ID, Operation: "backup"})
+	if err != nil {
+		t.Fatalf("CreateRun() error = %v", err)
+	}
+	second, err := env.store.CreateRun(ctx, store.CreateRunParams{RepoID: repository.ID, Operation: "check"})
+	if err != nil {
+		t.Fatalf("CreateRun() error = %v", err)
+	}
+	completed, err := env.store.CreateRun(ctx, store.CreateRunParams{RepoID: repository.ID, Operation: "backup"})
+	if err != nil {
+		t.Fatalf("CreateRun() error = %v", err)
+	}
+	if _, err := env.store.FinishRun(ctx, completed.ID, store.FinishRunParams{Status: store.RunStatusCompleted}); err != nil {
+		t.Fatalf("FinishRun() error = %v", err)
+	}
+
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	recovered, err := RecoverRuns(ctx, env.store, logger)
+	if err != nil {
+		t.Fatalf("RecoverRuns() error = %v", err)
+	}
+	if recovered != 2 {
+		t.Fatalf("recovered = %d, want 2", recovered)
+	}
+
+	for _, id := range []string{running.ID, second.ID} {
+		run, err := env.store.GetRun(ctx, id)
+		if err != nil {
+			t.Fatalf("GetRun(%q) error = %v", id, err)
+		}
+		if run.Status != store.RunStatusInterrupted {
+			t.Fatalf("run %q status = %q, want interrupted", id, run.Status)
+		}
+		if run.FinishedAt == nil || run.FinishedAt.Before(time.Now().Add(-time.Minute)) {
+			t.Fatalf("run %q finished_at = %v, want a fresh timestamp", id, run.FinishedAt)
+		}
+		if run.ErrorMsg == "" {
+			t.Fatalf("run %q has no recovery note", id)
+		}
+	}
+	if run, err := env.store.GetRun(ctx, completed.ID); err != nil || run.Status != store.RunStatusCompleted {
+		t.Fatalf("completed run changed to %q, %v", run.Status, err)
+	}
+
+	// Recovery is idempotent and must never re-run a backup or unlock anything.
+	again, err := RecoverRuns(ctx, env.store, logger)
+	if err != nil || again != 0 {
+		t.Fatalf("second RecoverRuns() = %d, %v, want 0, nil", again, err)
+	}
+	initCalls, verifyCalls, snapshotCalls, backupCalls := env.restic.counts()
+	if initCalls+verifyCalls+snapshotCalls+backupCalls != 0 {
+		t.Fatalf("recovery invoked restic: init=%d verify=%d snapshots=%d backup=%d",
+			initCalls, verifyCalls, snapshotCalls, backupCalls)
+	}
+}
+
+func TestRecoverRunsWithoutStore(t *testing.T) {
+	if _, err := RecoverRuns(t.Context(), nil, nil); err == nil {
+		t.Fatal("RecoverRuns(nil) error = nil, want error")
+	}
+}
+
+func TestRecoverRunsIsAvailableThroughStartupPath(t *testing.T) {
+	// The recovery helper is a plain function so cmd/server can call it before
+	// serving traffic; this guards against it being wired into a handler instead.
+	env := newTestEnv(t)
+	repository := env.createRepositoryViaStore("startup", "/srv/restic/startup", "p")
+	run, err := env.store.CreateRun(t.Context(), store.CreateRunParams{RepoID: repository.ID, Operation: "backup"})
+	if err != nil {
+		t.Fatalf("CreateRun() error = %v", err)
+	}
+	if _, err := RecoverRuns(t.Context(), env.store, nil); err != nil {
+		t.Fatalf("RecoverRuns() error = %v", err)
+	}
+	// The API still serves the recovered run.
+	rec := env.request(http.MethodGet, "/api/v1/runs/"+run.ID, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	var body runResponse
+	decodeBody(t, rec, &body)
+	if body.Status != string(store.RunStatusInterrupted) {
+		t.Fatalf("status = %q, want interrupted", body.Status)
+	}
+}
