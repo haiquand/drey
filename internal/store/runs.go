@@ -1,0 +1,216 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+)
+
+const runColumns = `id, plan_id, repo_id, operation, status, exit_code, snapshot_id, summary_json, error_msg, started_at, finished_at`
+
+// interruptedMessage is written into error_msg when a run is recovered after a
+// crash, unless the run already carried an error.
+const interruptedMessage = "run interrupted: server restarted before the run finished"
+
+// CreateRun records the start of an operation. Status defaults to running;
+// when PlanID is set the plan must exist and belong to RepoID.
+func (s *Store) CreateRun(ctx context.Context, params CreateRunParams) (*Run, error) {
+	repoID, err := validateText("run repository id", params.RepoID)
+	if err != nil {
+		return nil, err
+	}
+	operation, err := validateText("run operation", params.Operation)
+	if err != nil {
+		return nil, err
+	}
+	// A run is created in flight and closed later by FinishRun, which is what
+	// stamps finished_at. Accepting a terminal status here would produce a
+	// finished run with finished_at == NULL, so only running (the default) is
+	// allowed.
+	status := RunStatusRunning
+	if params.Status != "" && params.Status != status {
+		return nil, fmt.Errorf("%w: a new run must be running, got status %q", ErrInvalid, string(params.Status))
+	}
+	startedAt := params.StartedAt
+	if startedAt.IsZero() {
+		startedAt = toTime(s.nowMillis())
+	}
+	id, err := newID()
+	if err != nil {
+		return nil, err
+	}
+
+	var planID any
+	if params.PlanID != nil {
+		trimmed := strings.TrimSpace(*params.PlanID)
+		if trimmed == "" {
+			return nil, fmt.Errorf("%w: run plan id must not be empty", ErrInvalid)
+		}
+		var owner string
+		err := s.db.QueryRowContext(ctx, `SELECT repo_id FROM plans WHERE id = ?`, trimmed).Scan(&owner)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			return nil, fmt.Errorf("store: plan %q: %w", trimmed, ErrNotFound)
+		case err != nil:
+			return nil, fmt.Errorf("store: load plan %q: %w", trimmed, err)
+		case owner != repoID:
+			return nil, fmt.Errorf("%w: plan %q belongs to repository %q, not %q",
+				ErrInvalid, trimmed, owner, repoID)
+		}
+		planID = trimmed
+	} else {
+		planID = nil
+	}
+
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO runs (`+runColumns+`)
+		VALUES (?, ?, ?, ?, ?, NULL, '', '{}', '', ?, NULL)`,
+		id, planID, repoID, operation, string(status), toMillis(startedAt),
+	); err != nil {
+		return nil, fmt.Errorf("store: create run: %w", classifyError(err))
+	}
+	return s.GetRun(ctx, id)
+}
+
+// GetRun loads a run by id.
+func (s *Store) GetRun(ctx context.Context, id string) (*Run, error) {
+	row := s.db.QueryRowContext(ctx, `SELECT `+runColumns+` FROM runs WHERE id = ?`, id)
+	return scanRun(row, id)
+}
+
+// ListRunsByPlan returns the runs of a plan, newest first.
+func (s *Store) ListRunsByPlan(ctx context.Context, planID string) ([]Run, error) {
+	return s.queryRuns(ctx, `SELECT `+runColumns+` FROM runs WHERE plan_id = ?
+		ORDER BY started_at DESC, id DESC`, strings.TrimSpace(planID))
+}
+
+// ListRunsByRepo returns the runs of a repository, newest first.
+func (s *Store) ListRunsByRepo(ctx context.Context, repoID string) ([]Run, error) {
+	return s.queryRuns(ctx, `SELECT `+runColumns+` FROM runs WHERE repo_id = ?
+		ORDER BY started_at DESC, id DESC`, strings.TrimSpace(repoID))
+}
+
+// ListRunningRuns returns the runs still marked running, oldest first.
+func (s *Store) ListRunningRuns(ctx context.Context) ([]Run, error) {
+	return s.queryRuns(ctx, `SELECT `+runColumns+` FROM runs WHERE status = ?
+		ORDER BY started_at, id`, string(RunStatusRunning))
+}
+
+// FinishRun closes a running run. Status must be terminal (completed,
+// completed_with_warnings, failed, interrupted or canceled).
+func (s *Store) FinishRun(ctx context.Context, id string, params FinishRunParams) (*Run, error) {
+	if !params.Status.valid() || !params.Status.Terminal() {
+		return nil, fmt.Errorf("%w: finish requires a terminal run status, got %q",
+			ErrInvalid, string(params.Status))
+	}
+	summary, err := normalizeSummary(params.Summary)
+	if err != nil {
+		return nil, err
+	}
+	finishedAt := s.nowMillis()
+	result, err := s.db.ExecContext(ctx, `UPDATE runs
+		SET status = ?, exit_code = ?, snapshot_id = ?, summary_json = ?, error_msg = ?, finished_at = ?
+		WHERE id = ? AND status = ?`,
+		string(params.Status), params.ExitCode, strings.TrimSpace(params.SnapshotID), summary,
+		strings.TrimSpace(params.ErrorMsg), finishedAt, id, string(RunStatusRunning),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("store: finish run %q: %w", id, classifyError(err))
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return nil, fmt.Errorf("store: finish run %q: %w", id, err)
+	}
+	if affected == 0 {
+		current, err := s.GetRun(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("%w: run %q is not running (status %q)", ErrConflict, id, string(current.Status))
+	}
+	return s.GetRun(ctx, id)
+}
+
+// MarkInterruptedRuns marks every run still in running state as interrupted and
+// returns how many rows were updated. It is meant to run at startup to recover
+// from a crash; calling it again is a no-op.
+func (s *Store) MarkInterruptedRuns(ctx context.Context) (int64, error) {
+	result, err := s.db.ExecContext(ctx, `UPDATE runs
+		SET status = ?, finished_at = ?,
+			error_msg = CASE WHEN length(trim(error_msg)) = 0 THEN ? ELSE error_msg END
+		WHERE status = ?`,
+		string(RunStatusInterrupted), s.nowMillis(), interruptedMessage, string(RunStatusRunning),
+	)
+	if err != nil {
+		return 0, fmt.Errorf("store: mark interrupted runs: %w", classifyError(err))
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("store: mark interrupted runs: %w", err)
+	}
+	return affected, nil
+}
+
+func (s *Store) queryRuns(ctx context.Context, query string, args ...any) ([]Run, error) {
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("store: list runs: %w", err)
+	}
+	defer rows.Close()
+
+	runs := make([]Run, 0, 8)
+	for rows.Next() {
+		run, err := scanRun(rows, "")
+		if err != nil {
+			return nil, err
+		}
+		runs = append(runs, *run)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: list runs: %w", err)
+	}
+	return runs, nil
+}
+
+func scanRun(row scanner, id string) (*Run, error) {
+	var (
+		run        Run
+		planID     sql.NullString
+		status     string
+		exitCode   sql.NullInt64
+		summary    string
+		startedAt  int64
+		finishedAt sql.NullInt64
+	)
+	if err := row.Scan(&run.ID, &planID, &run.RepoID, &run.Operation, &status, &exitCode,
+		&run.SnapshotID, &summary, &run.ErrorMsg, &startedAt, &finishedAt); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			if id == "" {
+				return nil, ErrNotFound
+			}
+			return nil, fmt.Errorf("store: run %q: %w", id, ErrNotFound)
+		}
+		return nil, fmt.Errorf("store: scan run: %w", err)
+	}
+	run.Status = RunStatus(status)
+	if planID.Valid {
+		plan := planID.String
+		run.PlanID = &plan
+	}
+	if exitCode.Valid {
+		code := int(exitCode.Int64)
+		run.ExitCode = &code
+	}
+	parsedSummary, err := parseSummary(summary)
+	if err != nil {
+		return nil, err
+	}
+	run.Summary = parsedSummary
+	run.StartedAt = toTime(startedAt)
+	if finishedAt.Valid {
+		finished := toTime(finishedAt.Int64)
+		run.FinishedAt = &finished
+	}
+	return &run, nil
+}
