@@ -13,6 +13,8 @@ const (
 	OperationRestore        Operation = "restore"
 	OperationCheck          Operation = "check"
 	OperationUnlock         Operation = "unlock"
+	OperationLs             Operation = "ls"
+	OperationDump           Operation = "dump"
 )
 
 // Status is the terminal state of a restic run.

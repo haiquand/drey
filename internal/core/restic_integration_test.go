@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	"io/fs"
 	"os"
@@ -91,6 +92,63 @@ func TestResticIntegrationLifecycle(t *testing.T) {
 	}
 	if len(snapshotsResult.Snapshots[0].Tags) != 1 || snapshotsResult.Snapshots[0].Tags[0] != "integration" {
 		t.Fatalf("snapshot tags = %+v", snapshotsResult.Snapshots[0].Tags)
+	}
+
+	lsNodes, err := runner.Ls(ctx, repo, LsOptions{
+		RunID:      "integration-ls",
+		SnapshotID: backupResult.SnapshotID,
+	})
+	if err != nil {
+		t.Fatalf("Ls() error = %v", err)
+	}
+	var hello *TreeNode
+	for i := range lsNodes {
+		if lsNodes[i].Name == "hello.txt" && lsNodes[i].Type == "file" {
+			hello = &lsNodes[i]
+			break
+		}
+	}
+	if hello == nil {
+		t.Fatalf("Ls() did not return hello.txt: %+v", lsNodes)
+	}
+	if hello.Size != int64(len(content)) {
+		t.Fatalf("Ls() file node = %+v", hello)
+	}
+	if hello.Mode == 0 || hello.MTime.IsZero() {
+		t.Fatalf("Ls() node metadata missing: %+v", hello)
+	}
+
+	filteredNodes, err := runner.Ls(ctx, repo, LsOptions{
+		RunID:      "integration-ls-filtered",
+		SnapshotID: backupResult.SnapshotID,
+		Path:       filepath.ToSlash(sourcePath),
+	})
+	if err != nil {
+		t.Fatalf("Ls(path) error = %v", err)
+	}
+	if len(filteredNodes) == 0 {
+		t.Fatal("Ls(path) returned no nodes")
+	}
+	foundFiltered := false
+	for _, node := range filteredNodes {
+		if node.Path == hello.Path {
+			foundFiltered = true
+		}
+	}
+	if !foundFiltered {
+		t.Fatalf("Ls(path) did not include %q: %+v", hello.Path, filteredNodes)
+	}
+
+	var dumped bytes.Buffer
+	if err := runner.Dump(ctx, repo, DumpOptions{
+		RunID:      "integration-dump",
+		SnapshotID: backupResult.SnapshotID,
+		FilePath:   hello.Path,
+	}, &dumped); err != nil {
+		t.Fatalf("Dump() error = %v", err)
+	}
+	if dumped.String() != content {
+		t.Fatalf("Dump() = %q, want %q", dumped.String(), content)
 	}
 
 	verifyResult, err := runner.VerifyExisting(ctx, repo, VerifyOptions{RunID: "integration-verify"})

@@ -147,6 +147,52 @@ func fakeResticMain(args []string) int {
 		}
 		fmt.Println("successfully removed locks")
 		return 0
+	case "fake://ls-ok":
+		if op != "ls" {
+			return 44
+		}
+		fmt.Println(`{"struct_type":"snapshot","message_type":"snapshot","id":"snap-1"}`)
+		fmt.Println(`{"struct_type":"node","name":"a.txt","type":"file","path":"/data/a.txt","size":6,"mode":420,"mtime":"2024-01-02T03:04:05Z","uid":1000,"gid":1000}`)
+		fmt.Println(`{"struct_type":"node","name":"sub","type":"dir","path":"/data/sub","mode":2147484141,"mtime":"2024-01-02T03:04:06Z","uid":1000,"gid":1000}`)
+		return 0
+	case "fake://ls-bad-json":
+		if op != "ls" {
+			return 44
+		}
+		fmt.Println(`not json`)
+		return 0
+	case "fake://ls-cancel":
+		if op != "ls" {
+			return 44
+		}
+		fmt.Println(`{"struct_type":"node","name":"a.txt","type":"file","path":"/data/a.txt"}`)
+		time.Sleep(5 * time.Second)
+		return 0
+	case "fake://ls-fatal":
+		if op != "ls" {
+			return 44
+		}
+		fmt.Fprintf(os.Stderr, "fatal: ls failed with password=%s\n", password)
+		return 1
+	case "fake://dump-ok":
+		if op != "dump" {
+			return 44
+		}
+		fmt.Print("dumped-content")
+		return 0
+	case "fake://dump-cancel":
+		if op != "dump" {
+			return 44
+		}
+		fmt.Print("partial-content")
+		time.Sleep(5 * time.Second)
+		return 0
+	case "fake://dump-fatal":
+		if op != "dump" {
+			return 44
+		}
+		fmt.Fprintf(os.Stderr, "fatal: dump failed with password=%s\n", password)
+		return 1
 	case "fake://fatal":
 		if op != "backup" {
 			return 44
