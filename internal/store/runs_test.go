@@ -334,3 +334,69 @@ func TestRunStatusConstraintIsEnforcedBySchema(t *testing.T) {
 		t.Fatalf("classifyError(%v) = %v, want ErrConflict", err, classifyError(err))
 	}
 }
+
+func TestListRuns(t *testing.T) {
+	base := time.Date(2026, 6, 7, 8, 9, 10, 0, time.UTC)
+	s := openTestStore(t)
+	ctx := context.Background()
+	repository := createTestRepo(t, s, "run-list-all")
+	other := createTestRepo(t, s, "run-list-all-other")
+	first := createTestPlan(t, s, repository, "run-list-all-plan")
+
+	ids := make([]string, 0, 3)
+	for i, op := range []string{"oldest", "middle", "newest"} {
+		repoID := repository.ID
+		var planID *string
+		if i%2 == 0 {
+			planID = &first.ID
+		}
+		if i == 1 {
+			repoID = other.ID
+		}
+		run, err := s.CreateRun(ctx, CreateRunParams{
+			RepoID:    repoID,
+			PlanID:    planID,
+			Operation: op,
+			StartedAt: base.Add(time.Duration(i) * time.Minute),
+		})
+		if err != nil {
+			t.Fatalf("CreateRun(%q) error = %v", op, err)
+		}
+		ids = append(ids, run.ID)
+	}
+	_ = ids
+
+	all, err := s.ListRuns(ctx, 0)
+	if err != nil {
+		t.Fatalf("ListRuns() error = %v", err)
+	}
+	if len(all) != 3 {
+		t.Fatalf("ListRuns() len = %d, want 3", len(all))
+	}
+	if all[0].Operation != "newest" || all[2].Operation != "oldest" {
+		t.Fatalf("ListRuns() order = %q..%q, want newest..oldest", all[0].Operation, all[2].Operation)
+	}
+	if all[1].RepoID != other.ID {
+		t.Fatalf("ListRuns() mixed repositories incorrectly: %+v", all[1])
+	}
+
+	limited, err := s.ListRuns(ctx, 2)
+	if err != nil {
+		t.Fatalf("ListRuns(2) error = %v", err)
+	}
+	if len(limited) != 2 || limited[0].Operation != "newest" || limited[1].Operation != "middle" {
+		t.Fatalf("ListRuns(2) = %v, want newest and middle", limited)
+	}
+
+	empty := openTestStore(t)
+	none, err := empty.ListRuns(ctx, 10)
+	if err != nil {
+		t.Fatalf("ListRuns(empty) error = %v", err)
+	}
+	if len(none) != 0 {
+		t.Fatalf("ListRuns(empty) len = %d, want 0", len(none))
+	}
+	if DefaultRunListLimit <= 0 {
+		t.Fatalf("DefaultRunListLimit = %d, want positive", DefaultRunListLimit)
+	}
+}
