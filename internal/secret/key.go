@@ -80,7 +80,9 @@ func NewKey(material []byte) (*Key, error) {
 // LoadKeyFromEnv loads the master key from DREY_MASTER_KEY or
 // DREY_MASTER_KEY_FILE. Configuring both is rejected rather than guessed.
 func LoadKeyFromEnv() (*Key, error) {
-	return loadKeyFromEnv(os.Getenv, os.ReadFile)
+	return loadKeyFromEnv(os.Getenv, func(path string) (io.ReadCloser, error) {
+		return os.Open(path)
+	})
 }
 
 // LoadKeyFromEnvFunc is LoadKeyFromEnv with injectable environment and file
@@ -124,14 +126,18 @@ func (k *Key) Fingerprint() string {
 	return k.fingerprint
 }
 
-// String implements fmt.Stringer and redacts the key. It uses a value receiver
-// so a Key value formats safely as well as a *Key.
-func (k Key) String() string {
-	return "secret.Key{fingerprint: " + k.Fingerprint() + "}"
+// String implements fmt.Stringer and redacts the key. It is defined on *Key so
+// a nil *Key also has a safe, redacted representation.
+func (k *Key) String() string {
+	fingerprint := "none"
+	if k != nil {
+		fingerprint = k.fingerprint
+	}
+	return "secret.Key{fingerprint: " + fingerprint + "}"
 }
 
 // GoString implements fmt.GoStringer and redacts the key.
-func (k Key) GoString() string { return k.String() }
+func (k *Key) GoString() string { return k.String() }
 
 // Format implements fmt.Formatter and redacts the key for every verb.
 //
@@ -191,7 +197,9 @@ func decodeKeyMaterial(material []byte) ([]byte, error) {
 		ErrKeyInvalid, KeySize, hex.EncodedLen(KeySize), KeySize)
 }
 
-func loadKeyFromEnv(getenv func(string) string, readFile func(string) ([]byte, error)) (*Key, error) {
+type keyFileOpener func(string) (io.ReadCloser, error)
+
+func loadKeyFromEnv(getenv func(string) string, openFile keyFileOpener) (*Key, error) {
 	inline := strings.TrimSpace(getenv(EnvMasterKey))
 	path := strings.TrimSpace(getenv(EnvMasterKeyFile))
 	switch {
@@ -202,7 +210,26 @@ func loadKeyFromEnv(getenv func(string) string, readFile func(string) ([]byte, e
 	case inline != "":
 		return NewKey([]byte(inline))
 	}
-	material, err := readFile(path)
+
+	file, err := openFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("%w: cannot open key file: %v", ErrKeyInvalid, err)
+	}
+	defer func() { _ = file.Close() }()
+
+	// Check the advertised size before reading so a huge or special file cannot
+	// be loaded into memory just to reject it afterwards. The LimitReader is the
+	// hard bound for files whose size is unknown or changes after Stat.
+	if statter, ok := file.(interface{ Stat() (os.FileInfo, error) }); ok {
+		info, statErr := statter.Stat()
+		if statErr != nil {
+			return nil, fmt.Errorf("%w: cannot stat key file: %v", ErrKeyInvalid, statErr)
+		}
+		if info.Size() > maxKeyFileSize {
+			return nil, fmt.Errorf("%w: key file exceeds %d bytes", ErrKeyInvalid, maxKeyFileSize)
+		}
+	}
+	material, err := io.ReadAll(io.LimitReader(file, maxKeyFileSize+1))
 	if err != nil {
 		return nil, fmt.Errorf("%w: cannot read key file: %v", ErrKeyInvalid, err)
 	}

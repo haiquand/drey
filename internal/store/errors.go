@@ -21,6 +21,11 @@ func classifyError(err error) error {
 	}
 	var driverErr *sqlite.Error
 	if errors.As(err, &driverErr) {
+		// Extended result codes share the low byte with their primary code.
+		switch driverErr.Code() & 0xff {
+		case sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED:
+			return fmt.Errorf("%w: %v", ErrBusy, err)
+		}
 		switch driverErr.Code() {
 		case sqlite3.SQLITE_CONSTRAINT,
 			sqlite3.SQLITE_CONSTRAINT_UNIQUE,

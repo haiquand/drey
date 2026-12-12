@@ -168,9 +168,9 @@ func TestRepositoryPasswordIsSealed(t *testing.T) {
 	if strings.Contains(string(raw), plaintext) {
 		t.Fatal("database row contains plaintext password")
 	}
-	decrypted, err := s.key.Decrypt(repository.Password)
+	decrypted, err := s.key.DecryptWithContext(repository.Password, repositoryPasswordPurpose, repository.ID)
 	if err != nil {
-		t.Fatalf("Decrypt() error = %v", err)
+		t.Fatalf("DecryptWithContext() error = %v", err)
 	}
 	if string(decrypted) != plaintext {
 		t.Fatalf("Decrypt() = %q, want %q", decrypted, plaintext)
@@ -178,7 +178,7 @@ func TestRepositoryPasswordIsSealed(t *testing.T) {
 
 	// Sealing is randomised: the same plaintext must not produce the same blob.
 	for i := 0; i < 2; i++ {
-		other, err := s.key.Encrypt([]byte(plaintext))
+		other, err := s.key.EncryptWithContext([]byte(plaintext), repositoryPasswordPurpose, repository.ID)
 		if err != nil {
 			t.Fatalf("Encrypt() error = %v", err)
 		}
@@ -192,6 +192,42 @@ func TestRepositoryPasswordIsSealed(t *testing.T) {
 	}
 	if rendered := fmt.Sprintf("%+v", repository.Password); strings.Contains(rendered, plaintext) {
 		t.Fatalf("ciphertext rendering leaks the password: %q", rendered)
+	}
+}
+
+func TestRepositoryPasswordCiphertextIsBoundToRow(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	first := createTestRepo(t, s, "bound-first")
+	second := createTestRepo(t, s, "bound-second")
+
+	if _, err := s.key.DecryptWithContext(first.Password, repositoryPasswordPurpose, second.ID); !errors.Is(err, secret.ErrDecrypt) {
+		t.Fatalf("DecryptWithContext(cross-row) error = %v, want secret.ErrDecrypt", err)
+	}
+
+	// Simulate a direct database transplant: copy first's ciphertext into
+	// second's row. Opening it with second's id must fail authentication.
+	if _, err := s.db.ExecContext(ctx, `UPDATE repositories SET password_ciphertext = ? WHERE id = ?`,
+		[]byte(first.Password), second.ID); err != nil {
+		t.Fatalf("transplant ciphertext error = %v", err)
+	}
+	moved, err := s.GetRepository(ctx, second.ID)
+	if err != nil {
+		t.Fatalf("GetRepository(second) error = %v", err)
+	}
+	if string(moved.Password) != string(first.Password) {
+		t.Fatal("fixture did not transplant the ciphertext")
+	}
+	if _, err := s.key.DecryptWithContext(moved.Password, repositoryPasswordPurpose, moved.ID); !errors.Is(err, secret.ErrDecrypt) {
+		t.Fatalf("DecryptWithContext(transplanted) error = %v, want secret.ErrDecrypt", err)
+	}
+
+	plaintext, err := s.key.DecryptWithContext(first.Password, repositoryPasswordPurpose, first.ID)
+	if err != nil {
+		t.Fatalf("DecryptWithContext(original) error = %v", err)
+	}
+	if string(plaintext) != "correct horse battery staple" {
+		t.Fatalf("DecryptWithContext(original) = %q", plaintext)
 	}
 }
 
@@ -272,9 +308,9 @@ func TestRepositoryUpdate(t *testing.T) {
 	if string(updated.Password) == originalCiphertext {
 		t.Fatal("password ciphertext was not re-sealed")
 	}
-	decrypted, err := s.key.Decrypt(updated.Password)
+	decrypted, err := s.key.DecryptWithContext(updated.Password, repositoryPasswordPurpose, updated.ID)
 	if err != nil {
-		t.Fatalf("Decrypt() error = %v", err)
+		t.Fatalf("DecryptWithContext() error = %v", err)
 	}
 	if string(decrypted) != "rotated-password" {
 		t.Fatalf("Decrypt() = %q, want rotated-password", decrypted)

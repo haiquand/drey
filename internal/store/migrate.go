@@ -88,4 +88,38 @@ var migrations = []migration{
 			`CREATE INDEX idx_runs_status ON runs(status)`,
 		},
 	},
+	{
+		version: 2,
+		name:    "preserve runs when a plan is deleted",
+		statements: []string{
+			// SQLite cannot alter a foreign key in place. Rebuild the runs table
+			// so plan_id uses ON DELETE SET NULL: deleting a plan keeps its
+			// historical runs as ad-hoc rows, while repo_id still cascades.
+			`CREATE TABLE runs_v2 (
+				id           TEXT PRIMARY KEY,
+				plan_id      TEXT REFERENCES plans(id) ON DELETE SET NULL,
+				repo_id      TEXT NOT NULL REFERENCES repositories(id) ON DELETE CASCADE,
+				operation    TEXT NOT NULL CHECK (length(trim(operation)) > 0),
+				status       TEXT NOT NULL CHECK (status IN ('running', 'completed', 'completed_with_warnings', 'failed', 'interrupted', 'canceled')),
+				exit_code    INTEGER,
+				snapshot_id  TEXT NOT NULL DEFAULT '',
+				summary_json TEXT NOT NULL DEFAULT '{}',
+				error_msg    TEXT NOT NULL DEFAULT '',
+				started_at   INTEGER NOT NULL,
+				finished_at  INTEGER
+			)`,
+			`INSERT INTO runs_v2 (
+				id, plan_id, repo_id, operation, status, exit_code, snapshot_id,
+				summary_json, error_msg, started_at, finished_at
+			) SELECT
+				id, plan_id, repo_id, operation, status, exit_code, snapshot_id,
+				summary_json, error_msg, started_at, finished_at
+			FROM runs`,
+			`DROP TABLE runs`,
+			`ALTER TABLE runs_v2 RENAME TO runs`,
+			`CREATE INDEX idx_runs_plan_id ON runs(plan_id)`,
+			`CREATE INDEX idx_runs_repo_id ON runs(repo_id)`,
+			`CREATE INDEX idx_runs_status ON runs(status)`,
+		},
+	},
 }

@@ -6,6 +6,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -167,6 +170,12 @@ func TestKeyStringRedacts(t *testing.T) {
 	if got := nilKey.Fingerprint(); got != "none" {
 		t.Fatalf("nil Key.Fingerprint() = %q, want none", got)
 	}
+	if got := nilKey.String(); got != "secret.Key{fingerprint: none}" {
+		t.Fatalf("(*Key)(nil).String() = %q, want redacted nil form", got)
+	}
+	if got := nilKey.GoString(); got != "secret.Key{fingerprint: none}" {
+		t.Fatalf("(*Key)(nil).GoString() = %q, want redacted nil form", got)
+	}
 	// Formatting must not expose a nil key's internals either (fmt catches the
 	// panic and prints a marker; what matters is that no key material appears).
 	if out := fmt.Sprintf("%v", nilKey); strings.Contains(out, "aead") {
@@ -193,7 +202,7 @@ func TestLoadKeyFromEnvInline(t *testing.T) {
 	raw := testRawKey('i')
 	want := mustKey(t, raw).Fingerprint()
 	getenv := envMap(map[string]string{EnvMasterKey: hex.EncodeToString(raw)})
-	got, err := loadKeyFromEnv(getenv, failingReadFile(t))
+	got, err := loadKeyFromEnv(getenv, failingOpenFile(t))
 	if err != nil {
 		t.Fatalf("loadKeyFromEnv() error = %v", err)
 	}
@@ -206,13 +215,13 @@ func TestLoadKeyFromEnvFile(t *testing.T) {
 	raw := testRawKey('f')
 	want := mustKey(t, raw).Fingerprint()
 	getenv := envMap(map[string]string{EnvMasterKeyFile: "/etc/drey/master.key"})
-	readFile := func(path string) ([]byte, error) {
+	openFile := func(path string) (io.ReadCloser, error) {
 		if path != "/etc/drey/master.key" {
-			t.Fatalf("readFile(%q) called with unexpected path", path)
+			t.Fatalf("openFile(%q) called with unexpected path", path)
 		}
-		return []byte(hex.EncodeToString(raw) + "\n"), nil
+		return io.NopCloser(bytes.NewReader([]byte(hex.EncodeToString(raw) + "\n"))), nil
 	}
-	got, err := loadKeyFromEnv(getenv, readFile)
+	got, err := loadKeyFromEnv(getenv, openFile)
 	if err != nil {
 		t.Fatalf("loadKeyFromEnv() error = %v", err)
 	}
@@ -226,31 +235,31 @@ func TestLoadKeyFromEnvFailures(t *testing.T) {
 	tests := []struct {
 		name     string
 		env      map[string]string
-		readFile func(string) ([]byte, error)
+		openFile keyFileOpener
 		want     error
 	}{
 		{
 			name:     "missing",
 			env:      map[string]string{},
-			readFile: failingReadFile(t),
+			openFile: failingOpenFile(t),
 			want:     ErrKeyMissing,
 		},
 		{
 			name:     "blank values",
 			env:      map[string]string{EnvMasterKey: "  ", EnvMasterKeyFile: "\n"},
-			readFile: failingReadFile(t),
+			openFile: failingOpenFile(t),
 			want:     ErrKeyMissing,
 		},
 		{
 			name:     "both configured",
 			env:      map[string]string{EnvMasterKey: hex.EncodeToString(raw), EnvMasterKeyFile: "/tmp/k"},
-			readFile: failingReadFile(t),
+			openFile: failingOpenFile(t),
 			want:     ErrKeyInvalid,
 		},
 		{
 			name: "unreadable file",
 			env:  map[string]string{EnvMasterKeyFile: "/tmp/missing.k"},
-			readFile: func(string) ([]byte, error) {
+			openFile: func(string) (io.ReadCloser, error) {
 				return nil, errors.New("permission denied")
 			},
 			want: ErrKeyInvalid,
@@ -258,29 +267,29 @@ func TestLoadKeyFromEnvFailures(t *testing.T) {
 		{
 			name: "oversized file",
 			env:  map[string]string{EnvMasterKeyFile: "/tmp/big.k"},
-			readFile: func(string) ([]byte, error) {
-				return bytes.Repeat([]byte("a"), maxKeyFileSize+1), nil
+			openFile: func(string) (io.ReadCloser, error) {
+				return io.NopCloser(bytes.NewReader(bytes.Repeat([]byte("a"), maxKeyFileSize+1))), nil
 			},
 			want: ErrKeyInvalid,
 		},
 		{
 			name: "empty file",
 			env:  map[string]string{EnvMasterKeyFile: "/tmp/empty.k"},
-			readFile: func(string) ([]byte, error) {
-				return []byte("\n"), nil
+			openFile: func(string) (io.ReadCloser, error) {
+				return io.NopCloser(bytes.NewReader([]byte("\n"))), nil
 			},
 			want: ErrKeyInvalid,
 		},
 		{
 			name:     "invalid inline material",
 			env:      map[string]string{EnvMasterKey: "too-short"},
-			readFile: failingReadFile(t),
+			openFile: failingOpenFile(t),
 			want:     ErrKeyInvalid,
 		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			key, err := loadKeyFromEnv(envMap(tc.env), tc.readFile)
+			key, err := loadKeyFromEnv(envMap(tc.env), tc.openFile)
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("loadKeyFromEnv() error = %v, want %v", err, tc.want)
 			}
@@ -288,6 +297,53 @@ func TestLoadKeyFromEnvFailures(t *testing.T) {
 				t.Fatalf("loadKeyFromEnv() returned %v, want nil key", key)
 			}
 		})
+	}
+}
+
+type countingReadCloser struct {
+	io.ReadCloser
+	reads int
+}
+
+func (c *countingReadCloser) Read(p []byte) (int, error) {
+	c.reads++
+	return c.ReadCloser.Read(p)
+}
+
+func (c *countingReadCloser) Stat() (os.FileInfo, error) {
+	return c.ReadCloser.(*os.File).Stat()
+}
+
+func TestLoadKeyFromEnvRejectsOversizedFileBeforeReading(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "large.key")
+	if err := os.WriteFile(path, bytes.Repeat([]byte("a"), maxKeyFileSize+1), 0o600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	var opened *countingReadCloser
+	openFile := func(gotPath string) (io.ReadCloser, error) {
+		if gotPath != path {
+			t.Fatalf("openFile(%q) called with unexpected path", gotPath)
+		}
+		file, err := os.Open(path)
+		if err != nil {
+			return nil, err
+		}
+		opened = &countingReadCloser{ReadCloser: file}
+		return opened, nil
+	}
+
+	key, err := loadKeyFromEnv(envMap(map[string]string{EnvMasterKeyFile: path}), openFile)
+	if !errors.Is(err, ErrKeyInvalid) {
+		t.Fatalf("loadKeyFromEnv() error = %v, want ErrKeyInvalid", err)
+	}
+	if key != nil {
+		t.Fatalf("loadKeyFromEnv() returned %v, want nil key", key)
+	}
+	if opened == nil {
+		t.Fatal("openFile seam was not used")
+	}
+	if opened.reads != 0 {
+		t.Fatalf("oversized key file was read %d time(s) before rejection", opened.reads)
 	}
 }
 
@@ -320,10 +376,10 @@ func envMap(values map[string]string) func(string) string {
 	return func(key string) string { return values[key] }
 }
 
-func failingReadFile(t *testing.T) func(string) ([]byte, error) {
+func failingOpenFile(t *testing.T) func(string) (io.ReadCloser, error) {
 	t.Helper()
-	return func(path string) ([]byte, error) {
-		t.Fatalf("readFile(%q) must not be called", path)
+	return func(path string) (io.ReadCloser, error) {
+		t.Fatalf("openFile(%q) must not be called", path)
 		return nil, nil
 	}
 }
