@@ -4,11 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/http"
-	"strings"
 	"time"
-
-	"github.com/go-chi/chi/v5"
 
 	"github.com/haiquand/drey/internal/core"
 	"github.com/haiquand/drey/internal/store"
@@ -52,83 +48,6 @@ func toRunResponse(run *store.Run, cancelable bool) runResponse {
 		FinishedAt: run.FinishedAt,
 		Cancelable: cancelable,
 	}
-}
-
-// handleStartBackup starts an asynchronous backup for a plan.
-//
-// The run row is created in "running" state before restic starts, so a crash
-// leaves a run that startup recovery (MarkInterruptedRuns) can close. The
-// goroutine runs the backup under a cancelable context and the per-repository
-// lock owned by core.Runner, then persists the terminal status.
-func (s *Server) handleStartBackup(w http.ResponseWriter, r *http.Request) {
-	plan, err := s.store.GetPlan(r.Context(), chi.URLParam(r, "planID"))
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	if len(plan.Sources) == 0 {
-		writeError(w, http.StatusBadRequest, "invalid_request", "plan has no sources to back up")
-		return
-	}
-	// Plans can pre-date the validation rules or be inserted directly through the
-	// store, so the stored paths are re-checked before restic runs them.
-	sources, err := validatePlanSources(plan.Sources)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_request", "stored plan has invalid sources: "+err.Error())
-		return
-	}
-	excludes, err := validatePlanExcludes(plan.Excludes)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_request", "stored plan has invalid excludes: "+err.Error())
-		return
-	}
-	repository, err := s.store.GetRepository(r.Context(), plan.RepoID)
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	password, err := s.store.DecryptRepositoryPassword(repository)
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-
-	s.mu.Lock()
-	closed := s.closed
-	s.mu.Unlock()
-	if closed {
-		writeError(w, http.StatusServiceUnavailable, "shutting_down", "server is shutting down")
-		return
-	}
-
-	run, err := s.store.CreateRun(r.Context(), store.CreateRunParams{
-		PlanID:    &plan.ID,
-		RepoID:    plan.RepoID,
-		Operation: string(core.OperationBackup),
-	})
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-
-	runCtx, cancel := context.WithCancel(s.baseCtx)
-	if !s.registerRun(run.ID, cancel) {
-		cancel()
-		_, _ = s.finishRun(context.Background(), run.ID, store.FinishRunParams{
-			Status:   store.RunStatusCanceled,
-			ErrorMsg: "server is shutting down",
-		})
-		writeError(w, http.StatusServiceUnavailable, "shutting_down", "server is shutting down")
-		return
-	}
-
-	// Run with the validated (cleaned) paths rather than the raw stored values.
-	validatedPlan := *plan
-	validatedPlan.Sources = sources
-	validatedPlan.Excludes = excludes
-	go s.runBackup(runCtx, cancel, run.ID, repository, password, &validatedPlan)
-
-	writeJSON(w, http.StatusAccepted, toRunResponse(run, true))
 }
 
 // runBackup executes the restic backup and persists its outcome.
@@ -265,75 +184,4 @@ func (s *Server) isCancelable(runID string) bool {
 	defer s.mu.Unlock()
 	_, ok := s.cancels[runID]
 	return ok
-}
-
-func (s *Server) handleGetRun(w http.ResponseWriter, r *http.Request) {
-	runID := chi.URLParam(r, "runID")
-	run, err := s.store.GetRun(r.Context(), runID)
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, toRunResponse(run, s.isCancelable(runID)))
-}
-
-func (s *Server) handleListRuns(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	var (
-		runs []store.Run
-		err  error
-	)
-	planID := strings.TrimSpace(r.URL.Query().Get("plan_id"))
-	repoID := strings.TrimSpace(r.URL.Query().Get("repo_id"))
-	switch {
-	case planID != "":
-		runs, err = s.store.ListRunsByPlan(ctx, planID)
-	case repoID != "":
-		runs, err = s.store.ListRunsByRepo(ctx, repoID)
-	default:
-		limit, limitErr := parseIntQuery(r, "limit", defaultRunListLimit, 1, maxRunListLimit)
-		if limitErr != nil {
-			writeError(w, http.StatusBadRequest, "invalid_request", limitErr.Error())
-			return
-		}
-		runs, err = s.store.ListRuns(ctx, limit)
-	}
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	status := strings.TrimSpace(r.URL.Query().Get("status"))
-	out := make([]runResponse, 0, len(runs))
-	for i := range runs {
-		if status != "" && string(runs[i].Status) != status {
-			continue
-		}
-		out = append(out, toRunResponse(&runs[i], s.isCancelable(runs[i].ID)))
-	}
-	writeJSON(w, http.StatusOK, runListResponse{Runs: out})
-}
-
-// handleCancelRun cancels a run started by this server. Runs recovered from a
-// previous process (or already finished) cannot be canceled and report 409.
-func (s *Server) handleCancelRun(w http.ResponseWriter, r *http.Request) {
-	runID := chi.URLParam(r, "runID")
-	run, err := s.store.GetRun(r.Context(), runID)
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	if run.Status != store.RunStatusRunning {
-		writeError(w, http.StatusConflict, "conflict", "run is not running")
-		return
-	}
-	s.mu.Lock()
-	cancel, ok := s.cancels[runID]
-	s.mu.Unlock()
-	if !ok {
-		writeError(w, http.StatusConflict, "conflict", "run is not managed by this server")
-		return
-	}
-	cancel()
-	s.logger.Info("run cancel requested", "run_id", runID)
-	writeJSON(w, http.StatusAccepted, toRunResponse(run, false))
 }

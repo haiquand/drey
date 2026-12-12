@@ -1,0 +1,756 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"runtime"
+	"strconv"
+	"strings"
+
+	"github.com/danielgtaylor/huma/v2"
+
+	"github.com/haiquand/drey/internal/core"
+	"github.com/haiquand/drey/internal/store"
+)
+
+// This file declares the typed Huma v2 operations that make up the /api/v1
+// contract. The generated OpenAPI 3.1 document is what openapi-typescript
+// consumes, so every request/response type is explicit here. The SSE stream
+// (/api/v1/runs/{id}/events), /healthz and the /rest/ backend stay plain chi
+// handlers because they are not JSON request/response endpoints.
+
+// --- inputs/outputs ---------------------------------------------------------
+
+type versionOutput struct{ Body versionResponse }
+
+type repositoryIDInput struct {
+	RepoID string `path:"repoID" doc:"Repository id"`
+}
+
+type repositoryOutput struct{ Body repositoryResponse }
+
+type repositoryListOutput struct{ Body repositoryListResponse }
+
+type createRepositoryInput struct {
+	Body createRepositoryRequest
+}
+
+type updateRepositoryInput struct {
+	RepoID string `path:"repoID" doc:"Repository id"`
+	Body   updateRepositoryRequest
+}
+
+type deleteRepositoryInput struct {
+	RepoID string `path:"repoID" doc:"Repository id"`
+}
+
+type deleteOutput struct{}
+
+type tokenListOutput struct{ Body tokenListResponse }
+
+type tokenOutput struct{ Body tokenResponse }
+
+type createTokenInput struct {
+	RepoID string `path:"repoID" doc:"Repository id"`
+	Body   createTokenRequest
+}
+
+type revokeTokenInput struct {
+	RepoID  string `path:"repoID" doc:"Repository id"`
+	TokenID string `path:"tokenID" doc:"Token id"`
+}
+
+type snapshotsInput struct {
+	RepoID string `path:"repoID" doc:"Repository id"`
+}
+
+type snapshotsOutput struct{ Body snapshotListResponse }
+
+type planIDInput struct {
+	PlanID string `path:"planID" doc:"Plan id"`
+}
+
+type planOutput struct{ Body planResponse }
+
+type planListOutput struct{ Body planListResponse }
+
+type createPlanInput struct {
+	Body createPlanRequest
+}
+
+type updatePlanInput struct {
+	PlanID string `path:"planID" doc:"Plan id"`
+	Body   updatePlanRequest
+}
+
+type runIDInput struct {
+	RunID string `path:"runID" doc:"Run id"`
+}
+
+type runOutput struct{ Body runResponse }
+
+type runListOutput struct{ Body runListResponse }
+
+type listRunsInput struct {
+	PlanID string `query:"plan_id" doc:"Filter by plan id"`
+	RepoID string `query:"repo_id" doc:"Filter by repository id"`
+	Status string `query:"status" doc:"Filter by run status"`
+	// Limit is parsed manually so invalid values keep the historical 400 status
+	// instead of Huma's generic 422 for query validation.
+	Limit string `query:"limit" doc:"Maximum number of runs (1-500, default 100)"`
+}
+
+// --- registration -----------------------------------------------------------
+
+func (s *Server) registerOperations(api huma.API) {
+	huma.Register(api, huma.Operation{
+		OperationID: "getVersion",
+		Method:      http.MethodGet,
+		Path:        apiPrefix + "/version",
+		Summary:     "Control plane version",
+		Tags:        []string{"meta"},
+	}, s.getVersion)
+
+	huma.Register(api, huma.Operation{
+		OperationID: "listRepositories",
+		Method:      http.MethodGet,
+		Path:        apiPrefix + "/repos",
+		Summary:     "List repositories",
+		Tags:        []string{"repositories"},
+	}, s.listRepositories)
+	huma.Register(api, huma.Operation{
+		OperationID: "getRepository",
+		Method:      http.MethodGet,
+		Path:        apiPrefix + "/repos/{repoID}",
+		Summary:     "Get one repository",
+		Tags:        []string{"repositories"},
+	}, s.getRepository)
+	huma.Register(api, huma.Operation{
+		OperationID:   "createRepository",
+		Method:        http.MethodPost,
+		Path:          apiPrefix + "/repos",
+		Summary:       "Create (init) or adopt (attach) a repository",
+		Tags:          []string{"repositories"},
+		DefaultStatus: http.StatusCreated,
+		MaxBodyBytes:  MaxRequestBodyBytes,
+	}, s.createRepository)
+	huma.Register(api, huma.Operation{
+		OperationID:  "updateRepository",
+		Method:       http.MethodPatch,
+		Path:         apiPrefix + "/repos/{repoID}",
+		Summary:      "Update a repository",
+		Tags:         []string{"repositories"},
+		MaxBodyBytes: MaxRequestBodyBytes,
+	}, s.updateRepository)
+	huma.Register(api, huma.Operation{
+		OperationID:   "deleteRepository",
+		Method:        http.MethodDelete,
+		Path:          apiPrefix + "/repos/{repoID}",
+		Summary:       "Delete a repository",
+		Tags:          []string{"repositories"},
+		DefaultStatus: http.StatusNoContent,
+	}, s.deleteRepository)
+
+	huma.Register(api, huma.Operation{
+		OperationID: "listRepoTokens",
+		Method:      http.MethodGet,
+		Path:        apiPrefix + "/repos/{repoID}/tokens",
+		Summary:     "List Agent tokens (masked)",
+		Tags:        []string{"tokens"},
+	}, s.listRepoTokens)
+	huma.Register(api, huma.Operation{
+		OperationID:   "createRepoToken",
+		Method:        http.MethodPost,
+		Path:          apiPrefix + "/repos/{repoID}/tokens",
+		Summary:       "Create an Agent token (plaintext returned once)",
+		Tags:          []string{"tokens"},
+		DefaultStatus: http.StatusCreated,
+		MaxBodyBytes:  MaxRequestBodyBytes,
+	}, s.createRepoToken)
+	huma.Register(api, huma.Operation{
+		OperationID:   "revokeRepoToken",
+		Method:        http.MethodDelete,
+		Path:          apiPrefix + "/repos/{repoID}/tokens/{tokenID}",
+		Summary:       "Revoke an Agent token",
+		Tags:          []string{"tokens"},
+		DefaultStatus: http.StatusNoContent,
+	}, s.revokeRepoToken)
+
+	huma.Register(api, huma.Operation{
+		OperationID: "listSnapshots",
+		Method:      http.MethodGet,
+		Path:        apiPrefix + "/repos/{repoID}/snapshots",
+		Summary:     "List restic snapshots",
+		Tags:        []string{"snapshots"},
+	}, s.listSnapshots)
+
+	huma.Register(api, huma.Operation{
+		OperationID: "listPlans",
+		Method:      http.MethodGet,
+		Path:        apiPrefix + "/plans",
+		Summary:     "List backup plans",
+		Tags:        []string{"plans"},
+	}, s.listPlans)
+	huma.Register(api, huma.Operation{
+		OperationID: "getPlan",
+		Method:      http.MethodGet,
+		Path:        apiPrefix + "/plans/{planID}",
+		Summary:     "Get one plan",
+		Tags:        []string{"plans"},
+	}, s.getPlan)
+	huma.Register(api, huma.Operation{
+		OperationID:   "createPlan",
+		Method:        http.MethodPost,
+		Path:          apiPrefix + "/plans",
+		Summary:       "Create a backup plan",
+		Tags:          []string{"plans"},
+		DefaultStatus: http.StatusCreated,
+		MaxBodyBytes:  MaxRequestBodyBytes,
+	}, s.createPlan)
+	huma.Register(api, huma.Operation{
+		OperationID:  "updatePlan",
+		Method:       http.MethodPatch,
+		Path:         apiPrefix + "/plans/{planID}",
+		Summary:      "Update a plan",
+		Tags:         []string{"plans"},
+		MaxBodyBytes: MaxRequestBodyBytes,
+	}, s.updatePlan)
+	huma.Register(api, huma.Operation{
+		OperationID:   "deletePlan",
+		Method:        http.MethodDelete,
+		Path:          apiPrefix + "/plans/{planID}",
+		Summary:       "Delete a plan (its run history is kept)",
+		Tags:          []string{"plans"},
+		DefaultStatus: http.StatusNoContent,
+	}, s.deletePlan)
+	huma.Register(api, huma.Operation{
+		OperationID:   "startPlanBackup",
+		Method:        http.MethodPost,
+		Path:          apiPrefix + "/plans/{planID}/backup",
+		Summary:       "Start an asynchronous backup run",
+		Tags:          []string{"runs"},
+		DefaultStatus: http.StatusAccepted,
+	}, s.startPlanBackup)
+
+	huma.Register(api, huma.Operation{
+		OperationID: "listRuns",
+		Method:      http.MethodGet,
+		Path:        apiPrefix + "/runs",
+		Summary:     "List runs",
+		Tags:        []string{"runs"},
+	}, s.listRuns)
+	huma.Register(api, huma.Operation{
+		OperationID: "getRun",
+		Method:      http.MethodGet,
+		Path:        apiPrefix + "/runs/{runID}",
+		Summary:     "Get one run",
+		Tags:        []string{"runs"},
+	}, s.getRun)
+	huma.Register(api, huma.Operation{
+		OperationID:   "cancelRun",
+		Method:        http.MethodPost,
+		Path:          apiPrefix + "/runs/{runID}/cancel",
+		Summary:       "Cancel a running run",
+		Tags:          []string{"runs"},
+		DefaultStatus: http.StatusAccepted,
+	}, s.cancelRun)
+}
+
+// --- error mapping ----------------------------------------------------------
+
+// apiError maps persistence errors onto Huma status errors. Store messages name
+// columns, never row values, so they are safe to return for 4xx statuses.
+func apiError(err error) error {
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		return huma.Error404NotFound("resource not found")
+	case errors.Is(err, store.ErrConflict):
+		return huma.Error409Conflict(err.Error())
+	case errors.Is(err, store.ErrInvalid):
+		return huma.Error400BadRequest(err.Error())
+	case errors.Is(err, store.ErrBusy):
+		return huma.Error503ServiceUnavailable("database is busy, retry later")
+	case errors.Is(err, store.ErrNoSecretKey):
+		return huma.Error500InternalServerError("secret key is not configured")
+	default:
+		return huma.Error500InternalServerError("internal server error")
+	}
+}
+
+// apiResticStatusError reports a restic failure with an explicit status, after
+// removing the repository password from the message.
+func apiResticStatusError(status int, err error, secrets ...[]byte) error {
+	message := strings.TrimSpace(sanitizeSecret(err.Error(), secrets...))
+	if message == "" {
+		message = "restic operation failed"
+	}
+	return huma.NewError(status, message)
+}
+
+// apiResticError reports a restic failure caused by the request, with the
+// repository password removed from the message.
+func apiResticError(err error, secrets ...[]byte) error {
+	message := strings.TrimSpace(sanitizeSecret(err.Error(), secrets...))
+	if message == "" {
+		message = "restic operation failed"
+	}
+	return huma.Error422UnprocessableEntity(message)
+}
+
+// --- handlers ---------------------------------------------------------------
+
+func (s *Server) getVersion(_ context.Context, _ *struct{}) (*versionOutput, error) {
+	return &versionOutput{Body: versionResponse{
+		Component: "drey-server",
+		Version:   s.version,
+		GoVersion: runtime.Version(),
+	}}, nil
+}
+
+func (s *Server) listRepositories(ctx context.Context, _ *struct{}) (*repositoryListOutput, error) {
+	repositories, err := s.store.ListRepositories(ctx)
+	if err != nil {
+		return nil, apiError(err)
+	}
+	out := make([]repositoryResponse, 0, len(repositories))
+	for i := range repositories {
+		out = append(out, toRepositoryResponse(&repositories[i]))
+	}
+	return &repositoryListOutput{Body: repositoryListResponse{Repositories: out}}, nil
+}
+
+func (s *Server) getRepository(ctx context.Context, in *repositoryIDInput) (*repositoryOutput, error) {
+	repository, err := s.store.GetRepository(ctx, in.RepoID)
+	if err != nil {
+		return nil, apiError(err)
+	}
+	return &repositoryOutput{Body: toRepositoryResponse(repository)}, nil
+}
+
+// createRepository creates a repository record. With origin "init" restic
+// initialises a brand new repository, with origin "attach" an existing local
+// repository is verified and adopted. The record is only persisted after restic
+// succeeded, so a failed init/attach leaves no half-configured row behind.
+func (s *Server) createRepository(ctx context.Context, in *createRepositoryInput) (*repositoryOutput, error) {
+	req := in.Body
+	name, err := validateRepositoryName(req.Name)
+	if err != nil {
+		return nil, huma.Error400BadRequest(err.Error())
+	}
+	if strings.TrimSpace(req.Password) == "" {
+		return nil, huma.Error400BadRequest("password must not be empty")
+	}
+	repoType := store.RepoType(strings.TrimSpace(req.Type))
+	if repoType != store.RepoTypeLocal && repoType != store.RepoTypeREST {
+		return nil, huma.Error400BadRequest(`type must be "local" or "rest"`)
+	}
+	origin := store.RepoOrigin(strings.TrimSpace(req.Origin))
+	if origin != store.RepoOriginInit && origin != store.RepoOriginAttach {
+		return nil, huma.Error400BadRequest(`origin must be "init" or "attach"`)
+	}
+	location, err := validateRepositoryLocation(repoType, req.Location)
+	if err != nil {
+		return nil, huma.Error400BadRequest(err.Error())
+	}
+
+	// Fail fast on a duplicate name instead of initialising a repository that can
+	// never be recorded.
+	if _, err := s.store.GetRepositoryByName(ctx, name); err == nil {
+		return nil, huma.Error409Conflict("repository name is already in use")
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return nil, apiError(err)
+	}
+
+	resticRepo := core.Repository{Location: location, Password: req.Password}
+	switch origin {
+	case store.RepoOriginInit:
+		if _, err := s.restic.Init(ctx, resticRepo, core.InitOptions{}); err != nil {
+			return nil, apiResticError(err, []byte(req.Password))
+		}
+	case store.RepoOriginAttach:
+		if _, err := s.restic.VerifyExisting(ctx, resticRepo); err != nil {
+			return nil, apiResticError(err, []byte(req.Password))
+		}
+	}
+
+	created, err := s.store.CreateRepository(ctx, store.CreateRepositoryParams{
+		Name:      name,
+		Type:      repoType,
+		Location:  location,
+		ManagedBy: strings.TrimSpace(req.ManagedBy),
+		Origin:    origin,
+		Password:  []byte(req.Password),
+	})
+	if err != nil {
+		return nil, apiError(err)
+	}
+	s.invalidateRepo(created.Name)
+	return &repositoryOutput{Body: toRepositoryResponse(created)}, nil
+}
+
+func (s *Server) updateRepository(ctx context.Context, in *updateRepositoryInput) (*repositoryOutput, error) {
+	current, err := s.store.GetRepository(ctx, in.RepoID)
+	if err != nil {
+		return nil, apiError(err)
+	}
+	params := store.UpdateRepositoryParams{ManagedBy: trimmedPointer(in.Body.ManagedBy)}
+	if in.Body.Name != nil {
+		name, err := validateRepositoryName(*in.Body.Name)
+		if err != nil {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
+		params.Name = &name
+	}
+	if in.Body.Location != nil {
+		location, err := validateRepositoryLocation(current.Type, *in.Body.Location)
+		if err != nil {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
+		params.Location = &location
+	}
+	if in.Body.Password != nil {
+		if strings.TrimSpace(*in.Body.Password) == "" {
+			return nil, huma.Error400BadRequest("password must not be empty")
+		}
+		params.Password = []byte(*in.Body.Password)
+	}
+
+	updated, err := s.store.UpdateRepository(ctx, in.RepoID, params)
+	if err != nil {
+		return nil, apiError(err)
+	}
+	s.invalidateRepo(current.Name)
+	if updated.Name != current.Name {
+		s.invalidateRepo(updated.Name)
+	}
+	return &repositoryOutput{Body: toRepositoryResponse(updated)}, nil
+}
+
+func (s *Server) deleteRepository(ctx context.Context, in *deleteRepositoryInput) (*deleteOutput, error) {
+	repository, err := s.store.GetRepository(ctx, in.RepoID)
+	if err != nil {
+		return nil, apiError(err)
+	}
+	if err := s.store.DeleteRepository(ctx, in.RepoID); err != nil {
+		return nil, apiError(err)
+	}
+	s.invalidateRepo(repository.Name)
+	return &deleteOutput{}, nil
+}
+
+func (s *Server) listRepoTokens(ctx context.Context, in *repositoryIDInput) (*tokenListOutput, error) {
+	if _, err := s.store.GetRepository(ctx, in.RepoID); err != nil {
+		return nil, apiError(err)
+	}
+	tokens, err := s.store.ListRepoTokens(ctx, in.RepoID)
+	if err != nil {
+		return nil, apiError(err)
+	}
+	out := make([]tokenResponse, 0, len(tokens))
+	for i := range tokens {
+		out = append(out, toTokenResponse(&tokens[i]))
+	}
+	return &tokenListOutput{Body: tokenListResponse{Tokens: out}}, nil
+}
+
+// createRepoToken mints a token and returns the plaintext exactly once.
+func (s *Server) createRepoToken(ctx context.Context, in *createTokenInput) (*tokenOutput, error) {
+	if _, err := s.store.GetRepository(ctx, in.RepoID); err != nil {
+		return nil, apiError(err)
+	}
+	name, err := requiredText("name", in.Body.Name)
+	if err != nil {
+		return nil, huma.Error400BadRequest(err.Error())
+	}
+	token, plaintext, err := s.store.CreateRepoToken(ctx, in.RepoID, name, in.Body.AppendOnly)
+	if err != nil {
+		return nil, apiError(err)
+	}
+	response := toTokenResponse(token)
+	response.Token = plaintext
+	return &tokenOutput{Body: response}, nil
+}
+
+func (s *Server) revokeRepoToken(ctx context.Context, in *revokeTokenInput) (*deleteOutput, error) {
+	token, err := s.store.GetRepoToken(ctx, in.TokenID)
+	if err != nil {
+		return nil, apiError(err)
+	}
+	if token.RepoID != in.RepoID {
+		// A token that belongs to another repository is indistinguishable from a
+		// token that does not exist.
+		return nil, huma.Error404NotFound("resource not found")
+	}
+	if err := s.store.RevokeRepoToken(ctx, in.TokenID); err != nil {
+		return nil, apiError(err)
+	}
+	return &deleteOutput{}, nil
+}
+
+func (s *Server) listSnapshots(ctx context.Context, in *snapshotsInput) (*snapshotsOutput, error) {
+	repository, err := s.store.GetRepository(ctx, in.RepoID)
+	if err != nil {
+		return nil, apiError(err)
+	}
+	password, err := s.store.DecryptRepositoryPassword(repository)
+	if err != nil {
+		return nil, apiError(err)
+	}
+	result, err := s.restic.Snapshots(ctx, core.Repository{
+		Location: repository.Location,
+		Password: string(password),
+	}, core.SnapshotsOptions{})
+	if err != nil {
+		return nil, apiResticStatusError(http.StatusBadGateway, err, password)
+	}
+	snapshots := result.Snapshots
+	if snapshots == nil {
+		snapshots = []core.Snapshot{}
+	}
+	return &snapshotsOutput{Body: snapshotListResponse{Snapshots: snapshots, Count: len(snapshots)}}, nil
+}
+
+func (s *Server) listPlans(ctx context.Context, _ *struct{}) (*planListOutput, error) {
+	plans, err := s.store.ListPlans(ctx)
+	if err != nil {
+		return nil, apiError(err)
+	}
+	out := make([]planResponse, 0, len(plans))
+	for i := range plans {
+		out = append(out, toPlanResponse(&plans[i]))
+	}
+	return &planListOutput{Body: planListResponse{Plans: out}}, nil
+}
+
+func (s *Server) getPlan(ctx context.Context, in *planIDInput) (*planOutput, error) {
+	plan, err := s.store.GetPlan(ctx, in.PlanID)
+	if err != nil {
+		return nil, apiError(err)
+	}
+	return &planOutput{Body: toPlanResponse(plan)}, nil
+}
+
+func (s *Server) createPlan(ctx context.Context, in *createPlanInput) (*planOutput, error) {
+	name, err := requiredText("name", in.Body.Name)
+	if err != nil {
+		return nil, huma.Error400BadRequest(err.Error())
+	}
+	repoID, err := requiredText("repo_id", in.Body.RepoID)
+	if err != nil {
+		return nil, huma.Error400BadRequest(err.Error())
+	}
+	if _, err := s.store.GetRepository(ctx, repoID); err != nil {
+		return nil, apiError(err)
+	}
+	sources, err := validatePlanSources(in.Body.Sources)
+	if err != nil {
+		return nil, huma.Error400BadRequest(err.Error())
+	}
+	excludes, err := validatePlanExcludes(in.Body.Excludes)
+	if err != nil {
+		return nil, huma.Error400BadRequest(err.Error())
+	}
+	plan, err := s.store.CreatePlan(ctx, store.CreatePlanParams{
+		Name:      name,
+		RepoID:    repoID,
+		Sources:   sources,
+		Excludes:  excludes,
+		Tags:      in.Body.Tags,
+		Retention: in.Body.Retention,
+	})
+	if err != nil {
+		return nil, apiError(err)
+	}
+	return &planOutput{Body: toPlanResponse(plan)}, nil
+}
+
+func (s *Server) updatePlan(ctx context.Context, in *updatePlanInput) (*planOutput, error) {
+	params := store.UpdatePlanParams{
+		Name:      trimmedPointer(in.Body.Name),
+		RepoID:    trimmedPointer(in.Body.RepoID),
+		Tags:      in.Body.Tags,
+		Retention: in.Body.Retention,
+	}
+	if in.Body.Sources != nil {
+		sources, err := validatePlanSources(*in.Body.Sources)
+		if err != nil {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
+		params.Sources = &sources
+	}
+	if in.Body.Excludes != nil {
+		excludes, err := validatePlanExcludes(*in.Body.Excludes)
+		if err != nil {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
+		params.Excludes = &excludes
+	}
+	plan, err := s.store.UpdatePlan(ctx, in.PlanID, params)
+	if err != nil {
+		return nil, apiError(err)
+	}
+	return &planOutput{Body: toPlanResponse(plan)}, nil
+}
+
+func (s *Server) deletePlan(ctx context.Context, in *planIDInput) (*deleteOutput, error) {
+	if err := s.store.DeletePlan(ctx, in.PlanID); err != nil {
+		return nil, apiError(err)
+	}
+	return &deleteOutput{}, nil
+}
+
+// startPlanBackup creates the running row and launches the background backup.
+func (s *Server) startPlanBackup(ctx context.Context, in *planIDInput) (*runOutput, error) {
+	plan, err := s.store.GetPlan(ctx, in.PlanID)
+	if err != nil {
+		return nil, apiError(err)
+	}
+	if len(plan.Sources) == 0 {
+		return nil, huma.Error400BadRequest("plan has no sources to back up")
+	}
+	// Plans can pre-date the validation rules or be inserted directly through the
+	// store, so the stored paths are re-checked before restic runs them.
+	sources, err := validatePlanSources(plan.Sources)
+	if err != nil {
+		return nil, huma.Error400BadRequest("stored plan has invalid sources: " + err.Error())
+	}
+	excludes, err := validatePlanExcludes(plan.Excludes)
+	if err != nil {
+		return nil, huma.Error400BadRequest("stored plan has invalid excludes: " + err.Error())
+	}
+	repository, err := s.store.GetRepository(ctx, plan.RepoID)
+	if err != nil {
+		return nil, apiError(err)
+	}
+	password, err := s.store.DecryptRepositoryPassword(repository)
+	if err != nil {
+		return nil, apiError(err)
+	}
+
+	s.mu.Lock()
+	closed := s.closed
+	s.mu.Unlock()
+	if closed {
+		return nil, huma.Error503ServiceUnavailable("server is shutting down")
+	}
+
+	run, err := s.store.CreateRun(ctx, store.CreateRunParams{
+		PlanID:    &plan.ID,
+		RepoID:    plan.RepoID,
+		Operation: string(core.OperationBackup),
+	})
+	if err != nil {
+		return nil, apiError(err)
+	}
+
+	runCtx, cancel := context.WithCancel(s.baseCtx)
+	if !s.registerRun(run.ID, cancel) {
+		cancel()
+		_, _ = s.finishRun(context.Background(), run.ID, store.FinishRunParams{
+			Status:   store.RunStatusCanceled,
+			ErrorMsg: "server is shutting down",
+		})
+		return nil, huma.Error503ServiceUnavailable("server is shutting down")
+	}
+	// Run with the validated (cleaned) paths rather than the raw stored values.
+	validatedPlan := *plan
+	validatedPlan.Sources = sources
+	validatedPlan.Excludes = excludes
+	go s.runBackup(runCtx, cancel, run.ID, repository, password, &validatedPlan)
+
+	return &runOutput{Body: toRunResponse(run, true)}, nil
+}
+
+func (s *Server) listRuns(ctx context.Context, in *listRunsInput) (*runListOutput, error) {
+	var (
+		runs []store.Run
+		err  error
+	)
+	switch {
+	case strings.TrimSpace(in.PlanID) != "":
+		runs, err = s.store.ListRunsByPlan(ctx, in.PlanID)
+	case strings.TrimSpace(in.RepoID) != "":
+		runs, err = s.store.ListRunsByRepo(ctx, in.RepoID)
+	default:
+		limit, limitErr := parseRunLimit(in.Limit)
+		if limitErr != nil {
+			return nil, huma.Error400BadRequest(limitErr.Error())
+		}
+		runs, err = s.store.ListRuns(ctx, limit)
+	}
+	if err != nil {
+		return nil, apiError(err)
+	}
+	status := strings.TrimSpace(in.Status)
+	out := make([]runResponse, 0, len(runs))
+	for i := range runs {
+		if status != "" && string(runs[i].Status) != status {
+			continue
+		}
+		out = append(out, toRunResponse(&runs[i], s.isCancelable(runs[i].ID)))
+	}
+	return &runListOutput{Body: runListResponse{Runs: out}}, nil
+}
+
+func (s *Server) getRun(ctx context.Context, in *runIDInput) (*runOutput, error) {
+	run, err := s.store.GetRun(ctx, in.RunID)
+	if err != nil {
+		return nil, apiError(err)
+	}
+	return &runOutput{Body: toRunResponse(run, s.isCancelable(in.RunID))}, nil
+}
+
+// cancelRun cancels a run started by this server. Runs recovered from a
+// previous process (or already finished) cannot be canceled.
+func (s *Server) cancelRun(ctx context.Context, in *runIDInput) (*runOutput, error) {
+	run, err := s.store.GetRun(ctx, in.RunID)
+	if err != nil {
+		return nil, apiError(err)
+	}
+	if run.Status != store.RunStatusRunning {
+		return nil, huma.Error409Conflict("run is not running")
+	}
+	s.mu.Lock()
+	cancel, ok := s.cancels[in.RunID]
+	s.mu.Unlock()
+	if !ok {
+		return nil, huma.Error409Conflict("run is not managed by this server")
+	}
+	cancel()
+	s.logger.Info("run cancel requested", "run_id", in.RunID)
+	return &runOutput{Body: toRunResponse(run, false)}, nil
+}
+
+func parseRunLimit(value string) (int, error) {
+	raw := strings.TrimSpace(value)
+	if raw == "" {
+		return defaultRunListLimit, nil
+	}
+	limit, err := strconv.Atoi(raw)
+	if err != nil {
+		return 0, fmt.Errorf("limit must be an integer")
+	}
+	if limit < 1 || limit > maxRunListLimit {
+		return 0, fmt.Errorf("limit must be between 1 and %d", maxRunListLimit)
+	}
+	return limit, nil
+}
+
+// strictJSONUnmarshal keeps the previous "unknown fields are rejected" body
+// contract on top of Huma's typed decoding.
+func strictJSONUnmarshal(data []byte, value any) error {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(value); err != nil {
+		return err
+	}
+	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		return errors.New("unexpected trailing data after JSON body")
+	}
+	return nil
+}

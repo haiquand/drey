@@ -129,9 +129,10 @@ func TestCreateRepositoryValidation(t *testing.T) {
 		}
 	})
 	t.Run("unknown field", func(t *testing.T) {
-		rec := env.request(http.MethodPost, "/api/v1/repos", `{"name":"x","secret":"y"}`)
-		if rec.Code != http.StatusBadRequest {
-			t.Fatalf("status = %d, want 400", rec.Code)
+		// Huma classifies unknown fields as a request validation error (422).
+		rec := env.request(http.MethodPost, "/api/v1/repos", `{"name":"x","type":"local","location":"/srv/x","origin":"init","password":"p","secret":"y"}`)
+		if rec.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("status = %d, want 422: %s", rec.Code, rec.Body.String())
 		}
 	})
 }

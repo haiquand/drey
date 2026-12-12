@@ -142,13 +142,14 @@ func newMux(apiHandler, restHandler http.Handler) *http.ServeMux {
 // newHandler wires the control plane and the restic REST backend together. The
 // restserver handler is passed to the API so repository changes evict its cached
 // protocol handlers.
-func newHandler(st *store.Store, runner *core.Runner, bus *core.EventBus, restHandler *restserver.Handler, logger *slog.Logger) (http.Handler, *api.Server, error) {
+func newHandler(st *store.Store, runner *core.Runner, bus *core.EventBus, restHandler *restserver.Handler, adminToken string, logger *slog.Logger) (http.Handler, *api.Server, error) {
 	apiServer, err := api.New(api.Config{
 		Store:                st,
 		Restic:               runner,
 		Events:               bus,
 		InvalidateRepository: restHandler.InvalidateRepository,
 		Version:              version.Version,
+		AdminToken:           adminToken,
 		Logger:               logger,
 	})
 	if err != nil {
@@ -187,6 +188,13 @@ func run(ctx context.Context, args []string, getenv func(string) string) error {
 		return err
 	}
 
+	// The single-admin bearer token is optional; absence disables /api/v1 auth.
+	// Only its length is logged, never the token itself.
+	adminToken, err := api.LoadAdminTokenFromEnv(getenv, nil)
+	if err != nil {
+		return err
+	}
+
 	bus := core.NewEventBus()
 	defer bus.Close()
 	runner := core.NewRunner(core.RunnerConfig{ResticPath: cfg.resticPath, EventBus: bus})
@@ -200,7 +208,7 @@ func run(ctx context.Context, args []string, getenv func(string) string) error {
 	if err != nil {
 		return err
 	}
-	handler, apiServer, err := newHandler(st, runner, bus, restHandler, logger)
+	handler, apiServer, err := newHandler(st, runner, bus, restHandler, adminToken, logger)
 	if err != nil {
 		return err
 	}
@@ -220,6 +228,7 @@ func run(ctx context.Context, args []string, getenv func(string) string) error {
 		"rest_prefix", restHandler.Prefix(),
 		"recovered_runs", recovered,
 		"key_fingerprint", key.Fingerprint(),
+		"admin_auth", adminToken != "",
 	)
 
 	serveErr := make(chan error, 1)

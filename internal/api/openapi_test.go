@@ -1,0 +1,192 @@
+package api
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"os"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+// openAPIGoldenPath is the checked-in OpenAPI 3.1 document consumed by
+// openapi-typescript. Regenerate it with:
+//
+//	UPDATE_OPENAPI=1 go test ./internal/api -run TestOpenAPISpec
+const openAPIGoldenPath = "openapi.json"
+
+// TestOpenAPISpec is the deterministic export helper and validation test for
+// the Huma-generated OpenAPI 3.1 contract.
+func TestOpenAPISpec(t *testing.T) {
+	env := newTestEnv(t)
+	document, err := env.server.OpenAPIJSON()
+	if err != nil {
+		t.Fatalf("OpenAPIJSON() error = %v", err)
+	}
+	second, err := env.server.OpenAPIJSON()
+	if err != nil {
+		t.Fatalf("OpenAPIJSON() second call error = %v", err)
+	}
+	if !bytes.Equal(document, second) {
+		t.Fatal("OpenAPIJSON() is not deterministic")
+	}
+
+	var spec map[string]any
+	if err := json.Unmarshal(document, &spec); err != nil {
+		t.Fatalf("OpenAPI document is not valid JSON: %v", err)
+	}
+	if got := spec["openapi"]; got != "3.1.0" {
+		t.Fatalf("openapi = %v, want 3.1.0", got)
+	}
+	info, ok := spec["info"].(map[string]any)
+	if !ok {
+		t.Fatal("missing info object")
+	}
+	if info["title"] != "Drey control plane API" || info["version"] != "1.0.0" {
+		t.Fatalf("info = %v", info)
+	}
+
+	paths, ok := spec["paths"].(map[string]any)
+	if !ok {
+		t.Fatal("missing paths object")
+	}
+	wantOperations := map[string][]string{
+		"/api/v1/version":                         {"get"},
+		"/api/v1/repos":                           {"get", "post"},
+		"/api/v1/repos/{repoID}":                  {"get", "patch", "delete"},
+		"/api/v1/repos/{repoID}/tokens":           {"get", "post"},
+		"/api/v1/repos/{repoID}/tokens/{tokenID}": {"delete"},
+		"/api/v1/repos/{repoID}/snapshots":        {"get"},
+		"/api/v1/plans":                           {"get", "post"},
+		"/api/v1/plans/{planID}":                  {"get", "patch", "delete"},
+		"/api/v1/plans/{planID}/backup":           {"post"},
+		"/api/v1/runs":                            {"get"},
+		"/api/v1/runs/{runID}":                    {"get"},
+		"/api/v1/runs/{runID}/cancel":             {"post"},
+	}
+	for path, methods := range wantOperations {
+		item, ok := paths[path].(map[string]any)
+		if !ok {
+			t.Fatalf("path %q is missing from the OpenAPI document", path)
+		}
+		for _, method := range methods {
+			if _, ok := item[method]; !ok {
+				t.Fatalf("operation %s %s is missing", method, path)
+			}
+		}
+	}
+	// SSE and /healthz are intentionally outside the typed JSON contract.
+	if _, ok := paths["/api/v1/runs/{runID}/events"]; ok {
+		t.Fatal("SSE endpoint must not be part of the JSON API contract")
+	}
+
+	components, ok := spec["components"].(map[string]any)
+	if !ok {
+		t.Fatal("missing components object")
+	}
+	schemes, ok := components["securitySchemes"].(map[string]any)
+	if !ok {
+		t.Fatal("missing securitySchemes")
+	}
+	bearer, ok := schemes["bearerAuth"].(map[string]any)
+	if !ok {
+		t.Fatal("missing bearerAuth security scheme")
+	}
+	if bearer["type"] != "http" || bearer["scheme"] != "bearer" {
+		t.Fatalf("bearerAuth = %v", bearer)
+	}
+	security, ok := spec["security"].([]any)
+	if !ok || len(security) == 0 {
+		t.Fatal("missing global security requirement")
+	}
+	if _, ok := security[0].(map[string]any)["bearerAuth"]; !ok {
+		t.Fatalf("security = %v, want bearerAuth", security)
+	}
+
+	// Every $ref must resolve inside the document, otherwise generated clients
+	// break on dangling schemas.
+	schemas, _ := components["schemas"].(map[string]any)
+	for _, ref := range collectRefs(spec) {
+		const prefix = "#/components/schemas/"
+		if !strings.HasPrefix(ref, prefix) {
+			t.Fatalf("unexpected $ref %q", ref)
+		}
+		name := strings.TrimPrefix(ref, prefix)
+		if _, ok := schemas[name]; !ok {
+			t.Fatalf("dangling $ref %q", ref)
+		}
+	}
+
+	if os.Getenv("UPDATE_OPENAPI") == "1" {
+		if err := os.WriteFile(openAPIGoldenPath, document, 0o644); err != nil {
+			t.Fatalf("writing %s: %v", openAPIGoldenPath, err)
+		}
+	}
+	golden, err := os.ReadFile(openAPIGoldenPath)
+	if err != nil {
+		t.Fatalf("read %s: %v (run UPDATE_OPENAPI=1 go test ./internal/api -run TestOpenAPISpec)", openAPIGoldenPath, err)
+	}
+	if !bytes.Equal(document, golden) {
+		t.Fatalf("%s is out of date; run UPDATE_OPENAPI=1 go test ./internal/api -run TestOpenAPISpec", openAPIGoldenPath)
+	}
+}
+
+func TestOpenAPIEndpointIsServed(t *testing.T) {
+	env := newTestEnv(t)
+	expected, err := env.server.OpenAPIJSON()
+	if err != nil {
+		t.Fatalf("OpenAPIJSON() error = %v", err)
+	}
+
+	rec := env.request(http.MethodGet, "/api/v1/openapi.json", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, "openapi+json") {
+		t.Fatalf("Content-Type = %q, want an openapi+json type", ct)
+	}
+	var served, want any
+	if err := json.Unmarshal(rec.Body.Bytes(), &served); err != nil {
+		t.Fatalf("served document is not JSON: %v", err)
+	}
+	if err := json.Unmarshal(expected, &want); err != nil {
+		t.Fatalf("exported document is not JSON: %v", err)
+	}
+	if !reflect.DeepEqual(served, want) {
+		t.Fatal("served OpenAPI document differs from the exported document")
+	}
+}
+
+// TestOpenAPIEndpointRequiresAdminToken proves the contract document is behind
+// the same bearer token as the rest of /api/v1.
+func TestOpenAPIEndpointRequiresAdminToken(t *testing.T) {
+	env := newTestEnv(t, func(cfg *Config) { cfg.AdminToken = testAdminToken })
+	if rec := env.request(http.MethodGet, "/api/v1/openapi.json", nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401", rec.Code)
+	}
+	if rec := env.requestWithToken(http.MethodGet, "/api/v1/openapi.json", testAdminToken); rec.Code != http.StatusOK {
+		t.Fatalf("authed status = %d, want 200", rec.Code)
+	}
+}
+
+func collectRefs(value any) []string {
+	var refs []string
+	switch typed := value.(type) {
+	case map[string]any:
+		for key, child := range typed {
+			if key == "$ref" {
+				if ref, ok := child.(string); ok {
+					refs = append(refs, ref)
+				}
+				continue
+			}
+			refs = append(refs, collectRefs(child)...)
+		}
+	case []any:
+		for _, child := range typed {
+			refs = append(refs, collectRefs(child)...)
+		}
+	}
+	return refs
+}

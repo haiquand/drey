@@ -239,3 +239,68 @@ func TestRunShutsDownGracefully(t *testing.T) {
 		t.Fatal("run() did not shut down gracefully")
 	}
 }
+
+func TestNewHandlerProtectsAPIPrefixWithAdminToken(t *testing.T) {
+	ctx := context.Background()
+	key, err := secret.NewKey([]byte(strings.Repeat("t", secret.KeySize)))
+	if err != nil {
+		t.Fatalf("secret.NewKey() error = %v", err)
+	}
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "drey.db"), store.WithSecretKey(key))
+	if err != nil {
+		t.Fatalf("store.Open() error = %v", err)
+	}
+	defer st.Close()
+
+	bus := core.NewEventBus()
+	defer bus.Close()
+	runner := core.NewRunner(core.RunnerConfig{EventBus: bus})
+	adapter := restserver.NewStoreAdapter(st)
+	restHandler, err := restserver.New(restserver.Options{
+		Authenticator:  adapter,
+		Repositories:   adapter,
+		HandlerFactory: restserver.LocalRepoHandlerFactory{},
+	})
+	if err != nil {
+		t.Fatalf("restserver.New() error = %v", err)
+	}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	const adminToken = "cmd-server-admin-token-0123456789"
+
+	handler, _, err := newHandler(st, runner, bus, restHandler, adminToken, logger)
+	if err != nil {
+		t.Fatalf("newHandler() error = %v", err)
+	}
+	server := httptest.NewServer(handler)
+	defer server.Close()
+
+	do := func(path, token string) int {
+		req, err := http.NewRequest(http.MethodGet, server.URL+path, nil)
+		if err != nil {
+			t.Fatalf("NewRequest(%s): %v", path, err)
+		}
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		response, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("GET %s: %v", path, err)
+		}
+		response.Body.Close()
+		return response.StatusCode
+	}
+
+	if got := do("/api/v1/version", ""); got != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated API status = %d, want 401", got)
+	}
+	if got := do("/api/v1/version", adminToken); got != http.StatusOK {
+		t.Fatalf("authenticated API status = %d, want 200", got)
+	}
+	if got := do("/healthz", ""); got != http.StatusOK {
+		t.Fatalf("healthz status = %d, want 200 (health stays unauthenticated)", got)
+	}
+	// The restic REST backend keeps its own RepoToken Basic Auth.
+	if got := do("/rest/example/config", adminToken); got != http.StatusUnauthorized {
+		t.Fatalf("rest status = %d, want 401 (rest auth is independent)", got)
+	}
+}
