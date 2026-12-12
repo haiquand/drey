@@ -10,7 +10,10 @@ import (
 	"github.com/haiquand/drey/internal/secret"
 )
 
-const repositoryColumns = `id, name, type, location, managed_by, origin, password_ciphertext, created_at, updated_at`
+const (
+	repositoryColumns         = `id, name, type, location, managed_by, origin, password_ciphertext, created_at, updated_at`
+	repositoryPasswordPurpose = "repository-password"
+)
 
 // CreateRepository inserts a repository, sealing the plaintext password with the
 // Store's secret key. It returns ErrNoSecretKey when the Store was opened
@@ -42,13 +45,15 @@ func (s *Store) CreateRepository(ctx context.Context, params CreateRepositoryPar
 	if len(params.Password) == 0 {
 		return nil, fmt.Errorf("%w: repository password must not be empty", ErrInvalid)
 	}
-	sealed, err := s.key.Encrypt(params.Password)
-	if err != nil {
-		return nil, fmt.Errorf("store: seal repository password: %w", err)
-	}
 	id, err := newID()
 	if err != nil {
 		return nil, err
+	}
+	// The row id is minted first because it is part of the GCM AAD. A
+	// ciphertext copied to another repository row therefore fails to open.
+	sealed, err := s.key.EncryptWithContext(params.Password, repositoryPasswordPurpose, id)
+	if err != nil {
+		return nil, fmt.Errorf("store: seal repository password: %w", err)
 	}
 	now := s.nowMillis()
 	if _, err := s.db.ExecContext(ctx, `INSERT INTO repositories (`+repositoryColumns+`)
@@ -122,7 +127,7 @@ func (s *Store) UpdateRepository(ctx context.Context, id string, params UpdateRe
 			if s.key == nil {
 				return fmt.Errorf("store: update repository: %w", ErrNoSecretKey)
 			}
-			sealed, err := s.key.Encrypt(params.Password)
+			sealed, err := s.key.EncryptWithContext(params.Password, repositoryPasswordPurpose, repository.ID)
 			if err != nil {
 				return fmt.Errorf("store: seal repository password: %w", err)
 			}

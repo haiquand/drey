@@ -2,9 +2,11 @@ package secret
 
 import (
 	"bytes"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"testing"
 )
@@ -80,7 +82,7 @@ func TestDecryptRejectsTampering(t *testing.T) {
 
 	t.Run("version byte", func(t *testing.T) {
 		tampered := append(Ciphertext(nil), ciphertext...)
-		tampered[0] = envelopeVersion1 + 1
+		tampered[0] = 0xff
 		if _, err := key.Decrypt(tampered); !errors.Is(err, ErrUnsupportedVersion) {
 			t.Fatalf("Decrypt(bad version) error = %v, want ErrUnsupportedVersion", err)
 		}
@@ -93,6 +95,70 @@ func TestDecryptRejectsTampering(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestEncryptWithContextBindsPurposeAndRow(t *testing.T) {
+	key := mustKey(t, testRawKey('b'))
+	const plaintext = "row-bound-repository-password"
+	ciphertext, err := key.EncryptWithContext([]byte(plaintext), "repository-password", "row-a")
+	if err != nil {
+		t.Fatalf("EncryptWithContext() error = %v", err)
+	}
+	if ciphertext[0] != envelopeVersion2 {
+		t.Fatalf("envelope version = 0x%02x, want 0x%02x", ciphertext[0], envelopeVersion2)
+	}
+
+	got, err := key.DecryptWithContext(ciphertext, "repository-password", "row-a")
+	if err != nil {
+		t.Fatalf("DecryptWithContext(correct context) error = %v", err)
+	}
+	if string(got) != plaintext {
+		t.Fatalf("DecryptWithContext() = %q, want %q", got, plaintext)
+	}
+
+	tests := map[string]struct {
+		purpose string
+		rowID   string
+	}{
+		"wrong row":     {purpose: "repository-password", rowID: "row-b"},
+		"wrong purpose": {purpose: "webhook-secret", rowID: "row-a"},
+		"empty context": {},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			if _, err := key.DecryptWithContext(ciphertext, tc.purpose, tc.rowID); !errors.Is(err, ErrDecrypt) {
+				t.Fatalf("DecryptWithContext(%q, %q) error = %v, want ErrDecrypt", tc.purpose, tc.rowID, err)
+			}
+		})
+	}
+	if _, err := key.Decrypt(ciphertext); !errors.Is(err, ErrDecrypt) {
+		t.Fatalf("Decrypt() without context error = %v, want ErrDecrypt", err)
+	}
+}
+
+func TestDecryptLegacyV1Envelope(t *testing.T) {
+	key := mustKey(t, testRawKey('l'))
+	const plaintext = "legacy-password-before-row-binding"
+	nonce := make([]byte, NonceSize)
+	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
+		t.Fatalf("nonce generation error = %v", err)
+	}
+	out := make([]byte, envelopeHeaderSize, envelopeHeaderSize+len(plaintext)+TagSize)
+	out[0] = envelopeVersion1
+	copy(out[1:], nonce)
+	legacy := Ciphertext(key.aead.Seal(out, nonce, []byte(plaintext), out[:1]))
+
+	got, err := key.Decrypt(legacy)
+	if err != nil {
+		t.Fatalf("Decrypt(legacy v1) error = %v", err)
+	}
+	if string(got) != plaintext {
+		t.Fatalf("Decrypt(legacy v1) = %q, want %q", got, plaintext)
+	}
+	// Legacy envelopes are not bound to a row, so context is ignored.
+	if _, err := key.DecryptWithContext(legacy, "repository-password", "row-a"); err != nil {
+		t.Fatalf("DecryptWithContext(legacy v1) error = %v, want nil", err)
+	}
 }
 
 func TestDecryptWithWrongKey(t *testing.T) {

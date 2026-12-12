@@ -6,6 +6,7 @@ import (
 	"errors"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -78,6 +79,70 @@ func createTestPlan(t *testing.T, s *Store, repo *Repository, name string) *Plan
 		t.Fatalf("CreatePlan(%q) error = %v", name, err)
 	}
 	return plan
+}
+
+// newBusyContention opens two dedicated SQLite connections and holds a write
+// transaction on the first one. The contender connection has busy_timeout=0 so
+// its next write deterministically fails with SQLITE_BUSY until release runs.
+func newBusyContention(t *testing.T) (*sql.Conn, func()) {
+	t.Helper()
+	ctx := context.Background()
+	path := testDBPath(t)
+	db, err := sql.Open(driverName, dsn(path))
+	if err != nil {
+		t.Fatalf("sql.Open() error = %v", err)
+	}
+	db.SetMaxOpenConns(2)
+
+	writer, err := db.Conn(ctx)
+	if err != nil {
+		_ = db.Close()
+		t.Fatalf("db.Conn(writer) error = %v", err)
+	}
+	contender, err := db.Conn(ctx)
+	if err != nil {
+		_ = writer.Close()
+		_ = db.Close()
+		t.Fatalf("db.Conn(contender) error = %v", err)
+	}
+	if _, err := writer.ExecContext(ctx, `CREATE TABLE busy_test (id INTEGER PRIMARY KEY, value TEXT NOT NULL)`); err != nil {
+		_ = contender.Close()
+		_ = writer.Close()
+		_ = db.Close()
+		t.Fatalf("create busy_test error = %v", err)
+	}
+	if _, err := contender.ExecContext(ctx, `PRAGMA busy_timeout = 0`); err != nil {
+		_ = contender.Close()
+		_ = writer.Close()
+		_ = db.Close()
+		t.Fatalf("set contender busy_timeout error = %v", err)
+	}
+	tx, err := writer.BeginTx(ctx, nil)
+	if err != nil {
+		_ = contender.Close()
+		_ = writer.Close()
+		_ = db.Close()
+		t.Fatalf("BeginTx(lock) error = %v", err)
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO busy_test (value) VALUES ('lock-holder')`); err != nil {
+		_ = tx.Rollback()
+		_ = contender.Close()
+		_ = writer.Close()
+		_ = db.Close()
+		t.Fatalf("seed lock-holder error = %v", err)
+	}
+
+	var releaseOnce sync.Once
+	release := func() {
+		releaseOnce.Do(func() { _ = tx.Rollback() })
+	}
+	t.Cleanup(func() {
+		release()
+		_ = contender.Close()
+		_ = writer.Close()
+		_ = db.Close()
+	})
+	return contender, release
 }
 
 func TestOpenEnablesWALAndPragmas(t *testing.T) {
@@ -200,6 +265,72 @@ func TestOpenPersistsSchemaAcrossReopens(t *testing.T) {
 	}
 }
 
+func TestMigrationV2PreservesExistingRuns(t *testing.T) {
+	ctx := context.Background()
+	path := testDBPath(t)
+
+	raw, err := sql.Open(driverName, dsn(path))
+	if err != nil {
+		t.Fatalf("sql.Open() error = %v", err)
+	}
+	for _, stmt := range migrations[0].statements {
+		if _, err := raw.ExecContext(ctx, stmt); err != nil {
+			_ = raw.Close()
+			t.Fatalf("apply v1 statement error = %v", err)
+		}
+	}
+	if _, err := raw.ExecContext(ctx, "PRAGMA user_version = 1"); err != nil {
+		_ = raw.Close()
+		t.Fatalf("set v1 user_version error = %v", err)
+	}
+	if _, err := raw.ExecContext(ctx, `INSERT INTO repositories
+		(id, name, type, location, managed_by, origin, password_ciphertext, created_at, updated_at)
+		VALUES ('repo-v1', 'legacy', 'local', '/srv/restic/legacy', 'ui', 'init', x'00', 0, 0)`); err != nil {
+		_ = raw.Close()
+		t.Fatalf("insert v1 repository error = %v", err)
+	}
+	if _, err := raw.ExecContext(ctx, `INSERT INTO plans (id, name, repo_id, created_at, updated_at)
+		VALUES ('plan-v1', 'legacy-plan', 'repo-v1', 0, 0)`); err != nil {
+		_ = raw.Close()
+		t.Fatalf("insert v1 plan error = %v", err)
+	}
+	if _, err := raw.ExecContext(ctx, `INSERT INTO runs
+		(id, plan_id, repo_id, operation, status, started_at)
+		VALUES ('run-v1', 'plan-v1', 'repo-v1', 'backup', 'completed', 0)`); err != nil {
+		_ = raw.Close()
+		t.Fatalf("insert v1 run error = %v", err)
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatalf("close raw v1 database error = %v", err)
+	}
+
+	s, err := Open(ctx, path, WithSecretKey(testKey(t)))
+	if err != nil {
+		t.Fatalf("Open() after v1 migration error = %v", err)
+	}
+	defer s.Close()
+	if version, err := s.SchemaVersion(ctx); err != nil || version != len(migrations) {
+		t.Fatalf("SchemaVersion() = %d, %v, want %d", version, err, len(migrations))
+	}
+	run, err := s.GetRun(ctx, "run-v1")
+	if err != nil {
+		t.Fatalf("GetRun() after migration error = %v", err)
+	}
+	if run.PlanID == nil || *run.PlanID != "plan-v1" {
+		t.Fatalf("PlanID after migration = %v, want plan-v1", run.PlanID)
+	}
+	if err := s.DeletePlan(ctx, "plan-v1"); err != nil {
+		t.Fatalf("DeletePlan() after migration error = %v", err)
+	}
+	run, err = s.GetRun(ctx, "run-v1")
+	if err != nil {
+		t.Fatalf("GetRun() after migrated plan delete error = %v", err)
+	}
+	if run.PlanID != nil {
+		t.Fatalf("PlanID after migrated plan delete = %v, want nil", *run.PlanID)
+	}
+}
+
 func TestWithClock(t *testing.T) {
 	frozen := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	s := openTestStore(t, WithClock(func() time.Time { return frozen }))
@@ -301,6 +432,65 @@ func TestRetryOnBusyStopsOnOtherErrors(t *testing.T) {
 	}
 	if calls != 1 {
 		t.Fatalf("retryOnBusy() calls = %d, want 1", calls)
+	}
+}
+
+func TestRetryOnBusyLockReleased(t *testing.T) {
+	contender, release := newBusyContention(t)
+	ctx := context.Background()
+	attempts := 0
+	err := retryOnBusy(ctx, func() error {
+		attempts++
+		_, err := contender.ExecContext(ctx, `INSERT INTO busy_test (value) VALUES ('after-release')`)
+		if attempts == 1 {
+			// Release only after the first write has deterministically hit the
+			// held lock, so the retry succeeds on a later attempt.
+			go func() {
+				time.Sleep(10 * time.Millisecond)
+				release()
+			}()
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatalf("retryOnBusy() error = %v, want success after lock release", err)
+	}
+	if attempts < 2 {
+		t.Fatalf("retryOnBusy() attempts = %d, want at least one retry", attempts)
+	}
+}
+
+func TestRetryOnBusyExhaustsRetries(t *testing.T) {
+	contender, release := newBusyContention(t)
+	defer release()
+	ctx := context.Background()
+	attempts := 0
+	err := retryOnBusy(ctx, func() error {
+		attempts++
+		_, err := contender.ExecContext(ctx, `INSERT INTO busy_test (value) VALUES ('blocked')`)
+		return err
+	})
+	if !errors.Is(err, ErrBusy) {
+		t.Fatalf("retryOnBusy() error = %v, want ErrBusy", err)
+	}
+	if attempts != busyRetryAttempts {
+		t.Fatalf("retryOnBusy() attempts = %d, want %d", attempts, busyRetryAttempts)
+	}
+}
+
+func TestBusyErrorClassification(t *testing.T) {
+	contender, release := newBusyContention(t)
+	defer release()
+
+	_, err := contender.ExecContext(context.Background(), `INSERT INTO busy_test (value) VALUES ('blocked')`)
+	if err == nil {
+		t.Fatal("write against a held lock succeeded, want SQLITE_BUSY")
+	}
+	if !isBusyError(err) {
+		t.Fatalf("isBusyError(%v) = false, want true", err)
+	}
+	if classified := classifyError(err); !errors.Is(classified, ErrBusy) {
+		t.Fatalf("classifyError(%v) = %v, want ErrBusy", err, classified)
 	}
 }
 
