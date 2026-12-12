@@ -63,6 +63,9 @@ func validateRepositoryLocation(repoType store.RepoType, location string) (strin
 // traversal. The value returned is filepath.Clean(path), so duplicate separators
 // and a trailing slash are normalised before storage.
 func validateLocalPath(field, path string) (string, error) {
+	if hasControlChars(path) {
+		return "", fmt.Errorf("%s must not contain control characters", field)
+	}
 	if !filepath.IsAbs(path) {
 		return "", fmt.Errorf("%s must be an absolute path", field)
 	}
@@ -165,4 +168,47 @@ func hasControlChars(value string) bool {
 		}
 	}
 	return false
+}
+
+// validateSnapshotID bounds and sanitises a restic snapshot id. Snapshot ids are
+// hex strings (possibly abbreviated); they never contain path separators,
+// traversal segments, NUL or control characters.
+func validateSnapshotID(value string) (string, error) {
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" {
+		return "", fmt.Errorf("snapshot id must not be empty")
+	}
+	if len(trimmed) > 128 {
+		return "", fmt.Errorf("snapshot id must be at most 128 characters")
+	}
+	if hasControlChars(trimmed) {
+		return "", fmt.Errorf("snapshot id must not contain control characters")
+	}
+	if hasParentSegment(trimmed) {
+		return "", fmt.Errorf("snapshot id must not contain \"..\" segments")
+	}
+	return trimmed, nil
+}
+
+// validateSnapshotPath validates a path inside a snapshot (as accepted by restic
+// ls/dump). Paths may be absolute, but must not contain NUL, control characters
+// or parent-directory traversal.
+func validateSnapshotPath(field, value string, required bool) (string, error) {
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" {
+		if required {
+			return "", fmt.Errorf("%s must not be empty", field)
+		}
+		return "", nil
+	}
+	if len(trimmed) > maxLocationLength {
+		return "", fmt.Errorf("%s must be at most %d characters", field, maxLocationLength)
+	}
+	if hasControlChars(trimmed) {
+		return "", fmt.Errorf("%s must not contain control characters", field)
+	}
+	if hasParentSegment(trimmed) {
+		return "", fmt.Errorf("%s must not contain \"..\" segments", field)
+	}
+	return trimmed, nil
 }

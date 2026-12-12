@@ -52,19 +52,22 @@ func TestOpenAPISpec(t *testing.T) {
 		t.Fatal("missing paths object")
 	}
 	wantOperations := map[string][]string{
-		"/api/v1/version":                         {"get"},
-		"/api/v1/state":                           {"get"},
-		"/api/v1/repos":                           {"get", "post"},
-		"/api/v1/repos/{repoID}":                  {"get", "patch", "delete"},
-		"/api/v1/repos/{repoID}/tokens":           {"get", "post"},
-		"/api/v1/repos/{repoID}/tokens/{tokenID}": {"delete"},
-		"/api/v1/repos/{repoID}/snapshots":        {"get"},
-		"/api/v1/plans":                           {"get", "post"},
-		"/api/v1/plans/{planID}":                  {"get", "patch", "delete"},
-		"/api/v1/plans/{planID}/backup":           {"post"},
-		"/api/v1/runs":                            {"get"},
-		"/api/v1/runs/{runID}":                    {"get"},
-		"/api/v1/runs/{runID}/cancel":             {"post"},
+		"/api/v1/version":                                {"get"},
+		"/api/v1/state":                                  {"get"},
+		"/api/v1/repos":                                  {"get", "post"},
+		"/api/v1/repos/{repoID}":                         {"get", "patch", "delete"},
+		"/api/v1/repos/{repoID}/tokens":                  {"get", "post"},
+		"/api/v1/repos/{repoID}/tokens/{tokenID}":        {"delete"},
+		"/api/v1/repos/{repoID}/snapshots":               {"get"},
+		"/api/v1/plans":                                  {"get", "post"},
+		"/api/v1/plans/{planID}":                         {"get", "patch", "delete"},
+		"/api/v1/plans/{planID}/backup":                  {"post"},
+		"/api/v1/runs":                                   {"get"},
+		"/api/v1/runs/{runID}":                           {"get"},
+		"/api/v1/runs/{runID}/cancel":                    {"post"},
+		"/api/v1/repos/{repoID}/snapshots/{snapId}/tree": {"get"},
+		"/api/v1/repos/{repoID}/restore":                 {"post"},
+		"/api/v1/repos/{repoID}/unlock":                  {"post"},
 	}
 	for path, methods := range wantOperations {
 		item, ok := paths[path].(map[string]any)
@@ -77,9 +80,15 @@ func TestOpenAPISpec(t *testing.T) {
 			}
 		}
 	}
-	// SSE and /healthz are intentionally outside the typed JSON contract.
-	if _, ok := paths["/api/v1/runs/{runID}/events"]; ok {
-		t.Fatal("SSE endpoint must not be part of the JSON API contract")
+	// SSE, the streaming file download and /healthz are intentionally outside
+	// the typed JSON contract.
+	for _, streaming := range []string{
+		"/api/v1/runs/{runID}/events",
+		"/api/v1/repos/{repoID}/snapshots/{snapId}/file",
+	} {
+		if _, ok := paths[streaming]; ok {
+			t.Fatalf("%s must not be part of the JSON API contract", streaming)
+		}
 	}
 
 	components, ok := spec["components"].(map[string]any)
