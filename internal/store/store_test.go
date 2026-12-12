@@ -6,6 +6,7 @@ import (
 	"errors"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -78,6 +79,70 @@ func createTestPlan(t *testing.T, s *Store, repo *Repository, name string) *Plan
 		t.Fatalf("CreatePlan(%q) error = %v", name, err)
 	}
 	return plan
+}
+
+// newBusyContention opens two dedicated SQLite connections and holds a write
+// transaction on the first one. The contender connection has busy_timeout=0 so
+// its next write deterministically fails with SQLITE_BUSY until release runs.
+func newBusyContention(t *testing.T) (*sql.Conn, func()) {
+	t.Helper()
+	ctx := context.Background()
+	path := testDBPath(t)
+	db, err := sql.Open(driverName, dsn(path))
+	if err != nil {
+		t.Fatalf("sql.Open() error = %v", err)
+	}
+	db.SetMaxOpenConns(2)
+
+	writer, err := db.Conn(ctx)
+	if err != nil {
+		_ = db.Close()
+		t.Fatalf("db.Conn(writer) error = %v", err)
+	}
+	contender, err := db.Conn(ctx)
+	if err != nil {
+		_ = writer.Close()
+		_ = db.Close()
+		t.Fatalf("db.Conn(contender) error = %v", err)
+	}
+	if _, err := writer.ExecContext(ctx, `CREATE TABLE busy_test (id INTEGER PRIMARY KEY, value TEXT NOT NULL)`); err != nil {
+		_ = contender.Close()
+		_ = writer.Close()
+		_ = db.Close()
+		t.Fatalf("create busy_test error = %v", err)
+	}
+	if _, err := contender.ExecContext(ctx, `PRAGMA busy_timeout = 0`); err != nil {
+		_ = contender.Close()
+		_ = writer.Close()
+		_ = db.Close()
+		t.Fatalf("set contender busy_timeout error = %v", err)
+	}
+	tx, err := writer.BeginTx(ctx, nil)
+	if err != nil {
+		_ = contender.Close()
+		_ = writer.Close()
+		_ = db.Close()
+		t.Fatalf("BeginTx(lock) error = %v", err)
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO busy_test (value) VALUES ('lock-holder')`); err != nil {
+		_ = tx.Rollback()
+		_ = contender.Close()
+		_ = writer.Close()
+		_ = db.Close()
+		t.Fatalf("seed lock-holder error = %v", err)
+	}
+
+	var releaseOnce sync.Once
+	release := func() {
+		releaseOnce.Do(func() { _ = tx.Rollback() })
+	}
+	t.Cleanup(func() {
+		release()
+		_ = contender.Close()
+		_ = writer.Close()
+		_ = db.Close()
+	})
+	return contender, release
 }
 
 func TestOpenEnablesWALAndPragmas(t *testing.T) {
@@ -367,6 +432,65 @@ func TestRetryOnBusyStopsOnOtherErrors(t *testing.T) {
 	}
 	if calls != 1 {
 		t.Fatalf("retryOnBusy() calls = %d, want 1", calls)
+	}
+}
+
+func TestRetryOnBusyLockReleased(t *testing.T) {
+	contender, release := newBusyContention(t)
+	ctx := context.Background()
+	attempts := 0
+	err := retryOnBusy(ctx, func() error {
+		attempts++
+		_, err := contender.ExecContext(ctx, `INSERT INTO busy_test (value) VALUES ('after-release')`)
+		if attempts == 1 {
+			// Release only after the first write has deterministically hit the
+			// held lock, so the retry succeeds on a later attempt.
+			go func() {
+				time.Sleep(10 * time.Millisecond)
+				release()
+			}()
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatalf("retryOnBusy() error = %v, want success after lock release", err)
+	}
+	if attempts < 2 {
+		t.Fatalf("retryOnBusy() attempts = %d, want at least one retry", attempts)
+	}
+}
+
+func TestRetryOnBusyExhaustsRetries(t *testing.T) {
+	contender, release := newBusyContention(t)
+	defer release()
+	ctx := context.Background()
+	attempts := 0
+	err := retryOnBusy(ctx, func() error {
+		attempts++
+		_, err := contender.ExecContext(ctx, `INSERT INTO busy_test (value) VALUES ('blocked')`)
+		return err
+	})
+	if !errors.Is(err, ErrBusy) {
+		t.Fatalf("retryOnBusy() error = %v, want ErrBusy", err)
+	}
+	if attempts != busyRetryAttempts {
+		t.Fatalf("retryOnBusy() attempts = %d, want %d", attempts, busyRetryAttempts)
+	}
+}
+
+func TestBusyErrorClassification(t *testing.T) {
+	contender, release := newBusyContention(t)
+	defer release()
+
+	_, err := contender.ExecContext(context.Background(), `INSERT INTO busy_test (value) VALUES ('blocked')`)
+	if err == nil {
+		t.Fatal("write against a held lock succeeded, want SQLITE_BUSY")
+	}
+	if !isBusyError(err) {
+		t.Fatalf("isBusyError(%v) = false, want true", err)
+	}
+	if classified := classifyError(err); !errors.Is(classified, ErrBusy) {
+		t.Fatalf("classifyError(%v) = %v, want ErrBusy", err, classified)
 	}
 }
 
