@@ -14,7 +14,13 @@ jobs:
       - uses: jdx/mise-action@v2
         with:
           install: true
+      - name: Verify C compiler is available (required by -race)
+        run: gcc --version
       - name: Run Go tests
+        # The race detector requires cgo; make the requirement explicit instead
+        # of relying on the runner's default toolchain detection.
+        env:
+          CGO_ENABLED: "1"
         run: go test -race ./...
       - name: Check architecture boundaries
         run: make check-arch

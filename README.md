@@ -17,12 +17,37 @@ mise install
 pnpm --dir web install
 ```
 
+### C toolchain (`gcc`) is required for `-race` tests
+
+The Go race detector requires cgo and therefore a C compiler. `make test` and
+`CGO_ENABLED=1 go test -race ./...` fail with `-race requires cgo; enable cgo by
+setting CGO_ENABLED=1` when no `gcc` is installed or `CGO_ENABLED=0` is forced.
+
+Install `gcc` with your platform toolchain manager before running the test
+suite, then verify:
+
+```sh
+gcc --version        # must succeed
+CGO_ENABLED=1 go test -race ./...
+```
+
+CI sets `CGO_ENABLED=1` explicitly and asserts `gcc --version` before running
+the tests. Do not work around a missing compiler by disabling `-race`.
+
 Common commands:
 
 ```sh
-make test          # Run Go unit tests with race detector
+make test          # Run Go unit tests with race detector (needs gcc/cgo)
 make build-all     # Build server, agent, and desktop binaries
-make check-arch    # Verify entrypoint package isolation
+make check-arch    # Verify entrypoint isolation (GOOS matrix + test files)
+                   # and internal/core purity
 make web-check     # Run svelte-check and TypeScript checks
 make web-build     # Build static SPA into internal/assets/dist
 ```
+
+### Architecture guards
+
+`make check-arch` fails if `cmd/desktop` or `cmd/agent` transitively depend on
+`internal/restserver` on any target `GOOS` (`linux`, `windows`, `darwin`,
+including `_test.go` imports and build-tagged files), or if `internal/core`
+imports an HTTP router, a WebSocket package, or a desktop/Wails shell package.

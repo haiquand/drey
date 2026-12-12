@@ -1,4 +1,4 @@
 [tools]
 go = "1.27.4"
-node = "lts"
-pnpm = "latest"
+node = "26.13.1"
+pnpm = "12.29.0"
