@@ -244,14 +244,63 @@ func TestDSN(t *testing.T) {
 		t.Fatal("isMemory(file) = true")
 	}
 	memoryDSN := dsn(memoryPath)
-	for _, want := range []string{"file::memory:", "_pragma=", "busy_timeout", "foreign_keys", "journal_mode"} {
+	for _, want := range []string{"file::memory:", "_pragma=", "busy_timeout", "foreign_keys", "journal_mode", "_txlock=immediate"} {
 		if !strings.Contains(memoryDSN, want) {
 			t.Fatalf("dsn(:memory:) = %q, missing %q", memoryDSN, want)
 		}
 	}
 	fileDSN := dsn("/tmp/drey-test.db")
-	if !strings.Contains(fileDSN, "file:") || !strings.Contains(fileDSN, "journal_mode%28WAL%29") {
-		t.Fatalf("dsn(file) = %q, want file: URL with WAL pragma", fileDSN)
+	wants := []string{"file:", "journal_mode%28WAL%29", "_txlock=immediate"}
+	for _, want := range wants {
+		if !strings.Contains(fileDSN, want) {
+			t.Fatalf("dsn(file) = %q, missing %q", fileDSN, want)
+		}
+	}
+	// BEGIN IMMEDIATE is what makes busy_timeout apply to read-then-write
+	// transactions instead of failing with SQLITE_BUSY/BUSY_SNAPSHOT.
+	if strings.Contains(dsn(memoryPath), "txlock=deferred") || strings.Contains(fileDSN, "txlock=deferred") {
+		t.Fatal("dsn must not use deferred transactions")
+	}
+}
+
+func TestIsBusyError(t *testing.T) {
+	if isBusyError(nil) {
+		t.Fatal("isBusyError(nil) = true")
+	}
+	for _, err := range []error{
+		sql.ErrNoRows,
+		ErrNotFound,
+		errors.New("database is locked (5) (SQLITE_BUSY)"),
+	} {
+		if isBusyError(err) {
+			t.Fatalf("isBusyError(%v) = true, want false (only driver errors qualify)", err)
+		}
+	}
+}
+
+func TestRetryOnBusyStopsOnOtherErrors(t *testing.T) {
+	calls := 0
+	sentinel := errors.New("not busy")
+	err := retryOnBusy(context.Background(), func() error {
+		calls++
+		return sentinel
+	})
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("retryOnBusy() error = %v, want sentinel", err)
+	}
+	if calls != 1 {
+		t.Fatalf("retryOnBusy() calls = %d, want 1 (no retry for non-busy errors)", calls)
+	}
+
+	calls = 0
+	if err := retryOnBusy(context.Background(), func() error {
+		calls++
+		return nil
+	}); err != nil {
+		t.Fatalf("retryOnBusy() error = %v, want nil", err)
+	}
+	if calls != 1 {
+		t.Fatalf("retryOnBusy() calls = %d, want 1", calls)
 	}
 }
 

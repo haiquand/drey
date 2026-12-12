@@ -33,3 +33,18 @@ func classifyError(err error) error {
 	}
 	return err
 }
+
+// isBusyError reports whether err is a lock-contention failure (SQLITE_BUSY,
+// SQLITE_BUSY_SNAPSHOT, SQLITE_LOCKED, ...). Code() may carry an extended
+// result code, so the primary code is taken from its low byte.
+func isBusyError(err error) bool {
+	var driverErr *sqlite.Error
+	if !errors.As(err, &driverErr) {
+		return false
+	}
+	switch driverErr.Code() & 0xff {
+	case sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED:
+		return true
+	}
+	return false
+}

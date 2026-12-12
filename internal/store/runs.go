@@ -25,12 +25,13 @@ func (s *Store) CreateRun(ctx context.Context, params CreateRunParams) (*Run, er
 	if err != nil {
 		return nil, err
 	}
-	status := params.Status
-	if status == "" {
-		status = RunStatusRunning
-	}
-	if !status.valid() {
-		return nil, fmt.Errorf("%w: unknown run status %q", ErrInvalid, string(status))
+	// A run is created in flight and closed later by FinishRun, which is what
+	// stamps finished_at. Accepting a terminal status here would produce a
+	// finished run with finished_at == NULL, so only running (the default) is
+	// allowed.
+	status := RunStatusRunning
+	if params.Status != "" && params.Status != status {
+		return nil, fmt.Errorf("%w: a new run must be running, got status %q", ErrInvalid, string(params.Status))
 	}
 	startedAt := params.StartedAt
 	if startedAt.IsZero() {

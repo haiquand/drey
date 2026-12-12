@@ -80,6 +80,26 @@ func TestRunCreateValidation(t *testing.T) {
 	if _, err := s.CreateRun(ctx, CreateRunParams{RepoID: repository.ID, Operation: "backup", Status: "partial"}); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("CreateRun(bad status) error = %v, want ErrInvalid", err)
 	}
+	// Runs are born running: a terminal status would leave finished_at NULL.
+	for _, status := range []RunStatus{
+		RunStatusCompleted,
+		RunStatusCompletedWithWarnings,
+		RunStatusFailed,
+		RunStatusInterrupted,
+		RunStatusCanceled,
+	} {
+		if _, err := s.CreateRun(ctx, CreateRunParams{RepoID: repository.ID, Operation: "backup", Status: status}); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("CreateRun(status %q) error = %v, want ErrInvalid", status, err)
+		}
+	}
+	// An explicit running status is accepted.
+	run, err := s.CreateRun(ctx, CreateRunParams{RepoID: repository.ID, Operation: "backup", Status: RunStatusRunning})
+	if err != nil {
+		t.Fatalf("CreateRun(status running) error = %v", err)
+	}
+	if run.Status != RunStatusRunning || run.FinishedAt != nil {
+		t.Fatalf("CreateRun(status running) = %+v, want running without finished_at", run)
+	}
 	if _, err := s.CreateRun(ctx, CreateRunParams{RepoID: "missing", Operation: "backup"}); !errors.Is(err, ErrConflict) {
 		t.Fatalf("CreateRun(unknown repo) error = %v, want ErrConflict", err)
 	}

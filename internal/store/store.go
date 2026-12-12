@@ -34,6 +34,10 @@ const (
 	memoryPath = ":memory:"
 	// busyTimeoutMillis is how long a writer waits for the lock before failing.
 	busyTimeoutMillis = 10000
+	// busyRetryAttempts bounds how often Open retries a busy database.
+	busyRetryAttempts = 6
+	// busyRetryBaseDelay is the first backoff step between busy retries.
+	busyRetryBaseDelay = 20 * time.Millisecond
 	// maxOpenConns bounds the connection pool. WAL allows concurrent readers
 	// while a single writer holds the write lock; SQLite serialises the writes
 	// itself via busy_timeout.
@@ -52,6 +56,8 @@ var (
 	ErrInvalid = errors.New("store: invalid argument")
 	// ErrNoSecretKey reports that a password operation ran without a secret key.
 	ErrNoSecretKey = errors.New("store: no secret key configured")
+	// ErrBusy reports that the database stayed locked beyond the retry budget.
+	ErrBusy = errors.New("store: database is busy")
 )
 
 // Option customises a Store at Open time.
@@ -97,7 +103,7 @@ func Open(ctx context.Context, path string, opts ...Option) (*Store, error) {
 	}
 	db.SetMaxOpenConns(maxOpenConns)
 	s.db = db
-	if err := db.PingContext(ctx); err != nil {
+	if err := retryOnBusy(ctx, func() error { return db.PingContext(ctx) }); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("store: connect to database: %w", err)
 	}
@@ -105,7 +111,12 @@ func Open(ctx context.Context, path string, opts ...Option) (*Store, error) {
 		_ = db.Close()
 		return nil, err
 	}
-	if _, err := s.Migrate(ctx); err != nil {
+	// A concurrent Open (another process sharing the file) can hold the write
+	// lock while it migrates; retry instead of failing startup on SQLITE_BUSY.
+	if err := retryOnBusy(ctx, func() error {
+		_, err := s.Migrate(ctx)
+		return err
+	}); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
@@ -136,19 +147,12 @@ func (s *Store) KeyFingerprint() string {
 func (s *Store) Migrate(ctx context.Context) (int, error) {
 	applied := 0
 	for {
-		current, err := schemaVersion(ctx, s.db)
+		migrated, err := s.applyNextMigration(ctx)
 		if err != nil {
 			return applied, err
 		}
-		switch {
-		case current == len(migrations):
+		if !migrated {
 			return applied, nil
-		case current > len(migrations):
-			return applied, fmt.Errorf("store: schema version %d is newer than supported version %d",
-				current, len(migrations))
-		}
-		if err := s.applyMigration(ctx, migrations[current]); err != nil {
-			return applied, err
 		}
 		applied++
 	}
@@ -159,27 +163,49 @@ func (s *Store) SchemaVersion(ctx context.Context) (int, error) {
 	return schemaVersion(ctx, s.db)
 }
 
-func (s *Store) applyMigration(ctx context.Context, m migration) error {
+// applyNextMigration runs the next pending migration and reports whether it did
+// any work.
+//
+// The whole decision is made inside a write transaction (dsn sets
+// `_txlock=immediate`, so this is BEGIN IMMEDIATE and busy_timeout applies): the
+// schema version is re-read inside the transaction before any DDL runs. Two
+// processes opening the same database therefore serialise, and the loser sees
+// the already-applied version and becomes a no-op instead of failing on
+// "table already exists".
+func (s *Store) applyNextMigration(ctx context.Context) (bool, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return fmt.Errorf("store: begin migration %d: %w", m.version, err)
+		return false, fmt.Errorf("store: begin migration: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	current, err := schemaVersion(ctx, tx)
+	if err != nil {
+		return false, err
+	}
+	switch {
+	case current > len(migrations):
+		return false, fmt.Errorf("store: schema version %d is newer than supported version %d",
+			current, len(migrations))
+	case current == len(migrations):
+		return false, nil
+	}
+
+	m := migrations[current]
 	for _, stmt := range m.statements {
 		if _, err := tx.ExecContext(ctx, stmt); err != nil {
-			return fmt.Errorf("store: migration %d (%s): %w", m.version, m.name, err)
+			return false, fmt.Errorf("store: migration %d (%s): %w", m.version, m.name, err)
 		}
 	}
 	// PRAGMA does not accept placeholders; the version is an int from our own
 	// migration table, never user input.
 	if _, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", m.version)); err != nil {
-		return fmt.Errorf("store: set schema version %d: %w", m.version, err)
+		return false, fmt.Errorf("store: set schema version %d: %w", m.version, err)
 	}
 	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("store: commit migration %d: %w", m.version, err)
+		return false, fmt.Errorf("store: commit migration %d: %w", m.version, err)
 	}
-	return nil
+	return true, nil
 }
 
 func (s *Store) verifyPragmas(ctx context.Context) error {
@@ -258,6 +284,14 @@ func dsn(path string) string {
 	params.Add("_pragma", fmt.Sprintf("busy_timeout(%d)", busyTimeoutMillis))
 	params.Add("_pragma", "foreign_keys(1)")
 	params.Add("_pragma", "synchronous(NORMAL)")
+	// Write locks are taken when the transaction starts instead of on the first
+	// write. A deferred transaction that upgrades to a write while another
+	// connection committed in between fails immediately with SQLITE_BUSY (or
+	// SQLITE_BUSY_SNAPSHOT, 517) and busy_timeout never gets a chance to wait.
+	// BEGIN IMMEDIATE makes busy_timeout do its job for read-then-write
+	// transactions such as UpdateRepository, UpdatePlan, RotateRepoToken and
+	// RevokeRepoToken.
+	params.Set("_txlock", "immediate")
 	if isMemory(path) {
 		params.Add("_pragma", "journal_mode(MEMORY)")
 		params.Set("cache", "shared")
@@ -270,6 +304,25 @@ func dsn(path string) string {
 	}
 	u := url.URL{Scheme: "file", Path: abs, RawQuery: params.Encode()}
 	return u.String()
+}
+
+// retryOnBusy retries fn with exponential backoff while it fails with a
+// SQLITE_BUSY/SQLITE_LOCKED error. It bounds the retries and honours ctx.
+func retryOnBusy(ctx context.Context, fn func() error) error {
+	delay := busyRetryBaseDelay
+	var err error
+	for attempt := 0; attempt < busyRetryAttempts; attempt++ {
+		if err = fn(); err == nil || !isBusyError(err) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("%w: %w (last error: %v)", ctx.Err(), ErrBusy, err)
+		case <-time.After(delay):
+		}
+		delay *= 2
+	}
+	return fmt.Errorf("%w: %w", ErrBusy, err)
 }
 
 func (s *Store) nowMillis() int64 { return s.now().UnixMilli() }
