@@ -76,9 +76,15 @@ func TestOpenAPISpec(t *testing.T) {
 			}
 		}
 	}
-	// SSE and /healthz are intentionally outside the typed JSON contract.
-	if _, ok := paths["/api/v1/runs/{runID}/events"]; ok {
-		t.Fatal("SSE endpoint must not be part of the JSON API contract")
+	// SSE, the streaming file download and /healthz are intentionally outside
+	// the typed JSON contract.
+	for _, streaming := range []string{
+		"/api/v1/runs/{runID}/events",
+		"/api/v1/repos/{repoID}/snapshots/{snapId}/file",
+	} {
+		if _, ok := paths[streaming]; ok {
+			t.Fatalf("%s must not be part of the JSON API contract", streaming)
+		}
 	}
 
 	components, ok := spec["components"].(map[string]any)
