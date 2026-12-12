@@ -158,6 +158,18 @@ func TestOpenAPIEndpointIsServed(t *testing.T) {
 	}
 }
 
+// TestOpenAPIEndpointRequiresAdminToken proves the contract document is behind
+// the same bearer token as the rest of /api/v1.
+func TestOpenAPIEndpointRequiresAdminToken(t *testing.T) {
+	env := newTestEnv(t, func(cfg *Config) { cfg.AdminToken = testAdminToken })
+	if rec := env.request(http.MethodGet, "/api/v1/openapi.json", nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401", rec.Code)
+	}
+	if rec := env.requestWithToken(http.MethodGet, "/api/v1/openapi.json", testAdminToken); rec.Code != http.StatusOK {
+		t.Fatalf("authed status = %d, want 200", rec.Code)
+	}
+}
+
 func collectRefs(value any) []string {
 	var refs []string
 	switch typed := value.(type) {

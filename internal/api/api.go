@@ -8,6 +8,11 @@
 //   - Agent tokens are returned exactly once, in the response to
 //     POST /api/v1/repos/{id}/tokens. Listings only expose the prefix and a
 //     fingerprint.
+//   - When an admin token is configured (DREY_ADMIN_TOKEN / DREY_ADMIN_TOKEN_FILE),
+//     every /api/v1 request requires `Authorization: Bearer <token>`, including
+//     the SSE stream and the OpenAPI document. Query-parameter tokens are not
+//     accepted, so tokens never end up in access/proxy logs; browser clients
+//     should consume SSE with a fetch-based reader that can set headers.
 //   - Nothing in this package logs request headers or bodies, so credentials
 //     cannot leak through the access log.
 //
@@ -87,6 +92,10 @@ type Config struct {
 	// SpecVersion is the OpenAPI info.version. Defaults to "1.0.0" so the
 	// generated document (and its golden file) does not change with the build.
 	SpecVersion string
+	// AdminToken enables the single-admin bearer token when non-empty. It is
+	// loaded by the caller from DREY_ADMIN_TOKEN / DREY_ADMIN_TOKEN_FILE and is
+	// only kept here as a SHA-256 hash.
+	AdminToken string
 	// Logger receives operational logs. A discard logger is used when nil.
 	Logger *slog.Logger
 	// ShutdownTimeout bounds Close. Defaults to DefaultShutdownTimeout.
@@ -101,6 +110,8 @@ type Server struct {
 	invalidate      InvalidateFunc
 	version         string
 	specVersion     string
+	adminTokenHash  [32]byte
+	authEnabled     bool
 	logger          *slog.Logger
 	shutdownTimeout time.Duration
 
@@ -138,6 +149,7 @@ func New(cfg Config) (*Server, error) {
 		cfg.SpecVersion = "1.0.0"
 	}
 	baseCtx, cancel := context.WithCancel(context.Background())
+	adminHash := hashAdminToken(cfg.AdminToken)
 	return &Server{
 		store:           cfg.Store,
 		restic:          cfg.Restic,
@@ -145,6 +157,8 @@ func New(cfg Config) (*Server, error) {
 		invalidate:      cfg.InvalidateRepository,
 		version:         cfg.Version,
 		specVersion:     cfg.SpecVersion,
+		adminTokenHash:  adminHash,
+		authEnabled:     cfg.AdminToken != "",
 		logger:          cfg.Logger,
 		shutdownTimeout: cfg.ShutdownTimeout,
 		baseCtx:         baseCtx,
@@ -168,6 +182,11 @@ func (s *Server) buildRouter() http.Handler {
 	// can see whether the response was already started.
 	r.Use(s.accessLog)
 	r.Use(s.recoverPanics)
+	// The admin token protects every /api/v1 path (JSON API, OpenAPI document and
+	// the SSE stream). /healthz and the separately mounted /rest/ backend are not
+	// affected.
+	r.Use(s.requireAdmin)
+
 	r.Get("/healthz", s.handleHealthz)
 	// SSE is a streaming endpoint, not a JSON request/response operation, so it
 	// stays a plain chi handler outside the Huma contract.
