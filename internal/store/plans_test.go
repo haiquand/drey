@@ -227,7 +227,7 @@ func TestPlanUpdate(t *testing.T) {
 	}
 }
 
-func TestPlanDeleteCascadesRuns(t *testing.T) {
+func TestPlanDeletePreservesRuns(t *testing.T) {
 	s := openTestStore(t)
 	ctx := context.Background()
 	repository := createTestRepo(t, s, "plan-delete")
@@ -236,6 +236,9 @@ func TestPlanDeleteCascadesRuns(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateRun() error = %v", err)
 	}
+	if _, err := s.FinishRun(ctx, run.ID, FinishRunParams{Status: RunStatusCompleted}); err != nil {
+		t.Fatalf("FinishRun() error = %v", err)
+	}
 
 	if err := s.DeletePlan(ctx, plan.ID); err != nil {
 		t.Fatalf("DeletePlan() error = %v", err)
@@ -243,12 +246,27 @@ func TestPlanDeleteCascadesRuns(t *testing.T) {
 	if err := s.DeletePlan(ctx, plan.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("DeletePlan(second) error = %v, want ErrNotFound", err)
 	}
-	if _, err := s.GetRun(ctx, run.ID); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("GetRun() after cascade error = %v, want ErrNotFound", err)
+
+	preserved, err := s.GetRun(ctx, run.ID)
+	if err != nil {
+		t.Fatalf("GetRun() after plan delete error = %v, want preserved run", err)
 	}
-	// The repository survives.
+	if preserved.PlanID != nil {
+		t.Fatalf("PlanID = %v, want nil after plan delete", *preserved.PlanID)
+	}
+	if preserved.RepoID != repository.ID || preserved.Status != RunStatusCompleted {
+		t.Fatalf("preserved run = %+v, want repo %q and completed status", preserved, repository.ID)
+	}
+
+	// The repository survives and deleting it still cascades runs.
 	if _, err := s.GetRepository(ctx, repository.ID); err != nil {
 		t.Fatalf("GetRepository() error = %v", err)
+	}
+	if err := s.DeleteRepository(ctx, repository.ID); err != nil {
+		t.Fatalf("DeleteRepository() error = %v", err)
+	}
+	if _, err := s.GetRun(ctx, run.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetRun() after repository cascade error = %v, want ErrNotFound", err)
 	}
 }
 

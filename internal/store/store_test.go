@@ -200,6 +200,72 @@ func TestOpenPersistsSchemaAcrossReopens(t *testing.T) {
 	}
 }
 
+func TestMigrationV2PreservesExistingRuns(t *testing.T) {
+	ctx := context.Background()
+	path := testDBPath(t)
+
+	raw, err := sql.Open(driverName, dsn(path))
+	if err != nil {
+		t.Fatalf("sql.Open() error = %v", err)
+	}
+	for _, stmt := range migrations[0].statements {
+		if _, err := raw.ExecContext(ctx, stmt); err != nil {
+			_ = raw.Close()
+			t.Fatalf("apply v1 statement error = %v", err)
+		}
+	}
+	if _, err := raw.ExecContext(ctx, "PRAGMA user_version = 1"); err != nil {
+		_ = raw.Close()
+		t.Fatalf("set v1 user_version error = %v", err)
+	}
+	if _, err := raw.ExecContext(ctx, `INSERT INTO repositories
+		(id, name, type, location, managed_by, origin, password_ciphertext, created_at, updated_at)
+		VALUES ('repo-v1', 'legacy', 'local', '/srv/restic/legacy', 'ui', 'init', x'00', 0, 0)`); err != nil {
+		_ = raw.Close()
+		t.Fatalf("insert v1 repository error = %v", err)
+	}
+	if _, err := raw.ExecContext(ctx, `INSERT INTO plans (id, name, repo_id, created_at, updated_at)
+		VALUES ('plan-v1', 'legacy-plan', 'repo-v1', 0, 0)`); err != nil {
+		_ = raw.Close()
+		t.Fatalf("insert v1 plan error = %v", err)
+	}
+	if _, err := raw.ExecContext(ctx, `INSERT INTO runs
+		(id, plan_id, repo_id, operation, status, started_at)
+		VALUES ('run-v1', 'plan-v1', 'repo-v1', 'backup', 'completed', 0)`); err != nil {
+		_ = raw.Close()
+		t.Fatalf("insert v1 run error = %v", err)
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatalf("close raw v1 database error = %v", err)
+	}
+
+	s, err := Open(ctx, path, WithSecretKey(testKey(t)))
+	if err != nil {
+		t.Fatalf("Open() after v1 migration error = %v", err)
+	}
+	defer s.Close()
+	if version, err := s.SchemaVersion(ctx); err != nil || version != len(migrations) {
+		t.Fatalf("SchemaVersion() = %d, %v, want %d", version, err, len(migrations))
+	}
+	run, err := s.GetRun(ctx, "run-v1")
+	if err != nil {
+		t.Fatalf("GetRun() after migration error = %v", err)
+	}
+	if run.PlanID == nil || *run.PlanID != "plan-v1" {
+		t.Fatalf("PlanID after migration = %v, want plan-v1", run.PlanID)
+	}
+	if err := s.DeletePlan(ctx, "plan-v1"); err != nil {
+		t.Fatalf("DeletePlan() after migration error = %v", err)
+	}
+	run, err = s.GetRun(ctx, "run-v1")
+	if err != nil {
+		t.Fatalf("GetRun() after migrated plan delete error = %v", err)
+	}
+	if run.PlanID != nil {
+		t.Fatalf("PlanID after migrated plan delete = %v, want nil", *run.PlanID)
+	}
+}
+
 func TestWithClock(t *testing.T) {
 	frozen := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	s := openTestStore(t, WithClock(func() time.Time { return frozen }))
