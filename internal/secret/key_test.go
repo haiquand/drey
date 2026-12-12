@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -125,22 +126,40 @@ func TestKeyParseErrorsDoNotLeakMaterial(t *testing.T) {
 func TestKeyStringRedacts(t *testing.T) {
 	raw := testRawKey('k')
 	key := mustKey(t, raw)
-	rendered := []string{
-		key.String(),
-		key.GoString(),
-		strings.Join(splitFmt(key), " "),
+	value := *key // a Key value, not a pointer: String/GoString are not in its method set
+
+	rendered := map[string]string{
+		"*Key %v":         fmt.Sprintf("%v", key),
+		"*Key %s":         fmt.Sprintf("%s", key),
+		"*Key %q":         fmt.Sprintf("%q", key),
+		"*Key %#v":        fmt.Sprintf("%#v", key),
+		"*Key %x":         fmt.Sprintf("%x", key),
+		"Key %v":          fmt.Sprintf("%v", value),
+		"Key %s":          fmt.Sprintf("%s", value),
+		"Key %q":          fmt.Sprintf("%q", value),
+		"Key %#v":         fmt.Sprintf("%#v", value),
+		"Key %x":          fmt.Sprintf("%x", value),
+		"*Key.String":     key.String(),
+		"*Key.GoString":   key.GoString(),
+		"Key.String":      value.String(),
+		"Key.GoString":    value.GoString(),
+		"variadic values": fmt.Sprint(value),
 	}
-	for _, out := range rendered {
-		if strings.Contains(out, hex.EncodeToString(raw)) {
-			t.Fatalf("rendered key leaks material: %q", out)
+	for form, out := range rendered {
+		// Every form must render exactly the redacted form, never struct fields.
+		if want := "secret.Key{fingerprint: " + key.Fingerprint() + "}"; out != want {
+			t.Fatalf("%s = %q, want %q", form, out, want)
 		}
-		if strings.Contains(out, string(raw)) {
-			t.Fatalf("rendered key leaks raw material: %q", out)
+		if strings.Contains(out, hex.EncodeToString(raw)) || strings.Contains(out, string(raw)) {
+			t.Fatalf("%s leaks key material: %q", form, out)
+		}
+		// The old failure mode printed the struct, i.e. the aead interface and
+		// its AES key schedule.
+		if strings.Contains(out, "aead") || strings.Contains(out, "cipher") || strings.Contains(out, "{") && !strings.Contains(out, "fingerprint") {
+			t.Fatalf("%s leaks key internals: %q", form, out)
 		}
 	}
-	if !strings.Contains(key.String(), key.Fingerprint()) {
-		t.Fatalf("String() = %q must include fingerprint %q", key.String(), key.Fingerprint())
-	}
+
 	if (&Key{}).Fingerprint() != "" {
 		t.Fatal("new(Key) fingerprint must be empty")
 	}
@@ -148,12 +167,10 @@ func TestKeyStringRedacts(t *testing.T) {
 	if got := nilKey.Fingerprint(); got != "none" {
 		t.Fatalf("nil Key.Fingerprint() = %q, want none", got)
 	}
-}
-
-func splitFmt(key *Key) []string {
-	return []string{
-		(formatValue("%v", key)),
-		(formatValue("%s", key)),
+	// Formatting must not expose a nil key's internals either (fmt catches the
+	// panic and prints a marker; what matters is that no key material appears).
+	if out := fmt.Sprintf("%v", nilKey); strings.Contains(out, "aead") {
+		t.Fatalf("nil Key formatting leaks internals: %q", out)
 	}
 }
 

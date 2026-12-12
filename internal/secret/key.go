@@ -17,6 +17,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 )
@@ -109,13 +110,25 @@ func (k *Key) Fingerprint() string {
 	return k.fingerprint
 }
 
-// String implements fmt.Stringer and redacts the key.
-func (k *Key) String() string {
+// String implements fmt.Stringer and redacts the key. It uses a value receiver
+// so a Key value formats safely as well as a *Key.
+func (k Key) String() string {
 	return "secret.Key{fingerprint: " + k.Fingerprint() + "}"
 }
 
 // GoString implements fmt.GoStringer and redacts the key.
-func (k *Key) GoString() string { return k.String() }
+func (k Key) GoString() string { return k.String() }
+
+// Format implements fmt.Formatter and redacts the key for every verb.
+//
+// The value receiver is essential: Stringer/GoStringer defined on *Key are not
+// in the method set of a Key value, so without this `fmt.Sprintf("%s", *key)`
+// would fall back to struct printing and dump the unexported aead field, i.e.
+// the AES key schedule. Format is in the method set of both Key and *Key, so it
+// covers every formatting path.
+func (k Key) Format(f fmt.State, _ rune) {
+	_, _ = io.WriteString(f, k.String())
+}
 
 func newKeyFromRaw(raw []byte) (*Key, error) {
 	if len(raw) != KeySize {

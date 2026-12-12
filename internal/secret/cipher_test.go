@@ -216,5 +216,3 @@ func TestDecryptErrorsDoNotLeakPlaintext(t *testing.T) {
 		t.Fatalf("error leaks plaintext: %q", err)
 	}
 }
-
-func formatValue(format string, args ...any) string { return fmt.Sprintf(format, args...) }
