@@ -69,7 +69,7 @@ func (s *Store) GetRepoToken(ctx context.Context, id string) (*RepoToken, error)
 // The plaintext and the hash are never part of the returned model's JSON.
 func (s *Store) ListRepoTokens(ctx context.Context, repoID string) ([]RepoToken, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+repoTokenColumns+`
-		FROM repo_tokens WHERE repo_id = ? ORDER BY created_at, id`, strings.TrimSpace(repoID))
+		FROM repo_tokens WHERE repo_id = ? ORDER BY created_at, name`, strings.TrimSpace(repoID))
 	if err != nil {
 		return nil, fmt.Errorf("store: list tokens: %w", err)
 	}
