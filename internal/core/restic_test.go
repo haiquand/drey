@@ -1,0 +1,535 @@
+package core
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"testing"
+	"time"
+)
+
+const (
+	fakeResticEnv      = "DREY_TEST_FAKE_RESTIC"
+	fakeResticPassword = "fake-restic-s3cr3t-value"
+)
+
+// TestResticHelperProcess is re-executed by the tests with a fake repository
+// URL. It behaves like a small restic binary for deterministic unit tests.
+func TestResticHelperProcess(t *testing.T) {
+	if os.Getenv(fakeResticEnv) != "1" {
+		return
+	}
+	args := os.Args
+	sep := -1
+	for i, arg := range args {
+		if arg == "--" {
+			sep = i
+			break
+		}
+	}
+	if sep < 0 {
+		return
+	}
+	os.Exit(fakeResticMain(args[sep+1:]))
+}
+
+func fakeResticMain(args []string) int {
+	if len(args) == 0 {
+		fmt.Fprintln(os.Stderr, "fake restic: missing command")
+		return 2
+	}
+	repository := os.Getenv("RESTIC_REPOSITORY")
+	password := os.Getenv("RESTIC_PASSWORD")
+	if password != fakeResticPassword {
+		fmt.Fprintln(os.Stderr, "fake restic: RESTIC_PASSWORD was not passed via env")
+		return 42
+	}
+	for _, arg := range args {
+		if strings.Contains(arg, fakeResticPassword) {
+			fmt.Fprintln(os.Stderr, "fake restic: password appeared in command arguments")
+			return 43
+		}
+	}
+
+	op := args[0]
+	switch repository {
+	case "fake://init-ok":
+		if op != "init" {
+			return 44
+		}
+		fmt.Println(`{"message_type":"initialized","id":"fake-repository-id"}`)
+		return 0
+	case "fake://snapshots-ok":
+		if op != "snapshots" {
+			return 44
+		}
+		fmt.Println(`[{"time":"2024-01-02T03:04:05Z","paths":["/data"],"hostname":"host-a","tags":["daily"],"id":"snap-1","short_id":"snap-1"}]`)
+		return 0
+	case "fake://backup-progress":
+		if op != "backup" {
+			return 44
+		}
+		fmt.Println(`{"message_type":"status","percent_done":0.5,"total_files":2,"files_done":1,"total_bytes":100,"bytes_done":50,"current_files":["/data/a"]}`)
+		time.Sleep(time.Second)
+		fmt.Println(`{"message_type":"summary","files_new":1,"files_unmodified":1,"total_files_processed":2,"total_bytes_processed":100,"snapshot_id":"snap-stream"}`)
+		return 0
+	case "fake://backup-exit3":
+		if op != "backup" {
+			return 44
+		}
+		fmt.Println(`{"message_type":"status","percent_done":0.75,"total_files":2,"files_done":1}`)
+		fmt.Printf("{\"message_type\":\"error\",\"error\":{\"message\":\"could not read a file using password %s\"},\"during\":\"archival\",\"item\":\"/data/secret\"}\n", password)
+		fmt.Println(`{"message_type":"summary","files_new":1,"files_unmodified":1,"total_files_processed":2,"total_bytes_processed":100,"snapshot_id":"snap-warn"}`)
+		fmt.Fprintf(os.Stderr, "warning: unable to read /data/secret (password=%s)\n", password)
+		return 3
+	case "fake://backup-cancel":
+		if op != "backup" {
+			return 44
+		}
+		fmt.Println(`{"message_type":"status","percent_done":0.1,"total_files":10,"files_done":1}`)
+		time.Sleep(5 * time.Second)
+		return 0
+	case "fake://backup-bad-json":
+		if op != "backup" {
+			return 44
+		}
+		fmt.Println(`this is not json`)
+		return 0
+	case "fake://restore-ok":
+		if op != "restore" {
+			return 44
+		}
+		fmt.Println(`{"message_type":"summary","total_files":2,"files_restored":2,"total_bytes":10,"bytes_restored":10}`)
+		return 0
+	case "fake://check-ok":
+		if op != "check" {
+			return 44
+		}
+		fmt.Println("no errors were found")
+		return 0
+	case "fake://unlock-ok":
+		if op != "unlock" {
+			return 44
+		}
+		fmt.Println("successfully removed locks")
+		return 0
+	case "fake://fatal":
+		if op != "backup" {
+			return 44
+		}
+		fmt.Fprintf(os.Stderr, "fatal: unable to open repository with password=%s\n", password)
+		return 1
+	default:
+		fmt.Fprintf(os.Stderr, "fake restic: unknown repository %q\n", repository)
+		return 2
+	}
+}
+
+func newFakeRunner(t *testing.T) *Runner {
+	t.Helper()
+	return NewRunner(RunnerConfig{
+		ResticPath: os.Args[0],
+		PrefixArgs: []string{"-test.run=TestResticHelperProcess", "--"},
+		Env:        []string{fakeResticEnv + "=1"},
+	})
+}
+
+func testContext(t *testing.T) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	t.Cleanup(cancel)
+	return ctx
+}
+
+func fakeRepo(location string) Repository {
+	return Repository{Location: location, Password: fakeResticPassword}
+}
+
+func TestBackupStreamsJSONProgressAndSummary(t *testing.T) {
+	runner := newFakeRunner(t)
+	sub := runner.EventBus().SubscribeBuffer(testContext(t), 128)
+	defer sub.Close()
+
+	ctx := testContext(t)
+	done := make(chan struct{})
+	var result *BackupResult
+	var backupErr error
+	go func() {
+		result, backupErr = runner.Backup(ctx, fakeRepo("fake://backup-progress"), BackupOptions{
+			RunID: "run-stream",
+			Paths: []string{"/data"},
+			Tags:  []string{"daily"},
+		})
+		close(done)
+	}()
+
+	var progress *Progress
+	deadline := time.After(5 * time.Second)
+	for progress == nil {
+		select {
+		case ev := <-sub.Events():
+			if ev.Type == EventRunProgress {
+				progress = ev.Progress
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for streamed progress event")
+		}
+	}
+	if progress.PercentDone != 0.5 || progress.FilesDone != 1 {
+		t.Fatalf("unexpected progress: %+v", progress)
+	}
+
+	// The helper deliberately pauses after writing progress. Receiving it here
+	// proves the runner streams rather than buffering until process exit.
+	select {
+	case <-done:
+		t.Fatal("backup returned before its delayed summary was written")
+	default:
+	}
+
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for backup to finish")
+	}
+	if backupErr != nil {
+		t.Fatalf("Backup() error = %v", backupErr)
+	}
+	if result.Status != StatusCompleted {
+		t.Fatalf("status = %q, want %q", result.Status, StatusCompleted)
+	}
+	if result.SnapshotID != "snap-stream" {
+		t.Fatalf("snapshot ID = %q, want snap-stream", result.SnapshotID)
+	}
+	if result.Summary == nil || result.Summary.TotalFilesProcessed != 2 {
+		t.Fatalf("unexpected summary: %+v", result.Summary)
+	}
+	if result.Progress == nil || result.Progress.PercentDone != 0.5 {
+		t.Fatalf("result progress = %+v", result.Progress)
+	}
+
+	var sawSummary, sawCompleted bool
+	for {
+		select {
+		case ev := <-sub.Events():
+			if ev.RunID != "run-stream" {
+				t.Fatalf("event run ID = %q", ev.RunID)
+			}
+			switch ev.Type {
+			case EventRunSummary:
+				sawSummary = true
+				if ev.Summary == nil || ev.Summary.SnapshotID != "snap-stream" {
+					t.Fatalf("summary event = %+v", ev.Summary)
+				}
+			case EventRunCompleted:
+				sawCompleted = true
+				if ev.Status != StatusCompleted {
+					t.Fatalf("completed event status = %q", ev.Status)
+				}
+			}
+		default:
+			goto drained
+		}
+	}
+drained:
+	if !sawSummary || !sawCompleted {
+		t.Fatalf("events missing summary/completed: summary=%v completed=%v", sawSummary, sawCompleted)
+	}
+}
+
+func TestBackupExitCode3IsCompletedWithWarnings(t *testing.T) {
+	runner := newFakeRunner(t)
+	sub := runner.EventBus().SubscribeBuffer(testContext(t), 128)
+	defer sub.Close()
+
+	result, err := runner.Backup(testContext(t), fakeRepo("fake://backup-exit3"), BackupOptions{
+		RunID: "run-warn",
+		Paths: []string{"/data"},
+	})
+	if err != nil {
+		t.Fatalf("Backup() error = %v, want nil for exit code 3", err)
+	}
+	if result.Status != StatusCompletedWithWarnings {
+		t.Fatalf("status = %q, want %q", result.Status, StatusCompletedWithWarnings)
+	}
+	if result.ExitCode != 3 {
+		t.Fatalf("exit code = %d, want 3", result.ExitCode)
+	}
+	if result.SnapshotID != "snap-warn" {
+		t.Fatalf("snapshot ID = %q, want snap-warn", result.SnapshotID)
+	}
+	if result.Summary == nil || result.Summary.SnapshotID != "snap-warn" {
+		t.Fatalf("summary = %+v", result.Summary)
+	}
+	if len(result.Warnings) == 0 {
+		t.Fatal("expected warning metadata")
+	}
+	if strings.Contains(result.Output, fakeResticPassword) {
+		t.Fatal("result output leaked the password")
+	}
+	for _, w := range result.Warnings {
+		text := w.Message + w.During + w.Item
+		if strings.Contains(text, fakeResticPassword) {
+			t.Fatalf("warning leaked the password: %+v", w)
+		}
+	}
+
+	var completed *Event
+	for {
+		select {
+		case ev := <-sub.Events():
+			if ev.Type == EventRunCompleted {
+				e := ev
+				completed = &e
+			}
+			if strings.Contains(ev.Error, fakeResticPassword) || strings.Contains(ev.Message, fakeResticPassword) {
+				t.Fatalf("event leaked the password: %+v", ev)
+			}
+			for _, w := range ev.Warnings {
+				if strings.Contains(w.Message, fakeResticPassword) || strings.Contains(w.Item, fakeResticPassword) {
+					t.Fatalf("event warning leaked the password: %+v", w)
+				}
+			}
+		default:
+			goto drained
+		}
+	}
+drained:
+	if completed == nil {
+		t.Fatal("missing completed event")
+	}
+	if completed.Status != StatusCompletedWithWarnings || completed.SnapshotID != "snap-warn" {
+		t.Fatalf("completed event = %+v", completed)
+	}
+	if completed.Error != "" {
+		t.Fatalf("completed event unexpectedly has error: %q", completed.Error)
+	}
+}
+
+func TestBackupContextCancellation(t *testing.T) {
+	runner := newFakeRunner(t)
+	sub := runner.EventBus().SubscribeBuffer(testContext(t), 128)
+	defer sub.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(200*time.Millisecond, cancel)
+
+	type outcome struct {
+		result *BackupResult
+		err    error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		result, err := runner.Backup(ctx, fakeRepo("fake://backup-cancel"), BackupOptions{Paths: []string{"/data"}})
+		done <- outcome{result: result, err: err}
+	}()
+
+	select {
+	case got := <-done:
+		if !errors.Is(got.err, context.Canceled) {
+			t.Fatalf("Backup() error = %v, want context.Canceled", got.err)
+		}
+		if got.result == nil || got.result.Status != StatusFailed {
+			t.Fatalf("result = %+v, want failed result", got.result)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Backup() did not return after context cancellation")
+	}
+
+	sawFailed := false
+	for {
+		select {
+		case ev := <-sub.Events():
+			if ev.Type == EventRunFailed {
+				sawFailed = true
+			}
+		default:
+			goto drained
+		}
+	}
+drained:
+	if !sawFailed {
+		t.Fatal("missing run.failed event after cancellation")
+	}
+}
+
+func TestBackupRedactsPasswordFromError(t *testing.T) {
+	runner := newFakeRunner(t)
+	result, err := runner.Backup(testContext(t), fakeRepo("fake://fatal"), BackupOptions{Paths: []string{"/data"}})
+	if err == nil {
+		t.Fatal("Backup() error = nil, want failure")
+	}
+	var exitErr *ExitError
+	if !errors.As(err, &exitErr) {
+		t.Fatalf("error type = %T, want *ExitError", err)
+	}
+	if exitErr.ExitCode != 1 {
+		t.Fatalf("exit code = %d, want 1", exitErr.ExitCode)
+	}
+	if strings.Contains(err.Error(), fakeResticPassword) {
+		t.Fatalf("error leaked password: %v", err)
+	}
+	if !strings.Contains(err.Error(), "***") {
+		t.Fatalf("error did not redact password: %v", err)
+	}
+	if result == nil || result.Status != StatusFailed {
+		t.Fatalf("result = %+v, want failed", result)
+	}
+	if strings.Contains(result.Output, fakeResticPassword) {
+		t.Fatal("result output leaked password")
+	}
+}
+
+func TestBackupMalformedJSONFails(t *testing.T) {
+	runner := newFakeRunner(t)
+	result, err := runner.Backup(testContext(t), fakeRepo("fake://backup-bad-json"), BackupOptions{Paths: []string{"/data"}})
+	if err == nil {
+		t.Fatal("Backup() error = nil, want parse failure")
+	}
+	if !strings.Contains(err.Error(), "parse restic JSON") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if result == nil || result.Status != StatusFailed {
+		t.Fatalf("result = %+v, want failed", result)
+	}
+}
+
+func TestInitParsesJSON(t *testing.T) {
+	runner := newFakeRunner(t)
+	result, err := runner.Init(testContext(t), fakeRepo("fake://init-ok"), InitOptions{})
+	if err != nil {
+		t.Fatalf("Init() error = %v", err)
+	}
+	if result.Status != StatusCompleted || result.ExitCode != 0 {
+		t.Fatalf("result = %+v", result)
+	}
+	if result.RepositoryID != "fake-repository-id" {
+		t.Fatalf("repository ID = %q", result.RepositoryID)
+	}
+	if result.RunID == "" {
+		t.Fatal("RunID is empty")
+	}
+}
+
+func TestVerifyExistingAndSnapshots(t *testing.T) {
+	runner := newFakeRunner(t)
+	repo := fakeRepo("fake://snapshots-ok")
+
+	verify, err := runner.VerifyExisting(testContext(t), repo, VerifyOptions{RunID: "run-verify"})
+	if err != nil {
+		t.Fatalf("VerifyExisting() error = %v", err)
+	}
+	if verify.Status != StatusCompleted {
+		t.Fatalf("verify status = %q", verify.Status)
+	}
+	if verify.Operation != OperationVerifyExisting {
+		t.Fatalf("verify operation = %q", verify.Operation)
+	}
+	if verify.SnapshotCount != 1 || len(verify.Snapshots) != 1 {
+		t.Fatalf("verify snapshots = %+v", verify.Snapshots)
+	}
+	if verify.Snapshots[0].ID != "snap-1" || verify.Snapshots[0].Hostname != "host-a" {
+		t.Fatalf("snapshot = %+v", verify.Snapshots[0])
+	}
+
+	snapshots, err := runner.Snapshots(testContext(t), repo, SnapshotsOptions{RunID: "run-snapshots"})
+	if err != nil {
+		t.Fatalf("Snapshots() error = %v", err)
+	}
+	if snapshots.Operation != OperationSnapshots || len(snapshots.Snapshots) != 1 {
+		t.Fatalf("snapshots result = %+v", snapshots)
+	}
+	if len(snapshots.Snapshots[0].Tags) != 1 || snapshots.Snapshots[0].Tags[0] != "daily" {
+		t.Fatalf("snapshot tags = %+v", snapshots.Snapshots[0].Tags)
+	}
+}
+
+func TestRestoreParsesSummary(t *testing.T) {
+	runner := newFakeRunner(t)
+	result, err := runner.Restore(testContext(t), fakeRepo("fake://restore-ok"), RestoreOptions{
+		RunID:      "run-restore",
+		SnapshotID: "snap-1",
+		Target:     "/restore",
+	})
+	if err != nil {
+		t.Fatalf("Restore() error = %v", err)
+	}
+	if result.Status != StatusCompleted || result.SnapshotID != "snap-1" {
+		t.Fatalf("result = %+v", result)
+	}
+	if result.Summary == nil || result.Summary.FilesRestored != 2 || result.Summary.BytesRestored != 10 {
+		t.Fatalf("summary = %+v", result.Summary)
+	}
+}
+
+func TestCheckAndUnlock(t *testing.T) {
+	runner := newFakeRunner(t)
+
+	check, err := runner.Check(testContext(t), fakeRepo("fake://check-ok"), CheckOptions{RunID: "run-check"})
+	if err != nil {
+		t.Fatalf("Check() error = %v", err)
+	}
+	if check.Status != StatusCompleted || !strings.Contains(check.Output, "no errors were found") {
+		t.Fatalf("check result = %+v", check)
+	}
+
+	unlock, err := runner.Unlock(testContext(t), fakeRepo("fake://unlock-ok"), UnlockOptions{RunID: "run-unlock"})
+	if err != nil {
+		t.Fatalf("Unlock() error = %v", err)
+	}
+	if unlock.Status != StatusCompleted || !strings.Contains(unlock.Output, "successfully removed locks") {
+		t.Fatalf("unlock result = %+v", unlock)
+	}
+}
+
+func TestRunnerSerializesWritesWithRepoLocker(t *testing.T) {
+	locker := NewRepoLocker()
+	runner := NewRunner(RunnerConfig{
+		ResticPath: os.Args[0],
+		PrefixArgs: []string{"-test.run=TestResticHelperProcess", "--"},
+		Env:        []string{fakeResticEnv + "=1"},
+		Locker:     locker,
+	})
+	repo := fakeRepo("fake://init-ok")
+
+	release, err := locker.Acquire(context.Background(), repo.lockKey())
+	if err != nil {
+		t.Fatalf("Acquire() error = %v", err)
+	}
+
+	blockedCtx, blockedCancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer blockedCancel()
+	if _, err := runner.Init(blockedCtx, repo, InitOptions{}); !errors.Is(err, context.DeadlineExceeded) {
+		release()
+		t.Fatalf("Init() while locked error = %v, want context.DeadlineExceeded", err)
+	}
+
+	release()
+	result, err := runner.Init(testContext(t), repo, InitOptions{})
+	if err != nil {
+		t.Fatalf("Init() after release error = %v", err)
+	}
+	if result.Status != StatusCompleted {
+		t.Fatalf("Init() status = %q", result.Status)
+	}
+}
+
+func TestOperationValidation(t *testing.T) {
+	runner := newFakeRunner(t)
+	ctx := testContext(t)
+
+	if _, err := runner.Backup(ctx, Repository{}, BackupOptions{Paths: []string{"/data"}}); err == nil {
+		t.Fatal("Backup() with empty repository returned nil error")
+	}
+	if _, err := runner.Backup(ctx, fakeRepo("fake://backup-progress"), BackupOptions{}); err == nil {
+		t.Fatal("Backup() without paths returned nil error")
+	}
+	if _, err := runner.Restore(ctx, fakeRepo("fake://restore-ok"), RestoreOptions{Target: "/restore"}); err == nil {
+		t.Fatal("Restore() without snapshot returned nil error")
+	}
+	if _, err := runner.Restore(ctx, fakeRepo("fake://restore-ok"), RestoreOptions{SnapshotID: "snap-1"}); err == nil {
+		t.Fatal("Restore() without target returned nil error")
+	}
+}
