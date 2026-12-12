@@ -165,7 +165,7 @@ func run(ctx context.Context, args []string, getenv func(string) string) error {
 	}
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: cfg.logLevel}))
 
-	key, err := secret.LoadKeyFromEnvFunc(getenv, os.ReadFile)
+	key, err := secret.LoadKeyFromEnvFunc(getenv, nil)
 	if err != nil {
 		// The error names the missing variable, never key material.
 		return err

@@ -113,7 +113,9 @@ func (s *Store) DecryptRepositoryPassword(repository *Repository) ([]byte, error
 	if repository.Password.Empty() {
 		return nil, fmt.Errorf("%w: repository %q has no stored password", ErrInvalid, repository.Name)
 	}
-	plaintext, err := s.key.Decrypt(repository.Password)
+	// Repository passwords are sealed with the row id as AAD, so opening them
+	// requires the same purpose and id (see CreateRepository).
+	plaintext, err := s.key.DecryptWithContext(repository.Password, repositoryPasswordPurpose, repository.ID)
 	if err != nil {
 		return nil, fmt.Errorf("store: decrypt repository %q password: %w", repository.Name, err)
 	}
