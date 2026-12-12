@@ -26,10 +26,12 @@ web-build:
 	mise exec -- pnpm --dir web build
 
 # --- Architecture guards (issue #3) ----------------------------------------
-# A forbidden import can hide behind a build tag (`//go:build windows`) or only
-# exist inside a `_test.go` file, so the entrypoint scan runs over the target
-# GOOS matrix and over both the plain and the `-test` package variants.
+# A forbidden import can hide behind a build tag (`//go:build windows`), only
+# exist inside a `_test.go` file, or only be reachable for a non-host GOOS or
+# GOARCH. The entrypoint and core scans therefore run over the full target
+# matrix and over both the plain and the `-test` package variants.
 ARCH_GOOS ?= linux windows darwin
+ARCH_GOARCH ?= amd64 arm64
 ARCH_ENTRYPOINTS ?= ./cmd/desktop ./cmd/agent
 # Patterns are POSIX EREs matched against `go list` output: space-separated
 # lists, one ERE per word, so each is handed to `grep -E` on its own.
@@ -45,31 +47,31 @@ check-arch:
 	@set -eu; set -f; \
 	entrypoint_patterns='$(ARCH_ENTRYPOINT_FORBIDDEN)'; \
 	core_patterns='$(ARCH_CORE_FORBIDDEN)'; \
+	check_forbidden() { \
+		kind="$$1"; deps="$$2"; patterns="$$3"; goos="$$4"; goarch="$$5"; mode="$$6"; \
+		for pat in $$patterns; do \
+			if printf '%s\n' "$$deps" | grep -Eq "$$pat"; then \
+				echo "check-arch: FAIL: forbidden dependency in $$kind (GOOS=$$goos GOARCH=$$goarch, $$mode)"; \
+				printf '%s\n' "$$deps" | grep -E "$$pat" | sort -u | sed 's/^/  offending: /'; \
+				exit 1; \
+			fi; \
+		done; \
+	}; \
 	for goos in $(ARCH_GOOS); do \
-		for variant in '' '-test'; do \
-			case $$variant in \
-				'') mode=packages ;; \
-				*) mode=packages+test-binaries ;; \
-			esac; \
-			deps="$$(GOOS=$$goos go list $$variant -f '{{join .Deps "\n"}}' $(ARCH_ENTRYPOINTS))"; \
-			for pat in $$entrypoint_patterns; do \
-				if printf '%s\n' "$$deps" | grep -Eq "$$pat"; then \
-					echo "check-arch: FAIL: forbidden dependency in entrypoints (GOOS=$$goos, $$mode)"; \
-					printf '%s\n' "$$deps" | grep -E "$$pat" | sort -u | sed 's/^/  offending: /'; \
-					exit 1; \
-				fi; \
+		for goarch in $(ARCH_GOARCH); do \
+			for variant in '' '-test'; do \
+				case $$variant in \
+					'') mode=packages ;; \
+					*) mode=packages+test-binaries ;; \
+				esac; \
+				entrypoint_deps="$$(GOOS=$$goos GOARCH=$$goarch go list $$variant -f '{{join .Deps "\n"}}' $(ARCH_ENTRYPOINTS))"; \
+				check_forbidden entrypoints "$$entrypoint_deps" "$$entrypoint_patterns" "$$goos" "$$goarch" "$$mode"; \
+				core_deps="$$(GOOS=$$goos GOARCH=$$goarch go list $$variant -deps -f '{{join .Deps "\n"}}' ./internal/core/...)"; \
+				check_forbidden 'internal/core' "$$core_deps" "$$core_patterns" "$$goos" "$$goarch" "$$mode"; \
 			done; \
 		done; \
 	done; \
-	core_deps="$$(go list -deps ./internal/core)"; \
-	for pat in $$core_patterns; do \
-		if printf '%s\n' "$$core_deps" | grep -Eq "$$pat"; then \
-			echo 'check-arch: FAIL: internal/core is not pure'; \
-			printf '%s\n' "$$core_deps" | grep -E "$$pat" | sort -u | sed 's/^/  offending: /'; \
-			exit 1; \
-		fi; \
-	done; \
-	echo "check-arch: OK (entrypoints isolated from internal/restserver on GOOS=$(ARCH_GOOS), incl. test binaries; internal/core pure)"
+	echo "check-arch: OK (entrypoints isolated from internal/restserver; internal/core pure; GOOS=$(ARCH_GOOS) GOARCH=$(ARCH_GOARCH), incl. test binaries)"
 
 clean:
 	rm -rf $(BIN_DIR) internal/assets/dist

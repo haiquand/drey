@@ -39,8 +39,8 @@ Common commands:
 ```sh
 make test          # Run Go unit tests with race detector (needs gcc/cgo)
 make build-all     # Build server, agent, and desktop binaries
-make check-arch    # Verify entrypoint isolation (GOOS matrix + test files)
-                   # and internal/core purity
+make check-arch    # Verify entrypoint isolation and internal/core purity
+                   # across GOOS/GOARCH matrix + test files
 make web-check     # Run svelte-check and TypeScript checks
 make web-build     # Build static SPA into internal/assets/dist
 ```
@@ -48,6 +48,7 @@ make web-build     # Build static SPA into internal/assets/dist
 ### Architecture guards
 
 `make check-arch` fails if `cmd/desktop` or `cmd/agent` transitively depend on
-`internal/restserver` on any target `GOOS` (`linux`, `windows`, `darwin`,
-including `_test.go` imports and build-tagged files), or if `internal/core`
+`internal/restserver` on any target `GOOS`/`GOARCH` (`linux`, `windows`,
+`darwin`; `amd64`, `arm64`, including `_test.go` imports and build-tagged
+files), or if `internal/core` (including all subpackages and test files)
 imports an HTTP router, a WebSocket package, or a desktop/Wails shell package.
