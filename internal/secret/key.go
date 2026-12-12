@@ -83,6 +83,20 @@ func LoadKeyFromEnv() (*Key, error) {
 	return loadKeyFromEnv(os.Getenv, os.ReadFile)
 }
 
+// LoadKeyFromEnvFunc is LoadKeyFromEnv with injectable environment and file
+// readers. It exists so cmd/server can resolve the master key from the same
+// environment used for its other settings (and be tested without touching the
+// process environment). Nil arguments fall back to the real ones.
+func LoadKeyFromEnvFunc(getenv func(string) string, readFile func(string) ([]byte, error)) (*Key, error) {
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	if readFile == nil {
+		readFile = os.ReadFile
+	}
+	return loadKeyFromEnv(getenv, readFile)
+}
+
 // DeriveKey deterministically derives a master key from a passphrase.
 //
 // This is a single SHA-256 pass with domain separation, not a memory-hard KDF:

@@ -327,3 +327,20 @@ func failingReadFile(t *testing.T) func(string) ([]byte, error) {
 		return nil, nil
 	}
 }
+
+func TestLoadKeyFromEnvFuncMatchesLoadKeyFromEnv(t *testing.T) {
+	raw := testRawKey('w')
+	want := mustKey(t, raw).Fingerprint()
+
+	got, err := LoadKeyFromEnvFunc(envMap(map[string]string{EnvMasterKey: hex.EncodeToString(raw)}), nil)
+	if err != nil {
+		t.Fatalf("LoadKeyFromEnvFunc() error = %v", err)
+	}
+	if got.Fingerprint() != want {
+		t.Fatalf("fingerprint = %q, want %q", got.Fingerprint(), want)
+	}
+
+	if _, err := LoadKeyFromEnvFunc(envMap(nil), nil); !errors.Is(err, ErrKeyMissing) {
+		t.Fatalf("LoadKeyFromEnvFunc(empty env) error = %v, want ErrKeyMissing", err)
+	}
+}
