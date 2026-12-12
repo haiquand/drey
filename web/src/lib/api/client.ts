@@ -9,13 +9,15 @@ export function setUnauthorizedHandler(handler: (() => void) | undefined): void 
 }
 
 export const api = createClient<paths>({
-	baseUrl: import.meta.env.VITE_API_BASE_URL ?? ''
+	baseUrl: import.meta.env?.VITE_API_BASE_URL ?? ''
 });
 
 api.use({
 	onRequest({ request }) {
 		const token = getStoredToken();
-		if (token) request.headers.set('Authorization', `Bearer ${token}`);
+		if (token && !request.headers.has('Authorization')) {
+			request.headers.set('Authorization', `Bearer ${token}`);
+		}
 		return request;
 	},
 	onResponse({ response }) {

@@ -1,69 +1,49 @@
-import { goto } from '$app/navigation';
 import { api, setUnauthorizedHandler } from './api/client';
 import { clearStoredToken, getStoredToken, setStoredToken } from './api/token';
+import {
+	performLogin,
+	performRestore,
+	type AuthVersionResult,
+	type RequestVersion
+} from './auth-flow';
 
 class AuthStore {
 	token = $state<string | null>(null);
 	loading = $state(true);
 	error = $state<string | null>(null);
+	private requestVersion: RequestVersion = async (token) => {
+		const { response, error } = await api.GET('/api/v1/version', {
+			headers: { Authorization: `Bearer ${token}` }
+		});
+		return { status: response.status, error } satisfies AuthVersionResult;
+	};
 
 	constructor() {
 		setUnauthorizedHandler(() => this.onUnauthorized());
 	}
 
 	async restore(): Promise<void> {
-		this.loading = true;
-		const stored = getStoredToken();
-		if (!stored) {
-			this.loading = false;
-			return;
-		}
-		if (await this.verify(stored)) {
-			this.token = stored;
-		} else {
-			clearStoredToken();
-			this.error = 'Your stored admin token is no longer valid. Sign in again.';
-		}
-		this.loading = false;
+		await performRestore(this, getStoredToken, clearStoredToken, this.requestVersion);
 	}
 
 	async login(rawToken: string): Promise<boolean> {
-		const token = rawToken.trim();
-		if (!token) {
-			this.error = 'Enter the single-admin bearer token.';
-			return false;
-		}
-		this.loading = true;
-		this.error = null;
-		const { error } = await api.GET('/api/v1/version', { headers: { Authorization: `Bearer ${token}` } });
-		if (error) {
-			this.error = error.title || error.detail || 'Invalid or expired admin token.';
-			this.loading = false;
-			return false;
-		}
-		setStoredToken(token);
-		this.token = token;
-		this.loading = false;
-		return true;
+		return performLogin(this, rawToken, this.requestVersion, setStoredToken);
 	}
 
 	logout(): void {
 		clearStoredToken();
 		this.token = null;
 		this.error = null;
-		void goto('/');
-	}
-
-	private async verify(token: string): Promise<boolean> {
-		const { error } = await api.GET('/api/v1/version', { headers: { Authorization: `Bearer ${token}` } });
-		return !error;
+		if (typeof window !== 'undefined') window.location.assign('/');
 	}
 
 	private onUnauthorized(): void {
 		this.token = null;
 		this.loading = false;
 		this.error = 'Your session expired. Sign in again.';
-		if (window.location.pathname !== '/') void goto('/');
+		if (typeof window !== 'undefined' && window.location.pathname !== '/') {
+			window.location.assign('/');
+		}
 	}
 }
 

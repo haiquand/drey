@@ -12,8 +12,11 @@
 
 	onMount(async () => {
 		theme.init();
-		await auth.restore();
-		booting = false;
+		try {
+			await auth.restore();
+		} finally {
+			booting = false;
+		}
 	});
 </script>
 
