@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/hex"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/haiquand/drey/internal/api"
 	"github.com/haiquand/drey/internal/core"
 	"github.com/haiquand/drey/internal/restserver"
 	"github.com/haiquand/drey/internal/secret"
@@ -302,5 +304,223 @@ func TestNewHandlerProtectsAPIPrefixWithAdminToken(t *testing.T) {
 	// The restic REST backend keeps its own RepoToken Basic Auth.
 	if got := do("/rest/example/config", adminToken); got != http.StatusUnauthorized {
 		t.Fatalf("rest status = %d, want 401 (rest auth is independent)", got)
+	}
+}
+
+func TestRunStartupRecoveryExposedInState(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "drey.db")
+	keyBytes, err := hex.DecodeString(testMasterKeyHex())
+	if err != nil {
+		t.Fatalf("DecodeString() error = %v", err)
+	}
+	key, err := secret.NewKey(keyBytes)
+	if err != nil {
+		t.Fatalf("secret.NewKey() error = %v", err)
+	}
+
+	const repoPassword = "boot-recovery-secret-pw"
+	st, err := store.Open(ctx, dbPath, store.WithSecretKey(key))
+	if err != nil {
+		t.Fatalf("store.Open() error = %v", err)
+	}
+	repo, err := st.CreateRepository(ctx, store.CreateRepositoryParams{
+		Name:     "boot-repo",
+		Type:     store.RepoTypeLocal,
+		Location: filepath.Join(t.TempDir(), "restic-repo"),
+		Origin:   store.RepoOriginAttach,
+		Password: []byte(repoPassword),
+	})
+	if err != nil {
+		t.Fatalf("CreateRepository() error = %v", err)
+	}
+	plan, err := st.CreatePlan(ctx, store.CreatePlanParams{
+		Name:    "boot-plan",
+		RepoID:  repo.ID,
+		Sources: []string{"/data"},
+	})
+	if err != nil {
+		t.Fatalf("CreatePlan() error = %v", err)
+	}
+
+	base := time.Date(2026, 8, 1, 12, 0, 0, 0, time.UTC)
+	stale1, err := st.CreateRun(ctx, store.CreateRunParams{
+		RepoID: repo.ID, PlanID: &plan.ID, Operation: "backup", StartedAt: base,
+	})
+	if err != nil {
+		t.Fatalf("CreateRun(stale1) error = %v", err)
+	}
+	stale2, err := st.CreateRun(ctx, store.CreateRunParams{
+		RepoID: repo.ID, Operation: "check", StartedAt: base.Add(time.Minute),
+	})
+	if err != nil {
+		t.Fatalf("CreateRun(stale2) error = %v", err)
+	}
+	completed, err := st.CreateRun(ctx, store.CreateRunParams{
+		RepoID: repo.ID, PlanID: &plan.ID, Operation: "backup", StartedAt: base.Add(2 * time.Minute),
+	})
+	if err != nil {
+		t.Fatalf("CreateRun(completed) error = %v", err)
+	}
+	if _, err := st.FinishRun(ctx, completed.ID, store.FinishRunParams{Status: store.RunStatusCompleted}); err != nil {
+		t.Fatalf("FinishRun(completed) error = %v", err)
+	}
+	failed, err := st.CreateRun(ctx, store.CreateRunParams{
+		RepoID: repo.ID, Operation: "backup", StartedAt: base.Add(3 * time.Minute),
+	})
+	if err != nil {
+		t.Fatalf("CreateRun(failed) error = %v", err)
+	}
+	if _, err := st.FinishRun(ctx, failed.ID, store.FinishRunParams{Status: store.RunStatusFailed, ErrorMsg: "disk full"}); err != nil {
+		t.Fatalf("FinishRun(failed) error = %v", err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatalf("st.Close() error = %v", err)
+	}
+
+	const adminToken = "boot-recovery-admin-token-0123456789"
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	addrCh := make(chan string, 1)
+	done := make(chan error, 1)
+	env := envMap(map[string]string{
+		secret.EnvMasterKey: testMasterKeyHex(),
+		api.EnvAdminToken:   adminToken,
+		"DREY_LISTEN":       "127.0.0.1:0",
+		"DREY_DB_PATH":      dbPath,
+		"DREY_RESTIC_PATH":  "/nonexistent/restic-must-not-run",
+		"DREY_LOG_LEVEL":    "error",
+	})
+	go func() {
+		done <- runServer(runCtx, nil, env, func(addr string) { addrCh <- addr })
+	}()
+
+	var addr string
+	select {
+	case addr = <-addrCh:
+	case err := <-done:
+		t.Fatalf("runServer() exited early: %v", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for server to listen")
+	}
+
+	baseURL := "http://" + addr
+
+	// Unauthenticated request to /api/v1/state must be rejected.
+	unauthedResp, err := http.Get(baseURL + "/api/v1/state")
+	if err != nil {
+		t.Fatalf("unauthenticated GET /api/v1/state error = %v", err)
+	}
+	unauthedResp.Body.Close()
+	if unauthedResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated status = %d, want 401", unauthedResp.StatusCode)
+	}
+
+	// Authenticated request must return recovered state with masked secrets.
+	req, err := http.NewRequest(http.MethodGet, baseURL+"/api/v1/state", nil)
+	if err != nil {
+		t.Fatalf("NewRequest() error = %v", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+adminToken)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("GET /api/v1/state error = %v", err)
+	}
+	rawBytes, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if err != nil {
+		t.Fatalf("ReadAll() error = %v", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/v1/state status = %d, want 200: %s", resp.StatusCode, string(rawBytes))
+	}
+
+	raw := string(rawBytes)
+	if strings.Contains(raw, repoPassword) || strings.Contains(raw, adminToken) {
+		t.Fatalf("state response leaked a secret")
+	}
+
+	var state struct {
+		Repositories []struct {
+			ID       string `json:"id"`
+			Password string `json:"password"`
+		} `json:"repositories"`
+		Plans []struct {
+			ID string `json:"id"`
+		} `json:"plans"`
+		RecentRuns []struct {
+			ID         string     `json:"id"`
+			Status     string     `json:"status"`
+			Error      string     `json:"error"`
+			FinishedAt *time.Time `json:"finished_at"`
+			Cancelable bool       `json:"cancelable"`
+		} `json:"recent_runs"`
+		Counts struct {
+			Repos       int `json:"repos"`
+			Plans       int `json:"plans"`
+			Runs        int `json:"runs"`
+			Running     int `json:"running"`
+			Interrupted int `json:"interrupted"`
+			Failed      int `json:"failed"`
+		} `json:"counts"`
+	}
+	if err := json.Unmarshal(rawBytes, &state); err != nil {
+		t.Fatalf("Unmarshal(state) error = %v", err)
+	}
+
+	if len(state.Repositories) != 1 || state.Repositories[0].Password != "***" {
+		t.Fatalf("repositories = %+v, want 1 repo with masked password", state.Repositories)
+	}
+	if len(state.Plans) != 1 || state.Plans[0].ID != plan.ID {
+		t.Fatalf("plans = %+v, want plan %q", state.Plans, plan.ID)
+	}
+	if state.Counts.Repos != 1 || state.Counts.Plans != 1 || state.Counts.Runs != 4 ||
+		state.Counts.Running != 0 || state.Counts.Interrupted != 2 || state.Counts.Failed != 1 {
+		t.Fatalf("counts = %+v", state.Counts)
+	}
+	if len(state.RecentRuns) != 4 {
+		t.Fatalf("recent_runs len = %d, want 4", len(state.RecentRuns))
+	}
+
+	byID := make(map[string]struct {
+		Status     string
+		Error      string
+		FinishedAt *time.Time
+		Cancelable bool
+	}, len(state.RecentRuns))
+	for _, r := range state.RecentRuns {
+		byID[r.ID] = struct {
+			Status     string
+			Error      string
+			FinishedAt *time.Time
+			Cancelable bool
+		}{r.Status, r.Error, r.FinishedAt, r.Cancelable}
+	}
+
+	for _, id := range []string{stale1.ID, stale2.ID} {
+		got, ok := byID[id]
+		if !ok {
+			t.Fatalf("missing stale run %q in recent_runs", id)
+		}
+		if got.Status != string(store.RunStatusInterrupted) || got.Error == "" || got.FinishedAt == nil || got.Cancelable {
+			t.Fatalf("stale run %q = %+v, want interrupted with error, finished_at, cancelable=false", id, got)
+		}
+	}
+	if got := byID[completed.ID]; got.Status != string(store.RunStatusCompleted) {
+		t.Fatalf("completed run status = %q, want completed", got.Status)
+	}
+	if got := byID[failed.ID]; got.Status != string(store.RunStatusFailed) {
+		t.Fatalf("failed run status = %q, want failed", got.Status)
+	}
+
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("runServer() shutdown error = %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("runServer() did not shut down gracefully")
 	}
 }

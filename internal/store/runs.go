@@ -110,6 +110,56 @@ func (s *Store) ListRunningRuns(ctx context.Context) ([]Run, error) {
 		ORDER BY started_at, id`, string(RunStatusRunning))
 }
 
+// RunCounts summarizes run totals across all statuses.
+type RunCounts struct {
+	Total                 int
+	Running               int
+	Completed             int
+	CompletedWithWarnings int
+	Failed                int
+	Interrupted           int
+	Canceled              int
+}
+
+// CountRuns returns the number of runs grouped by status and the overall total.
+func (s *Store) CountRuns(ctx context.Context) (RunCounts, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT status, COUNT(*) FROM runs GROUP BY status`)
+	if err != nil {
+		return RunCounts{}, fmt.Errorf("store: count runs: %w", classifyError(err))
+	}
+	defer rows.Close()
+
+	var counts RunCounts
+	for rows.Next() {
+		var (
+			status string
+			n      int
+		)
+		if err := rows.Scan(&status, &n); err != nil {
+			return RunCounts{}, fmt.Errorf("store: scan run count: %w", err)
+		}
+		counts.Total += n
+		switch RunStatus(status) {
+		case RunStatusRunning:
+			counts.Running = n
+		case RunStatusCompleted:
+			counts.Completed = n
+		case RunStatusCompletedWithWarnings:
+			counts.CompletedWithWarnings = n
+		case RunStatusFailed:
+			counts.Failed = n
+		case RunStatusInterrupted:
+			counts.Interrupted = n
+		case RunStatusCanceled:
+			counts.Canceled = n
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return RunCounts{}, fmt.Errorf("store: count runs: %w", err)
+	}
+	return counts, nil
+}
+
 // FinishRun closes a running run. Status must be terminal (completed,
 // completed_with_warnings, failed, interrupted or canceled).
 func (s *Store) FinishRun(ctx context.Context, id string, params FinishRunParams) (*Run, error) {

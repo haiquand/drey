@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -160,6 +161,10 @@ func newHandler(st *store.Store, runner *core.Runner, bus *core.EventBus, restHa
 
 // run starts the server and blocks until ctx is canceled or the listener fails.
 func run(ctx context.Context, args []string, getenv func(string) string) error {
+	return runServer(ctx, args, getenv, nil)
+}
+
+func runServer(ctx context.Context, args []string, getenv func(string) string, onListen func(addr string)) error {
 	cfg, err := loadConfig(args, getenv)
 	if err != nil {
 		return err
@@ -231,9 +236,17 @@ func run(ctx context.Context, args []string, getenv func(string) string) error {
 		"admin_auth", adminToken != "",
 	)
 
+	ln, err := net.Listen("tcp", cfg.listen)
+	if err != nil {
+		return fmt.Errorf("listen on %s: %w", cfg.listen, err)
+	}
+	if onListen != nil {
+		onListen(ln.Addr().String())
+	}
+
 	serveErr := make(chan error, 1)
 	go func() {
-		serveErr <- server.ListenAndServe()
+		serveErr <- server.Serve(ln)
 	}()
 
 	select {
