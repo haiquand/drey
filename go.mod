@@ -3,6 +3,7 @@ module github.com/haiquand/drey
 go 1.27.4
 
 require (
+	github.com/go-chi/chi/v5 v5.5.0
 	github.com/restic/rest-server v0.15.0
 	modernc.org/sqlite v1.64.0
 )

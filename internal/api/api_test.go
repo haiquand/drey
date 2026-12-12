@@ -1,0 +1,368 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/haiquand/drey/internal/core"
+	"github.com/haiquand/drey/internal/secret"
+	"github.com/haiquand/drey/internal/store"
+)
+
+// --- fakes ------------------------------------------------------------------
+
+type initCall struct {
+	repo core.Repository
+	opts core.InitOptions
+}
+
+type verifyCall struct {
+	repo core.Repository
+}
+
+type fakeRestic struct {
+	mu sync.Mutex
+
+	initCalls      []initCall
+	initErr        error
+	verifyCalls    []verifyCall
+	verifyErr      error
+	snapshotsCalls []core.Repository
+	snapshotsOut   *core.SnapshotsResult
+	snapshotsErr   error
+	backupCalls    []core.BackupOptions
+	backupFn       func(ctx context.Context, repo core.Repository, opts core.BackupOptions) (*core.BackupResult, error)
+
+	// panicInit/panicSnapshots make the fake panic with an arbitrary value so
+	// handler-level panic handling can be tested.
+	panicInit      any
+	panicSnapshots any
+}
+
+func (f *fakeRestic) Init(_ context.Context, repo core.Repository, opts core.InitOptions) (*core.InitResult, error) {
+	f.mu.Lock()
+	f.initCalls = append(f.initCalls, initCall{repo: repo, opts: opts})
+	err, panicValue := f.initErr, f.panicInit
+	f.mu.Unlock()
+	if panicValue != nil {
+		panic(panicValue)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &core.InitResult{CommandResult: core.CommandResult{Operation: core.OperationInit, Status: core.StatusCompleted}}, nil
+}
+
+func (f *fakeRestic) VerifyExisting(_ context.Context, repo core.Repository, _ ...core.VerifyOptions) (*core.VerifyResult, error) {
+	f.mu.Lock()
+	f.verifyCalls = append(f.verifyCalls, verifyCall{repo: repo})
+	err := f.verifyErr
+	f.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	return &core.VerifyResult{CommandResult: core.CommandResult{Operation: core.OperationVerifyExisting, Status: core.StatusCompleted}}, nil
+}
+
+func (f *fakeRestic) Snapshots(_ context.Context, repo core.Repository, _ core.SnapshotsOptions) (*core.SnapshotsResult, error) {
+	f.mu.Lock()
+	f.snapshotsCalls = append(f.snapshotsCalls, repo)
+	out, err, panicValue := f.snapshotsOut, f.snapshotsErr, f.panicSnapshots
+	f.mu.Unlock()
+	if panicValue != nil {
+		panic(panicValue)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if out == nil {
+		out = &core.SnapshotsResult{}
+	}
+	return out, nil
+}
+
+func (f *fakeRestic) Backup(ctx context.Context, repo core.Repository, opts core.BackupOptions) (*core.BackupResult, error) {
+	f.mu.Lock()
+	f.backupCalls = append(f.backupCalls, opts)
+	fn := f.backupFn
+	f.mu.Unlock()
+	if fn == nil {
+		return &core.BackupResult{CommandResult: core.CommandResult{
+			RunID:     opts.RunID,
+			Operation: core.OperationBackup,
+			Status:    core.StatusCompleted,
+		}}, nil
+	}
+	return fn(ctx, repo, opts)
+}
+
+// coreSnapshotsResult builds a one-snapshot result for endpoint tests.
+func coreSnapshotsResult() *core.SnapshotsResult {
+	return &core.SnapshotsResult{
+		CommandResult: core.CommandResult{Operation: core.OperationSnapshots, Status: core.StatusCompleted},
+		Snapshots: []core.Snapshot{{
+			ID:       "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+			ShortID:  "01234567",
+			Hostname: "test",
+		}},
+	}
+}
+
+type coreRepositoryCall = core.Repository
+
+func (f *fakeRestic) counts() (init, verify, snapshots, backup int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.initCalls), len(f.verifyCalls), len(f.snapshotsCalls), len(f.backupCalls)
+}
+
+// --- test environment -------------------------------------------------------
+
+// syncBuffer is a goroutine-safe log sink for logger-capture tests.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+type testEnv struct {
+	t           *testing.T
+	store       *store.Store
+	key         *secret.Key
+	restic      *fakeRestic
+	events      *core.EventBus
+	invalidated []string
+	server      *Server
+}
+
+func testKey(t *testing.T) *secret.Key {
+	t.Helper()
+	raw := make([]byte, secret.KeySize)
+	for i := range raw {
+		raw[i] = byte(0x40 + i*3)
+	}
+	key, err := secret.NewKey(raw)
+	if err != nil {
+		t.Fatalf("secret.NewKey() error = %v", err)
+	}
+	return key
+}
+
+func newTestStore(t *testing.T) *store.Store {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "drey.db")
+	st, err := store.Open(context.Background(), path, store.WithSecretKey(testKey(t)))
+	if err != nil {
+		t.Fatalf("store.Open() error = %v", err)
+	}
+	t.Cleanup(func() {
+		if err := st.Close(); err != nil {
+			t.Errorf("store.Close() error = %v", err)
+		}
+	})
+	return st
+}
+
+func newTestEnv(t *testing.T, mutate ...func(*Config)) *testEnv {
+	t.Helper()
+	env := &testEnv{
+		t:      t,
+		store:  newTestStore(t),
+		key:    testKey(t),
+		restic: &fakeRestic{},
+		events: core.NewEventBus(),
+	}
+	cfg := Config{
+		Store:   env.store,
+		Restic:  env.restic,
+		Events:  env.events,
+		Version: "test-version",
+		Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
+		InvalidateRepository: func(name string) {
+			env.invalidated = append(env.invalidated, name)
+		},
+	}
+	for _, m := range mutate {
+		m(&cfg)
+	}
+	server, err := New(cfg)
+	if err != nil {
+		t.Fatalf("api.New() error = %v", err)
+	}
+	t.Cleanup(server.Close)
+	env.server = server
+	return env
+}
+
+func (e *testEnv) request(method, path string, body any) *httptest.ResponseRecorder {
+	e.t.Helper()
+	var reader io.Reader
+	switch value := body.(type) {
+	case nil:
+	case string:
+		reader = bytes.NewReader([]byte(value))
+	default:
+		encoded, err := json.Marshal(value)
+		if err != nil {
+			e.t.Fatalf("json.Marshal(%T) error = %v", body, err)
+		}
+		reader = bytes.NewReader(encoded)
+	}
+	req := httptest.NewRequest(method, path, reader)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	rec := httptest.NewRecorder()
+	e.server.Router().ServeHTTP(rec, req)
+	return rec
+}
+
+func (e *testEnv) requestContext(ctx context.Context, method, path string) *httptest.ResponseRecorder {
+	e.t.Helper()
+	req := httptest.NewRequest(method, path, nil).WithContext(ctx)
+	rec := httptest.NewRecorder()
+	e.server.Router().ServeHTTP(rec, req)
+	return rec
+}
+
+func decodeBody(t *testing.T, rec *httptest.ResponseRecorder, dst any) {
+	t.Helper()
+	if err := json.Unmarshal(rec.Body.Bytes(), dst); err != nil {
+		t.Fatalf("cannot decode response %q: %v", rec.Body.String(), err)
+	}
+}
+
+func (e *testEnv) createRepositoryViaStore(name, location, password string) *store.Repository {
+	e.t.Helper()
+	repository, err := e.store.CreateRepository(context.Background(), store.CreateRepositoryParams{
+		Name:     name,
+		Type:     store.RepoTypeLocal,
+		Location: location,
+		Origin:   store.RepoOriginAttach,
+		Password: []byte(password),
+	})
+	if err != nil {
+		e.t.Fatalf("CreateRepository(%q) error = %v", name, err)
+	}
+	return repository
+}
+
+func (e *testEnv) createPlanViaStore(name string, repository *store.Repository, sources ...string) *store.Plan {
+	e.t.Helper()
+	if len(sources) == 0 {
+		sources = []string{"/data"}
+	}
+	plan, err := e.store.CreatePlan(context.Background(), store.CreatePlanParams{
+		Name:    name,
+		RepoID:  repository.ID,
+		Sources: sources,
+	})
+	if err != nil {
+		e.t.Fatalf("CreatePlan(%q) error = %v", name, err)
+	}
+	return plan
+}
+
+func (e *testEnv) waitForRunStatus(runID string, want store.RunStatus, timeout time.Duration) *store.Run {
+	e.t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		run, err := e.store.GetRun(context.Background(), runID)
+		if err != nil {
+			e.t.Fatalf("GetRun(%q) error = %v", runID, err)
+		}
+		if run.Status == want {
+			return run
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	run, _ := e.store.GetRun(context.Background(), runID)
+	e.t.Fatalf("run %q status = %q, want %q after %v", runID, run.Status, want, timeout)
+	return nil
+}
+
+// --- simple endpoints -------------------------------------------------------
+
+func TestHealthz(t *testing.T) {
+	env := newTestEnv(t)
+	rec := env.request(http.MethodGet, "/healthz", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	if got := rec.Header().Get("Content-Type"); got != "application/json; charset=utf-8" {
+		t.Fatalf("Content-Type = %q", got)
+	}
+	var body struct {
+		Status string `json:"status"`
+	}
+	decodeBody(t, rec, &body)
+	if body.Status != "ok" {
+		t.Fatalf("status = %q, want ok", body.Status)
+	}
+}
+
+func TestVersion(t *testing.T) {
+	env := newTestEnv(t)
+	rec := env.request(http.MethodGet, "/api/v1/version", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	var body versionResponse
+	decodeBody(t, rec, &body)
+	if body.Version != "test-version" || body.Component != "drey-server" || body.GoVersion == "" {
+		t.Fatalf("version response = %+v", body)
+	}
+}
+
+func TestUnknownRouteIs404(t *testing.T) {
+	env := newTestEnv(t)
+	for _, path := range []string{"/api/v1/nope", "/nope", "/api/v1/repos/x/y/z"} {
+		if rec := env.request(http.MethodGet, path, nil); rec.Code != http.StatusNotFound {
+			t.Fatalf("%s status = %d, want 404", path, rec.Code)
+		}
+	}
+}
+
+func TestNewValidation(t *testing.T) {
+	if _, err := New(Config{}); err == nil {
+		t.Fatal("New() without store error = nil, want error")
+	}
+	if _, err := New(Config{Store: &store.Store{}}); err == nil {
+		t.Fatal("New() without restic error = nil, want error")
+	}
+}
+
+func TestSanitizeSecret(t *testing.T) {
+	if got := sanitizeSecret("password=hunter2 ok", []byte("hunter2")); got != "password=*** ok" {
+		t.Fatalf("sanitizeSecret() = %q", got)
+	}
+	if got := sanitizeSecret("no secret", nil); got != "no secret" {
+		t.Fatalf("sanitizeSecret(no secret) = %q", got)
+	}
+	if got := sanitizeSecret("empty secret is fine", []byte("")); got != "empty secret is fine" {
+		t.Fatalf("sanitizeSecret(empty) = %q", got)
+	}
+}
+
+var errStop = errors.New("stop")

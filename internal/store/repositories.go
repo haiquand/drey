@@ -99,6 +99,29 @@ func (s *Store) ListRepositories(ctx context.Context) ([]Repository, error) {
 	return repositories, nil
 }
 
+// DecryptRepositoryPassword opens the sealed password of a stored repository.
+//
+// The plaintext is handed to the caller only (restic needs it) and must never be
+// logged, returned over the API or written to disk.
+func (s *Store) DecryptRepositoryPassword(repository *Repository) ([]byte, error) {
+	if repository == nil {
+		return nil, fmt.Errorf("%w: repository is required", ErrInvalid)
+	}
+	if s.key == nil {
+		return nil, fmt.Errorf("store: decrypt repository password: %w", ErrNoSecretKey)
+	}
+	if repository.Password.Empty() {
+		return nil, fmt.Errorf("%w: repository %q has no stored password", ErrInvalid, repository.Name)
+	}
+	// Repository passwords are sealed with the row id as AAD, so opening them
+	// requires the same purpose and id (see CreateRepository).
+	plaintext, err := s.key.DecryptWithContext(repository.Password, repositoryPasswordPurpose, repository.ID)
+	if err != nil {
+		return nil, fmt.Errorf("store: decrypt repository %q password: %w", repository.Name, err)
+	}
+	return plaintext, nil
+}
+
 // UpdateRepository applies the non-nil fields and returns the stored row.
 func (s *Store) UpdateRepository(ctx context.Context, id string, params UpdateRepositoryParams) (*Repository, error) {
 	var updated *Repository

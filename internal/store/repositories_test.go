@@ -393,3 +393,54 @@ func TestRepositoryErrorsDoNotLeakPassword(t *testing.T) {
 		t.Fatalf("error message leaks the password: %q", err)
 	}
 }
+
+func TestDecryptRepositoryPassword(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	const plaintext = "sealed-password-plaintext"
+	repository, err := s.CreateRepository(ctx, CreateRepositoryParams{
+		Name:     "decrypt",
+		Type:     RepoTypeLocal,
+		Location: "/srv/restic/decrypt",
+		Origin:   RepoOriginAttach,
+		Password: []byte(plaintext),
+	})
+	if err != nil {
+		t.Fatalf("CreateRepository() error = %v", err)
+	}
+
+	got, err := s.DecryptRepositoryPassword(repository)
+	if err != nil {
+		t.Fatalf("DecryptRepositoryPassword() error = %v", err)
+	}
+	if string(got) != plaintext {
+		t.Fatalf("DecryptRepositoryPassword() = %q, want the plaintext", got)
+	}
+
+	if _, err := s.DecryptRepositoryPassword(nil); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("DecryptRepositoryPassword(nil) error = %v, want ErrInvalid", err)
+	}
+	if _, err := s.DecryptRepositoryPassword(&Repository{Name: "empty"}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("DecryptRepositoryPassword(empty) error = %v, want ErrInvalid", err)
+	}
+
+	// A Store without a key cannot open the ciphertext and must say so.
+	keyless, err := Open(context.Background(), testDBPath(t))
+	if err != nil {
+		t.Fatalf("Open() error = %v", err)
+	}
+	defer keyless.Close()
+	if _, err := keyless.DecryptRepositoryPassword(repository); !errors.Is(err, ErrNoSecretKey) {
+		t.Fatalf("DecryptRepositoryPassword() without key error = %v, want ErrNoSecretKey", err)
+	}
+
+	// Corrupted ciphertext must fail authentication without echoing anything.
+	corrupted := *repository
+	corrupted.Password = append(secret.Ciphertext(nil), repository.Password...)
+	corrupted.Password[len(corrupted.Password)-1] ^= 0xff
+	if _, err := s.DecryptRepositoryPassword(&corrupted); err == nil {
+		t.Fatal("DecryptRepositoryPassword(corrupted) error = nil, want error")
+	} else if strings.Contains(err.Error(), plaintext) {
+		t.Fatalf("error leaks the password: %q", err)
+	}
+}

@@ -1,11 +1,248 @@
+// Command drey-server runs Drey's control plane: the /api/v1 HTTP API and the
+// restic REST backend at /rest/.
+//
+// The server owns the SQLite database, the master key (DREY_MASTER_KEY or
+// DREY_MASTER_KEY_FILE), the restic runner and the emitted run events. On
+// startup it marks runs left "running" by a previous process as interrupted; it
+// never re-runs a backup and never unlocks a repository by itself.
+//
+// The restic REST backend is mounted here and only here: cmd/agent and
+// cmd/desktop reach it over the network, and internal/core stays transport-free
+// (make check-arch enforces both).
 package main
 
 import (
+	"context"
+	"errors"
+	"flag"
 	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
 
+	"github.com/haiquand/drey/internal/api"
+	"github.com/haiquand/drey/internal/core"
+	"github.com/haiquand/drey/internal/restserver"
+	"github.com/haiquand/drey/internal/secret"
+	"github.com/haiquand/drey/internal/store"
 	"github.com/haiquand/drey/internal/version"
 )
 
+const (
+	defaultListen     = ":8080"
+	defaultDBPath     = "drey.db"
+	defaultResticPath = "restic"
+	defaultLogLevel   = "info"
+	// defaultShutdownTimeout bounds the graceful shutdown drain.
+	defaultShutdownTimeout = 20 * time.Second
+	// readHeaderTimeout caps how long a client may take to send headers.
+	readHeaderTimeout = 10 * time.Second
+)
+
 func main() {
-	fmt.Println(version.Info("drey-server"))
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := run(ctx, os.Args[1:], os.Getenv); err != nil {
+		fmt.Fprintln(os.Stderr, "drey-server:", err)
+		os.Exit(1)
+	}
+}
+
+// config is the resolved server configuration. Environment variables provide the
+// defaults; command line flags override them.
+type config struct {
+	listen          string
+	dbPath          string
+	resticPath      string
+	logLevel        slog.Level
+	shutdownTimeout time.Duration
+}
+
+func loadConfig(args []string, getenv func(string) string) (config, error) {
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	cfg := config{
+		listen:          defaultListen,
+		dbPath:          defaultDBPath,
+		resticPath:      defaultResticPath,
+		logLevel:        slog.LevelInfo,
+		shutdownTimeout: defaultShutdownTimeout,
+	}
+	if value := strings.TrimSpace(getenv("DREY_LISTEN")); value != "" {
+		cfg.listen = value
+	}
+	if value := strings.TrimSpace(getenv("DREY_DB_PATH")); value != "" {
+		cfg.dbPath = value
+	}
+	if value := strings.TrimSpace(getenv("DREY_RESTIC_PATH")); value != "" {
+		cfg.resticPath = value
+	}
+	logLevel := strings.TrimSpace(getenv("DREY_LOG_LEVEL"))
+	if logLevel == "" {
+		logLevel = defaultLogLevel
+	}
+
+	fs := flag.NewFlagSet("drey-server", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	fs.StringVar(&cfg.listen, "listen", cfg.listen, "address the HTTP server listens on")
+	fs.StringVar(&cfg.dbPath, "db", cfg.dbPath, "path of the SQLite database")
+	fs.StringVar(&cfg.resticPath, "restic", cfg.resticPath, "restic binary to execute")
+	fs.StringVar(&logLevel, "log-level", logLevel, "log level (debug, info, warn, error)")
+	if err := fs.Parse(args); err != nil {
+		return config{}, fmt.Errorf("parse flags: %w", err)
+	}
+
+	level, err := parseLogLevel(logLevel)
+	if err != nil {
+		return config{}, err
+	}
+	cfg.logLevel = level
+
+	switch {
+	case strings.TrimSpace(cfg.listen) == "":
+		return config{}, errors.New("listen address must not be empty")
+	case strings.TrimSpace(cfg.dbPath) == "":
+		return config{}, errors.New("database path must not be empty")
+	case strings.TrimSpace(cfg.resticPath) == "":
+		return config{}, errors.New("restic path must not be empty")
+	}
+	return cfg, nil
+}
+
+func parseLogLevel(value string) (slog.Level, error) {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "debug":
+		return slog.LevelDebug, nil
+	case "info":
+		return slog.LevelInfo, nil
+	case "warn", "warning":
+		return slog.LevelWarn, nil
+	case "error":
+		return slog.LevelError, nil
+	default:
+		return 0, fmt.Errorf("unknown log level %q (want debug, info, warn or error)", value)
+	}
+}
+
+// newMux mounts the restic REST backend under /rest/ and everything else on the
+// control plane router. The /rest/ mount exists only in this command.
+func newMux(apiHandler, restHandler http.Handler) *http.ServeMux {
+	mux := http.NewServeMux()
+	mux.Handle("/rest/", restHandler)
+	mux.Handle("/", apiHandler)
+	return mux
+}
+
+// newHandler wires the control plane and the restic REST backend together. The
+// restserver handler is passed to the API so repository changes evict its cached
+// protocol handlers.
+func newHandler(st *store.Store, runner *core.Runner, bus *core.EventBus, restHandler *restserver.Handler, logger *slog.Logger) (http.Handler, *api.Server, error) {
+	apiServer, err := api.New(api.Config{
+		Store:                st,
+		Restic:               runner,
+		Events:               bus,
+		InvalidateRepository: restHandler.InvalidateRepository,
+		Version:              version.Version,
+		Logger:               logger,
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return newMux(apiServer.Router(), restHandler), apiServer, nil
+}
+
+// run starts the server and blocks until ctx is canceled or the listener fails.
+func run(ctx context.Context, args []string, getenv func(string) string) error {
+	cfg, err := loadConfig(args, getenv)
+	if err != nil {
+		return err
+	}
+	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: cfg.logLevel}))
+
+	key, err := secret.LoadKeyFromEnvFunc(getenv, nil)
+	if err != nil {
+		// The error names the missing variable, never key material.
+		return err
+	}
+	st, err := store.Open(ctx, cfg.dbPath, store.WithSecretKey(key))
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err := st.Close(); err != nil {
+			logger.Error("close store", "error", err)
+		}
+	}()
+
+	// Startup crash recovery: close runs a previous process left running. This
+	// never re-runs a backup and never unlocks a repository.
+	recovered, err := api.RecoverRuns(ctx, st, logger)
+	if err != nil {
+		return err
+	}
+
+	bus := core.NewEventBus()
+	defer bus.Close()
+	runner := core.NewRunner(core.RunnerConfig{ResticPath: cfg.resticPath, EventBus: bus})
+
+	adapter := restserver.NewStoreAdapter(st)
+	restHandler, err := restserver.New(restserver.Options{
+		Authenticator:  adapter,
+		Repositories:   adapter,
+		HandlerFactory: restserver.LocalRepoHandlerFactory{},
+	})
+	if err != nil {
+		return err
+	}
+	handler, apiServer, err := newHandler(st, runner, bus, restHandler, logger)
+	if err != nil {
+		return err
+	}
+
+	server := &http.Server{
+		Addr:              cfg.listen,
+		Handler:           handler,
+		ReadHeaderTimeout: readHeaderTimeout,
+	}
+
+	logger.Info("drey-server starting",
+		"component", "drey-server",
+		"version", version.Version,
+		"listen", cfg.listen,
+		"db", cfg.dbPath,
+		"restic", cfg.resticPath,
+		"rest_prefix", restHandler.Prefix(),
+		"recovered_runs", recovered,
+		"key_fingerprint", key.Fingerprint(),
+	)
+
+	serveErr := make(chan error, 1)
+	go func() {
+		serveErr <- server.ListenAndServe()
+	}()
+
+	select {
+	case <-ctx.Done():
+		logger.Info("shutdown requested")
+		// Cancel background backups first so they persist a terminal state, then
+		// drain in-flight HTTP requests.
+		apiServer.Close()
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.shutdownTimeout)
+		defer cancel()
+		if err := server.Shutdown(shutdownCtx); err != nil {
+			return fmt.Errorf("graceful shutdown: %w", err)
+		}
+		return nil
+	case err := <-serveErr:
+		if errors.Is(err, http.ErrServerClosed) {
+			return nil
+		}
+		return fmt.Errorf("listen on %s: %w", cfg.listen, err)
+	}
 }

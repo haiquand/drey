@@ -79,6 +79,19 @@ func (s *Store) GetRun(ctx context.Context, id string) (*Run, error) {
 	return scanRun(row, id)
 }
 
+// DefaultRunListLimit bounds ListRuns when the caller does not pass a limit.
+const DefaultRunListLimit = 100
+
+// ListRuns returns the most recent runs across all plans and repositories,
+// newest first. A non-positive limit falls back to DefaultRunListLimit.
+func (s *Store) ListRuns(ctx context.Context, limit int) ([]Run, error) {
+	if limit <= 0 {
+		limit = DefaultRunListLimit
+	}
+	return s.queryRuns(ctx, `SELECT `+runColumns+` FROM runs
+		ORDER BY started_at DESC, id DESC LIMIT ?`, limit)
+}
+
 // ListRunsByPlan returns the runs of a plan, newest first.
 func (s *Store) ListRunsByPlan(ctx context.Context, planID string) ([]Run, error) {
 	return s.queryRuns(ctx, `SELECT `+runColumns+` FROM runs WHERE plan_id = ?
