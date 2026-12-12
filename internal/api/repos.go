@@ -93,12 +93,7 @@ func (s *Server) handleCreateRepository(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	name, err := requiredText("name", req.Name)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
-		return
-	}
-	location, err := requiredText("location", req.Location)
+	name, err := validateRepositoryName(req.Name)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
@@ -115,6 +110,12 @@ func (s *Server) handleCreateRepository(w http.ResponseWriter, r *http.Request) 
 	origin := store.RepoOrigin(strings.TrimSpace(req.Origin))
 	if origin != store.RepoOriginInit && origin != store.RepoOriginAttach {
 		writeError(w, http.StatusBadRequest, "invalid_request", `origin must be "init" or "attach"`)
+		return
+	}
+	// The location rules depend on the type, so this runs after both are known.
+	location, err := validateRepositoryLocation(repoType, req.Location)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
 
@@ -176,9 +177,23 @@ func (s *Server) handleUpdateRepository(w http.ResponseWriter, r *http.Request) 
 	}
 
 	params := store.UpdateRepositoryParams{
-		Name:      trimmedPointer(req.Name),
-		Location:  trimmedPointer(req.Location),
 		ManagedBy: trimmedPointer(req.ManagedBy),
+	}
+	if req.Name != nil {
+		name, err := validateRepositoryName(*req.Name)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+			return
+		}
+		params.Name = &name
+	}
+	if req.Location != nil {
+		location, err := validateRepositoryLocation(current.Type, *req.Location)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+			return
+		}
+		params.Location = &location
 	}
 	if req.Password != nil {
 		if strings.TrimSpace(*req.Password) == "" {

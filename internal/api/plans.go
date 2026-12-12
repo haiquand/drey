@@ -99,11 +99,21 @@ func (s *Server) handleCreatePlan(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
+	sources, err := validatePlanSources(req.Sources)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	excludes, err := validatePlanExcludes(req.Excludes)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
 	plan, err := s.store.CreatePlan(r.Context(), store.CreatePlanParams{
 		Name:      name,
 		RepoID:    repoID,
-		Sources:   req.Sources,
-		Excludes:  req.Excludes,
+		Sources:   sources,
+		Excludes:  excludes,
 		Tags:      req.Tags,
 		Retention: req.Retention,
 	})
@@ -124,10 +134,24 @@ func (s *Server) handleUpdatePlan(w http.ResponseWriter, r *http.Request) {
 	params := store.UpdatePlanParams{
 		Name:      trimmedPointer(req.Name),
 		RepoID:    trimmedPointer(req.RepoID),
-		Sources:   req.Sources,
-		Excludes:  req.Excludes,
 		Tags:      req.Tags,
 		Retention: req.Retention,
+	}
+	if req.Sources != nil {
+		sources, err := validatePlanSources(*req.Sources)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+			return
+		}
+		params.Sources = &sources
+	}
+	if req.Excludes != nil {
+		excludes, err := validatePlanExcludes(*req.Excludes)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+			return
+		}
+		params.Excludes = &excludes
 	}
 	plan, err := s.store.UpdatePlan(r.Context(), planID, params)
 	if err != nil {

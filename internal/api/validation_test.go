@@ -1,0 +1,255 @@
+package api
+
+import (
+	"net/http"
+	"strings"
+	"testing"
+)
+
+func TestRepositoryNameValidation(t *testing.T) {
+	env := newTestEnv(t)
+	invalid := map[string]string{
+		"parent traversal": "../evil",
+		"nested traversal": "a/../b",
+		"slash":            "a/b",
+		"space":            "with space",
+		"leading dot":      ".hidden",
+		"leading dash":     "-dash",
+		"too long":         strings.Repeat("a", 65),
+		"empty":            "   ",
+		"newline":          "line\nbreak",
+	}
+	for name, repoName := range invalid {
+		t.Run(name, func(t *testing.T) {
+			rec := env.request(http.MethodPost, "/api/v1/repos", map[string]any{
+				"name":     repoName,
+				"type":     "local",
+				"location": "/srv/restic/" + name,
+				"origin":   "init",
+				"password": "password",
+			})
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400: %s", rec.Code, rec.Body.String())
+			}
+		})
+	}
+
+	valid := []string{"ok.name_1-2", "A", strings.Repeat("a", 64), "0numeric"}
+	for i, repoName := range valid {
+		rec := env.request(http.MethodPost, "/api/v1/repos", map[string]any{
+			"name":     repoName,
+			"type":     "local",
+			"location": "/srv/restic/valid-" + string(rune('a'+i)),
+			"origin":   "init",
+			"password": "password",
+		})
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("name %q status = %d, want 201: %s", repoName, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestRepositoryLocationValidation(t *testing.T) {
+	env := newTestEnv(t)
+	tests := map[string]struct {
+		repoType string
+		origin   string
+		location string
+		status   int
+	}{
+		"relative local path":          {"local", "init", "srv/restic/repo", http.StatusBadRequest},
+		"local traversal":              {"local", "init", "/srv/../etc", http.StatusBadRequest},
+		"local traversal at end":       {"local", "init", "/srv/restic/../../etc", http.StatusBadRequest},
+		"local dotdot only":            {"local", "init", "..", http.StatusBadRequest},
+		"local nul byte":               {"local", "init", "/srv/restic/\x00repo", http.StatusBadRequest},
+		"local control character":      {"local", "init", "/srv/restic/\x01repo", http.StatusBadRequest},
+		"local empty":                  {"local", "init", "  ", http.StatusBadRequest},
+		"rest with credentials":        {"rest", "init", "https://user:password@restic.example.com/repo/", http.StatusBadRequest},
+		"rest prefix with credentials": {"rest", "init", "rest:https://user:password@restic.example.com/repo/", http.StatusBadRequest},
+		"rest bad scheme":              {"rest", "init", "ftp://restic.example.com/repo/", http.StatusBadRequest},
+		"rest without host":            {"rest", "init", "https://", http.StatusBadRequest},
+		"rest not a url":               {"rest", "init", "not a url", http.StatusBadRequest},
+		"rest control character":       {"rest", "init", "https://restic.example.com/\x01repo/", http.StatusBadRequest},
+		"valid rest":                   {"rest", "init", "https://restic.example.com/drey/", http.StatusCreated},
+		"valid rest prefix":            {"rest", "init", "rest:https://restic.example.com/drey2/", http.StatusCreated},
+		"valid local":                  {"local", "init", "/srv/restic/location-ok", http.StatusCreated},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			rec := env.request(http.MethodPost, "/api/v1/repos", map[string]any{
+				"name":     "loc-" + strings.ReplaceAll(name, " ", "-"),
+				"type":     tc.repoType,
+				"location": tc.location,
+				"origin":   tc.origin,
+				"password": "location-password",
+			})
+			if rec.Code != tc.status {
+				t.Fatalf("status = %d, want %d: %s", rec.Code, tc.status, rec.Body.String())
+			}
+			if strings.Contains(rec.Body.String(), "location-password") {
+				t.Fatalf("response leaks the password: %s", rec.Body.String())
+			}
+			if tc.status != http.StatusCreated {
+				return
+			}
+			var body repositoryResponse
+			decodeBody(t, rec, &body)
+			if tc.repoType == "rest" {
+				if strings.Contains(body.Location, "@") {
+					t.Fatalf("stored rest location exposes credentials: %q", body.Location)
+				}
+			}
+		})
+	}
+}
+
+func TestRepositoryLocationIsCleaned(t *testing.T) {
+	env := newTestEnv(t)
+	rec := env.request(http.MethodPost, "/api/v1/repos", map[string]any{
+		"name":     "cleaned",
+		"type":     "local",
+		"location": "/srv/restic//nested/../nested/",
+		"origin":   "init",
+		"password": "password",
+	})
+	// ".." is rejected outright, even when it would clean up safely.
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("traversal status = %d, want 400", rec.Code)
+	}
+
+	clean := env.request(http.MethodPost, "/api/v1/repos", map[string]any{
+		"name":     "cleaned",
+		"type":     "local",
+		"location": "/srv/restic//cleaned/",
+		"origin":   "init",
+		"password": "password",
+	})
+	if clean.Code != http.StatusCreated {
+		t.Fatalf("status = %d, want 201: %s", clean.Code, clean.Body.String())
+	}
+	var body repositoryResponse
+	decodeBody(t, clean, &body)
+	if body.Location != "/srv/restic/cleaned" {
+		t.Fatalf("location = %q, want the cleaned path", body.Location)
+	}
+}
+
+func TestUpdateRepositoryLocationValidation(t *testing.T) {
+	env := newTestEnv(t)
+	repository := env.createRepositoryViaStore("patch-location", "/srv/restic/patch", "p")
+
+	for name, location := range map[string]string{
+		"relative":  "srv/elsewhere",
+		"traversal": "/srv/../etc",
+		"nul":       "/srv/\x00",
+		"control":   "/srv/\x01",
+	} {
+		t.Run(name, func(t *testing.T) {
+			rec := env.request(http.MethodPatch, "/api/v1/repos/"+repository.ID, map[string]any{"location": location})
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400: %s", rec.Code, rec.Body.String())
+			}
+		})
+	}
+
+	ok := env.request(http.MethodPatch, "/api/v1/repos/"+repository.ID, map[string]any{"location": "/srv/restic//moved/"})
+	if ok.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", ok.Code, ok.Body.String())
+	}
+	var body repositoryResponse
+	decodeBody(t, ok, &body)
+	if body.Location != "/srv/restic/moved" {
+		t.Fatalf("location = %q, want /srv/restic/moved", body.Location)
+	}
+
+	// Names are validated on update as well.
+	if got := env.request(http.MethodPatch, "/api/v1/repos/"+repository.ID, map[string]any{"name": "bad name"}).Code; got != http.StatusBadRequest {
+		t.Fatalf("unsafe name status = %d, want 400", got)
+	}
+}
+
+func TestPlanSourcesValidation(t *testing.T) {
+	env := newTestEnv(t)
+	repository := env.createRepositoryViaStore("plan-source-validation", "/srv/restic/pv", "p")
+
+	invalid := map[string][]string{
+		"relative":        {"data"},
+		"traversal":       {"/data/../etc"},
+		"traversal only":  {".."},
+		"nul":             {"/data\x00"},
+		"control":         {"/data\x01"},
+		"empty entry":     {""},
+		"one bad of many": {"/data", "../etc"},
+	}
+	for name, sources := range invalid {
+		t.Run(name, func(t *testing.T) {
+			rec := env.request(http.MethodPost, "/api/v1/plans", map[string]any{
+				"name":    "plan-" + strings.ReplaceAll(name, " ", "-"),
+				"repo_id": repository.ID,
+				"sources": sources,
+			})
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400: %s", rec.Code, rec.Body.String())
+			}
+		})
+	}
+
+	created := env.request(http.MethodPost, "/api/v1/plans", map[string]any{
+		"name":     "plan-valid",
+		"repo_id":  repository.ID,
+		"sources":  []string{"/data//nested/", "/var/backups"},
+		"excludes": []string{"*.tmp", "/cache/**"},
+	})
+	if created.Code != http.StatusCreated {
+		t.Fatalf("status = %d, want 201: %s", created.Code, created.Body.String())
+	}
+	var plan planResponse
+	decodeBody(t, created, &plan)
+	if plan.Sources[0] != "/data/nested" {
+		t.Fatalf("sources = %v, want the cleaned path first", plan.Sources)
+	}
+	if plan.Excludes[0] != "*.tmp" {
+		t.Fatalf("excludes = %v, want the pattern preserved", plan.Excludes)
+	}
+
+	// PATCH goes through the same validation.
+	if got := env.request(http.MethodPatch, "/api/v1/plans/"+plan.ID, map[string]any{"sources": []string{"relative"}}).Code; got != http.StatusBadRequest {
+		t.Fatalf("patch relative source status = %d, want 400", got)
+	}
+	if got := env.request(http.MethodPatch, "/api/v1/plans/"+plan.ID, map[string]any{"sources": []string{"/data/../etc"}}).Code; got != http.StatusBadRequest {
+		t.Fatalf("patch traversal source status = %d, want 400", got)
+	}
+	patched := env.request(http.MethodPatch, "/api/v1/plans/"+plan.ID, map[string]any{"sources": []string{"/srv//data/"}})
+	if patched.Code != http.StatusOK {
+		t.Fatalf("patch valid source status = %d, want 200: %s", patched.Code, patched.Body.String())
+	}
+	var patchedPlan planResponse
+	decodeBody(t, patched, &patchedPlan)
+	if patchedPlan.Sources[0] != "/srv/data" {
+		t.Fatalf("patched sources = %v, want /srv/data", patchedPlan.Sources)
+	}
+}
+
+func TestPlanExcludesValidation(t *testing.T) {
+	env := newTestEnv(t)
+	repository := env.createRepositoryViaStore("plan-exclude-validation", "/srv/restic/pe", "p")
+
+	for name, excludes := range map[string][]string{
+		"nul":        {"bad\x00pattern"},
+		"control":    {"bad\x01pattern"},
+		"newline":    {"line\nbreak"},
+		"empty item": {""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rec := env.request(http.MethodPost, "/api/v1/plans", map[string]any{
+				"name":     "exclude-" + strings.ReplaceAll(name, " ", "-"),
+				"repo_id":  repository.ID,
+				"sources":  []string{"/data"},
+				"excludes": excludes,
+			})
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400: %s", rec.Code, rec.Body.String())
+			}
+		})
+	}
+}
