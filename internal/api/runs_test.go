@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -355,5 +358,121 @@ func TestGetRunNotFound(t *testing.T) {
 	env := newTestEnv(t)
 	if got := env.request(http.MethodGet, "/api/v1/runs/missing", nil).Code; got != http.StatusNotFound {
 		t.Fatalf("status = %d, want 404", got)
+	}
+}
+
+func TestConcurrentStartBackupAndClose(t *testing.T) {
+	env := newTestEnv(t)
+	repository := env.createRepositoryViaStore("run-close-race", "/srv/restic/close-race", "p")
+	plan := env.createPlanViaStore("run-close-race-plan", repository, "/data")
+
+	started := make(chan struct{}, 16)
+	env.restic.backupFn = func(ctx context.Context, _ core.Repository, _ core.BackupOptions) (*core.BackupResult, error) {
+		started <- struct{}{}
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+
+	const workers = 12
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	codes := make([]int, workers)
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			// Build the request inline: t.Fatalf must not be called from here.
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/plans/"+plan.ID+"/backup", nil)
+			rec := httptest.NewRecorder()
+			env.server.Router().ServeHTTP(rec, req)
+			codes[i] = rec.Code
+		}(i)
+	}
+	close(start)
+
+	// Wait until at least one request registered a run, then race Close against
+	// the remaining starts. This exercises both outcomes: runs that Close must
+	// cancel and requests that see the closed server and get 503.
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no backup started; the race cannot be exercised")
+	}
+
+	closeDone := make(chan struct{})
+	go func() {
+		env.server.Close()
+		close(closeDone)
+	}()
+	wg.Wait()
+	<-closeDone
+
+	accepted := 0
+	for i, code := range codes {
+		switch code {
+		case http.StatusAccepted:
+			accepted++
+		case http.StatusServiceUnavailable:
+		default:
+			t.Fatalf("worker %d status = %d, want 202 or 503", i, code)
+		}
+	}
+	if accepted == 0 {
+		t.Fatal("no backup was accepted, so the registered-run path was not exercised")
+	}
+
+	// Close waits for every accepted run, so no run may be left running: either
+	// the request was rejected, or its run was canceled and persisted.
+	runs, err := env.store.ListRuns(t.Context(), 100)
+	if err != nil {
+		t.Fatalf("ListRuns() error = %v", err)
+	}
+	terminated := 0
+	for _, run := range runs {
+		if run.Status == store.RunStatusRunning {
+			t.Fatalf("run %q left in running state after Server.Close()", run.ID)
+		}
+		terminated++
+	}
+	if terminated == 0 {
+		t.Fatal("no run rows were persisted; the accepted run was not stored")
+	}
+}
+
+func TestBackupPanicDoesNotLeakPasswordToLogs(t *testing.T) {
+	logs := &syncBuffer{}
+	env := newTestEnv(t, func(cfg *Config) {
+		cfg.Logger = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	})
+	const password = "panic-repository-password"
+	repository := env.createRepositoryViaStore("run-panic", "/srv/restic/panic", password)
+	plan := env.createPlanViaStore("run-panic-plan", repository, "/data")
+
+	env.restic.backupFn = func(_ context.Context, _ core.Repository, _ core.BackupOptions) (*core.BackupResult, error) {
+		panic("restic crashed while using " + password)
+	}
+
+	rec := env.request(http.MethodPost, "/api/v1/plans/"+plan.ID+"/backup", nil)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("status = %d, want 202", rec.Code)
+	}
+	var accepted runResponse
+	decodeBody(t, rec, &accepted)
+
+	run := env.waitForRunStatus(accepted.ID, store.RunStatusFailed, 5*time.Second)
+	if strings.Contains(run.ErrorMsg, password) {
+		t.Fatalf("persisted error leaks the password: %q", run.ErrorMsg)
+	}
+	if !strings.Contains(run.ErrorMsg, maskedPassword) {
+		t.Fatalf("persisted error = %q, want the password masked", run.ErrorMsg)
+	}
+
+	logged := logs.String()
+	if strings.Contains(logged, password) {
+		t.Fatalf("log output leaks the password: %s", logged)
+	}
+	if !strings.Contains(logged, "panicked") || !strings.Contains(logged, maskedPassword) {
+		t.Fatalf("log output = %s, want a sanitized panic entry", logged)
 	}
 }

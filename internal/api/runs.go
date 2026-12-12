@@ -110,7 +110,6 @@ func (s *Server) handleStartBackup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.wg.Add(1)
 	go s.runBackup(runCtx, cancel, run.ID, repository, password, plan)
 
 	writeJSON(w, http.StatusAccepted, toRunResponse(run, true))
@@ -133,8 +132,11 @@ func (s *Server) runBackup(ctx context.Context, cancel context.CancelFunc, runID
 func (s *Server) executeBackup(ctx context.Context, runID string, repository *store.Repository, password []byte, plan *store.Plan) (result *core.BackupResult, err error) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
-			err = fmt.Errorf("backup runner panicked: %v", recovered)
-			s.logger.Error("backup runner panicked", "run_id", runID, "panic", fmt.Sprint(recovered))
+			// A panic may embed the repository password (restic errors do), so
+			// sanitize it before it reaches the log or the persisted run error.
+			detail := sanitizeSecret(fmt.Sprint(recovered), password)
+			err = fmt.Errorf("backup runner panicked: %s", detail)
+			s.logger.Error("backup runner panicked", "run_id", runID, "panic", detail)
 		}
 	}()
 	return s.restic.Backup(ctx, core.Repository{
@@ -221,6 +223,10 @@ func backupSummary(result *core.BackupResult, secrets ...[]byte) json.RawMessage
 	return json.RawMessage(sanitizeSecret(string(encoded), secrets...))
 }
 
+// registerRun records a background run and adds it to the wait group in one
+// critical section. Close sets closed and copies the cancel functions under the
+// same mutex before calling wg.Wait, so a run can never be added after Wait has
+// started (which would race and could leave the shutdown waiting for nothing).
 func (s *Server) registerRun(runID string, cancel context.CancelFunc) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -228,6 +234,7 @@ func (s *Server) registerRun(runID string, cancel context.CancelFunc) bool {
 		return false
 	}
 	s.cancels[runID] = cancel
+	s.wg.Add(1)
 	return true
 }
 

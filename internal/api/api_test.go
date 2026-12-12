@@ -117,6 +117,24 @@ func (f *fakeRestic) counts() (init, verify, snapshots, backup int) {
 
 // --- test environment -------------------------------------------------------
 
+// syncBuffer is a goroutine-safe log sink for logger-capture tests.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
 type testEnv struct {
 	t           *testing.T
 	store       *store.Store
