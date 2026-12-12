@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,7 +17,11 @@ import (
 	"time"
 )
 
-const maxJSONLineBytes = 16 << 20
+const (
+	maxJSONLineBytes    = 16 << 20
+	commandWaitDelay    = 5 * time.Second
+	commandDrainTimeout = time.Second
+)
 
 var protectedResticEnv = map[string]struct{}{
 	"RESTIC_REPOSITORY":       {},
@@ -161,19 +166,22 @@ func (r *Runner) Backup(ctx context.Context, repo Repository, opts BackupOptions
 	args = append(args, opts.Paths...)
 
 	cmd := r.newCommand(ctx, repo, args)
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, fmt.Errorf("backup: open stdout: %w", err)
-	}
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-
 	result := &BackupResult{CommandResult: CommandResult{
 		RunID:     runID,
 		Operation: OperationBackup,
 		Status:    StatusFailed,
 		ExitCode:  -1,
 	}}
+
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		runErr := fmt.Errorf("backup: open stdout: %w", err)
+		r.finishRun(repo, &result.CommandResult, "", runErr)
+		return result, runErr
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+
 	if err := cmd.Start(); err != nil {
 		status, code, runErr := classifyCommand(ctx, OperationBackup, err, "", repo.Password)
 		result.Status = status
@@ -244,8 +252,11 @@ func (r *Runner) Backup(ctx context.Context, repo Repository, opts BackupOptions
 			})
 		}
 	}
-	if err := scanner.Err(); err != nil && parseErr == nil {
-		parseErr = fmt.Errorf("backup: read restic output: %w", err)
+	if err := scanner.Err(); err != nil {
+		if parseErr == nil {
+			parseErr = fmt.Errorf("backup: read restic output: %w", err)
+		}
+		stopCommandAndDrain(cmd, stdout)
 	}
 	waitErr := cmd.Wait()
 
@@ -519,6 +530,9 @@ func (r *Runner) newCommand(ctx context.Context, repo Repository, args []string)
 	full = append(full, r.prefixArgs...)
 	full = append(full, args...)
 	cmd := exec.CommandContext(ctx, r.resticPath, full...)
+	configureCommandProcessGroup(cmd)
+	cmd.Cancel = func() error { return killCommandProcessGroup(cmd) }
+	cmd.WaitDelay = commandWaitDelay
 	extras := make([]string, 0, len(r.env)+len(repo.Env))
 	extras = append(extras, r.env...)
 	extras = append(extras, repo.Env...)
@@ -570,6 +584,29 @@ func runCaptured(cmd *exec.Cmd) (string, string, error) {
 	cmd.Stderr = &stderr
 	err := cmd.Run()
 	return stdout.String(), stderr.String(), err
+}
+
+// stopCommandAndDrain kills the command's process group and closes the stdout
+// pipe before Wait is called. This prevents a scanner failure (for example
+// bufio.ErrTooLong) from leaving Wait blocked on a still-running restic child.
+func stopCommandAndDrain(cmd *exec.Cmd, stdout io.ReadCloser) {
+	_ = killCommandProcessGroup(cmd)
+	if stdout == nil {
+		return
+	}
+
+	drained := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(io.Discard, stdout)
+		close(drained)
+	}()
+	select {
+	case <-drained:
+	case <-time.After(commandDrainTimeout):
+	}
+	// Closing the read side guarantees Wait cannot block even if the process
+	// group kill unexpectedly failed or a descendant escaped the group.
+	_ = stdout.Close()
 }
 
 func classifyCommand(ctx context.Context, op Operation, waitErr error, stderr, password string) (Status, int, error) {

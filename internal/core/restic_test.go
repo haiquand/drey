@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +13,7 @@ import (
 
 const (
 	fakeResticEnv      = "DREY_TEST_FAKE_RESTIC"
+	fakeResticChildEnv = "DREY_TEST_FAKE_RESTIC_CHILD"
 	fakeResticPassword = "fake-restic-s3cr3t-value"
 )
 
@@ -33,6 +35,14 @@ func TestResticHelperProcess(t *testing.T) {
 		return
 	}
 	os.Exit(fakeResticMain(args[sep+1:]))
+}
+
+func TestResticChildProcess(t *testing.T) {
+	if os.Getenv(fakeResticChildEnv) != "1" {
+		return
+	}
+	// Keep stderr open until the parent process group is torn down.
+	time.Sleep(30 * time.Second)
 }
 
 func fakeResticMain(args []string) int {
@@ -90,6 +100,28 @@ func fakeResticMain(args []string) int {
 		}
 		fmt.Println(`{"message_type":"status","percent_done":0.1,"total_files":10,"files_done":1}`)
 		time.Sleep(5 * time.Second)
+		return 0
+	case "fake://backup-cancel-child":
+		if op != "backup" {
+			return 44
+		}
+		child := exec.Command(os.Args[0], "-test.run=TestResticChildProcess")
+		child.Env = append(os.Environ(), fakeResticChildEnv+"=1")
+		child.Stderr = os.Stderr
+		if err := child.Start(); err != nil {
+			fmt.Fprintf(os.Stderr, "fake restic: start child: %v\n", err)
+			return 45
+		}
+		fmt.Println(`{"message_type":"status","percent_done":0.1,"total_files":10,"files_done":1}`)
+		time.Sleep(30 * time.Second)
+		_ = child.Process.Kill()
+		return 0
+	case "fake://backup-oversized-line":
+		if op != "backup" {
+			return 44
+		}
+		_, _ = fmt.Fprint(os.Stdout, strings.Repeat("x", maxJSONLineBytes+1024))
+		time.Sleep(30 * time.Second)
 		return 0
 	case "fake://backup-bad-json":
 		if op != "backup" {
@@ -352,6 +384,121 @@ func TestBackupContextCancellation(t *testing.T) {
 drained:
 	if !sawFailed {
 		t.Fatal("missing run.failed event after cancellation")
+	}
+}
+
+func TestBackupContextCancellationKillsChildProcessGroup(t *testing.T) {
+	if !commandProcessGroupIsolation {
+		t.Skip("process-group teardown is not supported on this platform")
+	}
+
+	runner := newFakeRunner(t)
+	sub := runner.EventBus().SubscribeBuffer(testContext(t), 128)
+	defer sub.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	type outcome struct {
+		result *BackupResult
+		err    error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		result, err := runner.Backup(ctx, fakeRepo("fake://backup-cancel-child"), BackupOptions{Paths: []string{"/data"}})
+		done <- outcome{result: result, err: err}
+	}()
+
+	progressDeadline := time.After(5 * time.Second)
+	for {
+		select {
+		case ev := <-sub.Events():
+			if ev.Type == EventRunProgress {
+				goto started
+			}
+		case <-progressDeadline:
+			t.Fatal("timed out waiting for fake restic child process to start")
+		}
+	}
+
+started:
+	cancel()
+	select {
+	case got := <-done:
+		if !errors.Is(got.err, context.Canceled) {
+			t.Fatalf("Backup() error = %v, want context.Canceled", got.err)
+		}
+		if got.result == nil || got.result.Status != StatusFailed {
+			t.Fatalf("result = %+v, want failed result", got.result)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Backup() did not return promptly after killing the child process group")
+	}
+
+	sawFailed := false
+	for {
+		select {
+		case ev := <-sub.Events():
+			if ev.Type == EventRunFailed {
+				sawFailed = true
+			}
+		default:
+			goto drained
+		}
+	}
+drained:
+	if !sawFailed {
+		t.Fatal("missing run.failed event after child process group teardown")
+	}
+}
+
+func TestBackupOversizedLineKillsCommandAndReturns(t *testing.T) {
+	runner := newFakeRunner(t)
+	sub := runner.EventBus().SubscribeBuffer(testContext(t), 128)
+	defer sub.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	type outcome struct {
+		result *BackupResult
+		err    error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		result, err := runner.Backup(ctx, fakeRepo("fake://backup-oversized-line"), BackupOptions{Paths: []string{"/data"}})
+		done <- outcome{result: result, err: err}
+	}()
+
+	select {
+	case got := <-done:
+		if got.err == nil {
+			t.Fatal("Backup() error = nil, want oversized-line failure")
+		}
+		if !strings.Contains(got.err.Error(), "read restic output") {
+			t.Fatalf("Backup() error = %v, want scanner read failure", got.err)
+		}
+		if got.result == nil || got.result.Status != StatusFailed {
+			t.Fatalf("result = %+v, want failed result", got.result)
+		}
+	case <-time.After(8 * time.Second):
+		t.Fatal("Backup() hung after oversized restic output line")
+	}
+
+	sawFailed := false
+	for {
+		select {
+		case ev := <-sub.Events():
+			if ev.Type == EventRunFailed {
+				sawFailed = true
+			}
+		default:
+			goto drained
+		}
+	}
+drained:
+	if !sawFailed {
+		t.Fatal("missing run.failed event after oversized output line")
 	}
 }
 
