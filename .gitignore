@@ -1,0 +1,37 @@
+# Go build & test artifacts
+/bin/
+/dist/
+*.exe
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+coverage.txt
+
+# Frontend / Node / pnpm
+node_modules/
+.svelte-kit/
+/internal/assets/dist/
+
+# Wails
+/build/bin/
+
+# SQLite
+*.db
+*.db-wal
+*.db-shm
+
+# Secrets & Env
+.env
+.env.*
+*.age
+*.key
+
+# OS & Editor
+.DS_Store
+Thumbs.db
+*.swp
+*~
+.vscode/
+.idea/
