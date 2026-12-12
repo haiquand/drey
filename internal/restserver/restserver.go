@@ -10,14 +10,17 @@
 //   - Credentials are an Agent token presented as the Basic Auth password. The
 //     token plaintext is only ever passed to the Authenticator; it is never
 //     logged, stored, or echoed in a response.
-//   - Unauthenticated requests always get 401 with a Basic challenge, whether or
-//     not the repository exists, so the endpoint cannot be used to enumerate
-//     repository names.
+//   - Authentication happens first. Unauthenticated requests always get 401 with
+//     a Basic challenge, whether or not the repository exists and whether or not
+//     the path is well formed, so error responses cannot be used to enumerate
+//     repository names or fingerprint the routing rules.
 //   - An authenticated token receives 404 for an unknown repository and for a
 //     repository it does not belong to, making the two cases indistinguishable.
-//   - Request paths are rejected unless they match the REST protocol exactly
-//     (no percent-encoding, no ".", "..", empty or over-long segments), and the
-//     repository prefix is stripped before the request reaches upstream.
+//   - Authenticated requests are rejected with 404 unless the path matches the
+//     REST protocol exactly (no percent-encoding, no ".", "..", empty or
+//     over-long segments). The repository prefix is stripped before the request
+//     reaches upstream, and the Authorization / Proxy-Authorization headers are
+//     removed so the Agent token stops at this handler.
 //   - append_only tokens are served by an upstream handler built with
 //     repo.Options{AppendOnly: true}, which forbids DELETE except under locks/
 //     so that `restic unlock` keeps working.
@@ -135,9 +138,12 @@ type Handler struct {
 }
 
 // repoHandlers caches the upstream handlers of a single repository: one that
-// accepts writes and one restricted to append-only mode.
+// accepts writes and one restricted to append-only mode. repoID and location
+// identify what the handlers were built for, so a repository that is replaced or
+// moved is rebuilt instead of served from a stale handler.
 type repoHandlers struct {
 	repoID     string
+	location   string
 	readWrite  http.Handler
 	appendOnly http.Handler
 }
@@ -174,15 +180,16 @@ func New(opts Options) (*Handler, error) {
 // Prefix reports the normalised mount point of the handler.
 func (h *Handler) Prefix() string { return h.prefix }
 
-// ServeHTTP authenticates, resolves the repository and delegates the request to
-// the cached upstream handler after stripping the /rest/{repo} prefix.
+// ServeHTTP authenticates first, then resolves the repository and delegates the
+// request to the cached upstream handler after stripping the /rest/{repo}
+// prefix.
+//
+// Authentication deliberately precedes path validation: an unauthenticated
+// caller must always receive a 401 challenge, even for a malformed path, so
+// error responses cannot be used to fingerprint the routing rules or to probe
+// repository existence. Only an authenticated caller learns that a path is
+// invalid (404).
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	path, ok := h.parseRequestPath(r)
-	if !ok {
-		writeNotFound(w)
-		return
-	}
-
 	username, password, ok := r.BasicAuth()
 	if !ok {
 		writeUnauthorized(w)
@@ -193,6 +200,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// Every authentication failure is indistinguishable, including internal
 		// ones, so the response cannot be used to probe the token store.
 		writeUnauthorized(w)
+		return
+	}
+
+	path, ok := h.parseRequestPath(r)
+	if !ok {
+		writeNotFound(w)
 		return
 	}
 
@@ -223,11 +236,16 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Strip the prefix: upstream expects protocol paths such as /config or
-	// /data/<id>. The parsed remainder is canonical, so no traversal can survive.
-	r.URL.Path = path.remainder
-	r.URL.RawPath = ""
-	handler.ServeHTTP(w, r)
+	// Clone so the mutations are local to this call, then hand upstream the
+	// canonical protocol path and drop every credential header: the upstream
+	// handler has no use for them and the Agent token must not travel further
+	// than this function.
+	forwarded := r.Clone(r.Context())
+	forwarded.URL.Path = path.remainder
+	forwarded.URL.RawPath = ""
+	forwarded.Header.Del("Authorization")
+	forwarded.Header.Del("Proxy-Authorization")
+	handler.ServeHTTP(w, forwarded)
 }
 
 // getOrCreateRepoHandler returns the cached handler for the repository in the
@@ -239,9 +257,12 @@ func (h *Handler) getOrCreateRepoHandler(repository *Repo, appendOnly bool) (htt
 	defer h.mu.Unlock()
 
 	cached := h.handlers[repository.Name]
-	if cached == nil || cached.repoID != repository.ID {
-		// A new repository, or the same name recreated (e.g. attached again).
-		cached = &repoHandlers{repoID: repository.ID}
+	if cached == nil || cached.repoID != repository.ID || cached.location != repository.Location {
+		// A new repository, the same name re-created (e.g. attached again), or
+		// the same repository moved to another location: both the protocol
+		// handler and its filesystem state belong to the old target, so they are
+		// dropped and rebuilt below.
+		cached = &repoHandlers{repoID: repository.ID, location: repository.Location}
 		h.handlers[repository.Name] = cached
 	}
 
@@ -266,7 +287,8 @@ func (h *Handler) getOrCreateRepoHandler(repository *Repo, appendOnly bool) (htt
 }
 
 // InvalidateRepository drops the cached handlers of a repository. It must be
-// called after the repository is deleted or its location changes.
+// called after the repository is deleted. Location changes are detected
+// automatically by getOrCreateRepoHandler, but calling this is always safe.
 func (h *Handler) InvalidateRepository(name string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()

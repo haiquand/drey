@@ -85,19 +85,23 @@ type recordingHandler struct {
 }
 
 type recordedRequest struct {
-	method string
-	path   string
-	query  string
-	auth   string
+	method      string
+	path        string
+	query       string
+	auth        string
+	proxyAuth   string
+	contentType string
 }
 
 func (h *recordingHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.mu.Lock()
 	h.requests = append(h.requests, recordedRequest{
-		method: r.Method,
-		path:   r.URL.Path,
-		query:  r.URL.RawQuery,
-		auth:   r.Header.Get("Authorization"),
+		method:      r.Method,
+		path:        r.URL.Path,
+		query:       r.URL.RawQuery,
+		auth:        r.Header.Get("Authorization"),
+		proxyAuth:   r.Header.Get("Proxy-Authorization"),
+		contentType: r.Header.Get("Content-Type"),
 	})
 	h.mu.Unlock()
 	w.Header().Set("X-Handler-ID", h.id)
@@ -122,6 +126,7 @@ func (h *recordingHandler) count() int {
 
 type factoryCall struct {
 	repoID     string
+	location   string
 	appendOnly bool
 }
 
@@ -139,7 +144,7 @@ func (f *fakeFactory) NewRepoHandler(repository *Repo, appendOnly bool) (http.Ha
 	if f.err != nil {
 		return nil, f.err
 	}
-	f.calls = append(f.calls, factoryCall{repoID: repository.ID, appendOnly: appendOnly})
+	f.calls = append(f.calls, factoryCall{repoID: repository.ID, location: repository.Location, appendOnly: appendOnly})
 	if h, ok := f.handlers[appendOnly]; ok {
 		return h, nil
 	}
@@ -217,6 +222,16 @@ func TestUnauthenticatedReturns401(t *testing.T) {
 		"bad token, existing repo":      {target: "/rest/" + testRepoName + "/config", token: "nope"},
 		"bad token, unknown repo":       {target: "/rest/missing/config", token: "nope"},
 		"empty token, existing repo":    {target: "/rest/" + testRepoName + "/config", token: ""},
+		// Authentication comes before path validation: a malformed path must
+		// still be challenged, never answered with a 404 that reveals routing.
+		"no credentials, traversal path":    {target: "/rest/../config"},
+		"no credentials, dot repo":          {target: "/rest/./config"},
+		"no credentials, encoded traversal": {target: "/rest/" + testRepoName + "/%2e%2e/config"},
+		"no credentials, double slash":      {target: "/rest/" + testRepoName + "//config"},
+		"no credentials, invalid blob id":   {target: "/rest/" + testRepoName + "/data/not-hex"},
+		"bad token, traversal path":         {target: "/rest/../config", token: "nope"},
+		"bad token, invalid blob id":        {target: "/rest/" + testRepoName + "/data/not-hex", token: "nope"},
+		"bad token, outside prefix":         {target: "/not-rest/" + testRepoName + "/config", token: "nope"},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -392,10 +407,17 @@ func TestProxiesWithStrippedPrefix(t *testing.T) {
 		o.HandlerFactory = &fakeFactory{handlers: map[bool]http.Handler{false: backend}}
 	})
 
-	rec := request(t, env.handler, http.MethodPost, "/rest/"+testRepoName+"/snapshots/"+validBlobID+"?create=true", rwToken)
+	req := httptest.NewRequest(http.MethodPost,
+		"/rest/"+testRepoName+"/snapshots/"+validBlobID+"?create=true", strings.NewReader("payload"))
+	req.SetBasicAuth("agent", rwToken)
+	req.Header.Set("Proxy-Authorization", "Basic cHJveHk6c2VjcmV0")
+	req.Header.Set("Content-Type", "application/octet-stream")
+	rec := httptest.NewRecorder()
+	env.handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
 	}
+
 	got := backend.last(t)
 	if got.path != "/snapshots/"+validBlobID {
 		t.Fatalf("upstream path = %q, want the prefix stripped", got.path)
@@ -406,8 +428,15 @@ func TestProxiesWithStrippedPrefix(t *testing.T) {
 	if got.method != http.MethodPost {
 		t.Fatalf("upstream method = %q, want POST", got.method)
 	}
-	if got.auth == "" {
-		t.Fatal("Authorization header was dropped")
+	// The plaintext Agent token must not travel past this handler.
+	if got.auth != "" {
+		t.Fatalf("Authorization header reached upstream: %q", got.auth)
+	}
+	if got.proxyAuth != "" {
+		t.Fatalf("Proxy-Authorization header reached upstream: %q", got.proxyAuth)
+	}
+	if got.contentType != "application/octet-stream" {
+		t.Fatalf("Content-Type = %q, want it preserved", got.contentType)
 	}
 }
 
@@ -446,13 +475,18 @@ func TestRejectsInvalidPaths(t *testing.T) {
 	}
 	for name, target := range tests {
 		t.Run(name, func(t *testing.T) {
-			authBefore, factoryBefore := env.auth.callCount(), env.factory.callCount()
+			authBefore, factoryBefore, lookupBefore := env.auth.callCount(), env.factory.callCount(), env.repos.lookupCount()
 			rec := request(t, env.handler, http.MethodGet, target, rwToken)
 			if rec.Code != http.StatusNotFound {
 				t.Fatalf("status = %d, want 404 for %q", rec.Code, target)
 			}
-			if got := env.auth.callCount(); got != authBefore {
-				t.Fatalf("authenticator calls = %d, want %d: an invalid path must be rejected before authentication", got, authBefore)
+			// An authenticated caller is told the path is invalid; the token is
+			// verified once, but no repository lookup or handler is performed.
+			if got := env.auth.callCount(); got != authBefore+1 {
+				t.Fatalf("authenticator calls = %d, want %d", got, authBefore+1)
+			}
+			if got := env.repos.lookupCount(); got != lookupBefore {
+				t.Fatalf("repository lookups = %d, want %d: an invalid path must not reach the store", got, lookupBefore)
 			}
 			if got := env.factory.callCount(); got != factoryBefore {
 				t.Fatalf("handler creations = %d, want %d for an invalid path", got, factoryBefore)
@@ -598,6 +632,54 @@ func TestHandlerCacheResetsWhenRepositoryIsReplaced(t *testing.T) {
 	}
 	if calls[1].repoID != "replacement-id" {
 		t.Fatalf("second handler built for %q, want replacement-id", calls[1].repoID)
+	}
+}
+
+func TestHandlerCacheRebuildsWhenLocationChanges(t *testing.T) {
+	env := newTestEnv(t)
+	configPath := "/rest/" + testRepoName + "/config"
+
+	// Prime both cached modes for the original location.
+	if rec := request(t, env.handler, http.MethodGet, configPath, rwToken); rec.Code != http.StatusOK {
+		t.Fatalf("read-write status = %d, want 200", rec.Code)
+	}
+	if rec := request(t, env.handler, http.MethodGet, configPath, appendToken); rec.Code != http.StatusOK {
+		t.Fatalf("append-only status = %d, want 200", rec.Code)
+	}
+	if got := env.factory.callCount(); got != 2 {
+		t.Fatalf("handler creations = %d, want 2", got)
+	}
+
+	// Same repository id and name, new location: the cached handlers point at the
+	// old filesystem path and must be rebuilt.
+	env.repos.mu.Lock()
+	env.repos.repos[testRepoName].Location = "/srv/restic/moved"
+	env.repos.mu.Unlock()
+
+	if rec := request(t, env.handler, http.MethodGet, configPath, rwToken); rec.Code != http.StatusOK {
+		t.Fatalf("status after move = %d, want 200", rec.Code)
+	}
+	calls := env.factory.snapshot()
+	if len(calls) != 3 {
+		t.Fatalf("handler creations = %d, want 3 after the location change", len(calls))
+	}
+	if calls[2].repoID != "repo-id" || calls[2].location != "/srv/restic/moved" {
+		t.Fatalf("rebuilt handler = %+v, want the same id at the new location", calls[2])
+	}
+
+	// The rebuilt handler is cached again for the read-write mode...
+	request(t, env.handler, http.MethodGet, configPath, rwToken)
+	if got := env.factory.callCount(); got != 3 {
+		t.Fatalf("handler creations = %d, want 3 for a repeated request", got)
+	}
+	// ...and the append-only variant is rebuilt for the new location as well.
+	request(t, env.handler, http.MethodGet, configPath, appendToken)
+	calls = env.factory.snapshot()
+	if len(calls) != 4 {
+		t.Fatalf("handler creations = %d, want 4 after the append-only request", len(calls))
+	}
+	if calls[3].location != "/srv/restic/moved" || !calls[3].appendOnly {
+		t.Fatalf("append-only handler = %+v, want rebuilt at the new location", calls[3])
 	}
 }
 
