@@ -228,6 +228,12 @@ func (s *Server) buildRouter() http.Handler {
 	}
 	config.OpenAPI.Security = []map[string][]string{{"bearerAuth": {}}}
 
+	// Huma echoes request values in validation errors (errors[].value). Handlers
+	// carry plaintext repository passwords, so those values must be stripped
+	// before any other transformer (the schema-link transformer rewrites the
+	// error body into a map) and before serialization.
+	config.Transformers = append([]huma.Transformer{redactValidationValues}, config.Transformers...)
+
 	s.humaAPI = humachi.New(r, config)
 	s.registerOperations(s.humaAPI)
 	return r
@@ -443,4 +449,32 @@ func (s *Server) recoverPanics(next http.Handler) http.Handler {
 		}()
 		next.ServeHTTP(w, r)
 	})
+}
+
+// redactValidationValues removes the request values Huma echoes back in its
+// ErrorModel (errors[].value) for 400/422 responses. Error messages and the
+// generated schema stay intact; only the echoed values are dropped, because a
+// malformed repository request can contain the plaintext repository password.
+func redactValidationValues(_ huma.Context, _ string, body any) (any, error) {
+	switch model := body.(type) {
+	case *huma.ErrorModel:
+		clearErrorValues(model)
+		return model, nil
+	case huma.ErrorModel:
+		clearErrorValues(&model)
+		return model, nil
+	default:
+		return body, nil
+	}
+}
+
+func clearErrorValues(model *huma.ErrorModel) {
+	if model == nil {
+		return
+	}
+	for _, detail := range model.Errors {
+		if detail != nil {
+			detail.Value = nil
+		}
+	}
 }
