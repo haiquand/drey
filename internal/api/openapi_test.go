@@ -53,6 +53,7 @@ func TestOpenAPISpec(t *testing.T) {
 	}
 	wantOperations := map[string][]string{
 		"/api/v1/version":                         {"get"},
+		"/api/v1/state":                           {"get"},
 		"/api/v1/repos":                           {"get", "post"},
 		"/api/v1/repos/{repoID}":                  {"get", "patch", "delete"},
 		"/api/v1/repos/{repoID}/tokens":           {"get", "post"},

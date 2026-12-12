@@ -400,3 +400,57 @@ func TestListRuns(t *testing.T) {
 		t.Fatalf("DefaultRunListLimit = %d, want positive", DefaultRunListLimit)
 	}
 }
+
+func TestCountRuns(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+
+	emptyCounts, err := s.CountRuns(ctx)
+	if err != nil {
+		t.Fatalf("CountRuns(empty) error = %v", err)
+	}
+	if emptyCounts != (RunCounts{}) {
+		t.Fatalf("CountRuns(empty) = %+v, want all zeros", emptyCounts)
+	}
+
+	repository := createTestRepo(t, s, "run-counts")
+	createWithStatus := func(status RunStatus) {
+		t.Helper()
+		run, err := s.CreateRun(ctx, CreateRunParams{RepoID: repository.ID, Operation: "backup"})
+		if err != nil {
+			t.Fatalf("CreateRun() error = %v", err)
+		}
+		if status == RunStatusRunning {
+			return
+		}
+		if _, err := s.FinishRun(ctx, run.ID, FinishRunParams{Status: status}); err != nil {
+			t.Fatalf("FinishRun(%s) error = %v", status, err)
+		}
+	}
+
+	createWithStatus(RunStatusRunning)
+	createWithStatus(RunStatusCompleted)
+	createWithStatus(RunStatusCompleted)
+	createWithStatus(RunStatusCompletedWithWarnings)
+	createWithStatus(RunStatusFailed)
+	createWithStatus(RunStatusInterrupted)
+	createWithStatus(RunStatusInterrupted)
+	createWithStatus(RunStatusCanceled)
+
+	got, err := s.CountRuns(ctx)
+	if err != nil {
+		t.Fatalf("CountRuns() error = %v", err)
+	}
+	want := RunCounts{
+		Total:                 8,
+		Running:               1,
+		Completed:             2,
+		CompletedWithWarnings: 1,
+		Failed:                1,
+		Interrupted:           2,
+		Canceled:              1,
+	}
+	if got != want {
+		t.Fatalf("CountRuns() = %+v, want %+v", got, want)
+	}
+}

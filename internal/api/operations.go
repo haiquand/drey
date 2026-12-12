@@ -115,6 +115,13 @@ func (s *Server) registerOperations(api huma.API) {
 		Summary:     "Control plane version",
 		Tags:        []string{"meta"},
 	}, s.getVersion)
+	huma.Register(api, huma.Operation{
+		OperationID: "getState",
+		Method:      http.MethodGet,
+		Path:        apiPrefix + "/state",
+		Summary:     "Control plane overview state",
+		Tags:        []string{"meta"},
+	}, s.getState)
 
 	huma.Register(api, huma.Operation{
 		OperationID: "listRepositories",
