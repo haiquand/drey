@@ -1,0 +1,37 @@
+name: Task
+description: Create a scoped engineering task with clear acceptance criteria
+title: "[Task]: "
+labels: ["task"]
+body:
+  - type: textarea
+    id: context
+    attributes:
+      label: Context & Goal
+      description: What problem does this task solve and what is the expected outcome?
+    validations:
+      required: true
+  - type: textarea
+    id: non-goals
+    attributes:
+      label: Non-Goals
+      description: What is explicitly out of scope for this task?
+    validations:
+      required: false
+  - type: input
+    id: modules
+    attributes:
+      label: Affected Modules
+      placeholder: e.g. internal/core, cmd/agent, web/
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance Criteria
+      description: Executable checks and verifiable requirements
+      value: |
+        - [ ] `go test -race ./...` passes
+        - [ ] `make check-arch` passes
+        - [ ] `make build-all` succeeds
+    validations:
+      required: true
