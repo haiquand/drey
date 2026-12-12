@@ -476,3 +476,53 @@ func TestBackupPanicDoesNotLeakPasswordToLogs(t *testing.T) {
 		t.Fatalf("log output = %s, want a sanitized panic entry", logged)
 	}
 }
+
+func TestStartBackupRejectsInvalidStoredPlan(t *testing.T) {
+	env := newTestEnv(t)
+	repository := env.createRepositoryViaStore("run-invalid-plan", "/srv/restic/invalid-plan", "p")
+
+	badSources, err := env.store.CreatePlan(t.Context(), store.CreatePlanParams{
+		Name:    "stored-bad-sources",
+		RepoID:  repository.ID,
+		Sources: []string{"../etc"},
+	})
+	if err != nil {
+		t.Fatalf("CreatePlan(bad sources) error = %v", err)
+	}
+	rec := env.request(http.MethodPost, "/api/v1/plans/"+badSources.ID+"/backup", nil)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("bad sources status = %d, want 400: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "stored plan has invalid sources") {
+		t.Fatalf("body = %s, want the stored-plan error", rec.Body.String())
+	}
+
+	badExcludes, err := env.store.CreatePlan(t.Context(), store.CreatePlanParams{
+		Name:     "stored-bad-excludes",
+		RepoID:   repository.ID,
+		Sources:  []string{"/data"},
+		Excludes: []string{"../secret"},
+	})
+	if err != nil {
+		t.Fatalf("CreatePlan(bad excludes) error = %v", err)
+	}
+	rec = env.request(http.MethodPost, "/api/v1/plans/"+badExcludes.ID+"/backup", nil)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("bad excludes status = %d, want 400: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "stored plan has invalid excludes") {
+		t.Fatalf("body = %s, want the stored-plan error", rec.Body.String())
+	}
+
+	// Nothing ran and no run row was created.
+	if _, _, _, backups := env.restic.counts(); backups != 0 {
+		t.Fatalf("backup calls = %d, want 0", backups)
+	}
+	runs, err := env.store.ListRuns(t.Context(), 100)
+	if err != nil {
+		t.Fatalf("ListRuns() error = %v", err)
+	}
+	if len(runs) != 0 {
+		t.Fatalf("runs = %d, want none for rejected stored plans", len(runs))
+	}
+}

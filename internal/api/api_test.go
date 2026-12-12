@@ -42,13 +42,21 @@ type fakeRestic struct {
 	snapshotsErr   error
 	backupCalls    []core.BackupOptions
 	backupFn       func(ctx context.Context, repo core.Repository, opts core.BackupOptions) (*core.BackupResult, error)
+
+	// panicInit/panicSnapshots make the fake panic with an arbitrary value so
+	// handler-level panic handling can be tested.
+	panicInit      any
+	panicSnapshots any
 }
 
 func (f *fakeRestic) Init(_ context.Context, repo core.Repository, opts core.InitOptions) (*core.InitResult, error) {
 	f.mu.Lock()
 	f.initCalls = append(f.initCalls, initCall{repo: repo, opts: opts})
-	err := f.initErr
+	err, panicValue := f.initErr, f.panicInit
 	f.mu.Unlock()
+	if panicValue != nil {
+		panic(panicValue)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -69,8 +77,11 @@ func (f *fakeRestic) VerifyExisting(_ context.Context, repo core.Repository, _ .
 func (f *fakeRestic) Snapshots(_ context.Context, repo core.Repository, _ core.SnapshotsOptions) (*core.SnapshotsResult, error) {
 	f.mu.Lock()
 	f.snapshotsCalls = append(f.snapshotsCalls, repo)
-	out, err := f.snapshotsOut, f.snapshotsErr
+	out, err, panicValue := f.snapshotsOut, f.snapshotsErr, f.panicSnapshots
 	f.mu.Unlock()
+	if panicValue != nil {
+		panic(panicValue)
+	}
 	if err != nil {
 		return nil, err
 	}

@@ -52,27 +52,31 @@ func TestRepositoryNameValidation(t *testing.T) {
 func TestRepositoryLocationValidation(t *testing.T) {
 	env := newTestEnv(t)
 	tests := map[string]struct {
-		repoType string
-		origin   string
-		location string
-		status   int
+		repoType     string
+		origin       string
+		location     string
+		status       int
+		wantLocation string
 	}{
-		"relative local path":          {"local", "init", "srv/restic/repo", http.StatusBadRequest},
-		"local traversal":              {"local", "init", "/srv/../etc", http.StatusBadRequest},
-		"local traversal at end":       {"local", "init", "/srv/restic/../../etc", http.StatusBadRequest},
-		"local dotdot only":            {"local", "init", "..", http.StatusBadRequest},
-		"local nul byte":               {"local", "init", "/srv/restic/\x00repo", http.StatusBadRequest},
-		"local control character":      {"local", "init", "/srv/restic/\x01repo", http.StatusBadRequest},
-		"local empty":                  {"local", "init", "  ", http.StatusBadRequest},
-		"rest with credentials":        {"rest", "init", "https://user:password@restic.example.com/repo/", http.StatusBadRequest},
-		"rest prefix with credentials": {"rest", "init", "rest:https://user:password@restic.example.com/repo/", http.StatusBadRequest},
-		"rest bad scheme":              {"rest", "init", "ftp://restic.example.com/repo/", http.StatusBadRequest},
-		"rest without host":            {"rest", "init", "https://", http.StatusBadRequest},
-		"rest not a url":               {"rest", "init", "not a url", http.StatusBadRequest},
-		"rest control character":       {"rest", "init", "https://restic.example.com/\x01repo/", http.StatusBadRequest},
-		"valid rest":                   {"rest", "init", "https://restic.example.com/drey/", http.StatusCreated},
-		"valid rest prefix":            {"rest", "init", "rest:https://restic.example.com/drey2/", http.StatusCreated},
-		"valid local":                  {"local", "init", "/srv/restic/location-ok", http.StatusCreated},
+		"relative local path":          {"local", "init", "srv/restic/repo", http.StatusBadRequest, ""},
+		"local traversal":              {"local", "init", "/srv/../etc", http.StatusBadRequest, ""},
+		"local traversal at end":       {"local", "init", "/srv/restic/../../etc", http.StatusBadRequest, ""},
+		"local dotdot only":            {"local", "init", "..", http.StatusBadRequest, ""},
+		"local nul byte":               {"local", "init", "/srv/restic/\x00repo", http.StatusBadRequest, ""},
+		"local control character":      {"local", "init", "/srv/restic/\x01repo", http.StatusBadRequest, ""},
+		"local empty":                  {"local", "init", "  ", http.StatusBadRequest, ""},
+		"rest with credentials":        {"rest", "init", "https://user:password@restic.example.com/repo/", http.StatusBadRequest, ""},
+		"rest prefix with credentials": {"rest", "init", "rest:https://user:password@restic.example.com/repo/", http.StatusBadRequest, ""},
+		"rest bad scheme":              {"rest", "init", "ftp://restic.example.com/repo/", http.StatusBadRequest, ""},
+		"rest without host":            {"rest", "init", "https://", http.StatusBadRequest, ""},
+		"rest not a url":               {"rest", "init", "not a url", http.StatusBadRequest, ""},
+		"rest control character":       {"rest", "init", "https://restic.example.com/\x01repo/", http.StatusBadRequest, ""},
+		// restic 0.18 only accepts REST repositories with the "rest:" selector,
+		// so a bare https:// location is normalised before it is stored.
+		"valid rest":           {"rest", "init", "https://restic.example.com/drey/", http.StatusCreated, "rest:https://restic.example.com/drey/"},
+		"valid rest prefix":    {"rest", "init", "rest:https://restic.example.com/drey2/", http.StatusCreated, "rest:https://restic.example.com/drey2/"},
+		"valid rest with path": {"rest", "init", "rest:http://127.0.0.1:8000/repo", http.StatusCreated, "rest:http://127.0.0.1:8000/repo"},
+		"valid local":          {"local", "init", "/srv/restic/location-ok", http.StatusCreated, "/srv/restic/location-ok"},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -94,10 +98,14 @@ func TestRepositoryLocationValidation(t *testing.T) {
 			}
 			var body repositoryResponse
 			decodeBody(t, rec, &body)
-			if tc.repoType == "rest" {
-				if strings.Contains(body.Location, "@") {
-					t.Fatalf("stored rest location exposes credentials: %q", body.Location)
-				}
+			if strings.Contains(body.Location, "@") {
+				t.Fatalf("stored location exposes credentials: %q", body.Location)
+			}
+			if tc.wantLocation != "" && body.Location != tc.wantLocation {
+				t.Fatalf("location = %q, want %q", body.Location, tc.wantLocation)
+			}
+			if tc.repoType == "rest" && !strings.HasPrefix(body.Location, "rest:") {
+				t.Fatalf("stored rest location = %q, want the rest: selector", body.Location)
 			}
 		})
 	}
@@ -235,10 +243,15 @@ func TestPlanExcludesValidation(t *testing.T) {
 	repository := env.createRepositoryViaStore("plan-exclude-validation", "/srv/restic/pe", "p")
 
 	for name, excludes := range map[string][]string{
-		"nul":        {"bad\x00pattern"},
-		"control":    {"bad\x01pattern"},
-		"newline":    {"line\nbreak"},
-		"empty item": {""},
+		"nul":                 {"bad\x00pattern"},
+		"control":             {"bad\x01pattern"},
+		"newline":             {"line\nbreak"},
+		"empty item":          {""},
+		"parent traversal":    {"../secret"},
+		"embedded traversal":  {"/data/../../etc"},
+		"middle traversal":    {"foo/../bar"},
+		"traversal only":      {".."},
+		"mixed valid/invalid": {"*.tmp", "../secret"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			rec := env.request(http.MethodPost, "/api/v1/plans", map[string]any{

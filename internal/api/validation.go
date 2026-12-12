@@ -102,7 +102,10 @@ func validateRESTLocation(location string) (string, error) {
 	if hasControlChars(parsed.Path) {
 		return "", fmt.Errorf("location must not contain control characters")
 	}
-	return location, nil
+	// restic 0.18 requires the "rest:" scheme selector in RESTIC_REPOSITORY
+	// ("rest:https://host/repo"); a bare https:// URL is rejected by the CLI.
+	// Store the canonical form so the runner always receives a valid location.
+	return "rest:" + raw, nil
 }
 
 // validatePlanSources requires every backup source to be an absolute path
@@ -143,6 +146,12 @@ func validatePlanExcludes(excludes []string) ([]string, error) {
 		}
 		if hasControlChars(trimmed) {
 			return nil, fmt.Errorf("%s must not contain control characters", field)
+		}
+		// Excludes are restic globs, but a parent-directory segment is never a
+		// legitimate exclusion and would otherwise slip through as an opaque
+		// pattern.
+		if hasParentSegment(trimmed) {
+			return nil, fmt.Errorf("%s must not contain \"..\" segments", field)
 		}
 		cleaned = append(cleaned, trimmed)
 	}

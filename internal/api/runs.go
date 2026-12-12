@@ -70,6 +70,18 @@ func (s *Server) handleStartBackup(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", "plan has no sources to back up")
 		return
 	}
+	// Plans can pre-date the validation rules or be inserted directly through the
+	// store, so the stored paths are re-checked before restic runs them.
+	sources, err := validatePlanSources(plan.Sources)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "stored plan has invalid sources: "+err.Error())
+		return
+	}
+	excludes, err := validatePlanExcludes(plan.Excludes)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "stored plan has invalid excludes: "+err.Error())
+		return
+	}
 	repository, err := s.store.GetRepository(r.Context(), plan.RepoID)
 	if err != nil {
 		writeStoreError(w, err)
@@ -110,7 +122,11 @@ func (s *Server) handleStartBackup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	go s.runBackup(runCtx, cancel, run.ID, repository, password, plan)
+	// Run with the validated (cleaned) paths rather than the raw stored values.
+	validatedPlan := *plan
+	validatedPlan.Sources = sources
+	validatedPlan.Excludes = excludes
+	go s.runBackup(runCtx, cancel, run.ID, repository, password, &validatedPlan)
 
 	writeJSON(w, http.StatusAccepted, toRunResponse(run, true))
 }

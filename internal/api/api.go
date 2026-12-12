@@ -31,7 +31,6 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/go-chi/chi/v5/middleware"
 
 	"github.com/haiquand/drey/internal/core"
 	"github.com/haiquand/drey/internal/store"
@@ -143,8 +142,10 @@ func New(cfg Config) (*Server, error) {
 // Router builds the chi router serving /healthz and /api/v1.
 func (s *Server) Router() http.Handler {
 	r := chi.NewRouter()
-	r.Use(middleware.Recoverer)
+	// accessLog is outermost so the recoverer runs inside the status recorder and
+	// can see whether the response was already started.
 	r.Use(s.accessLog)
+	r.Use(s.recoverPanics)
 	r.Get("/healthz", s.handleHealthz)
 	r.Route("/api/v1", func(r chi.Router) {
 		r.Get("/version", s.handleVersion)
@@ -346,6 +347,9 @@ func (r *statusRecorder) Write(b []byte) (int, error) {
 	return n, err
 }
 
+// Written reports whether a header or body has been written already.
+func (r *statusRecorder) Written() bool { return r.status != 0 }
+
 // Flush keeps SSE streaming working through the recorder.
 func (r *statusRecorder) Flush() {
 	if flusher, ok := r.ResponseWriter.(http.Flusher); ok {
@@ -374,6 +378,28 @@ func (s *Server) accessLog(next http.Handler) http.Handler {
 			"bytes", recorder.bytes,
 			"duration_ms", time.Since(start).Milliseconds(),
 		)
+	})
+}
+
+// recoverPanics turns a handler panic into a generic 500 response.
+//
+// It deliberately never logs, renders or re-panics the panic value and never
+// prints a stack trace: handlers call restic while holding the plaintext
+// repository password, and a panic value can embed it. Only the method and path
+// reach the log, which cannot contain secrets.
+func (s *Server) recoverPanics(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				s.logger.Error("panic while serving request (details withheld to avoid leaking secrets)",
+					"method", r.Method, "path", r.URL.Path)
+				if state, ok := w.(interface{ Written() bool }); ok && state.Written() {
+					return
+				}
+				writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			}
+		}()
+		next.ServeHTTP(w, r)
 	})
 }
 
