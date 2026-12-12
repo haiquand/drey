@@ -8,6 +8,7 @@
 *.test
 *.out
 coverage.txt
+*.tsbuildinfo
 
 # Frontend / Node / pnpm
 node_modules/
@@ -25,8 +26,13 @@ node_modules/
 # Secrets & Env
 .env
 .env.*
+!.env.example
 *.age
 *.key
+
+# Logs
+*.log
+pnpm-debug.log*
 
 # OS & Editor
 .DS_Store
