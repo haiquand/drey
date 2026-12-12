@@ -3,7 +3,7 @@
 BIN_DIR ?= bin
 
 test:
-	go test -race ./...
+	CGO_ENABLED=1 go test -race ./...
 
 build-server:
 	mkdir -p $(BIN_DIR)
@@ -39,7 +39,8 @@ ARCH_ENTRYPOINT_FORBIDDEN ?= ^github\.com/haiquand/drey/internal/restserver(/|$$
 # `internal/core` must stay a pure domain layer: no HTTP routers, no WebSocket
 # transport, no desktop/Wails shell, no restserver (patterns cover subpackages).
 ARCH_CORE_FORBIDDEN ?= ^net/http(/|$$)
-ARCH_CORE_FORBIDDEN += ^github\.com/(go-chi/chi|gin-gonic/gin|labstack/echo|gofiber/fiber|gorilla/websocket|coder/websocket|nhooyr\.io/websocket|gobwas/ws|wailsapp/wails|haiquand/drey/internal/restserver)(/|$$)
+ARCH_CORE_FORBIDDEN += ^golang\.org/x/net/websocket(/|$$)
+ARCH_CORE_FORBIDDEN += ^github\.com/(go-chi/chi|gin-gonic/gin|labstack/echo|gofiber/fiber|gorilla/(mux|websocket)|julienschmidt/httprouter|valyala/fasthttp|fasthttp/websocket|lxzan/gws|olahol/melody|coder/websocket|nhooyr\.io/websocket|gobwas/ws|wailsapp/wails|haiquand/drey/internal/restserver)(/|$$)
 
 # Fails loudly if a forbidden dependency is found OR if `go list` itself errors
 # (a bare `! go list ... | grep -q ...` would silently pass on go list failure).

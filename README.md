@@ -19,9 +19,21 @@ pnpm --dir web install
 
 ### C toolchain (`gcc`) is required for `-race` tests
 
-The Go race detector requires cgo and therefore a C compiler. `make test` and
-`CGO_ENABLED=1 go test -race ./...` fail with `-race requires cgo; enable cgo by
-setting CGO_ENABLED=1` when no `gcc` is installed or `CGO_ENABLED=0` is forced.
+The Go race detector requires cgo and therefore a C compiler. `make test`
+explicitly sets `CGO_ENABLED=1`, so `CGO_ENABLED=0 make test` still runs the
+race-enabled suite.
+
+When cgo is explicitly disabled, the race-enabled Go command reports:
+
+```text
+-race requires cgo; enable cgo by setting CGO_ENABLED=1
+```
+
+When cgo is enabled but no C compiler is installed, the build reports:
+
+```text
+cgo: C compiler "gcc" not found
+```
 
 Install `gcc` with your platform toolchain manager before running the test
 suite, then verify:
