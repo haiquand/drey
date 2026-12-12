@@ -1,0 +1,327 @@
+package store
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/haiquand/drey/internal/secret"
+)
+
+// RepoType enumerates the supported restic repository backends.
+type RepoType string
+
+const (
+	// RepoTypeLocal is a repository on a filesystem path.
+	RepoTypeLocal RepoType = "local"
+	// RepoTypeREST is a repository served by a restic REST server.
+	RepoTypeREST RepoType = "rest"
+)
+
+func (t RepoType) valid() bool {
+	return t == RepoTypeLocal || t == RepoTypeREST
+}
+
+// RepoOrigin records how Drey started managing a repository.
+type RepoOrigin string
+
+const (
+	// RepoOriginInit means Drey ran `restic init` itself.
+	RepoOriginInit RepoOrigin = "init"
+	// RepoOriginAttach means Drey adopted an existing local restic repository.
+	RepoOriginAttach RepoOrigin = "attach"
+)
+
+func (o RepoOrigin) valid() bool {
+	return o == RepoOriginInit || o == RepoOriginAttach
+}
+
+// RunStatus enumerates the lifecycle of a run.
+type RunStatus string
+
+const (
+	// RunStatusRunning means the operation is in flight.
+	RunStatusRunning RunStatus = "running"
+	// RunStatusCompleted means the operation finished cleanly.
+	RunStatusCompleted RunStatus = "completed"
+	// RunStatusCompletedWithWarnings means restic exited with warnings (for
+	// example exit code 3: some source files could not be read).
+	RunStatusCompletedWithWarnings RunStatus = "completed_with_warnings"
+	// RunStatusFailed means the operation failed.
+	RunStatusFailed RunStatus = "failed"
+	// RunStatusInterrupted marks a run abandoned by a server crash/restart.
+	RunStatusInterrupted RunStatus = "interrupted"
+	// RunStatusCanceled means the run was canceled by an operator.
+	RunStatusCanceled RunStatus = "canceled"
+)
+
+func (s RunStatus) valid() bool {
+	switch s {
+	case RunStatusRunning, RunStatusCompleted, RunStatusCompletedWithWarnings,
+		RunStatusFailed, RunStatusInterrupted, RunStatusCanceled:
+		return true
+	}
+	return false
+}
+
+// Terminal reports whether no further progress is expected for the status.
+func (s RunStatus) Terminal() bool {
+	switch s {
+	case RunStatusCompleted, RunStatusCompletedWithWarnings, RunStatusFailed,
+		RunStatusInterrupted, RunStatusCanceled:
+		return true
+	}
+	return false
+}
+
+// Repository is a restic repository managed by Drey. Password is the sealed
+// ciphertext; the plaintext is only ever held transiently while sealing.
+type Repository struct {
+	ID        string
+	Name      string
+	Type      RepoType
+	Location  string
+	ManagedBy string
+	Origin    RepoOrigin
+	Password  secret.Ciphertext
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
+// CreateRepositoryParams describes a new repository. Password is plaintext and
+// is sealed with the Store's secret key before it reaches SQLite.
+type CreateRepositoryParams struct {
+	Name      string
+	Type      RepoType
+	Location  string
+	ManagedBy string
+	Origin    RepoOrigin
+	Password  []byte
+}
+
+// UpdateRepositoryParams applies the non-nil fields. Password, when set, is
+// plaintext and is re-sealed.
+type UpdateRepositoryParams struct {
+	Name      *string
+	Location  *string
+	ManagedBy *string
+	Password  []byte
+}
+
+// RepoToken authenticates an Agent against a single repository. TokenHash is
+// the SHA-256 of the plaintext token and is never serialised to clients;
+// TokenPrefix/TokenFingerprint are the masked display values.
+type RepoToken struct {
+	ID               string
+	RepoID           string
+	Name             string
+	TokenPrefix      string
+	TokenFingerprint string
+	TokenHash        string `json:"-"`
+	AppendOnly       bool
+	CreatedAt        time.Time
+	RevokedAt        *time.Time
+}
+
+// Revoked reports whether the token has been revoked.
+func (t RepoToken) Revoked() bool { return t.RevokedAt != nil }
+
+// Masked returns the display form of the token, safe for lists and logs.
+func (t RepoToken) Masked() string {
+	if t.TokenPrefix == "" {
+		return "…"
+	}
+	return t.TokenPrefix + "…"
+}
+
+// Plan describes what to back up and how long to keep it. Sources, Excludes and
+// Tags are string lists; Retention is a JSON object (restic retention policy).
+type Plan struct {
+	ID        string
+	Name      string
+	RepoID    string
+	Sources   []string
+	Excludes  []string
+	Tags      []string
+	Retention map[string]any
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
+// CreatePlanParams describes a new plan.
+type CreatePlanParams struct {
+	Name      string
+	RepoID    string
+	Sources   []string
+	Excludes  []string
+	Tags      []string
+	Retention map[string]any
+}
+
+// UpdatePlanParams applies the non-nil fields.
+type UpdatePlanParams struct {
+	Name      *string
+	RepoID    *string
+	Sources   *[]string
+	Excludes  *[]string
+	Tags      *[]string
+	Retention *map[string]any
+}
+
+// Run records one operation against a repository. PlanID is nil for ad-hoc runs.
+type Run struct {
+	ID         string
+	PlanID     *string
+	RepoID     string
+	Operation  string
+	Status     RunStatus
+	ExitCode   *int
+	SnapshotID string
+	Summary    json.RawMessage
+	ErrorMsg   string
+	StartedAt  time.Time
+	FinishedAt *time.Time
+}
+
+// CreateRunParams starts a run. Status defaults to running when empty.
+type CreateRunParams struct {
+	PlanID    *string
+	RepoID    string
+	Operation string
+	Status    RunStatus
+	StartedAt time.Time
+}
+
+// FinishRunParams closes a run.
+type FinishRunParams struct {
+	Status     RunStatus
+	ExitCode   *int
+	SnapshotID string
+	Summary    json.RawMessage
+	ErrorMsg   string
+}
+
+const (
+	// idSize is the number of random bytes behind every primary key.
+	idSize = 16
+
+	// tokenScheme prefixes generated Agent tokens.
+	tokenScheme = "drey_"
+	// tokenRandomBytes is the entropy of an Agent token (256 bits).
+	tokenRandomBytes = 32
+	// tokenPrefixLen is how much of the token is kept for display/lookup-ish
+	// identification. It is a non-secret substring.
+	tokenPrefixLen = 12
+	// tokenFingerprintLen is the length of the short SHA-256 display fingerprint.
+	tokenFingerprintLen = 16
+)
+
+func newID() (string, error) {
+	buf := make([]byte, idSize)
+	if _, err := rand.Read(buf); err != nil {
+		return "", fmt.Errorf("store: generate id: %w", err)
+	}
+	return hex.EncodeToString(buf), nil
+}
+
+func validateName(kind, name string) (string, error) {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return "", fmt.Errorf("%w: %s name must not be empty", ErrInvalid, kind)
+	}
+	return trimmed, nil
+}
+
+func validateText(kind, value string) (string, error) {
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" {
+		return "", fmt.Errorf("%w: %s must not be empty", ErrInvalid, kind)
+	}
+	return trimmed, nil
+}
+
+func marshalStringList(kind string, values []string) (string, error) {
+	if values == nil {
+		values = []string{}
+	}
+	for _, v := range values {
+		if strings.TrimSpace(v) == "" {
+			return "", fmt.Errorf("%w: %s contains an empty entry", ErrInvalid, kind)
+		}
+	}
+	encoded, err := json.Marshal(values)
+	if err != nil {
+		return "", fmt.Errorf("%w: %s is not encodable: %v", ErrInvalid, kind, err)
+	}
+	return string(encoded), nil
+}
+
+func parseStringList(kind, raw string) ([]string, error) {
+	var values []string
+	if err := json.Unmarshal([]byte(raw), &values); err != nil {
+		return nil, fmt.Errorf("store: stored %s is not a JSON string list: %w", kind, err)
+	}
+	if values == nil {
+		values = []string{}
+	}
+	return values, nil
+}
+
+func marshalObject(kind string, value map[string]any) (string, error) {
+	if value == nil {
+		value = map[string]any{}
+	}
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		return "", fmt.Errorf("%w: %s is not encodable: %v", ErrInvalid, kind, err)
+	}
+	return string(encoded), nil
+}
+
+func parseObject(kind, raw string) (map[string]any, error) {
+	if strings.TrimSpace(raw) == "" {
+		return map[string]any{}, nil
+	}
+	var value map[string]any
+	if err := json.Unmarshal([]byte(raw), &value); err != nil {
+		return nil, fmt.Errorf("store: stored %s is not a JSON object: %w", kind, err)
+	}
+	if value == nil {
+		value = map[string]any{}
+	}
+	return value, nil
+}
+
+// normalizeSummary ensures a JSON document is stored and parsed consistently.
+func normalizeSummary(raw json.RawMessage) (string, error) {
+	if len(raw) == 0 {
+		return "{}", nil
+	}
+	var value map[string]any
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return "", fmt.Errorf("%w: summary must be a JSON object: %v", ErrInvalid, err)
+	}
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		return "", fmt.Errorf("%w: summary is not encodable: %v", ErrInvalid, err)
+	}
+	return string(encoded), nil
+}
+
+func parseSummary(raw string) (json.RawMessage, error) {
+	if strings.TrimSpace(raw) == "" {
+		return json.RawMessage("{}"), nil
+	}
+	var value map[string]any
+	if err := json.Unmarshal([]byte(raw), &value); err != nil {
+		return nil, fmt.Errorf("store: stored summary is not a JSON object: %w", err)
+	}
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		return nil, fmt.Errorf("store: stored summary is not encodable: %w", err)
+	}
+	return json.RawMessage(encoded), nil
+}
