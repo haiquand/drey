@@ -78,4 +78,7 @@ check-arch:
 	echo "check-arch: OK (entrypoints isolated from internal/restserver; internal/core pure; GOOS=$(ARCH_GOOS) GOARCH=$(ARCH_GOARCH), incl. test binaries)"
 
 clean:
-	rm -rf $(BIN_DIR) internal/assets/dist
+	rm -rf $(BIN_DIR)
+	rm -rf internal/assets/dist/*
+	mkdir -p internal/assets/dist
+	touch internal/assets/dist/.gitkeep

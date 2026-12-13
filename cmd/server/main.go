@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/haiquand/drey/internal/api"
+	"github.com/haiquand/drey/internal/assets"
 	"github.com/haiquand/drey/internal/core"
 	"github.com/haiquand/drey/internal/restserver"
 	"github.com/haiquand/drey/internal/secret"
@@ -131,12 +132,20 @@ func parseLogLevel(value string) (slog.Level, error) {
 	}
 }
 
-// newMux mounts the restic REST backend under /rest/ and everything else on the
-// control plane router. The /rest/ mount exists only in this command.
-func newMux(apiHandler, restHandler http.Handler) *http.ServeMux {
+// newMux mounts the restic REST backend under /rest/, the control plane API
+// under its reserved prefixes, and the embedded SPA at the root. API and REST
+// requests never fall through to index.html.
+func newMux(apiHandler, restHandler, spaHandler http.Handler) *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.Handle("/rest/", restHandler)
-	mux.Handle("/", apiHandler)
+	mux.Handle("/api/", apiHandler)
+	mux.Handle("/healthz", apiHandler)
+	mux.Handle("/openapi.json", apiHandler)
+	mux.Handle("/docs", apiHandler)
+	mux.Handle("/docs/", apiHandler)
+	mux.Handle("/schemas", apiHandler)
+	mux.Handle("/schemas/", apiHandler)
+	mux.Handle("/", spaHandler)
 	return mux
 }
 
@@ -156,7 +165,7 @@ func newHandler(st *store.Store, runner *core.Runner, bus *core.EventBus, restHa
 	if err != nil {
 		return nil, nil, err
 	}
-	return newMux(apiServer.Router(), restHandler), apiServer, nil
+	return newMux(apiServer.Router(), restHandler, assets.Handler()), apiServer, nil
 }
 
 // run starts the server and blocks until ctx is canceled or the listener fails.

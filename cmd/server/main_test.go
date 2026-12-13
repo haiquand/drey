@@ -11,9 +11,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/haiquand/drey/internal/api"
+	"github.com/haiquand/drey/internal/assets"
 	"github.com/haiquand/drey/internal/core"
 	"github.com/haiquand/drey/internal/restserver"
 	"github.com/haiquand/drey/internal/secret"
@@ -108,8 +110,8 @@ func TestLoadConfigInvalid(t *testing.T) {
 	}
 }
 
-func TestNewMuxMountsRESTUnderRestOnly(t *testing.T) {
-	var apiCalls, restCalls int
+func TestNewMuxMountsRESTAPIAndSPASeparately(t *testing.T) {
+	var apiCalls, restCalls, spaCalls int
 	apiHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		apiCalls++
 		w.WriteHeader(http.StatusOK)
@@ -122,13 +124,25 @@ func TestNewMuxMountsRESTUnderRestOnly(t *testing.T) {
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})
-	mux := newMux(apiHandler, restHandler)
+	spaHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		spaCalls++
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, "spa:"+r.URL.Path)
+	})
+	mux := newMux(apiHandler, restHandler, spaHandler)
 
-	for _, path := range []string{"/healthz", "/api/v1/version", "/"} {
+	for _, path := range []string{"/healthz", "/api/v1/version", "/openapi.json", "/docs", "/schemas/example"} {
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
 		if rec.Code != http.StatusOK || !strings.HasPrefix(rec.Body.String(), "api:") {
 			t.Fatalf("%s was not routed to the API: %d %q", path, rec.Code, rec.Body.String())
+		}
+	}
+	for _, path := range []string{"/", "/repositories", "/runs"} {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != http.StatusOK || !strings.HasPrefix(rec.Body.String(), "spa:") {
+			t.Fatalf("%s was not routed to the SPA: %d %q", path, rec.Code, rec.Body.String())
 		}
 	}
 	rec := httptest.NewRecorder()
@@ -136,8 +150,8 @@ func TestNewMuxMountsRESTUnderRestOnly(t *testing.T) {
 	if rec.Code != http.StatusNoContent {
 		t.Fatalf("rest route status = %d, want 204", rec.Code)
 	}
-	if apiCalls != 3 || restCalls != 1 {
-		t.Fatalf("api/rest calls = %d/%d, want 3/1", apiCalls, restCalls)
+	if apiCalls != 5 || restCalls != 1 || spaCalls != 3 {
+		t.Fatalf("api/rest/spa calls = %d/%d/%d, want 5/1/3", apiCalls, restCalls, spaCalls)
 	}
 }
 
@@ -172,7 +186,10 @@ func TestNewHandlerServesControlPlaneAndREST(t *testing.T) {
 	if err != nil {
 		t.Fatalf("api.New() error = %v", err)
 	}
-	mux := newMux(apiServer.Router(), restHandler)
+	spaHandler := assets.NewHandler(fstest.MapFS{
+		"index.html": &fstest.MapFile{Data: []byte("<!doctype html><html><body>spa</body></html>")},
+	})
+	mux := newMux(apiServer.Router(), restHandler, spaHandler)
 
 	server := httptest.NewServer(mux)
 	defer server.Close()
@@ -186,7 +203,11 @@ func TestNewHandlerServesControlPlaneAndREST(t *testing.T) {
 		{path: "/healthz", status: http.StatusOK},
 		{path: "/api/v1/version", status: http.StatusOK},
 		{path: "/api/v1/repos", status: http.StatusOK},
+		{path: "/api/v1/nonexistent", status: http.StatusNotFound},
 		{path: "/rest/prod/config", status: http.StatusUnauthorized, header: "WWW-Authenticate", value: `Basic realm="drey"`},
+		{path: "/rest/nonexistent", status: http.StatusUnauthorized},
+		{path: "/", status: http.StatusOK},
+		{path: "/repositories", status: http.StatusOK},
 	}
 	for _, tc := range cases {
 		response, err := http.Get(server.URL + tc.path)
@@ -199,6 +220,28 @@ func TestNewHandlerServesControlPlaneAndREST(t *testing.T) {
 		}
 		if tc.header != "" && response.Header.Get(tc.header) != tc.value {
 			t.Fatalf("GET %s header %s = %q, want %q", tc.path, tc.header, response.Header.Get(tc.header), tc.value)
+		}
+	}
+
+	missingAPI, err := http.Get(server.URL + "/api/v1/nonexistent")
+	if err != nil {
+		t.Fatalf("GET missing API route: %v", err)
+	}
+	defer missingAPI.Body.Close()
+	missingAPIBody, _ := io.ReadAll(missingAPI.Body)
+	if strings.Contains(string(missingAPIBody), "spa") {
+		t.Fatalf("unknown API route fell back to the SPA: %q", missingAPIBody)
+	}
+
+	for _, path := range []string{"/", "/repositories"} {
+		response, err := http.Get(server.URL + path)
+		if err != nil {
+			t.Fatalf("GET %s: %v", path, err)
+		}
+		body, _ := io.ReadAll(response.Body)
+		response.Body.Close()
+		if response.StatusCode != http.StatusOK || !strings.Contains(string(body), "spa") {
+			t.Fatalf("GET %s = %d %q, want the SPA index", path, response.StatusCode, body)
 		}
 	}
 	_ = runner

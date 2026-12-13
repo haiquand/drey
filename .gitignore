@@ -13,7 +13,8 @@ coverage.txt
 # Frontend / Node / pnpm
 node_modules/
 .svelte-kit/
-/internal/assets/dist/
+/internal/assets/dist/*
+!/internal/assets/dist/.gitkeep
 
 # Wails
 /build/bin/
