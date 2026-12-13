@@ -1,9 +1,9 @@
 // Package store is Drey's SQLite persistence layer.
 //
-// It owns schema migrations and CRUD for repositories, repository tokens, plans
-// and runs. The database is opened in WAL mode with a busy timeout and foreign
-// keys enforced, so concurrent readers do not block the single writer and
-// referential integrity is checked by SQLite itself.
+// It owns schema migrations and CRUD for repositories, repository tokens, plans,
+// runs, procedures, schedules and hooks. The database is opened in WAL mode
+// with a busy timeout and foreign keys enforced, so concurrent readers do not
+// block the single writer and referential integrity is checked by SQLite itself.
 //
 // The package is deliberately free of transport and UI concerns: it imports no
 // HTTP router, no WebSocket transport and no desktop shell, so cmd/server,

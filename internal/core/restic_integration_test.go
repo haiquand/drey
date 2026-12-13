@@ -80,6 +80,16 @@ func TestResticIntegrationLifecycle(t *testing.T) {
 		t.Fatalf("Backup() snapshot/summary missing: %+v", backupResult)
 	}
 
+	forgetResult, err := runner.Forget(ctx, repo, ForgetOptions{
+		RunID: "integration-forget", KeepLast: 1, DryRun: true,
+	})
+	if err != nil {
+		t.Fatalf("Forget() error = %v", err)
+	}
+	if forgetResult.Status != StatusCompleted || forgetResult.ExitCode != 0 {
+		t.Fatalf("Forget() result = %+v", forgetResult)
+	}
+
 	snapshotsResult, err := runner.Snapshots(ctx, repo, SnapshotsOptions{RunID: "integration-snapshots"})
 	if err != nil {
 		t.Fatalf("Snapshots() error = %v", err)

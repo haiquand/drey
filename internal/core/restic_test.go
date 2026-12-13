@@ -94,6 +94,29 @@ func fakeResticMain(args []string) int {
 		fmt.Println(`{"message_type":"summary","files_new":1,"files_unmodified":1,"total_files_processed":2,"total_bytes_processed":100,"snapshot_id":"snap-warn"}`)
 		fmt.Fprintf(os.Stderr, "warning: unable to read /data/secret (password=%s)\n", password)
 		return 3
+	case "fake://backup-locked":
+		if op != "backup" {
+			return 44
+		}
+		fmt.Fprintf(os.Stderr, "Fatal: unable to create lock in backend: repository is already locked exclusively by PID 123 on host (password=%s)\n", password)
+		return 1
+	case "fake://backup-lock-exit11":
+		if op != "backup" {
+			return 44
+		}
+		return 11
+	case "fake://backup-lock-json":
+		if op != "backup" {
+			return 44
+		}
+		fmt.Println(`{"message_type":"error","error":{"message":"unable to create lock in backend: repository is already locked"}}`)
+		return 1
+	case "fake://check-locked":
+		if op != "check" {
+			return 44
+		}
+		fmt.Fprintln(os.Stderr, "repository is already locked; remove the stale lock with unlock")
+		return 1
 	case "fake://backup-cancel":
 		if op != "backup" {
 			return 44
@@ -141,6 +164,55 @@ func fakeResticMain(args []string) int {
 		}
 		fmt.Println("no errors were found")
 		return 0
+	case "fake://forget-ok":
+		if op != "forget" {
+			return 44
+		}
+		fmt.Println(`[]`)
+		return 0
+	case "fake://forget-args":
+		if op != "forget" {
+			return 44
+		}
+		required := map[string]string{
+			"--keep-last": "7", "--keep-hourly": "2", "--keep-daily": "3",
+			"--keep-weekly": "4", "--keep-monthly": "5", "--keep-yearly": "6",
+			"--keep-within": "30d", "--tag": "nightly", "--host": "host-a",
+		}
+		for flag, value := range required {
+			found := false
+			for i := 0; i+1 < len(args); i++ {
+				if args[i] == flag && args[i+1] == value {
+					found = true
+					break
+				}
+			}
+			if !found {
+				fmt.Fprintf(os.Stderr, "missing forget argument %s=%s\n", flag, value)
+				return 44
+			}
+		}
+		hasPrune, hasDryRun := false, false
+		for _, arg := range args {
+			switch arg {
+			case "--prune":
+				hasPrune = true
+			case "--dry-run":
+				hasDryRun = true
+			}
+		}
+		if !hasPrune || !hasDryRun {
+			fmt.Fprintln(os.Stderr, "missing forget prune/dry-run flags")
+			return 44
+		}
+		fmt.Println(`[]`)
+		return 0
+	case "fake://forget-locked":
+		if op != "forget" {
+			return 44
+		}
+		fmt.Fprintln(os.Stderr, "unable to create lock in backend: repository is already locked")
+		return 1
 	case "fake://unlock-ok":
 		if op != "unlock" {
 			return 44
@@ -548,6 +620,109 @@ drained:
 	}
 }
 
+func TestExternalLockConflictIsTypedAndSanitized(t *testing.T) {
+	tests := []struct {
+		name string
+		run  func(*Runner) (*BackupResult, error)
+	}{
+		{"stderr", func(runner *Runner) (*BackupResult, error) {
+			return runner.Backup(testContext(t), fakeRepo("fake://backup-locked"), BackupOptions{
+				RunID: "run-lock", Paths: []string{"/data"},
+			})
+		}},
+		{"stdout JSON", func(runner *Runner) (*BackupResult, error) {
+			return runner.Backup(testContext(t), fakeRepo("fake://backup-lock-json"), BackupOptions{
+				RunID: "run-lock-json", Paths: []string{"/data"},
+			})
+		}},
+		{"exit code 11", func(runner *Runner) (*BackupResult, error) {
+			return runner.Backup(testContext(t), fakeRepo("fake://backup-lock-exit11"), BackupOptions{
+				RunID: "run-lock-11", Paths: []string{"/data"},
+			})
+		}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			runner := newFakeRunner(t)
+			result, err := test.run(runner)
+			if err == nil {
+				t.Fatal("Backup() error = nil, want external lock error")
+			}
+			if !errors.Is(err, ErrExternalLock) || !IsExternalLockError(err) {
+				t.Fatalf("error = %v, want ErrExternalLock", err)
+			}
+			var lockErr *ExternalLockError
+			if !errors.As(err, &lockErr) {
+				t.Fatalf("error type = %T, want *ExternalLockError", err)
+			}
+			if lockErr.Operation != OperationBackup {
+				t.Fatalf("operation = %q, want backup", lockErr.Operation)
+			}
+			if !strings.Contains(err.Error(), "another restic process") ||
+				!strings.Contains(err.Error(), "/unlock") {
+				t.Fatalf("error lacks actionable lock guidance: %v", err)
+			}
+			if strings.Contains(err.Error(), fakeResticPassword) || strings.Contains(lockErr.Stderr, fakeResticPassword) {
+				t.Fatalf("lock error leaked password: %v", err)
+			}
+			if result == nil || result.Status != StatusFailed {
+				t.Fatalf("result = %+v, want failed", result)
+			}
+		})
+	}
+}
+
+func TestCheckDetectsExternalLock(t *testing.T) {
+	runner := newFakeRunner(t)
+	_, err := runner.Check(testContext(t), fakeRepo("fake://check-locked"), CheckOptions{RunID: "run-check-lock"})
+	if !errors.Is(err, ErrExternalLock) {
+		t.Fatalf("Check() error = %v, want ErrExternalLock", err)
+	}
+}
+
+func TestExternalLockNeverRunsUnlockAutomatically(t *testing.T) {
+	runner := newFakeRunner(t)
+	sub := runner.EventBus().SubscribeRun(testContext(t), "run-lock-no-auto", 64)
+	defer sub.Close()
+
+	_, err := runner.Backup(testContext(t), fakeRepo("fake://backup-locked"), BackupOptions{
+		RunID: "run-lock-no-auto", Paths: []string{"/data"},
+	})
+	if !errors.Is(err, ErrExternalLock) {
+		t.Fatalf("Backup() error = %v, want ErrExternalLock", err)
+	}
+	for {
+		select {
+		case ev := <-sub.Events():
+			if ev.Operation == OperationUnlock {
+				t.Fatal("runner automatically attempted restic unlock")
+			}
+		default:
+			return
+		}
+	}
+}
+
+func TestIsExternalLockOutputPatterns(t *testing.T) {
+	for _, output := range []string{
+		"repository is already locked",
+		"Fatal: unable to create lock in backend",
+		"failed to lock repository",
+		"lock file already exists",
+		"please remove the stale lock",
+		"run `unlock` to remove old locks",
+	} {
+		if !IsExternalLockOutput(output) {
+			t.Fatalf("IsExternalLockOutput(%q) = false, want true", output)
+		}
+	}
+	for _, output := range []string{"", "no errors were found", "incorrect password", "repository is not locked; no need to unlock"} {
+		if IsExternalLockOutput(output) {
+			t.Fatalf("IsExternalLockOutput(%q) = true, want false", output)
+		}
+	}
+}
+
 func TestBackupRedactsPasswordFromError(t *testing.T) {
 	runner := newFakeRunner(t)
 	result, err := runner.Backup(testContext(t), fakeRepo("fake://fatal"), BackupOptions{Paths: []string{"/data"}})
@@ -674,6 +849,54 @@ func TestCheckAndUnlock(t *testing.T) {
 	}
 	if unlock.Status != StatusCompleted || !strings.Contains(unlock.Output, "successfully removed locks") {
 		t.Fatalf("unlock result = %+v", unlock)
+	}
+}
+
+func TestForgetBuildsRetentionArgs(t *testing.T) {
+	runner := newFakeRunner(t)
+	repo := fakeRepo("fake://forget-args")
+	opts := ForgetOptions{
+		RunID: "run-forget-args", KeepLast: 7, KeepHourly: 2, KeepDaily: 3,
+		KeepWeekly: 4, KeepMonthly: 5, KeepYearly: 6, KeepWithin: "30d",
+		Tags: []string{"nightly"}, Host: "host-a", Prune: true, DryRun: true,
+	}
+	result, err := runner.Forget(testContext(t), repo, opts)
+	if err != nil {
+		t.Fatalf("Forget(repo, opts) error = %v", err)
+	}
+	if result.Status != StatusCompleted || result.Operation != OperationForget || result.RunID != opts.RunID {
+		t.Fatalf("Forget result = %+v", result)
+	}
+
+	// The alternative Forget(ForgetOptions{Repo: ...}) form must work too.
+	opts.Repo = repo
+	opts.RunID = "run-forget-options"
+	result, err = runner.Forget(testContext(t), opts)
+	if err != nil {
+		t.Fatalf("Forget(opts) error = %v", err)
+	}
+	if result.RunID != opts.RunID || result.Status != StatusCompleted {
+		t.Fatalf("Forget(opts) result = %+v", result)
+	}
+}
+
+func TestForgetDetectsExternalLock(t *testing.T) {
+	runner := newFakeRunner(t)
+	result, err := runner.Forget(testContext(t), fakeRepo("fake://forget-locked"), ForgetOptions{
+		RunID: "run-forget-lock", KeepLast: 1,
+	})
+	if !errors.Is(err, ErrExternalLock) {
+		t.Fatalf("Forget() error = %v, want ErrExternalLock", err)
+	}
+	var lockErr *ExternalLockError
+	if !errors.As(err, &lockErr) {
+		t.Fatalf("Forget() error type = %T, want *ExternalLockError", err)
+	}
+	if result == nil || result.Status != StatusFailed {
+		t.Fatalf("Forget() result = %+v, want failed", result)
+	}
+	if strings.Contains(err.Error(), fakeResticPassword) {
+		t.Fatalf("Forget() error leaked password: %v", err)
 	}
 }
 

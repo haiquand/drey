@@ -89,7 +89,7 @@ func (r *Runner) Init(ctx context.Context, repo Repository, opts InitOptions) (*
 
 	cmd := r.newCommand(ctx, repo, args)
 	stdout, stderr, waitErr := runCaptured(cmd)
-	status, code, runErr := classifyCommand(ctx, OperationInit, waitErr, stderr, repo.Password)
+	status, code, runErr := classifyCommandOutput(ctx, OperationInit, waitErr, stdout, stderr, repo.Password)
 
 	result := &InitResult{CommandResult: CommandResult{
 		RunID:     runID,
@@ -180,6 +180,7 @@ func (r *Runner) Backup(ctx context.Context, repo Repository, opts BackupOptions
 		return result, runErr
 	}
 	var stderr bytes.Buffer
+	var diagnostics strings.Builder
 	cmd.Stderr = &stderr
 
 	if err := cmd.Start(); err != nil {
@@ -242,6 +243,8 @@ func (r *Runner) Backup(ctx context.Context, repo Repository, opts BackupOptions
 		case "error":
 			w := msg.warning(repo.Password)
 			result.Warnings = append(result.Warnings, w)
+			diagnostics.WriteString(w.Message)
+			diagnostics.WriteByte('\n')
 			r.publishEvent(Event{
 				RunID:      runID,
 				Repository: repo.safeLocation(),
@@ -260,7 +263,7 @@ func (r *Runner) Backup(ctx context.Context, repo Repository, opts BackupOptions
 	}
 	waitErr := cmd.Wait()
 
-	status, code, runErr := classifyCommand(ctx, OperationBackup, waitErr, stderr.String(), repo.Password)
+	status, code, runErr := classifyCommandOutput(ctx, OperationBackup, waitErr, diagnostics.String(), stderr.String(), repo.Password)
 	result.Status = status
 	result.ExitCode = code
 	result.Output = sanitize(strings.TrimSpace(stderr.String()), repo.Password)
@@ -306,7 +309,7 @@ func (r *Runner) snapshots(ctx context.Context, repo Repository, opts SnapshotsO
 
 	cmd := r.newCommand(ctx, repo, args)
 	stdout, stderr, waitErr := runCaptured(cmd)
-	status, code, runErr := classifyCommand(ctx, op, waitErr, stderr, repo.Password)
+	status, code, runErr := classifyCommandOutput(ctx, op, waitErr, stdout, stderr, repo.Password)
 
 	result := &SnapshotsResult{CommandResult: CommandResult{
 		RunID:     runID,
@@ -370,7 +373,7 @@ func (r *Runner) Restore(ctx context.Context, repo Repository, opts RestoreOptio
 
 	cmd := r.newCommand(ctx, repo, args)
 	stdout, stderr, waitErr := runCaptured(cmd)
-	status, code, runErr := classifyCommand(ctx, OperationRestore, waitErr, stderr, repo.Password)
+	status, code, runErr := classifyCommandOutput(ctx, OperationRestore, waitErr, stdout, stderr, repo.Password)
 
 	result := &RestoreResult{CommandResult: CommandResult{
 		RunID:     runID,
@@ -415,7 +418,7 @@ func (r *Runner) Check(ctx context.Context, repo Repository, opts CheckOptions) 
 
 	cmd := r.newCommand(ctx, repo, args)
 	stdout, stderr, waitErr := runCaptured(cmd)
-	status, code, runErr := classifyCommand(ctx, OperationCheck, waitErr, stderr, repo.Password)
+	status, code, runErr := classifyCommandOutput(ctx, OperationCheck, waitErr, stdout, stderr, repo.Password)
 
 	result := &CheckResult{CommandResult: CommandResult{
 		RunID:     runID,
@@ -424,6 +427,82 @@ func (r *Runner) Check(ctx context.Context, repo Repository, opts CheckOptions) 
 		ExitCode:  code,
 		Output:    sanitize(joinOutput(stdout, stderr), repo.Password),
 		Warnings:  warningsFromStderr(stderr, repo.Password),
+	}}
+	r.finishRun(repo, &result.CommandResult, "", runErr)
+	return result, runErr
+}
+
+// Forget applies a restic retention policy. It supports both
+// Forget(ctx, repo, opts) like Backup/Check and Forget(ctx, ForgetOptions{Repo: repo,...}).
+// It never runs restic unlock automatically.
+func (r *Runner) Forget(ctx context.Context, target any, options ...ForgetOptions) (*ForgetResult, error) {
+	var repo Repository
+	var opts ForgetOptions
+	switch typed := target.(type) {
+	case Repository:
+		repo = typed
+		if len(options) == 0 {
+			return nil, fmt.Errorf("forget: options are required")
+		}
+		opts = options[0]
+	case *Repository:
+		if typed == nil {
+			return nil, fmt.Errorf("forget: repository is required")
+		}
+		repo = *typed
+		if len(options) == 0 {
+			return nil, fmt.Errorf("forget: options are required")
+		}
+		opts = options[0]
+	case ForgetOptions:
+		opts = typed
+		repo = typed.Repo
+	default:
+		return nil, fmt.Errorf("forget: expected a Repository or ForgetOptions, got %T", target)
+	}
+	if err := validateRepository(repo); err != nil {
+		return nil, err
+	}
+	runID, release, err := r.startRun(ctx, repo, OperationForget, opts.RunID, true)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+
+	args := []string{"forget", "--json"}
+	appendPositiveFlag := func(flag string, value int) {
+		if value > 0 {
+			args = append(args, flag, fmt.Sprintf("%d", value))
+		}
+	}
+	appendPositiveFlag("--keep-last", opts.KeepLast)
+	appendPositiveFlag("--keep-hourly", opts.KeepHourly)
+	appendPositiveFlag("--keep-daily", opts.KeepDaily)
+	appendPositiveFlag("--keep-weekly", opts.KeepWeekly)
+	appendPositiveFlag("--keep-monthly", opts.KeepMonthly)
+	appendPositiveFlag("--keep-yearly", opts.KeepYearly)
+	if within := strings.TrimSpace(opts.KeepWithin); within != "" {
+		args = append(args, "--keep-within", within)
+	}
+	args = appendFlagValues(args, "--tag", opts.Tags)
+	if host := strings.TrimSpace(opts.Host); host != "" {
+		args = append(args, "--host", host)
+	}
+	if opts.Prune {
+		args = append(args, "--prune")
+	}
+	if opts.DryRun {
+		args = append(args, "--dry-run")
+	}
+
+	cmd := r.newCommand(ctx, repo, args)
+	stdout, stderr, waitErr := runCaptured(cmd)
+	status, code, runErr := classifyCommandOutput(ctx, OperationForget, waitErr, stdout, stderr, repo.Password)
+
+	result := &ForgetResult{CommandResult: CommandResult{
+		RunID: runID, Operation: OperationForget, Status: status, ExitCode: code,
+		Output:   sanitize(joinOutput(stdout, stderr), repo.Password),
+		Warnings: warningsFromStderr(stderr, repo.Password),
 	}}
 	r.finishRun(repo, &result.CommandResult, "", runErr)
 	return result, runErr
@@ -448,7 +527,7 @@ func (r *Runner) Unlock(ctx context.Context, repo Repository, opts UnlockOptions
 
 	cmd := r.newCommand(ctx, repo, args)
 	stdout, stderr, waitErr := runCaptured(cmd)
-	status, code, runErr := classifyCommand(ctx, OperationUnlock, waitErr, stderr, repo.Password)
+	status, code, runErr := classifyCommandOutput(ctx, OperationUnlock, waitErr, stdout, stderr, repo.Password)
 
 	result := &UnlockResult{CommandResult: CommandResult{
 		RunID:     runID,
@@ -610,6 +689,10 @@ func stopCommandAndDrain(cmd *exec.Cmd, stdout io.ReadCloser) {
 }
 
 func classifyCommand(ctx context.Context, op Operation, waitErr error, stderr, password string) (Status, int, error) {
+	return classifyCommandOutput(ctx, op, waitErr, "", stderr, password)
+}
+
+func classifyCommandOutput(ctx context.Context, op Operation, waitErr error, stdout, stderr, password string) (Status, int, error) {
 	if waitErr == nil {
 		return StatusCompleted, 0, nil
 	}
@@ -617,6 +700,15 @@ func classifyCommand(ctx context.Context, op Operation, waitErr error, stderr, p
 		return StatusFailed, exitCode(waitErr), fmt.Errorf("restic %s canceled: %w", op, ctxErr)
 	}
 	code := exitCode(waitErr)
+	sanitizedStderr := sanitize(stderr, password)
+	combined := sanitize(joinOutput(stdout, stderr), password)
+	if code == 11 || IsExternalLockOutput(combined) {
+		return StatusFailed, code, &ExternalLockError{
+			Operation: op,
+			ExitCode:  code,
+			Stderr:    combined,
+		}
+	}
 	if code == 3 {
 		return StatusCompletedWithWarnings, code, nil
 	}
@@ -624,7 +716,7 @@ func classifyCommand(ctx context.Context, op Operation, waitErr error, stderr, p
 		return StatusFailed, code, &ExitError{
 			Operation: op,
 			ExitCode:  code,
-			Stderr:    sanitize(stderr, password),
+			Stderr:    sanitizedStderr,
 		}
 	}
 	return StatusFailed, -1, &StartError{
