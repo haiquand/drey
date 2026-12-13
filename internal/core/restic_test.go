@@ -164,6 +164,55 @@ func fakeResticMain(args []string) int {
 		}
 		fmt.Println("no errors were found")
 		return 0
+	case "fake://forget-ok":
+		if op != "forget" {
+			return 44
+		}
+		fmt.Println(`[]`)
+		return 0
+	case "fake://forget-args":
+		if op != "forget" {
+			return 44
+		}
+		required := map[string]string{
+			"--keep-last": "7", "--keep-hourly": "2", "--keep-daily": "3",
+			"--keep-weekly": "4", "--keep-monthly": "5", "--keep-yearly": "6",
+			"--keep-within": "30d", "--tag": "nightly", "--host": "host-a",
+		}
+		for flag, value := range required {
+			found := false
+			for i := 0; i+1 < len(args); i++ {
+				if args[i] == flag && args[i+1] == value {
+					found = true
+					break
+				}
+			}
+			if !found {
+				fmt.Fprintf(os.Stderr, "missing forget argument %s=%s\n", flag, value)
+				return 44
+			}
+		}
+		hasPrune, hasDryRun := false, false
+		for _, arg := range args {
+			switch arg {
+			case "--prune":
+				hasPrune = true
+			case "--dry-run":
+				hasDryRun = true
+			}
+		}
+		if !hasPrune || !hasDryRun {
+			fmt.Fprintln(os.Stderr, "missing forget prune/dry-run flags")
+			return 44
+		}
+		fmt.Println(`[]`)
+		return 0
+	case "fake://forget-locked":
+		if op != "forget" {
+			return 44
+		}
+		fmt.Fprintln(os.Stderr, "unable to create lock in backend: repository is already locked")
+		return 1
 	case "fake://unlock-ok":
 		if op != "unlock" {
 			return 44
@@ -800,6 +849,54 @@ func TestCheckAndUnlock(t *testing.T) {
 	}
 	if unlock.Status != StatusCompleted || !strings.Contains(unlock.Output, "successfully removed locks") {
 		t.Fatalf("unlock result = %+v", unlock)
+	}
+}
+
+func TestForgetBuildsRetentionArgs(t *testing.T) {
+	runner := newFakeRunner(t)
+	repo := fakeRepo("fake://forget-args")
+	opts := ForgetOptions{
+		RunID: "run-forget-args", KeepLast: 7, KeepHourly: 2, KeepDaily: 3,
+		KeepWeekly: 4, KeepMonthly: 5, KeepYearly: 6, KeepWithin: "30d",
+		Tags: []string{"nightly"}, Host: "host-a", Prune: true, DryRun: true,
+	}
+	result, err := runner.Forget(testContext(t), repo, opts)
+	if err != nil {
+		t.Fatalf("Forget(repo, opts) error = %v", err)
+	}
+	if result.Status != StatusCompleted || result.Operation != OperationForget || result.RunID != opts.RunID {
+		t.Fatalf("Forget result = %+v", result)
+	}
+
+	// The alternative Forget(ForgetOptions{Repo: ...}) form must work too.
+	opts.Repo = repo
+	opts.RunID = "run-forget-options"
+	result, err = runner.Forget(testContext(t), opts)
+	if err != nil {
+		t.Fatalf("Forget(opts) error = %v", err)
+	}
+	if result.RunID != opts.RunID || result.Status != StatusCompleted {
+		t.Fatalf("Forget(opts) result = %+v", result)
+	}
+}
+
+func TestForgetDetectsExternalLock(t *testing.T) {
+	runner := newFakeRunner(t)
+	result, err := runner.Forget(testContext(t), fakeRepo("fake://forget-locked"), ForgetOptions{
+		RunID: "run-forget-lock", KeepLast: 1,
+	})
+	if !errors.Is(err, ErrExternalLock) {
+		t.Fatalf("Forget() error = %v, want ErrExternalLock", err)
+	}
+	var lockErr *ExternalLockError
+	if !errors.As(err, &lockErr) {
+		t.Fatalf("Forget() error type = %T, want *ExternalLockError", err)
+	}
+	if result == nil || result.Status != StatusFailed {
+		t.Fatalf("Forget() result = %+v, want failed", result)
+	}
+	if strings.Contains(err.Error(), fakeResticPassword) {
+		t.Fatalf("Forget() error leaked password: %v", err)
 	}
 }
 

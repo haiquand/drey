@@ -131,6 +131,33 @@ func TestProcedureRunCRUDAndTransitions(t *testing.T) {
 	}
 }
 
+func TestProcedureRunTerminalStatusCannotBeReopened(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	procedure := createTestProcedure(t, s, "terminal-guard")
+	run, err := s.CreateProcedureRun(ctx, CreateProcedureRunParams{
+		ProcedureID: &procedure.ID, Trigger: ProcedureTriggerManual, Status: ProcedureRunCompleted,
+	})
+	if err != nil {
+		t.Fatalf("CreateProcedureRun(completed) error = %v", err)
+	}
+	for _, active := range []ProcedureRunStatus{ProcedureRunRunning, ProcedureRunWaitingApproval} {
+		status := active
+		if _, err := s.UpdateProcedureRun(ctx, run.ID, UpdateProcedureRunParams{Status: &status}); !errors.Is(err, ErrConflict) {
+			t.Fatalf("UpdateProcedureRun(%q) error = %v, want ErrConflict", active, err)
+		}
+	}
+	stored, err := s.GetProcedureRun(ctx, run.ID)
+	if err != nil || stored.Status != ProcedureRunCompleted {
+		t.Fatalf("terminal run after rejected reopen = %+v, %v", stored, err)
+	}
+	// Terminal-to-terminal corrections remain possible.
+	failed := ProcedureRunFailed
+	if _, err := s.UpdateProcedureRun(ctx, run.ID, UpdateProcedureRunParams{Status: &failed}); err != nil {
+		t.Fatalf("terminal-to-terminal update error = %v", err)
+	}
+}
+
 func TestProcedureStepRunCRUDAndTransitions(t *testing.T) {
 	s := openTestStore(t)
 	ctx := context.Background()

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -371,13 +372,10 @@ func (a *approvalStateAdapter) MarkApprovalOutcome(ctx context.Context, request 
 		}
 		step = updated
 	}
-	if runStatus != store.ProcedureRunRunning {
-		_, err := a.st.UpdateProcedureRun(ctx, request.RunID, store.UpdateProcedureRunParams{
-			Status: &runStatus, ErrorMsg: &message,
-		})
-		return err
-	}
-	return nil
+	_, err := a.st.UpdateProcedureRun(ctx, request.RunID, store.UpdateProcedureRunParams{
+		Status: &runStatus, ErrorMsg: &message,
+	})
+	return err
 }
 
 type procedureHookAdapter struct {
@@ -530,7 +528,61 @@ func (r *procedureStepRunner) RunStep(ctx context.Context, invocation procedure.
 		}
 		return procedure.StepResult{Status: procedure.StepCompleted, Output: map[string]any{"run_id": legacyRun.ID}}, nil
 	case procedure.ActionForget:
-		return procedure.StepResult{Status: procedure.StepFailed, Error: "forget action is not available in this runtime"}, errors.New("forget action is not available in this runtime")
+		repoID := paramString(params, "repo_id")
+		planID := paramString(params, "plan_id")
+		var plan *store.Plan
+		if planID != "" {
+			var err error
+			plan, err = r.st.GetPlan(ctx, planID)
+			if err != nil {
+				return procedure.StepResult{Status: procedure.StepFailed, Error: err.Error(), Err: err}, err
+			}
+			repoID = plan.RepoID
+		}
+		repo, err := r.st.GetRepository(ctx, repoID)
+		if err != nil {
+			return procedure.StepResult{Status: procedure.StepFailed, Error: err.Error(), Err: err}, err
+		}
+		password, err := r.st.DecryptRepositoryPassword(repo)
+		if err != nil {
+			return procedure.StepResult{Status: procedure.StepFailed, Error: err.Error(), Err: err}, err
+		}
+		var legacyPlanID *string
+		if plan != nil {
+			legacyPlanID = &plan.ID
+		}
+		legacyRun, err := r.st.CreateRun(ctx, store.CreateRunParams{
+			PlanID: legacyPlanID, RepoID: repo.ID, Operation: string(core.OperationForget),
+		})
+		if err != nil {
+			return procedure.StepResult{Status: procedure.StepFailed, Error: err.Error(), Err: err}, err
+		}
+		opts := core.ForgetOptions{
+			RunID:  legacyRun.ID,
+			Host:   paramString(params, "host"),
+			Prune:  paramBool(params, "prune"),
+			DryRun: paramBool(params, "dry_run"),
+		}
+		if plan != nil {
+			applyForgetRetention(&opts, plan.Retention)
+			opts.Tags = plan.Tags
+		}
+		applyForgetRetention(&opts, paramMap(params, "retention"))
+		applyForgetRetention(&opts, params)
+		if tags := paramStrings(params, "tags"); len(tags) > 0 {
+			opts.Tags = tags
+		}
+		result, err := r.runner.Forget(ctx, core.Repository{Location: repo.Location, Password: string(password)}, opts)
+		r.finishLegacyRun(ctx, legacyRun.ID, result, err)
+		if err != nil {
+			return procedure.StepResult{Status: procedure.StepFailed, Error: err.Error(), Err: err,
+				Output: map[string]any{"run_id": legacyRun.ID}}, err
+		}
+		status := procedure.StepCompleted
+		if result.Status == core.StatusCompletedWithWarnings {
+			status = procedure.StepCompletedWithWarnings
+		}
+		return procedure.StepResult{Status: status, Output: map[string]any{"run_id": legacyRun.ID}}, nil
 	default:
 		return procedure.StepResult{Status: procedure.StepFailed, Error: "unsupported procedure action"}, fmt.Errorf("unsupported procedure action %q", invocation.Action)
 	}
@@ -557,9 +609,84 @@ func (r *procedureStepRunner) finishLegacyRun(ctx context.Context, runID string,
 		case *core.CheckResult:
 			params.Status = store.RunStatusCompleted
 			params.ExitCode = &typed.ExitCode
+		case *core.ForgetResult:
+			params.Status = store.RunStatusCompleted
+			if typed.Status == core.StatusCompletedWithWarnings {
+				params.Status = store.RunStatusCompletedWithWarnings
+			}
+			params.ExitCode = &typed.ExitCode
 		}
 	}
 	_, _ = r.st.FinishRun(context.WithoutCancel(ctx), runID, params)
+}
+
+func paramBool(params map[string]any, key string) bool {
+	if params == nil {
+		return false
+	}
+	if value, ok := params[key].(bool); ok {
+		return value
+	}
+	return false
+}
+
+func paramMap(params map[string]any, key string) map[string]any {
+	if params == nil {
+		return nil
+	}
+	if value, ok := params[key].(map[string]any); ok {
+		return value
+	}
+	return nil
+}
+
+func applyForgetRetention(opts *core.ForgetOptions, retention map[string]any) {
+	if opts == nil || retention == nil {
+		return
+	}
+	if value, ok := retentionInt(retention, "keep_last"); ok {
+		opts.KeepLast = value
+	}
+	if value, ok := retentionInt(retention, "keep_hourly"); ok {
+		opts.KeepHourly = value
+	}
+	if value, ok := retentionInt(retention, "keep_daily"); ok {
+		opts.KeepDaily = value
+	}
+	if value, ok := retentionInt(retention, "keep_weekly"); ok {
+		opts.KeepWeekly = value
+	}
+	if value, ok := retentionInt(retention, "keep_monthly"); ok {
+		opts.KeepMonthly = value
+	}
+	if value, ok := retentionInt(retention, "keep_yearly"); ok {
+		opts.KeepYearly = value
+	}
+	if value, ok := retention["keep_within"].(string); ok && strings.TrimSpace(value) != "" {
+		opts.KeepWithin = strings.TrimSpace(value)
+	}
+}
+
+func retentionInt(retention map[string]any, key string) (int, bool) {
+	value, ok := retention[key]
+	if !ok {
+		return 0, false
+	}
+	switch typed := value.(type) {
+	case int:
+		return typed, true
+	case int64:
+		return int(typed), true
+	case float64:
+		return int(typed), true
+	case float32:
+		return int(typed), true
+	case json.Number:
+		parsed, err := typed.Int64()
+		return int(parsed), err == nil
+	default:
+		return 0, false
+	}
 }
 
 func paramString(params map[string]any, key string) string {

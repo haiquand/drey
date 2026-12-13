@@ -432,6 +432,82 @@ func (r *Runner) Check(ctx context.Context, repo Repository, opts CheckOptions) 
 	return result, runErr
 }
 
+// Forget applies a restic retention policy. It supports both
+// Forget(ctx, repo, opts) like Backup/Check and Forget(ctx, ForgetOptions{Repo: repo,...}).
+// It never runs restic unlock automatically.
+func (r *Runner) Forget(ctx context.Context, target any, options ...ForgetOptions) (*ForgetResult, error) {
+	var repo Repository
+	var opts ForgetOptions
+	switch typed := target.(type) {
+	case Repository:
+		repo = typed
+		if len(options) == 0 {
+			return nil, fmt.Errorf("forget: options are required")
+		}
+		opts = options[0]
+	case *Repository:
+		if typed == nil {
+			return nil, fmt.Errorf("forget: repository is required")
+		}
+		repo = *typed
+		if len(options) == 0 {
+			return nil, fmt.Errorf("forget: options are required")
+		}
+		opts = options[0]
+	case ForgetOptions:
+		opts = typed
+		repo = typed.Repo
+	default:
+		return nil, fmt.Errorf("forget: expected a Repository or ForgetOptions, got %T", target)
+	}
+	if err := validateRepository(repo); err != nil {
+		return nil, err
+	}
+	runID, release, err := r.startRun(ctx, repo, OperationForget, opts.RunID, true)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+
+	args := []string{"forget", "--json"}
+	appendPositiveFlag := func(flag string, value int) {
+		if value > 0 {
+			args = append(args, flag, fmt.Sprintf("%d", value))
+		}
+	}
+	appendPositiveFlag("--keep-last", opts.KeepLast)
+	appendPositiveFlag("--keep-hourly", opts.KeepHourly)
+	appendPositiveFlag("--keep-daily", opts.KeepDaily)
+	appendPositiveFlag("--keep-weekly", opts.KeepWeekly)
+	appendPositiveFlag("--keep-monthly", opts.KeepMonthly)
+	appendPositiveFlag("--keep-yearly", opts.KeepYearly)
+	if within := strings.TrimSpace(opts.KeepWithin); within != "" {
+		args = append(args, "--keep-within", within)
+	}
+	args = appendFlagValues(args, "--tag", opts.Tags)
+	if host := strings.TrimSpace(opts.Host); host != "" {
+		args = append(args, "--host", host)
+	}
+	if opts.Prune {
+		args = append(args, "--prune")
+	}
+	if opts.DryRun {
+		args = append(args, "--dry-run")
+	}
+
+	cmd := r.newCommand(ctx, repo, args)
+	stdout, stderr, waitErr := runCaptured(cmd)
+	status, code, runErr := classifyCommandOutput(ctx, OperationForget, waitErr, stdout, stderr, repo.Password)
+
+	result := &ForgetResult{CommandResult: CommandResult{
+		RunID: runID, Operation: OperationForget, Status: status, ExitCode: code,
+		Output:   sanitize(joinOutput(stdout, stderr), repo.Password),
+		Warnings: warningsFromStderr(stderr, repo.Password),
+	}}
+	r.finishRun(repo, &result.CommandResult, "", runErr)
+	return result, runErr
+}
+
 // Unlock removes stale restic locks.
 func (r *Runner) Unlock(ctx context.Context, repo Repository, opts UnlockOptions) (*UnlockResult, error) {
 	if err := validateRepository(repo); err != nil {

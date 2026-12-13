@@ -12,6 +12,7 @@ const (
 	OperationSnapshots      Operation = "snapshots"
 	OperationRestore        Operation = "restore"
 	OperationCheck          Operation = "check"
+	OperationForget         Operation = "forget"
 	OperationUnlock         Operation = "unlock"
 	OperationLs             Operation = "ls"
 	OperationDump           Operation = "dump"
@@ -150,6 +151,11 @@ type CheckResult struct {
 	CommandResult
 }
 
+// ForgetResult is returned by Runner.Forget.
+type ForgetResult struct {
+	CommandResult
+}
+
 // UnlockResult is returned by Runner.Unlock.
 type UnlockResult struct {
 	CommandResult
@@ -207,6 +213,27 @@ type CheckOptions struct {
 	RunID          string
 	ReadData       bool
 	ReadDataSubset string
+}
+
+// ForgetOptions controls Runner.Forget. Zero keep values are omitted.
+type ForgetOptions struct {
+	// Repo is accepted for callers that use Forget(ctx, ForgetOptions); the
+	// method also supports Forget(ctx, repo, opts) like Backup/Check.
+	Repo  Repository
+	RunID string
+
+	KeepLast    int
+	KeepHourly  int
+	KeepDaily   int
+	KeepWeekly  int
+	KeepMonthly int
+	KeepYearly  int
+	KeepWithin  string
+
+	Tags   []string
+	Host   string
+	Prune  bool
+	DryRun bool
 }
 
 // UnlockOptions controls Runner.Unlock.

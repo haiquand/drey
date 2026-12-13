@@ -10,10 +10,12 @@ import (
 	"net/http/httptest"
 	"net/http/httputil"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/haiquand/drey/internal/core"
+	"github.com/haiquand/drey/internal/core/procedure"
 	"github.com/haiquand/drey/internal/restserver"
 	"github.com/haiquand/drey/internal/secret"
 	"github.com/haiquand/drey/internal/store"
@@ -142,4 +144,117 @@ func TestM3WiringManualProcedureRunCompletes(t *testing.T) {
 	if detail.Status != "completed" || len(detail.Steps) != 1 || detail.Steps[0].Status != "completed" {
 		t.Fatalf("procedure run detail = %+v", detail)
 	}
+}
+
+type blockingCheckRunner struct {
+	started chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (r *blockingCheckRunner) RunStep(ctx context.Context, invocation procedure.StepInvocation) (procedure.StepResult, error) {
+	if invocation.Action == procedure.ActionCheck {
+		r.once.Do(func() { close(r.started) })
+		select {
+		case <-r.release:
+			return procedure.StepResult{Status: procedure.StepCompleted}, nil
+		case <-ctx.Done():
+			return procedure.StepResult{Status: procedure.StepCanceled}, ctx.Err()
+		}
+	}
+	return procedure.StepResult{Status: procedure.StepCompleted}, nil
+}
+
+func TestM3ApprovalTransitionsRunBackToRunningBeforeCompletion(t *testing.T) {
+	ctx := context.Background()
+	key, err := secret.NewKey([]byte("0123456789abcdef0123456789abcdef"))
+	if err != nil {
+		t.Fatalf("secret.NewKey() error = %v", err)
+	}
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "drey.db"), store.WithSecretKey(key))
+	if err != nil {
+		t.Fatalf("store.Open() error = %v", err)
+	}
+	defer st.Close()
+
+	bus := core.NewEventBus()
+	defer bus.Close()
+	proc, err := st.CreateProcedure(ctx, store.CreateProcedureParams{
+		Name: "approval-check", Mode: store.ProcedureModeGraph,
+		Definition: map[string]any{"steps": []any{
+			map[string]any{"id": "approve", "action": "approval"},
+			map[string]any{"id": "check", "action": "check", "depends": []any{"approve"}},
+		}},
+	})
+	if err != nil {
+		t.Fatalf("CreateProcedure() error = %v", err)
+	}
+	run, err := st.CreateProcedureRun(ctx, store.CreateProcedureRunParams{
+		ProcedureID: &proc.ID, Trigger: store.ProcedureTriggerManual,
+	})
+	if err != nil {
+		t.Fatalf("CreateProcedureRun() error = %v", err)
+	}
+	runner := &blockingCheckRunner{started: make(chan struct{}), release: make(chan struct{})}
+	state := &procedureStateAdapter{st: st}
+	approvals := procedure.NewApprovalManager(procedure.ApprovalManagerConfig{
+		Events: bus, State: &approvalStateAdapter{st: st},
+	})
+	engine := procedure.NewEngine(procedure.EngineConfig{Runner: runner, State: state, Approvals: approvals})
+	runtime := newProcedureRuntime(st, engine, approvals)
+	defer func() { _ = runtime.Close(context.Background()) }()
+	if err := runtime.StartProcedureRun(ctx, run, proc); err != nil {
+		t.Fatalf("StartProcedureRun() error = %v", err)
+	}
+
+	waitForRunStatus(t, st, run.ID, store.ProcedureRunWaitingApproval, 2*time.Second)
+	if err := runtime.ApproveProcedureStep(ctx, run.ID, "approve", "alice"); err != nil {
+		t.Fatalf("ApproveProcedureStep() error = %v", err)
+	}
+	select {
+	case <-runner.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("step 2 did not start after approval")
+	}
+	during, err := st.GetProcedureRun(ctx, run.ID)
+	if err != nil {
+		t.Fatalf("GetProcedureRun(during) error = %v", err)
+	}
+	if during.Status != store.ProcedureRunRunning {
+		t.Fatalf("run status while step 2 executes = %q, want running", during.Status)
+	}
+	if during.ErrorMsg != "" {
+		t.Fatalf("run error_msg during execution = %q, want empty", during.ErrorMsg)
+	}
+	steps, err := st.ListProcedureStepRuns(ctx, run.ID)
+	if err != nil {
+		t.Fatalf("ListProcedureStepRuns() error = %v", err)
+	}
+	statusByStep := make(map[string]store.ProcedureStepStatus, len(steps))
+	for _, step := range steps {
+		statusByStep[step.StepID] = step.Status
+	}
+	if statusByStep["approve"] != store.ProcedureStepCompleted || statusByStep["check"] != store.ProcedureStepRunning {
+		t.Fatalf("step statuses during execution = %v", statusByStep)
+	}
+
+	close(runner.release)
+	waitForRunStatus(t, st, run.ID, store.ProcedureRunCompleted, 3*time.Second)
+}
+
+func waitForRunStatus(t *testing.T, st *store.Store, runID string, want store.ProcedureRunStatus, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		run, err := st.GetProcedureRun(context.Background(), runID)
+		if err != nil {
+			t.Fatalf("GetProcedureRun() error = %v", err)
+		}
+		if run.Status == want {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	run, _ := st.GetProcedureRun(context.Background(), runID)
+	t.Fatalf("procedure run status = %q, want %q", run.Status, want)
 }

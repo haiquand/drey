@@ -124,6 +124,9 @@ func (s *Store) UpdateProcedureRun(ctx context.Context, id string, params Update
 		if err != nil {
 			return err
 		}
+		if params.Status != nil && run.Status.Terminal() && !params.Status.Terminal() {
+			return fmt.Errorf("%w: procedure run %q is already terminal (status %q)", ErrConflict, id, run.Status)
+		}
 		if params.ProcedureID != nil {
 			run.ProcedureID, err = optionalUpdateID("procedure run procedure id", *params.ProcedureID)
 			if err != nil {
