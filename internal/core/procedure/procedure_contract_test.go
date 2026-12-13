@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/haiquand/drey/internal/core"
 	"github.com/haiquand/drey/internal/core/procedure"
 )
 
@@ -512,6 +513,26 @@ func TestTimeoutAndRetryPolicy(t *testing.T) {
 		}
 		if calls != 1 || result.Steps[0].Attempts != 1 || result.Status != procedure.RunFailed {
 			t.Fatalf("external lock result = %+v calls=%d", result, calls)
+		}
+	})
+
+	t.Run("core.ErrExternalLock is never retried", func(t *testing.T) {
+		var calls int32
+		runner := runnerFunc(func(ctx context.Context, invocation procedure.StepInvocation) (procedure.StepResult, error) {
+			atomic.AddInt32(&calls, 1)
+			return procedure.StepResult{}, core.ErrExternalLock
+		})
+		result, err := procedure.NewEngine(procedure.EngineConfig{Runner: runner}).Run(context.Background(), procedure.RunRequest{
+			Mode: procedure.ModeGraph,
+			Definition: procedure.Definition{Steps: []procedure.Step{
+				{ID: "locked", Action: procedure.ActionBackup, RetryPolicy: &procedure.RetryPolicy{Limit: 5}},
+			}},
+		})
+		if err != nil {
+			t.Fatalf("Run() error = %v", err)
+		}
+		if calls != 1 || result.Steps[0].Attempts != 1 || result.Status != procedure.RunFailed {
+			t.Fatalf("core external lock retried: calls=%d attempts=%d result=%+v", calls, result.Steps[0].Attempts, result)
 		}
 	})
 
