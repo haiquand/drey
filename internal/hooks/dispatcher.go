@@ -113,9 +113,10 @@ type Dispatcher struct {
 	baseCtx context.Context
 	cancel  context.CancelFunc
 
-	mu     sync.Mutex
-	closed bool
-	wg     sync.WaitGroup
+	mu       sync.Mutex
+	closed   bool
+	inflight int
+	cond     *sync.Cond
 }
 
 // NewDispatcher creates a dispatcher backed by st (use nil only for config /
@@ -147,6 +148,7 @@ func NewDispatcher(st Store, opts ...Option) *Dispatcher {
 		d.now = time.Now
 	}
 	d.sem = make(chan struct{}, d.maxConcurrent)
+	d.cond = sync.NewCond(&d.mu)
 	d.client = newHTTPClient(d.client)
 	return d
 }
@@ -197,12 +199,12 @@ func (d *Dispatcher) Dispatch(ctx context.Context, trigger Trigger, hookIDs []st
 		d.mu.Unlock()
 		return ErrClosed
 	}
-	d.wg.Add(len(ids))
+	d.inflight += len(ids)
 	d.mu.Unlock()
 
 	for _, id := range ids {
 		go func(id string) {
-			defer d.wg.Done()
+			defer d.deliveryDone()
 			deliveryCtx, cancel := d.detach(ctx)
 			defer cancel()
 			d.deliver(deliveryCtx, id, trigger, payload)
@@ -447,24 +449,42 @@ func (e Event) attrs() []slog.Attr {
 	return attrs
 }
 
-// Wait blocks until every dispatched delivery finished. It does not stop new
-// dispatches.
+// deliveryDone marks one delivery goroutine as finished and wakes every waiter
+// when the last in-flight delivery completes. It runs under d.mu, the same lock
+// that guards inflight in Dispatch/Wait/Close, so no WaitGroup misuse is
+// possible.
+func (d *Dispatcher) deliveryDone() {
+	d.mu.Lock()
+	d.inflight--
+	if d.inflight == 0 {
+		d.cond.Broadcast()
+	}
+	d.mu.Unlock()
+}
+
+// Wait blocks until every delivery dispatched so far has finished. It does not
+// stop new dispatches: a delivery dispatched concurrently with Wait may outlive
+// the call, but Wait/Wait and Dispatch/Wait never race and never panic.
 func (d *Dispatcher) Wait() {
-	d.wg.Wait()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for d.inflight > 0 {
+		d.cond.Wait()
+	}
 }
 
 // Close stops accepting deliveries, cancels every in-flight request and waits
-// for the delivery goroutines to exit. It is safe to call more than once.
+// for the delivery goroutines to exit. It is safe to call more than once and
+// concurrently with Wait.
 func (d *Dispatcher) Close() error {
 	d.mu.Lock()
-	if d.closed {
-		d.mu.Unlock()
-		d.wg.Wait()
-		return nil
+	defer d.mu.Unlock()
+	if !d.closed {
+		d.closed = true
+		d.cancel()
 	}
-	d.closed = true
-	d.cancel()
-	d.mu.Unlock()
-	d.wg.Wait()
+	for d.inflight > 0 {
+		d.cond.Wait()
+	}
 	return nil
 }

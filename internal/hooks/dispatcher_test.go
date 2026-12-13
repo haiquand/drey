@@ -692,3 +692,72 @@ func TestTestHookReturnsStatusWithoutEchoingSecrets(t *testing.T) {
 		t.Fatalf("TestHook decrypt error leaks the secret: %v", err)
 	}
 }
+
+// TestConcurrentDispatchAndWaitAreSafe is the regression test for the
+// WaitGroup misuse panic: Dispatch used to call wg.Add while concurrent Wait
+// calls were inside wg.Wait, which Go flags as fatal. The cond-based in-flight
+// counter must tolerate overlapping Dispatch and Wait loops.
+func TestConcurrentDispatchAndWaitAreSafe(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+
+	fake := newFakeStore()
+	fake.add(testHook("stress", "stress-hook", server.URL), nil)
+	recorder := &auditRecorder{}
+	d := NewDispatcher(fake, WithAuditSink(recorder.sink), WithTimeout(5*time.Second))
+	defer func() { _ = d.Close() }()
+
+	const (
+		dispatchers = 8
+		iterations  = 25
+		waiters     = 4
+	)
+
+	var (
+		dispatchWG sync.WaitGroup
+		waiterWG   sync.WaitGroup
+	)
+	stop := make(chan struct{})
+
+	for i := 0; i < waiters; i++ {
+		waiterWG.Add(1)
+		go func() {
+			defer waiterWG.Done()
+			for {
+				// Overlap Wait with the Dispatch loops. Before the fix this
+				// aborted the process with "sync: WaitGroup misuse".
+				d.Wait()
+				select {
+				case <-stop:
+					return
+				default:
+				}
+			}
+		}()
+	}
+
+	for i := 0; i < dispatchers; i++ {
+		dispatchWG.Add(1)
+		go func() {
+			defer dispatchWG.Done()
+			for j := 0; j < iterations; j++ {
+				if err := d.Dispatch(context.Background(), TriggerSuccess, []string{"stress"}, Payload{RunID: "run-stress"}); err != nil {
+					t.Errorf("Dispatch() error = %v", err)
+					return
+				}
+			}
+		}()
+	}
+
+	dispatchWG.Wait()
+	close(stop)
+	waiterWG.Wait()
+	d.Wait()
+
+	want := dispatchers * iterations
+	if got := len(recorder.all()); got != want {
+		t.Fatalf("audit events = %d, want %d", got, want)
+	}
+}
