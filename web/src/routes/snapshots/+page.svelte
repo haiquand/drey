@@ -26,6 +26,7 @@
 		type DownloadDeps
 	} from '$lib/snapshots/download';
 	import {
+		filterTreeNodes,
 		formatBytes,
 		formatSnapshotTime,
 		isDirectoryNode,
@@ -147,7 +148,7 @@
 			const tree = await listSnapshotTree(repoID, snapID, path);
 			if (selectedID !== snapID) return;
 			treePath = tree.path || path;
-			nodes = tree.nodes;
+			nodes = filterTreeNodes(tree.nodes, treePath);
 		} catch (error) {
 			if (selectedID === snapID) {
 				treeError = actionErrorMessage(error);

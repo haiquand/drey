@@ -23,7 +23,6 @@
 	let { open = $bindable(false), repoID, snapshot, onqueued }: Props = $props();
 
 	let target = $state('');
-	let includePaths = $state('');
 	let error = $state<string | null>(null);
 	let message = $state<string | null>(null);
 	let busy = $state(false);
@@ -36,7 +35,6 @@
 		lastKey = key;
 		if (!key) return;
 		target = '';
-		includePaths = (snapshot?.paths ?? []).join('\n');
 		error = null;
 		message = null;
 		busy = false;
@@ -45,7 +43,7 @@
 	async function submit(event: SubmitEvent): Promise<void> {
 		event.preventDefault();
 		if (!snapshot) return;
-		const planning = planRestore({ snapshotId: snapshot.id, target, includePaths });
+		const planning = planRestore({ snapshotId: snapshot.id, target });
 		if (!planning.ok) {
 			error = planning.error;
 			return;
@@ -82,26 +80,13 @@
 				required
 			/>
 			<p class="text-xs text-slate-500 dark:text-slate-400">
-				Absolute path on the Drey host. Drey restores the whole snapshot into this directory.
+				Absolute destination path on the Drey host.
 			</p>
 		</div>
-		<div class="space-y-2">
-			<label class="text-sm font-medium" for="restore-includes">
-				Include paths <span class="font-normal text-slate-500 dark:text-slate-400">(optional)</span>
-			</label>
-			<textarea
-				id="restore-includes"
-				bind:value={includePaths}
-				rows="3"
-				spellcheck={false}
-				placeholder="/home/drey/documents"
-				class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs text-slate-900 shadow-sm outline-none transition placeholder:text-slate-400 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500"
-			></textarea>
-			<p class="text-xs text-slate-500 dark:text-slate-400">
-				One path per line or comma separated. Paths are validated and echoed in the confirmation;
-				the restore API accepts the full snapshot plus the target directory.
-			</p>
-		</div>
+		<Alert variant="info" title="The entire snapshot is restored">
+			Drey restores every file in this snapshot into the target directory. There is no per-path
+			selection, so the whole snapshot is written even if you only need a few files.
+		</Alert>
 		{#if error}<Alert variant="error" title="Restore not started">{error}</Alert>{/if}
 		{#if message}<Alert variant="success" title="Restore queued">{message}</Alert>{/if}
 		<div class="flex justify-end">

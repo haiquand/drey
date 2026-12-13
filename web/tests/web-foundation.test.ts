@@ -4,6 +4,7 @@ import inputSource from '../src/lib/components/Input.svelte?raw';
 import layoutSource from '../src/routes/+layout.svelte?raw';
 import { theme } from '../src/lib/theme.svelte';
 import { clearStoredToken, getStoredToken, setStoredToken } from '../src/lib/api/token';
+import { auth } from '../src/lib/auth.svelte';
 import {
 	authErrorMessage,
 	performLogin,
@@ -208,7 +209,7 @@ describe('auth loading unwinds when storage throws', () => {
 		vi.unstubAllGlobals();
 	});
 
-	it('clears loading when reading the stored token throws', async () => {
+	it('treats a denied stored-token read as no token, not a network error', async () => {
 		vi.stubGlobal('localStorage', throwingStorage());
 		const state = newState();
 		const request = vi.fn(async (): Promise<AuthVersionResult> => ({ status: 200 }));
@@ -218,9 +219,10 @@ describe('auth loading unwinds when storage throws', () => {
 		expect(request).not.toHaveBeenCalled();
 		expect(state.loading).toBe(false);
 		expect(state.token).toBeNull();
+		expect(state.error).toBeNull();
 	});
 
-	it('clears loading when the stored-token callback itself throws', async () => {
+	it('stays silent when the stored-token callback itself throws SecurityError', async () => {
 		const state = newState();
 		const clear = vi.fn();
 
@@ -236,6 +238,34 @@ describe('auth loading unwinds when storage throws', () => {
 		expect(clear).not.toHaveBeenCalled();
 		expect(state.loading).toBe(false);
 		expect(state.token).toBeNull();
+		expect(state.error).toBeNull();
+	});
+
+	it('reports an unexpected stored-token failure as a network error', async () => {
+		const state = newState();
+
+		await performRestore(
+			state,
+			() => {
+				throw new Error('unexpected');
+			},
+			vi.fn(),
+			async () => ({ status: 200 })
+		);
+
+		expect(state.loading).toBe(false);
+		expect(state.error).toContain('Cannot reach the control plane');
+	});
+
+	it('logs out without throwing when storage removal is denied', () => {
+		vi.stubGlobal('localStorage', throwingStorage());
+		auth.token = 'in-memory-token';
+		auth.error = 'previous error';
+
+		expect(() => auth.logout()).not.toThrow();
+		expect(auth.token).toBeNull();
+		expect(auth.error).toBeNull();
+		expect(() => clearStoredToken()).not.toThrow();
 	});
 
 	it('clears loading when persisting the token throws during login', async () => {

@@ -18,6 +18,14 @@ export interface AuthState {
 
 const NETWORK_ERROR = 'Cannot reach the control plane. Check the connection and try again.';
 
+/** Storage-restricted browsers throw `SecurityError` when localStorage is read. */
+function isStorageDeniedError(error: unknown): boolean {
+	if (typeof DOMException !== 'undefined' && error instanceof DOMException) {
+		return error.name === 'SecurityError';
+	}
+	return error instanceof Error && error.name === 'SecurityError';
+}
+
 export function authErrorMessage(status: number, error?: AuthApiError): string {
 	if (status === 401) return error?.title || error?.detail || 'Invalid or expired admin token.';
 	if (status >= 500) return error?.title || error?.detail || `Control plane returned HTTP ${status}. Try again.`;
@@ -64,14 +72,24 @@ export async function performRestore(
 	state.loading = true;
 	state.error = null;
 
+	let stored: string | null;
 	try {
-		// Reading the stored token touches `localStorage`, which can throw in
-		// privacy/security-restricted browsers. Keep it inside the guard so the
-		// loading flag is always unwound.
-		const stored = getStoredToken();
-		if (!stored) {
-			return;
-		}
+		stored = getStoredToken();
+	} catch (error) {
+		// A storage-denied browser simply has no readable token; show the login
+		// form instead of a misleading network error.
+		state.token = null;
+		state.error = isStorageDeniedError(error) ? null : NETWORK_ERROR;
+		state.loading = false;
+		return;
+	}
+
+	if (!stored) {
+		state.loading = false;
+		return;
+	}
+
+	try {
 		const result = await requestVersion(stored);
 		if (result.status === 200) {
 			state.token = stored;
