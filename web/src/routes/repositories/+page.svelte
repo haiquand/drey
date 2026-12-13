@@ -1,5 +1,339 @@
 <script lang="ts">
-	import PagePlaceholder from '$lib/components/PagePlaceholder.svelte';
+	import { onMount } from 'svelte';
+	import Alert from '$lib/components/Alert.svelte';
+	import Badge from '$lib/components/Badge.svelte';
+	import Button from '$lib/components/Button.svelte';
+	import Card from '$lib/components/Card.svelte';
+	import { createRepositoriesApi } from '$lib/repositories/client';
+	import {
+		MASKED_PASSWORD,
+		createRepositoriesState,
+		createRepository,
+		createToken,
+		deleteRepository,
+		loadRepositories,
+		revokeToken,
+		selectedRepository,
+		selectRepository,
+		updateRepository,
+		type RepoToken,
+		type Repository,
+		type RepositoryFormValues,
+		type RepositoriesState
+	} from '$lib/repositories/flow';
+	import ConfirmDialog from './ConfirmDialog.svelte';
+	import RepositoryFormDialog from './RepositoryFormDialog.svelte';
+	import TokenCreateDialog from './TokenCreateDialog.svelte';
+	import TokenPanel from './TokenPanel.svelte';
+	import TokenRevealDialog from './TokenRevealDialog.svelte';
+
+	const client = createRepositoriesApi();
+	let repoState = $state<RepositoriesState>(createRepositoriesState());
+	const selected = $derived(selectedRepository(repoState));
+
+	let formOpen = $state(false);
+	let formMode = $state<'create' | 'edit'>('create');
+	let formTarget = $state<Repository | null>(null);
+	let deleteOpen = $state(false);
+	let deleteTarget = $state<Repository | null>(null);
+	let tokenCreateOpen = $state(false);
+	let revokeOpen = $state(false);
+	let revokeTarget = $state<RepoToken | null>(null);
+	let revealOpen = $state(false);
+	let revealPlaintext = $state<string | null>(null);
+	let revealTokenName = $state('Agent token');
+
+	const dateFormatter = new Intl.DateTimeFormat(undefined, {
+		dateStyle: 'medium',
+		timeStyle: 'short'
+	});
+
+	onMount(() => {
+		void loadRepositories(repoState, client);
+	});
+
+	$effect(() => {
+		if (!revealOpen && revealPlaintext !== null) {
+			revealPlaintext = null;
+			revealTokenName = 'Agent token';
+		}
+	});
+
+	function formatDate(value: string): string {
+		const date = new Date(value);
+		return Number.isNaN(date.getTime()) ? value : dateFormatter.format(date);
+	}
+
+	function originVariant(origin: string): 'success' | 'warning' {
+		return origin === 'attach' ? 'warning' : 'success';
+	}
+
+	function openCreate(): void {
+		repoState.error = null;
+		formTarget = null;
+		formMode = 'create';
+		formOpen = true;
+	}
+
+	function openEdit(): void {
+		if (!selected) return;
+		repoState.error = null;
+		formTarget = selected;
+		formMode = 'edit';
+		formOpen = true;
+	}
+
+	function requestDelete(): void {
+		if (!selected) return;
+		repoState.error = null;
+		deleteTarget = selected;
+		deleteOpen = true;
+	}
+
+	async function submitRepository(values: RepositoryFormValues): Promise<boolean> {
+		const saved =
+			formMode === 'create'
+				? await createRepository(repoState, client, values)
+				: await updateRepository(repoState, client, values);
+		return saved !== null;
+	}
+
+	async function confirmDelete(): Promise<void> {
+		if (!deleteTarget) return;
+		const deleted = await deleteRepository(repoState, client, deleteTarget.id);
+		if (deleted) {
+			deleteTarget = null;
+			deleteOpen = false;
+		}
+	}
+
+	async function handleSelect(id: string): Promise<void> {
+		repoState.error = null;
+		await selectRepository(repoState, client, id);
+	}
+
+	function openTokenCreate(): void {
+		repoState.tokensError = null;
+		tokenCreateOpen = true;
+	}
+
+	async function submitToken(input: { name: string; appendOnly: boolean }): Promise<boolean> {
+		const created = await createToken(repoState, client, input);
+		if (!created) return false;
+		revealTokenName = created.token.name;
+		revealPlaintext = created.plaintext;
+		revealOpen = true;
+		return true;
+	}
+
+	function requestRevoke(token: RepoToken): void {
+		repoState.tokensError = null;
+		revokeTarget = token;
+		revokeOpen = true;
+	}
+
+	async function confirmRevoke(): Promise<void> {
+		if (!revokeTarget) return;
+		const revoked = await revokeToken(repoState, client, revokeTarget.id);
+		if (revoked) {
+			revokeTarget = null;
+			revokeOpen = false;
+		}
+	}
 </script>
 
-<PagePlaceholder title="Repositories" description="Register local or REST restic repositories, manage passwords, and inspect Agent tokens." badge="No repositories yet" />
+<div class="space-y-6">
+	<div class="flex flex-wrap items-start justify-between gap-4">
+		<div>
+			<h1 class="text-2xl font-semibold tracking-tight">Repositories</h1>
+			<p class="mt-2 max-w-2xl text-sm text-slate-500 dark:text-slate-400">
+				Initialize new restic repositories or attach existing ones, then issue repository-scoped Agent
+				tokens. Passwords are always masked after creation.
+			</p>
+		</div>
+		<Button onclick={openCreate}>Add repository</Button>
+	</div>
+
+	{#if repoState.error}
+		<Alert variant="error" title="Repository operation failed">{repoState.error}</Alert>
+	{/if}
+
+	<div class="grid items-start gap-6 lg:grid-cols-[minmax(0,22rem)_minmax(0,1fr)]">
+		<Card class="overflow-hidden">
+			<div class="flex items-center justify-between gap-3 border-b border-slate-200 p-5 dark:border-slate-800">
+				<div>
+					<h2 class="text-base font-semibold">All repositories</h2>
+					<p class="mt-1 text-xs text-slate-500 dark:text-slate-400">
+						{repoState.repositories.length} registered
+					</p>
+				</div>
+				<Badge variant="muted">{repoState.repositories.length}</Badge>
+			</div>
+
+			{#if repoState.loading}
+				<p class="p-5 text-sm text-slate-500 dark:text-slate-400">Loading repositories…</p>
+			{:else if repoState.repositories.length === 0}
+				<div class="m-5 rounded-xl border border-dashed border-slate-300 p-6 text-center dark:border-slate-700">
+					<p class="text-sm font-medium">No repositories yet</p>
+					<p class="mt-1 text-sm text-slate-500 dark:text-slate-400">
+						Add your first repository with init or attach.
+					</p>
+					<Button size="sm" class="mt-4" onclick={openCreate}>Add repository</Button>
+				</div>
+			{:else}
+				<ul class="divide-y divide-slate-200 dark:divide-slate-800">
+					{#each repoState.repositories as repository (repository.id)}
+						<li>
+							<button
+								type="button"
+								class="w-full p-4 text-left transition hover:bg-slate-50 dark:hover:bg-slate-800/60 {repoState.selectedId ===
+								repository.id
+									? 'bg-indigo-50/70 dark:bg-indigo-500/10'
+									: ''}"
+								aria-current={repoState.selectedId === repository.id ? 'true' : undefined}
+								onclick={() => handleSelect(repository.id)}
+							>
+								<div class="flex flex-wrap items-center justify-between gap-2">
+									<span class="truncate text-sm font-semibold">{repository.name}</span>
+									<span class="flex gap-1">
+										<Badge variant={repository.type === 'rest' ? 'default' : 'muted'}>
+											{repository.type}
+										</Badge>
+										<Badge variant={originVariant(repository.origin)}>{repository.origin}</Badge>
+									</span>
+								</div>
+								<p class="mt-1 truncate font-mono text-xs text-slate-500 dark:text-slate-400">
+									{repository.location}
+								</p>
+								<p class="mt-1 truncate text-xs text-slate-500 dark:text-slate-400">
+									Managed by {repository.managed_by}
+								</p>
+							</button>
+						</li>
+					{/each}
+				</ul>
+			{/if}
+		</Card>
+
+		<div class="space-y-6">
+			{#if selected}
+				<Card class="p-6">
+					<div class="flex flex-wrap items-start justify-between gap-3">
+						<div>
+							<h2 class="text-xl font-semibold">{selected.name}</h2>
+							<div class="mt-2 flex flex-wrap gap-2">
+								<Badge variant="muted">{selected.type}</Badge>
+								<Badge variant={originVariant(selected.origin)}>{selected.origin}</Badge>
+								<Badge variant="default">{selected.managed_by}</Badge>
+							</div>
+						</div>
+						<div class="flex gap-2">
+							<Button variant="outline" size="sm" onclick={openEdit}>Edit</Button>
+							<Button variant="danger" size="sm" onclick={requestDelete}>Delete</Button>
+						</div>
+					</div>
+
+					<dl class="mt-6 grid gap-4 sm:grid-cols-2">
+						<div>
+							<dt class="text-xs font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400">
+								Location
+							</dt>
+							<dd class="mt-1 break-all font-mono text-sm">{selected.location}</dd>
+						</div>
+						<div>
+							<dt class="text-xs font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400">
+								Origin
+							</dt>
+							<dd class="mt-1 text-sm">
+								{selected.origin === 'init' ? 'Created by Drey (init)' : 'Adopted existing repository (attach)'}
+							</dd>
+						</div>
+						<div>
+							<dt class="text-xs font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400">
+								Password
+							</dt>
+							<dd class="mt-1 font-mono text-sm">
+								{MASKED_PASSWORD}
+								<span class="ml-2 font-sans text-xs text-slate-500 dark:text-slate-400">always masked</span>
+							</dd>
+						</div>
+						<div>
+							<dt class="text-xs font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400">
+								Managed by
+							</dt>
+							<dd class="mt-1 text-sm">{selected.managed_by}</dd>
+						</div>
+						<div>
+							<dt class="text-xs font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400">
+								Created
+							</dt>
+							<dd class="mt-1 text-sm">{formatDate(selected.created_at)}</dd>
+						</div>
+						<div>
+							<dt class="text-xs font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400">
+								Updated
+							</dt>
+							<dd class="mt-1 text-sm">{formatDate(selected.updated_at)}</dd>
+						</div>
+					</dl>
+				</Card>
+
+				<TokenPanel
+					tokens={repoState.tokens}
+					loading={repoState.tokensLoading}
+					error={repoState.tokensError}
+					busy={repoState.tokenMutating}
+					onCreate={openTokenCreate}
+					onRevoke={requestRevoke}
+				/>
+			{:else}
+				<Card class="p-10 text-center">
+					<p class="text-sm font-medium">Select a repository</p>
+					<p class="mt-1 text-sm text-slate-500 dark:text-slate-400">
+						Choose a repository from the list to inspect its configuration and Agent tokens.
+					</p>
+				</Card>
+			{/if}
+		</div>
+	</div>
+</div>
+
+<RepositoryFormDialog
+	bind:open={formOpen}
+	mode={formMode}
+	repository={formTarget}
+	saving={repoState.mutating}
+	error={repoState.error}
+	onSubmit={submitRepository}
+/>
+
+<ConfirmDialog
+	bind:open={deleteOpen}
+	title="Delete repository"
+	description={deleteTarget ? `Remove ${deleteTarget.name} from Drey?` : 'Remove this repository from Drey?'}
+	message="This deletes the Drey repository record. The restic repository and its snapshots are not deleted from disk."
+	confirmLabel="Delete repository"
+	busy={repoState.mutating}
+	error={repoState.error}
+	onConfirm={confirmDelete}
+/>
+
+<TokenCreateDialog
+	bind:open={tokenCreateOpen}
+	creating={repoState.tokenMutating}
+	error={repoState.tokensError}
+	onCreate={submitToken}
+/>
+
+<TokenRevealDialog bind:open={revealOpen} tokenName={revealTokenName} plaintext={revealPlaintext} />
+
+<ConfirmDialog
+	bind:open={revokeOpen}
+	title="Revoke Agent token"
+	description={revokeTarget ? `Revoke ${revokeTarget.name}?` : 'Revoke this token?'}
+	message="Any Agent using this token loses access immediately. The token cannot be un-revoked; create a new token instead."
+	confirmLabel="Revoke token"
+	busy={repoState.tokenMutating}
+	error={repoState.tokensError}
+	onConfirm={confirmRevoke}
+/>
