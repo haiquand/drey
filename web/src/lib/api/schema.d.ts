@@ -95,6 +95,23 @@ export interface paths {
         patch: operations["updateRepository"];
         trace?: never;
     };
+    "/api/v1/repos/{repoID}/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Restore a snapshot asynchronously */
+        post: operations["startRestore"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/repos/{repoID}/snapshots": {
         parameters: {
             query?: never;
@@ -104,6 +121,23 @@ export interface paths {
         };
         /** List restic snapshots */
         get: operations["listSnapshots"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/repos/{repoID}/snapshots/{snapId}/tree": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List the nodes of a snapshot (restic ls) */
+        get: operations["listSnapshotTree"];
         put?: never;
         post?: never;
         delete?: never;
@@ -142,6 +176,23 @@ export interface paths {
         post?: never;
         /** Revoke an Agent token */
         delete: operations["revokeRepoToken"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/repos/{repoID}/unlock": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Remove stale restic locks */
+        post: operations["unlockRepository"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -192,6 +243,23 @@ export interface paths {
         put?: never;
         /** Cancel a running run */
         post: operations["cancelRun"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/state": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Control plane overview state */
+        get: operations["getState"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -398,6 +466,17 @@ export interface components {
             /** Format: date-time */
             updated_at: string;
         };
+        RestoreRequest: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/RestoreRequest.json
+             */
+            readonly $schema?: string;
+            snapshot_id: string;
+            /** @description Absolute destination path */
+            target: string;
+        };
         RunListResponse: {
             /**
              * Format: uri
@@ -460,6 +539,44 @@ export interface components {
             count: number;
             snapshots: components["schemas"]["Snapshot"][] | null;
         };
+        SnapshotTreeResponse: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/SnapshotTreeResponse.json
+             */
+            readonly $schema?: string;
+            nodes: components["schemas"]["TreeNode"][] | null;
+            path?: string;
+            snapshot_id: string;
+        };
+        StateCountsResponse: {
+            /** Format: int64 */
+            failed: number;
+            /** Format: int64 */
+            interrupted: number;
+            /** Format: int64 */
+            plans: number;
+            /** Format: int64 */
+            repos: number;
+            /** Format: int64 */
+            running: number;
+            /** Format: int64 */
+            runs: number;
+        };
+        StateResponse: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/StateResponse.json
+             */
+            readonly $schema?: string;
+            counts: components["schemas"]["StateCountsResponse"];
+            plans: components["schemas"]["PlanResponse"][] | null;
+            recent_runs: components["schemas"]["RunResponse"][] | null;
+            repositories: components["schemas"]["RepositoryResponse"][] | null;
+            version: components["schemas"]["VersionResponse"];
+        };
         TokenListResponse: {
             /**
              * Format: uri
@@ -488,6 +605,43 @@ export interface components {
             /** Format: date-time */
             revoked_at?: string;
             token?: string;
+        };
+        TreeNode: {
+            /** Format: int64 */
+            gid?: number;
+            /** Format: int32 */
+            mode?: number;
+            /** Format: date-time */
+            mtime?: string;
+            name: string;
+            path: string;
+            /** Format: int64 */
+            size?: number;
+            type: string;
+            /** Format: int64 */
+            uid?: number;
+        };
+        UnlockRequest: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/UnlockRequest.json
+             */
+            readonly $schema?: string;
+            /** @description Remove all locks, including non-stale ones */
+            remove_all?: boolean;
+        };
+        UnlockResponse: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/UnlockResponse.json
+             */
+            readonly $schema?: string;
+            /** Format: int64 */
+            exit_code: number;
+            output?: string;
+            status: string;
         };
         UpdatePlanRequest: {
             /**
@@ -889,6 +1043,42 @@ export interface operations {
             };
         };
     };
+    startRestore: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Repository id */
+                repoID: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RestoreRequest"];
+            };
+        };
+        responses: {
+            /** @description Accepted */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     listSnapshots: {
         parameters: {
             query?: never;
@@ -908,6 +1098,43 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SnapshotListResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    listSnapshotTree: {
+        parameters: {
+            query?: {
+                /** @description Optional path inside the snapshot */
+                path?: string;
+            };
+            header?: never;
+            path: {
+                /** @description Repository id */
+                repoID: string;
+                /** @description restic snapshot id */
+                snapId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SnapshotTreeResponse"];
                 };
             };
             /** @description Error */
@@ -1021,6 +1248,42 @@ export interface operations {
             };
         };
     };
+    unlockRepository: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Repository id */
+                repoID: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UnlockRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UnlockResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     listRuns: {
         parameters: {
             query?: {
@@ -1110,6 +1373,35 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RunResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    getState: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StateResponse"];
                 };
             };
             /** @description Error */
