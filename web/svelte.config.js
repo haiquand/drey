@@ -9,7 +9,7 @@ const config = {
 			pages: '../internal/assets/dist',
 			assets: '../internal/assets/dist',
 			fallback: 'index.html',
-			precompress: false,
+			precompress: true,
 			strict: true
 		})
 	}
