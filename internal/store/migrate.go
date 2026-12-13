@@ -122,4 +122,94 @@ var migrations = []migration{
 			`CREATE INDEX idx_runs_status ON runs(status)`,
 		},
 	},
+	{
+		version: 3,
+		name:    "procedures, schedules, hooks and procedure runs",
+		statements: []string{
+			// procedures are reusable workflow definitions. definition_json and
+			// hooks_json are validated JSON objects; managed_by follows the same
+			// ownership convention as repositories.
+			`CREATE TABLE procedures (
+				id              TEXT PRIMARY KEY,
+				name            TEXT NOT NULL UNIQUE CHECK (length(trim(name)) > 0),
+				mode            TEXT NOT NULL CHECK (mode IN ('graph', 'stages')),
+				definition_json TEXT NOT NULL DEFAULT '{}',
+				hooks_json      TEXT NOT NULL DEFAULT '{}',
+				managed_by      TEXT NOT NULL DEFAULT 'ui' CHECK (length(trim(managed_by)) > 0),
+				created_at      INTEGER NOT NULL,
+				updated_at      INTEGER NOT NULL
+			)`,
+
+			// schedules drive procedure runs from cron expressions. A schedule
+			// belongs to exactly one procedure and cascades with it.
+			`CREATE TABLE schedules (
+				id             TEXT PRIMARY KEY,
+				name           TEXT NOT NULL UNIQUE CHECK (length(trim(name)) > 0),
+				procedure_id   TEXT NOT NULL REFERENCES procedures(id) ON DELETE CASCADE,
+				cron_expr      TEXT NOT NULL CHECK (length(trim(cron_expr)) > 0),
+				timezone       TEXT NOT NULL DEFAULT 'UTC' CHECK (length(trim(timezone)) > 0),
+				overlap_policy TEXT NOT NULL DEFAULT 'skip' CHECK (overlap_policy IN ('skip', 'queue')),
+				enabled        INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+				last_run_at    INTEGER,
+				next_run_at    INTEGER,
+				created_at     INTEGER NOT NULL,
+				updated_at     INTEGER NOT NULL
+			)`,
+			`CREATE INDEX idx_schedules_procedure_id ON schedules(procedure_id)`,
+			`CREATE INDEX idx_schedules_next_run_at ON schedules(next_run_at)`,
+
+			// procedure_runs are independent of the legacy restic runs table.
+			// Deleting a procedure or schedule keeps the historical run and clears
+			// the corresponding association.
+			`CREATE TABLE procedure_runs (
+				id           TEXT PRIMARY KEY,
+				procedure_id TEXT REFERENCES procedures(id) ON DELETE SET NULL,
+				schedule_id  TEXT REFERENCES schedules(id) ON DELETE SET NULL,
+				trigger      TEXT NOT NULL CHECK (trigger IN ('manual', 'schedule')),
+				status       TEXT NOT NULL CHECK (status IN ('running', 'waiting_approval', 'completed', 'completed_with_warnings', 'failed', 'canceled', 'interrupted')),
+				error_msg    TEXT NOT NULL DEFAULT '',
+				started_at   INTEGER NOT NULL,
+				finished_at  INTEGER
+			)`,
+			`CREATE INDEX idx_procedure_runs_status ON procedure_runs(status)`,
+			`CREATE INDEX idx_procedure_runs_procedure_id ON procedure_runs(procedure_id)`,
+			`CREATE INDEX idx_procedure_runs_schedule_id ON procedure_runs(schedule_id)`,
+
+			// procedure_step_runs are the per-step state machine of a procedure
+			// run. run_id links an action step to the underlying restic run while
+			// preserving the step history if that run is deleted.
+			`CREATE TABLE procedure_step_runs (
+				id                TEXT PRIMARY KEY,
+				procedure_run_id  TEXT NOT NULL REFERENCES procedure_runs(id) ON DELETE CASCADE,
+				step_id           TEXT NOT NULL CHECK (length(trim(step_id)) > 0),
+				action            TEXT NOT NULL CHECK (action IN ('plan', 'backup', 'check', 'forget', 'approval')),
+				status            TEXT NOT NULL CHECK (status IN ('pending', 'running', 'waiting_approval', 'completed', 'completed_with_warnings', 'failed', 'skipped', 'timed_out', 'canceled', 'interrupted')),
+				attempt           INTEGER NOT NULL DEFAULT 1 CHECK (attempt > 0),
+				run_id            TEXT REFERENCES runs(id) ON DELETE SET NULL,
+				output_json       TEXT NOT NULL DEFAULT '{}',
+				approval_deadline INTEGER,
+				approved_by       TEXT NOT NULL DEFAULT '',
+				error_msg         TEXT NOT NULL DEFAULT '',
+				started_at        INTEGER,
+				finished_at       INTEGER,
+				UNIQUE (procedure_run_id, step_id)
+			)`,
+			`CREATE INDEX idx_procedure_step_runs_status ON procedure_step_runs(status)`,
+			`CREATE INDEX idx_procedure_step_runs_run_id ON procedure_step_runs(run_id)`,
+
+			// hooks are HTTP webhooks. The optional signing secret is sealed with
+			// the row id as AAD; the read model only exposes HasSecret.
+			`CREATE TABLE hooks (
+				id                TEXT PRIMARY KEY,
+				name              TEXT NOT NULL UNIQUE CHECK (length(trim(name)) > 0),
+				type              TEXT NOT NULL CHECK (type IN ('http')),
+				config_json       TEXT NOT NULL DEFAULT '{}',
+				secret_ciphertext BLOB,
+				enabled           INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+				created_at        INTEGER NOT NULL,
+				updated_at        INTEGER NOT NULL
+			)`,
+			`CREATE INDEX idx_hooks_enabled ON hooks(enabled)`,
+		},
+	},
 }
