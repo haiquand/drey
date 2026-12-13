@@ -87,6 +87,13 @@ type Config struct {
 	Events *core.EventBus
 	// InvalidateRepository evicts cached restserver handlers. Optional.
 	InvalidateRepository InvalidateFunc
+	// Procedures starts and resolves procedure runs. Optional in lightweight
+	// embedders; cmd/server wires the real engine.
+	Procedures ProcedureRuntime
+	// Schedules receives hot schedule changes. Optional until the scheduler starts.
+	Schedules ScheduleNotifier
+	// Hooks performs synchronous hook tests. Optional.
+	Hooks HookTester
 	// Version is reported by GET /api/v1/version.
 	Version string
 	// SpecVersion is the OpenAPI info.version. Defaults to "1.0.0" so the
@@ -108,6 +115,9 @@ type Server struct {
 	restic          Restic
 	events          *core.EventBus
 	invalidate      InvalidateFunc
+	procedures      ProcedureRuntime
+	schedules       ScheduleNotifier
+	hooks           HookTester
 	version         string
 	specVersion     string
 	adminTokenHash  [32]byte
@@ -155,6 +165,9 @@ func New(cfg Config) (*Server, error) {
 		restic:          cfg.Restic,
 		events:          cfg.Events,
 		invalidate:      cfg.InvalidateRepository,
+		procedures:      cfg.Procedures,
+		schedules:       cfg.Schedules,
+		hooks:           cfg.Hooks,
 		version:         cfg.Version,
 		specVersion:     cfg.SpecVersion,
 		adminTokenHash:  adminHash,
@@ -240,6 +253,7 @@ func (s *Server) buildRouter() http.Handler {
 	s.humaAPI = humachi.New(r, config)
 	s.registerOperations(s.humaAPI)
 	s.registerMaintenanceOperations(s.humaAPI)
+	s.registerM3Operations(s.humaAPI)
 	return r
 }
 

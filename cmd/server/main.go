@@ -153,19 +153,11 @@ func newMux(apiHandler, restHandler, spaHandler http.Handler) *http.ServeMux {
 // restserver handler is passed to the API so repository changes evict its cached
 // protocol handlers.
 func newHandler(st *store.Store, runner *core.Runner, bus *core.EventBus, restHandler *restserver.Handler, adminToken string, logger *slog.Logger) (http.Handler, *api.Server, error) {
-	apiServer, err := api.New(api.Config{
-		Store:                st,
-		Restic:               runner,
-		Events:               bus,
-		InvalidateRepository: restHandler.InvalidateRepository,
-		Version:              version.Version,
-		AdminToken:           adminToken,
-		Logger:               logger,
-	})
+	deps, err := newM3Dependencies(st, runner, bus, restHandler, adminToken, logger)
 	if err != nil {
 		return nil, nil, err
 	}
-	return newMux(apiServer.Router(), restHandler, assets.Handler()), apiServer, nil
+	return newMux(deps.apiServer.Router(), restHandler, assets.Handler()), deps.apiServer, nil
 }
 
 // run starts the server and blocks until ctx is canceled or the listener fails.
@@ -222,10 +214,18 @@ func runServer(ctx context.Context, args []string, getenv func(string) string, o
 	if err != nil {
 		return err
 	}
-	handler, apiServer, err := newHandler(st, runner, bus, restHandler, adminToken, logger)
+	deps, err := newM3Dependencies(st, runner, bus, restHandler, adminToken, logger)
 	if err != nil {
 		return err
 	}
+	apiServer := deps.apiServer
+	if err := deps.scheduler.Start(ctx); err != nil {
+		deps.apiServer.Close()
+		_ = deps.hooks.Close()
+		_ = deps.runtime.Close(context.Background())
+		return fmt.Errorf("start scheduler: %w", err)
+	}
+	handler := newMux(apiServer.Router(), restHandler, assets.Handler())
 
 	server := &http.Server{
 		Addr:              cfg.listen,
@@ -261,11 +261,20 @@ func runServer(ctx context.Context, args []string, getenv func(string) string, o
 	select {
 	case <-ctx.Done():
 		logger.Info("shutdown requested")
-		// Cancel background backups first so they persist a terminal state, then
+		// Cancel background runs, stop timers, drain hook deliveries and then
 		// drain in-flight HTTP requests.
 		apiServer.Close()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.shutdownTimeout)
 		defer cancel()
+		if err := deps.runtime.Close(shutdownCtx); err != nil {
+			logger.Warn("procedure runtime shutdown incomplete", "error", err)
+		}
+		if err := deps.scheduler.Stop(shutdownCtx); err != nil {
+			logger.Warn("scheduler shutdown incomplete", "error", err)
+		}
+		if err := deps.hooks.Close(); err != nil {
+			logger.Warn("hook dispatcher shutdown incomplete", "error", err)
+		}
 		if err := server.Shutdown(shutdownCtx); err != nil {
 			return fmt.Errorf("graceful shutdown: %w", err)
 		}

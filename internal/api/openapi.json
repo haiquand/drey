@@ -1,6 +1,27 @@
 {
   "components": {
     "schemas": {
+      "ApproveProcedureStepInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/ApproveProcedureStepInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "approved_by": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "approved_by"
+        ],
+        "type": "object"
+      },
       "BackupSummary": {
         "additionalProperties": false,
         "properties": {
@@ -73,6 +94,42 @@
         },
         "type": "object"
       },
+      "CreateHookRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/CreateHookRequest.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "config": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "secret": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "type",
+          "config"
+        ],
+        "type": "object"
+      },
       "CreatePlanRequest": {
         "additionalProperties": false,
         "properties": {
@@ -128,6 +185,43 @@
         ],
         "type": "object"
       },
+      "CreateProcedureRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/CreateProcedureRequest.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "definition": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "hooks": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "managed_by": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "mode",
+          "definition"
+        ],
+        "type": "object"
+      },
       "CreateRepositoryRequest": {
         "additionalProperties": false,
         "properties": {
@@ -165,6 +259,44 @@
           "location",
           "origin",
           "password"
+        ],
+        "type": "object"
+      },
+      "CreateScheduleRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/CreateScheduleRequest.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "cron_expr": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "overlap_policy": {
+            "type": "string"
+          },
+          "procedure_id": {
+            "type": "string"
+          },
+          "timezone": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "procedure_id",
+          "cron_expr"
         ],
         "type": "object"
       },
@@ -273,6 +405,112 @@
         },
         "type": "object"
       },
+      "HookListResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/HookListResponse.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "hooks": {
+            "items": {
+              "$ref": "#/components/schemas/HookResponse"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "hooks"
+        ],
+        "type": "object"
+      },
+      "HookResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/HookResponse.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "config": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "has_secret": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "type",
+          "config",
+          "has_secret",
+          "enabled",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "HookTestResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/HookTestResponse.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "duration_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "status_code": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "status_code",
+          "duration_ms"
+        ],
+        "type": "object"
+      },
       "PlanListResponse": {
         "additionalProperties": false,
         "properties": {
@@ -370,6 +608,284 @@
           "retention",
           "created_at",
           "updated_at"
+        ],
+        "type": "object"
+      },
+      "ProcedureListResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/ProcedureListResponse.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "procedures": {
+            "items": {
+              "$ref": "#/components/schemas/ProcedureResponse"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "procedures"
+        ],
+        "type": "object"
+      },
+      "ProcedureResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/ProcedureResponse.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "definition": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "hooks": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "id": {
+            "type": "string"
+          },
+          "managed_by": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "mode",
+          "definition",
+          "hooks",
+          "managed_by",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "ProcedureRunListResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/ProcedureRunListResponse.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "runs": {
+            "items": {
+              "$ref": "#/components/schemas/ProcedureRunResponse"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "runs"
+        ],
+        "type": "object"
+      },
+      "ProcedureRunResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/ProcedureRunResponse.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "error_msg": {
+            "type": "string"
+          },
+          "finished_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "procedure_id": {
+            "type": "string"
+          },
+          "schedule_id": {
+            "type": "string"
+          },
+          "started_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/ProcedureStepRunResponse"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "trigger": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "trigger",
+          "status",
+          "started_at",
+          "steps"
+        ],
+        "type": "object"
+      },
+      "ProcedureRunTriggerResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/ProcedureRunTriggerResponse.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "procedure_run_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "procedure_run_id"
+        ],
+        "type": "object"
+      },
+      "ProcedureStepRunResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/ProcedureStepRunResponse.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "action": {
+            "type": "string"
+          },
+          "approval_deadline": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "approved_by": {
+            "type": "string"
+          },
+          "attempt": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "error_msg": {
+            "type": "string"
+          },
+          "finished_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "output": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "procedure_run_id": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "started_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "step_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "procedure_run_id",
+          "step_id",
+          "action",
+          "status",
+          "attempt",
+          "output"
+        ],
+        "type": "object"
+      },
+      "RejectProcedureStepInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/RejectProcedureStepInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "rejected_by": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "rejected_by",
+          "reason"
         ],
         "type": "object"
       },
@@ -569,6 +1085,96 @@
         ],
         "type": "object"
       },
+      "ScheduleListResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/ScheduleListResponse.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "schedules": {
+            "items": {
+              "$ref": "#/components/schemas/ScheduleResponse"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "schedules"
+        ],
+        "type": "object"
+      },
+      "ScheduleResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/ScheduleResponse.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "cron_expr": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "last_run_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "next_run_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "overlap_policy": {
+            "type": "string"
+          },
+          "procedure_id": {
+            "type": "string"
+          },
+          "timezone": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "procedure_id",
+          "cron_expr",
+          "timezone",
+          "overlap_policy",
+          "enabled",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
       "Snapshot": {
         "additionalProperties": false,
         "properties": {
@@ -723,6 +1329,14 @@
             "format": "int64",
             "type": "integer"
           },
+          "procedure_runs": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "procedures": {
+            "format": "int64",
+            "type": "integer"
+          },
           "repos": {
             "format": "int64",
             "type": "integer"
@@ -734,6 +1348,10 @@
           "runs": {
             "format": "int64",
             "type": "integer"
+          },
+          "schedules": {
+            "format": "int64",
+            "type": "integer"
           }
         },
         "required": [
@@ -742,7 +1360,10 @@
           "runs",
           "running",
           "interrupted",
-          "failed"
+          "failed",
+          "procedures",
+          "procedure_runs",
+          "schedules"
         ],
         "type": "object"
       },
@@ -757,6 +1378,15 @@
             "format": "uri",
             "readOnly": true,
             "type": "string"
+          },
+          "active_procedure_runs": {
+            "items": {
+              "$ref": "#/components/schemas/ProcedureRunResponse"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "counts": {
             "$ref": "#/components/schemas/StateCountsResponse"
@@ -788,6 +1418,15 @@
               "null"
             ]
           },
+          "schedules": {
+            "items": {
+              "$ref": "#/components/schemas/ScheduleResponse"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "version": {
             "$ref": "#/components/schemas/VersionResponse"
           }
@@ -797,6 +1436,8 @@
           "repositories",
           "plans",
           "recent_runs",
+          "active_procedure_runs",
+          "schedules",
           "counts"
         ],
         "type": "object"
@@ -974,6 +1615,37 @@
         ],
         "type": "object"
       },
+      "UpdateHookRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/UpdateHookRequest.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "config": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "secret": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "UpdatePlanRequest": {
         "additionalProperties": false,
         "properties": {
@@ -1017,6 +1689,38 @@
         },
         "type": "object"
       },
+      "UpdateProcedureRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/UpdateProcedureRequest.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "definition": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "hooks": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "managed_by": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "UpdateRepositoryRequest": {
         "additionalProperties": false,
         "properties": {
@@ -1039,6 +1743,39 @@
             "type": "string"
           },
           "password": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "UpdateScheduleRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/UpdateScheduleRequest.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "cron_expr": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "overlap_policy": {
+            "type": "string"
+          },
+          "procedure_id": {
+            "type": "string"
+          },
+          "timezone": {
             "type": "string"
           }
         },
@@ -1090,6 +1827,247 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/api/v1/hooks": {
+      "get": {
+        "operationId": "listHooks",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HookListResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List hooks",
+        "tags": [
+          "hooks"
+        ]
+      },
+      "post": {
+        "operationId": "createHook",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateHookRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HookResponse"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Create a hook",
+        "tags": [
+          "hooks"
+        ]
+      }
+    },
+    "/api/v1/hooks/{id}": {
+      "delete": {
+        "operationId": "deleteHook",
+        "parameters": [
+          {
+            "description": "Hook id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Hook id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Delete a hook",
+        "tags": [
+          "hooks"
+        ]
+      },
+      "get": {
+        "operationId": "getHook",
+        "parameters": [
+          {
+            "description": "Hook id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Hook id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HookResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Get one hook",
+        "tags": [
+          "hooks"
+        ]
+      },
+      "put": {
+        "operationId": "updateHook",
+        "parameters": [
+          {
+            "description": "Hook id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Hook id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateHookRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HookResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Update a hook",
+        "tags": [
+          "hooks"
+        ]
+      }
+    },
+    "/api/v1/hooks/{id}/test": {
+      "post": {
+        "operationId": "testHook",
+        "parameters": [
+          {
+            "description": "Hook id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Hook id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HookTestResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Test a hook without exposing its secret",
+        "tags": [
+          "hooks"
+        ]
+      }
+    },
     "/api/v1/plans": {
       "get": {
         "operationId": "listPlans",
@@ -1328,6 +2306,532 @@
         "summary": "Start an asynchronous backup run",
         "tags": [
           "runs"
+        ]
+      }
+    },
+    "/api/v1/procedure-runs": {
+      "get": {
+        "operationId": "listProcedureRuns",
+        "parameters": [
+          {
+            "description": "Filter by procedure run status",
+            "explode": false,
+            "in": "query",
+            "name": "status",
+            "schema": {
+              "description": "Filter by procedure run status",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Filter by procedure id",
+            "explode": false,
+            "in": "query",
+            "name": "procedure_id",
+            "schema": {
+              "description": "Filter by procedure id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Filter by schedule id",
+            "explode": false,
+            "in": "query",
+            "name": "schedule_id",
+            "schema": {
+              "description": "Filter by schedule id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Maximum number of runs (1-500, default 100)",
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "description": "Maximum number of runs (1-500, default 100)",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProcedureRunListResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List procedure runs",
+        "tags": [
+          "procedure-runs"
+        ]
+      }
+    },
+    "/api/v1/procedure-runs/{id}": {
+      "get": {
+        "operationId": "getProcedureRun",
+        "parameters": [
+          {
+            "description": "Procedure run id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Procedure run id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProcedureRunResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Get a procedure run with its steps",
+        "tags": [
+          "procedure-runs"
+        ]
+      }
+    },
+    "/api/v1/procedure-runs/{id}/cancel": {
+      "post": {
+        "operationId": "cancelProcedureRun",
+        "parameters": [
+          {
+            "description": "Procedure run id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Procedure run id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProcedureRunResponse"
+                }
+              }
+            },
+            "description": "Accepted"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Cancel a procedure run",
+        "tags": [
+          "procedure-runs"
+        ]
+      }
+    },
+    "/api/v1/procedure-runs/{id}/steps/{step_id}/approve": {
+      "post": {
+        "operationId": "approveProcedureStep",
+        "parameters": [
+          {
+            "description": "Procedure run id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Procedure run id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Step id",
+            "in": "path",
+            "name": "step_id",
+            "required": true,
+            "schema": {
+              "description": "Step id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApproveProcedureStepInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProcedureStepRunResponse"
+                }
+              }
+            },
+            "description": "Accepted"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Approve a waiting procedure step",
+        "tags": [
+          "procedure-runs"
+        ]
+      }
+    },
+    "/api/v1/procedure-runs/{id}/steps/{step_id}/reject": {
+      "post": {
+        "operationId": "rejectProcedureStep",
+        "parameters": [
+          {
+            "description": "Procedure run id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Procedure run id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Step id",
+            "in": "path",
+            "name": "step_id",
+            "required": true,
+            "schema": {
+              "description": "Step id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RejectProcedureStepInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProcedureStepRunResponse"
+                }
+              }
+            },
+            "description": "Accepted"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Reject a waiting procedure step",
+        "tags": [
+          "procedure-runs"
+        ]
+      }
+    },
+    "/api/v1/procedures": {
+      "get": {
+        "operationId": "listProcedures",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProcedureListResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List procedures",
+        "tags": [
+          "procedures"
+        ]
+      },
+      "post": {
+        "operationId": "createProcedure",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateProcedureRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProcedureResponse"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Create a procedure",
+        "tags": [
+          "procedures"
+        ]
+      }
+    },
+    "/api/v1/procedures/{id}": {
+      "delete": {
+        "operationId": "deleteProcedure",
+        "parameters": [
+          {
+            "description": "Procedure id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Procedure id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Delete a procedure",
+        "tags": [
+          "procedures"
+        ]
+      },
+      "get": {
+        "operationId": "getProcedure",
+        "parameters": [
+          {
+            "description": "Procedure id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Procedure id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProcedureResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Get one procedure",
+        "tags": [
+          "procedures"
+        ]
+      },
+      "put": {
+        "operationId": "updateProcedure",
+        "parameters": [
+          {
+            "description": "Procedure id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Procedure id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateProcedureRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProcedureResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Update a procedure",
+        "tags": [
+          "procedures"
+        ]
+      }
+    },
+    "/api/v1/procedures/{id}/run": {
+      "post": {
+        "operationId": "runProcedure",
+        "parameters": [
+          {
+            "description": "Procedure id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Procedure id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProcedureRunTriggerResponse"
+                }
+              }
+            },
+            "description": "Accepted"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Manually trigger a procedure run",
+        "tags": [
+          "procedures"
         ]
       }
     },
@@ -2037,6 +3541,204 @@
         "summary": "Cancel a running run",
         "tags": [
           "runs"
+        ]
+      }
+    },
+    "/api/v1/schedules": {
+      "get": {
+        "operationId": "listSchedules",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScheduleListResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List schedules",
+        "tags": [
+          "schedules"
+        ]
+      },
+      "post": {
+        "operationId": "createSchedule",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateScheduleRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScheduleResponse"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Create a schedule",
+        "tags": [
+          "schedules"
+        ]
+      }
+    },
+    "/api/v1/schedules/{id}": {
+      "delete": {
+        "operationId": "deleteSchedule",
+        "parameters": [
+          {
+            "description": "Schedule id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Schedule id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Delete a schedule",
+        "tags": [
+          "schedules"
+        ]
+      },
+      "get": {
+        "operationId": "getSchedule",
+        "parameters": [
+          {
+            "description": "Schedule id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Schedule id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScheduleResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Get one schedule",
+        "tags": [
+          "schedules"
+        ]
+      },
+      "put": {
+        "operationId": "updateSchedule",
+        "parameters": [
+          {
+            "description": "Schedule id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Schedule id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateScheduleRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScheduleResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Update a schedule",
+        "tags": [
+          "schedules"
         ]
       }
     },
