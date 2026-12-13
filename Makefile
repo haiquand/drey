@@ -1,4 +1,4 @@
-.PHONY: test build-server build-agent build-desktop build-all web-check web-build check-arch clean
+.PHONY: test build-server build-agent build-desktop build-all web-test web-check web-build check-arch clean
 
 BIN_DIR ?= bin
 
@@ -18,6 +18,9 @@ build-desktop:
 	go build -o $(BIN_DIR)/drey-desktop ./cmd/desktop
 
 build-all: build-server build-agent build-desktop
+
+web-test:
+	mise exec -- pnpm --dir web test
 
 web-check:
 	mise exec -- pnpm --dir web check

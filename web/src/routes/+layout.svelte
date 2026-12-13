@@ -11,8 +11,11 @@
 	let booting = $state(true);
 
 	onMount(async () => {
-		theme.init();
 		try {
+			// Theme setup probes storage/`matchMedia`, which can throw in
+			// privacy-restricted browsers; keep it inside the guard so the boot
+			// flag is cleared no matter what.
+			theme.init();
 			await auth.restore();
 		} finally {
 			booting = false;

@@ -63,13 +63,15 @@ export async function performRestore(
 ): Promise<void> {
 	state.loading = true;
 	state.error = null;
-	const stored = getStoredToken();
-	if (!stored) {
-		state.loading = false;
-		return;
-	}
 
 	try {
+		// Reading the stored token touches `localStorage`, which can throw in
+		// privacy/security-restricted browsers. Keep it inside the guard so the
+		// loading flag is always unwound.
+		const stored = getStoredToken();
+		if (!stored) {
+			return;
+		}
 		const result = await requestVersion(stored);
 		if (result.status === 200) {
 			state.token = stored;

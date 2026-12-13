@@ -1,6 +1,9 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { compile } from 'svelte/compiler';
 import inputSource from '../src/lib/components/Input.svelte?raw';
+import layoutSource from '../src/routes/+layout.svelte?raw';
+import { theme } from '../src/lib/theme.svelte';
+import { clearStoredToken, getStoredToken, setStoredToken } from '../src/lib/api/token';
 import {
 	authErrorMessage,
 	performLogin,
@@ -11,6 +14,25 @@ import {
 
 function newState(): AuthState {
 	return { token: null, loading: false, error: null };
+}
+
+function storageDenied(): never {
+	throw new DOMException('The operation is insecure.', 'SecurityError');
+}
+
+// Simulates privacy/security-restricted browsers (blocked cookies, sandboxed
+// iframes, Safari private mode) where every storage access throws.
+function throwingStorage(): Storage {
+	return {
+		getItem: storageDenied,
+		setItem: storageDenied,
+		removeItem: storageDenied,
+		clear: storageDenied,
+		key: storageDenied,
+		get length(): number {
+			return storageDenied();
+		}
+	} as unknown as Storage;
 }
 
 class MemoryStorage {
@@ -120,6 +142,110 @@ describe('auth flow', () => {
 	it('maps empty-body error statuses without treating them as success', () => {
 		expect(authErrorMessage(401)).toBe('Invalid or expired admin token.');
 		expect(authErrorMessage(503)).toContain('HTTP 503');
+	});
+});
+
+describe('layout boot guard', () => {
+	it('clears the boot flag in a finally block covering theme init and auth restore', () => {
+		const onMountBody = layoutSource.slice(layoutSource.indexOf('onMount('));
+		expect(onMountBody).toMatch(
+			/try\s*\{[\s\S]*theme\.init\(\);[\s\S]*await auth\.restore\(\);[\s\S]*\}\s*finally\s*\{\s*booting = false;/
+		);
+	});
+});
+
+describe('theme boot hardening', () => {
+	afterEach(() => {
+		vi.unstubAllGlobals();
+		theme.dark = false;
+	});
+
+	it('boots without throwing when storage, matchMedia and the DOM are blocked', () => {
+		vi.stubGlobal('localStorage', throwingStorage());
+		vi.stubGlobal('window', {
+			matchMedia: () => {
+				throw new DOMException('matchMedia denied', 'SecurityError');
+			}
+		});
+		vi.stubGlobal('document', {
+			documentElement: {
+				classList: {
+					toggle: () => {
+						throw new DOMException('classList denied', 'SecurityError');
+					}
+				}
+			}
+		});
+
+		// `theme.init()` must never propagate, otherwise the route layout would
+		// leave `booting` stuck at `true`.
+		expect(() => theme.init()).not.toThrow();
+		expect(theme.dark).toBe(false);
+		expect(() => theme.toggle()).not.toThrow();
+		expect(theme.dark).toBe(true);
+	});
+
+	it('applies a stored preference even when writes are blocked', () => {
+		const storage = {
+			getItem: () => 'dark',
+			setItem: storageDenied,
+			removeItem: storageDenied,
+			clear: storageDenied,
+			key: storageDenied,
+			length: 0
+		} as unknown as Storage;
+		vi.stubGlobal('localStorage', storage);
+		vi.stubGlobal('window', { matchMedia: () => ({ matches: false }) });
+		vi.stubGlobal('document', { documentElement: { classList: { toggle: vi.fn() } } });
+
+		expect(() => theme.init()).not.toThrow();
+		expect(theme.dark).toBe(true);
+	});
+});
+
+describe('auth loading unwinds when storage throws', () => {
+	afterEach(() => {
+		vi.unstubAllGlobals();
+	});
+
+	it('clears loading when reading the stored token throws', async () => {
+		vi.stubGlobal('localStorage', throwingStorage());
+		const state = newState();
+		const request = vi.fn(async (): Promise<AuthVersionResult> => ({ status: 200 }));
+
+		await expect(performRestore(state, getStoredToken, clearStoredToken, request)).resolves.toBeUndefined();
+
+		expect(request).not.toHaveBeenCalled();
+		expect(state.loading).toBe(false);
+		expect(state.token).toBeNull();
+	});
+
+	it('clears loading when the stored-token callback itself throws', async () => {
+		const state = newState();
+		const clear = vi.fn();
+
+		await performRestore(
+			state,
+			() => {
+				throw new DOMException('storage denied', 'SecurityError');
+			},
+			clear,
+			async () => ({ status: 200 })
+		);
+
+		expect(clear).not.toHaveBeenCalled();
+		expect(state.loading).toBe(false);
+		expect(state.token).toBeNull();
+	});
+
+	it('clears loading when persisting the token throws during login', async () => {
+		vi.stubGlobal('localStorage', throwingStorage());
+		const state = newState();
+
+		await expect(performLogin(state, 'token', async () => ({ status: 200 }), setStoredToken)).resolves.toBe(false);
+
+		expect(state.loading).toBe(false);
+		expect(state.token).toBeNull();
 	});
 });
 
