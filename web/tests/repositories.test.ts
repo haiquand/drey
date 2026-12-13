@@ -1,0 +1,329 @@
+import { describe, expect, it, vi } from 'vitest';
+import {
+	createRepositoriesState,
+	createRepository,
+	createToken,
+	deleteRepository,
+	loadRepositories,
+	revokeToken,
+	selectedRepository,
+	selectRepository,
+	toCreateRepositoryRequest,
+	updateRepository,
+	type RepoToken,
+	type Repository,
+	type RepositoryApi,
+	type RepositoryFormValues
+} from '../src/lib/repositories/flow';
+
+const CREATED_AT = '2026-01-02T03:04:05Z';
+
+function repository(overrides: Partial<Repository> = {}): Repository {
+	return {
+		id: 'repo-1',
+		name: 'prod',
+		type: 'local',
+		location: '/srv/restic/prod',
+		managed_by: 'ui',
+		origin: 'init',
+		password: 'never-expose-this',
+		created_at: CREATED_AT,
+		updated_at: CREATED_AT,
+		...overrides
+	};
+}
+
+function token(overrides: Partial<RepoToken> = {}): RepoToken {
+	return {
+		id: 'token-1',
+		repo_id: 'repo-1',
+		name: 'nightly-agent',
+		prefix: 'drey_abc',
+		fingerprint: 'abc123',
+		masked: 'drey_abc…***',
+		append_only: false,
+		created_at: CREATED_AT,
+		...overrides
+	};
+}
+
+function form(overrides: Partial<RepositoryFormValues> = {}): RepositoryFormValues {
+	return {
+		name: 'prod',
+		type: 'local',
+		location: '/srv/restic/prod',
+		origin: 'init',
+		password: 'repository-secret',
+		managedBy: '',
+		...overrides
+	};
+}
+
+function createFakeApi(
+	repositories: Repository[] = [],
+	tokens: RepoToken[] = []
+): RepositoryApi {
+	let counter = repositories.length;
+	const api: RepositoryApi = {
+		listRepositories: vi.fn(async () => repositories.map((item) => ({ ...item }))),
+		createRepository: vi.fn(async (input) =>
+			repository({
+				id: `created-${++counter}`,
+				name: input.name,
+				type: input.type,
+				location: input.location,
+				origin: input.origin,
+				managed_by: input.managed_by ?? 'ui'
+			})
+		),
+		updateRepository: vi.fn(async (id, input) =>
+			repository({
+				id,
+				name: input.name ?? 'prod',
+				location: input.location ?? '/srv/restic/prod',
+				managed_by: input.managed_by ?? 'ui'
+			})
+		),
+		deleteRepository: vi.fn(async () => undefined),
+		listTokens: vi.fn(async () => tokens.map((item) => ({ ...item }))),
+		createToken: vi.fn(async (repoId, input) => {
+			const created = token({
+				id: `token-created-${++counter}`,
+				repo_id: repoId,
+				name: input.name,
+				append_only: Boolean(input.append_only),
+				token: `plaintext-token-${counter}`
+			});
+			return { token: created, plaintext: created.token ?? '' };
+		}),
+		revokeToken: vi.fn(async () => undefined)
+	};
+	return api;
+}
+
+class MemoryStorage {
+	private values = new Map<string, string>();
+	get length(): number {
+		return this.values.size;
+	}
+	getItem(key: string): string | null {
+		return this.values.get(key) ?? null;
+	}
+	setItem(key: string, value: string): void {
+		this.values.set(key, value);
+	}
+	removeItem(key: string): void {
+		this.values.delete(key);
+	}
+	clear(): void {
+		this.values.clear();
+	}
+	keys(): string[] {
+		return [...this.values.keys()];
+	}
+}
+
+function installStorage(name: 'localStorage' | 'sessionStorage'): MemoryStorage {
+	const storage = new MemoryStorage();
+	Object.defineProperty(globalThis, name, { value: storage, configurable: true });
+	return storage;
+}
+
+describe('repository request mapping', () => {
+	it('trims fields and keeps init/attach distinct', () => {
+		expect(toCreateRepositoryRequest(form({ name: '  prod  ', location: ' /srv/prod ', origin: 'init' }))).toEqual({
+			name: 'prod',
+			type: 'local',
+			location: '/srv/prod',
+			origin: 'init',
+			password: 'repository-secret'
+		});
+
+		expect(
+			toCreateRepositoryRequest(
+				form({
+					name: 'adopted',
+					location: ' /mnt/backup ',
+					origin: 'attach',
+					managedBy: ' gitops '
+				})
+			)
+		).toEqual({
+			name: 'adopted',
+			type: 'local',
+			location: '/mnt/backup',
+			origin: 'attach',
+			password: 'repository-secret',
+			managed_by: 'gitops'
+		});
+	});
+});
+
+describe('repository list and details', () => {
+	it('masks passwords and loads the first repository and its tokens', async () => {
+		const api = createFakeApi([repository({ password: 'super-secret' })], [token()]);
+		const state = createRepositoriesState();
+
+		await loadRepositories(state, api);
+
+		expect(state.loading).toBe(false);
+		expect(state.repositories).toHaveLength(1);
+		expect(state.repositories[0].password).toBe('***');
+		expect(state.selectedId).toBe('repo-1');
+		expect(selectedRepository(state)?.name).toBe('prod');
+		expect(state.tokens).toHaveLength(1);
+		expect(api.listTokens).toHaveBeenCalledWith('repo-1');
+		expect(JSON.stringify(state)).not.toContain('super-secret');
+	});
+
+	it('switches the selected repository and refreshes tokens', async () => {
+		const api = createFakeApi(
+			[repository(), repository({ id: 'repo-2', name: 'archive', origin: 'attach' })],
+			[token()]
+		);
+		const state = createRepositoriesState();
+		await loadRepositories(state, api);
+
+		await selectRepository(state, api, 'repo-2');
+
+		expect(state.selectedId).toBe('repo-2');
+		expect(selectedRepository(state)?.origin).toBe('attach');
+		expect(api.listTokens).toHaveBeenLastCalledWith('repo-2');
+	});
+});
+
+describe('repository create, edit and delete', () => {
+	it('creates a repository with origin=init and never keeps the password', async () => {
+		const api = createFakeApi();
+		const state = createRepositoriesState();
+
+		const created = await createRepository(
+			state,
+			api,
+			form({ name: ' prod ', location: ' /srv/restic/prod ', origin: 'init', password: 'init-secret' })
+		);
+
+		expect(api.createRepository).toHaveBeenCalledWith({
+			name: 'prod',
+			type: 'local',
+			location: '/srv/restic/prod',
+			origin: 'init',
+			password: 'init-secret'
+		});
+		expect(created?.id).toBe('created-1');
+		expect(state.repositories[0].password).toBe('***');
+		expect(state.selectedId).toBe('created-1');
+		expect(JSON.stringify(state)).not.toContain('init-secret');
+	});
+
+	it('creates a repository with origin=attach', async () => {
+		const api = createFakeApi();
+		const state = createRepositoriesState();
+
+		await createRepository(
+			state,
+			api,
+			form({
+				name: 'adopted',
+				location: '/mnt/backup/existing',
+				origin: 'attach',
+				password: 'existing-secret',
+				managedBy: 'gitops'
+			})
+		);
+
+		expect(api.createRepository).toHaveBeenCalledWith({
+			name: 'adopted',
+			type: 'local',
+			location: '/mnt/backup/existing',
+			origin: 'attach',
+			password: 'existing-secret',
+			managed_by: 'gitops'
+		});
+	});
+
+	it('edits metadata without sending a blank password', async () => {
+		const api = createFakeApi([repository()]);
+		const state = createRepositoriesState();
+		await loadRepositories(state, api);
+
+		await updateRepository(
+			state,
+			api,
+			form({ name: 'prod-renamed', location: '/srv/restic/new', managedBy: 'ui', password: '' })
+		);
+
+		expect(api.updateRepository).toHaveBeenCalledWith('repo-1', {
+			name: 'prod-renamed',
+			location: '/srv/restic/new',
+			managed_by: 'ui'
+		});
+		expect(state.repositories[0].name).toBe('prod-renamed');
+		expect(state.repositories[0].password).toBe('***');
+	});
+
+	it('deletes a repository and selects the next one', async () => {
+		const api = createFakeApi([
+			repository(),
+			repository({ id: 'repo-2', name: 'archive', origin: 'attach' })
+		]);
+		const state = createRepositoriesState();
+		await loadRepositories(state, api);
+
+		await deleteRepository(state, api, 'repo-1');
+
+		expect(api.deleteRepository).toHaveBeenCalledWith('repo-1');
+		expect(state.repositories.map((item) => item.id)).toEqual(['repo-2']);
+		expect(state.selectedId).toBe('repo-2');
+		expect(api.listTokens).toHaveBeenLastCalledWith('repo-2');
+	});
+});
+
+describe('Agent token lifecycle', () => {
+	it('creates a token, returns plaintext once and keeps it out of state', async () => {
+		const api = createFakeApi([repository()], [token()]);
+		const state = createRepositoriesState();
+		await loadRepositories(state, api);
+
+		const created = await createToken(state, api, { name: '  agent-two  ', appendOnly: true });
+
+		expect(api.createToken).toHaveBeenCalledWith('repo-1', {
+			name: 'agent-two',
+			append_only: true
+		});
+		expect(created?.plaintext).toMatch(/^plaintext-token-/);
+		expect(state.tokens[0].name).toBe('agent-two');
+		expect(state.tokens[0].append_only).toBe(true);
+		expect('token' in state.tokens[0]).toBe(false);
+		expect(state.tokens[0].masked).toBe('drey_abc…***');
+		expect(JSON.stringify(state)).not.toContain(created?.plaintext ?? 'never');
+	});
+
+	it('revokes a token and marks it revoked without exposing a secret', async () => {
+		const api = createFakeApi([repository()], [token()]);
+		const state = createRepositoriesState();
+		await loadRepositories(state, api);
+
+		await revokeToken(state, api, 'token-1');
+
+		expect(api.revokeToken).toHaveBeenCalledWith('repo-1', 'token-1');
+		expect(state.tokens[0].revoked_at).toBeTruthy();
+		expect('token' in state.tokens[0]).toBe(false);
+	});
+
+	it('never persists repository passwords or plaintext tokens in browser storage', async () => {
+		const localStorage = installStorage('localStorage');
+		const sessionStorage = installStorage('sessionStorage');
+		const api = createFakeApi([repository({ password: 'storage-secret' })], [token()]);
+		const state = createRepositoriesState();
+		await loadRepositories(state, api);
+		const created = await createToken(state, api, { name: 'agent', appendOnly: false });
+		await revokeToken(state, api, 'token-1');
+
+		expect(created?.plaintext).toBeTruthy();
+		expect(localStorage.length).toBe(0);
+		expect(sessionStorage.length).toBe(0);
+		expect(localStorage.keys()).toEqual([]);
+		expect(sessionStorage.keys()).toEqual([]);
+	});
+});
