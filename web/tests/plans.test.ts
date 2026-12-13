@@ -185,6 +185,22 @@ describe('plan validation and payload mapping', () => {
 		).toEqual({ ok: false, error: 'Keep last must be a positive whole number.' });
 	});
 
+	it('accepts numeric and null retention values from number inputs', () => {
+		const values = {
+			keepLast: 7,
+			keepDaily: null,
+			keepWeekly: undefined,
+			keepMonthly: '6',
+			keepYearly: ''
+		};
+
+		expect(() => buildPlanPayload(form({ retention: values }))).not.toThrow();
+		const result = buildPlanPayload(form({ retention: values }));
+		expect(result.ok).toBe(true);
+		if (!result.ok) return;
+		expect(result.payload.retention).toEqual({ keep_last: 7, keep_monthly: 6 });
+	});
+
 	it('prefills forms and renders retention summaries', () => {
 		const values = planToForm(
 			plan({

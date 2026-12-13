@@ -9,8 +9,16 @@
 		type Plan,
 		type PlanFormValues,
 		type Repository,
+		type RetentionFieldValue,
 		type RetentionFields
 	} from '$lib/plans/flow';
+
+	type RetentionInputFields = { [Key in keyof RetentionFields]: string };
+
+	function inputText(value: RetentionFieldValue): string {
+		if (typeof value === 'number') return Number.isFinite(value) ? String(value) : '';
+		return typeof value === 'string' ? value : '';
+	}
 
 	interface Props {
 		open?: boolean;
@@ -37,7 +45,7 @@
 	let sources = $state('');
 	let excludes = $state('');
 	let tags = $state('');
-	let retention = $state<RetentionFields>({
+	let retention = $state<RetentionInputFields>({
 		keepLast: '',
 		keepDaily: '',
 		keepWeekly: '',
@@ -53,7 +61,13 @@
 		sources = values.sources;
 		excludes = values.excludes;
 		tags = values.tags;
-		retention = { ...values.retention };
+		retention = {
+			keepLast: inputText(values.retention.keepLast),
+			keepDaily: inputText(values.retention.keepDaily),
+			keepWeekly: inputText(values.retention.keepWeekly),
+			keepMonthly: inputText(values.retention.keepMonthly),
+			keepYearly: inputText(values.retention.keepYearly)
+		};
 	});
 
 	async function submit(event: SubmitEvent): Promise<void> {
@@ -155,23 +169,48 @@
 			<div class="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-5">
 				<div class="space-y-1">
 					<label class="text-xs font-medium" for="keep-last">Keep last</label>
-					<Input id="keep-last" type="number" min="1" bind:value={retention.keepLast} placeholder="7" />
+					<Input
+						id="keep-last"
+						type="text"
+						inputmode="numeric"
+						bind:value={retention.keepLast}
+						placeholder="7" />
 				</div>
 				<div class="space-y-1">
 					<label class="text-xs font-medium" for="keep-daily">Daily</label>
-					<Input id="keep-daily" type="number" min="1" bind:value={retention.keepDaily} placeholder="14" />
+					<Input
+						id="keep-daily"
+						type="text"
+						inputmode="numeric"
+						bind:value={retention.keepDaily}
+						placeholder="14" />
 				</div>
 				<div class="space-y-1">
 					<label class="text-xs font-medium" for="keep-weekly">Weekly</label>
-					<Input id="keep-weekly" type="number" min="1" bind:value={retention.keepWeekly} placeholder="8" />
+					<Input
+						id="keep-weekly"
+						type="text"
+						inputmode="numeric"
+						bind:value={retention.keepWeekly}
+						placeholder="8" />
 				</div>
 				<div class="space-y-1">
 					<label class="text-xs font-medium" for="keep-monthly">Monthly</label>
-					<Input id="keep-monthly" type="number" min="1" bind:value={retention.keepMonthly} placeholder="6" />
+					<Input
+						id="keep-monthly"
+						type="text"
+						inputmode="numeric"
+						bind:value={retention.keepMonthly}
+						placeholder="6" />
 				</div>
 				<div class="space-y-1">
 					<label class="text-xs font-medium" for="keep-yearly">Yearly</label>
-					<Input id="keep-yearly" type="number" min="1" bind:value={retention.keepYearly} placeholder="3" />
+					<Input
+						id="keep-yearly"
+						type="text"
+						inputmode="numeric"
+						bind:value={retention.keepYearly}
+						placeholder="3" />
 				</div>
 			</div>
 		</fieldset>

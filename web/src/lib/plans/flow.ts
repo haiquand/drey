@@ -8,12 +8,18 @@ export type UpdatePlanRequest = components['schemas']['UpdatePlanRequest'];
 
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
 
+/**
+ * Runtime values can arrive as numbers or null when a component binds to an
+ * <input type="number">. Keep the type wide so validation never throws on them.
+ */
+export type RetentionFieldValue = string | number | null | undefined;
+
 export interface RetentionFields {
-	keepLast: string;
-	keepDaily: string;
-	keepWeekly: string;
-	keepMonthly: string;
-	keepYearly: string;
+	keepLast: RetentionFieldValue;
+	keepDaily: RetentionFieldValue;
+	keepWeekly: RetentionFieldValue;
+	keepMonthly: RetentionFieldValue;
+	keepYearly: RetentionFieldValue;
 }
 
 export interface PlanFormValues {
@@ -102,8 +108,18 @@ function hasParentSegment(value: string): boolean {
 	return value.split(/[\\/]/).includes('..');
 }
 
-function retentionNumber(label: string, raw: string): { value?: number; error?: string } {
-	const trimmed = raw.trim();
+function retentionNumber(
+	label: string,
+	raw: RetentionFieldValue
+): { value?: number; error?: string } {
+	const trimmed =
+		typeof raw === 'number'
+			? Number.isFinite(raw)
+				? String(raw)
+				: ''
+			: typeof raw === 'string'
+				? raw.trim()
+				: '';
 	if (!trimmed) return {};
 	if (!/^\d+$/.test(trimmed) || Number(trimmed) <= 0) {
 		return { error: `${label} must be a positive whole number.` };
