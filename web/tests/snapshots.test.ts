@@ -1,7 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import restoreDialogSource from '../src/routes/snapshots/RestoreDialog.svelte?raw';
+import snapshotsPageSource from '../src/routes/snapshots/+page.svelte?raw';
 import {
 	downloadFilename,
 	filenameFromPath,
+	filterTreeNodes,
 	formatBytes,
 	formatSnapshotTime,
 	isDirectoryNode,
@@ -22,7 +25,6 @@ import {
 } from '../src/lib/snapshots/download';
 import {
 	apiErrorMessage,
-	parseIncludePaths,
 	planRestore,
 	restoreTargetError,
 	restoreFeedback,
@@ -70,6 +72,22 @@ describe('snapshot path helpers', () => {
 		expect(parentSnapshotPath('/home/drey/docs')).toBe('/home/drey');
 		expect(parentSnapshotPath('/home')).toBe('/');
 		expect(parentSnapshotPath('/')).toBe('/');
+	});
+
+	it('filters the self-directory restic echoes when listing a directory', () => {
+		const nodes = [
+			{ name: 'docs', type: 'dir', path: '/home/drey/docs' },
+			{ name: 'notes.txt', type: 'file', path: '/home/drey/docs/notes.txt' },
+			{ name: 'images', type: 'dir', path: '/home/drey/docs/images' }
+		];
+		expect(filterTreeNodes(nodes, '/home/drey/docs').map((node) => node.name)).toEqual([
+			'notes.txt',
+			'images'
+		]);
+		expect(filterTreeNodes(nodes, '/home/drey/docs/')).toHaveLength(2);
+		expect(filterTreeNodes(nodes, '/home/drey')).toHaveLength(3);
+		expect(filterTreeNodes([{ name: 'root', type: 'snapshot', path: '/' }], '/')).toEqual([]);
+		expect(filterTreeNodes(nodes, '/home/../etc')).toHaveLength(3);
 	});
 
 	it('identifies directories and derives safe download filenames', () => {
@@ -223,34 +241,25 @@ describe('authenticated snapshot file download', () => {
 });
 
 describe('restore planning', () => {
-	it('builds the API payload and never sends include paths', () => {
-		const planning = planRestore({
-			snapshotId: ' abc123 ',
-			target: '/var/restore/',
-			includePaths: '/home/drey/a\n /home/drey/b, /home/drey/c'
-		});
+	it('builds a whole-snapshot restore payload with only the API fields', () => {
+		const planning = planRestore({ snapshotId: ' abc123 ', target: '/var/restore/' });
 		expect(planning.ok).toBe(true);
 		if (!planning.ok) return;
 		expect(planning.plan.payload).toEqual({ snapshot_id: 'abc123', target: '/var/restore' });
-		expect(planning.plan.payload).not.toHaveProperty('include_paths');
-		expect(planning.plan.includePaths).toEqual([
-			'/home/drey/a',
-			'/home/drey/b',
-			'/home/drey/c'
-		]);
-		expect(planning.plan.summary).toContain('/home/drey/a');
+		expect(Object.keys(planning.plan.payload)).toEqual(['snapshot_id', 'target']);
+		expect(planning.plan.summary).toBe('Entire snapshot → /var/restore');
 	});
 
 	it('keeps the filesystem root as a valid target', () => {
-		const planning = planRestore({ snapshotId: 'abc123', target: '/', includePaths: '' });
+		const planning = planRestore({ snapshotId: 'abc123', target: '/' });
 		expect(planning.ok).toBe(true);
 		if (!planning.ok) return;
 		expect(planning.plan.payload.target).toBe('/');
-		expect(planning.plan.summary).toBe('all files → /');
+		expect(planning.plan.summary).toBe('Entire snapshot → /');
 	});
 
 	it('rejects missing snapshots, relative targets and traversal', () => {
-		expect(planRestore({ snapshotId: '', target: '/var', includePaths: '' })).toEqual({
+		expect(planRestore({ snapshotId: '', target: '/var' })).toEqual({
 			ok: false,
 			error: 'Choose a snapshot to restore.'
 		});
@@ -260,12 +269,18 @@ describe('restore planning', () => {
 		expect(restoreTargetError('/var/\u0000etc')).toContain('control');
 		expect(restoreTargetError('/var/restore')).toBeNull();
 	});
+});
 
-	it('rejects invalid include paths', () => {
-		expect(parseIncludePaths('\n,  ')).toEqual([]);
-		expect(
-			planRestore({ snapshotId: 'abc123', target: '/var', includePaths: '/home/../../etc' })
-		).toEqual({ ok: false, error: 'Invalid include path: /home/../../etc' });
+describe('restore dialog UX', () => {
+	it('offers no per-path selection and states the entire snapshot is restored', () => {
+		expect(restoreDialogSource).not.toContain('restore-includes');
+		expect(restoreDialogSource).not.toMatch(/include paths/i);
+		expect(restoreDialogSource).toMatch(/entire snapshot/i);
+		expect(restoreDialogSource).toMatch(/no per-path\s+selection/i);
+	});
+
+	it('wires the tree explorer through the self-directory filter', () => {
+		expect(snapshotsPageSource).toContain('filterTreeNodes(tree.nodes');
 	});
 });
 

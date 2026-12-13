@@ -103,26 +103,16 @@ export async function unlockRepository(repoID: string, removeAll = false): Promi
 export interface RestoreDraft {
 	snapshotId: string;
 	target: string;
-	includePaths: string;
 }
 
 export interface RestorePlan {
 	payload: RestoreRequest;
-	includePaths: string[];
 	summary: string;
 }
 
 export type RestorePlanning =
 	| { ok: true; plan: RestorePlan }
 	| { ok: false; error: string };
-
-/** Splits the include-paths textarea on newlines and commas. */
-export function parseIncludePaths(raw: string): string[] {
-	return raw
-		.split(/[\n,]+/)
-		.map((entry) => entry.trim())
-		.filter((entry) => entry.length > 0);
-}
 
 /** Mirrors the backend `validateLocalPath` rules for restore targets. */
 export function restoreTargetError(raw: string): string | null {
@@ -136,9 +126,8 @@ export function restoreTargetError(raw: string): string | null {
 
 /**
  * Validates the restore form and produces the payload accepted by
- * `POST /api/v1/repos/{repoID}/restore`. The API restores whole snapshots, so
- * include paths are validated for confirmation but are not part of the payload
- * (the request schema forbids unknown properties).
+ * `POST /api/v1/repos/{repoID}/restore`. A restore always applies the entire
+ * snapshot to the target directory; the API has no per-path selection.
  */
 export function planRestore(draft: RestoreDraft): RestorePlanning {
 	const snapshotId = draft.snapshotId.trim();
@@ -146,16 +135,9 @@ export function planRestore(draft: RestoreDraft): RestorePlanning {
 	const targetError = restoreTargetError(draft.target);
 	if (targetError) return { ok: false, error: targetError };
 
-	const includePaths = parseIncludePaths(draft.includePaths);
-	const invalid = includePaths.find(
-		(entry) => CONTROL_CHARS.test(entry) || entry.split(/[\\/]/).includes('..')
-	);
-	if (invalid !== undefined) return { ok: false, error: `Invalid include path: ${invalid}` };
-
 	const target = draft.target.trim().replace(/\/+$/, '') || '/';
 	const payload: RestoreRequest = { snapshot_id: snapshotId, target };
-	const scope = includePaths.length > 0 ? includePaths.join(', ') : 'all files';
-	return { ok: true, plan: { payload, includePaths, summary: `${scope} → ${target}` } };
+	return { ok: true, plan: { payload, summary: `Entire snapshot → ${target}` } };
 }
 
 export function restoreFeedback(run: Run): string {

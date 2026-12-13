@@ -31,7 +31,11 @@ class AuthStore {
 	}
 
 	logout(): void {
-		clearStoredToken();
+		try {
+			clearStoredToken();
+		} catch {
+			// Storage can be denied; the in-memory session is still cleared below.
+		}
 		this.token = null;
 		this.error = null;
 		if (typeof window !== 'undefined') window.location.assign('/');

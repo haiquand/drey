@@ -70,6 +70,24 @@ export function isDirectoryNode(node: { type: string }): boolean {
 	return node.type === 'dir' || node.type === 'snapshot';
 }
 
+function normalizeOrSelf(path: string): string {
+	try {
+		return normalizeSnapshotPath(path);
+	} catch {
+		return path;
+	}
+}
+
+/**
+ * `restic ls <dir>` echoes the listed directory as its first node. Drop that
+ * self-directory so drilling into a folder does not render a link back to the
+ * folder we are already in.
+ */
+export function filterTreeNodes<T extends { path: string }>(nodes: T[], currentPath: string): T[] {
+	const current = normalizeOrSelf(currentPath);
+	return nodes.filter((node) => normalizeOrSelf(node.path) !== current);
+}
+
 const UNSAFE_FILENAME_CHARS = /["\\/\u0000-\u001f\u007f]/g;
 
 /** Derives a safe download filename from a snapshot path (mirrors the backend). */
