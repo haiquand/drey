@@ -1,0 +1,291 @@
+import type { components } from '$lib/api/schema';
+
+export type Run = components['schemas']['RunResponse'];
+export type Plan = components['schemas']['PlanResponse'];
+export type Repository = components['schemas']['RepositoryResponse'];
+
+export type RunStatus =
+	| 'running'
+	| 'completed'
+	| 'completed_with_warnings'
+	| 'failed'
+	| 'interrupted'
+	| 'canceled';
+
+export type StreamState = 'idle' | 'connecting' | 'live' | 'closed' | 'error';
+
+export interface RunProgress {
+	percent_done?: number;
+	total_files?: number;
+	files_done?: number;
+	total_bytes?: number;
+	bytes_done?: number;
+	seconds_elapsed?: number;
+	current_files?: string[] | null;
+}
+
+export interface RunWarning {
+	message?: string;
+	during?: string;
+	item?: string;
+	source?: string;
+}
+
+export interface RunSummary {
+	files_new?: number;
+	files_changed?: number;
+	files_unmodified?: number;
+	dirs_new?: number;
+	dirs_changed?: number;
+	dirs_unmodified?: number;
+	data_blobs?: number;
+	tree_blobs?: number;
+	data_added?: number;
+	data_added_packed?: number;
+	total_files_processed?: number;
+	total_bytes_processed?: number;
+	total_duration?: number;
+	backup_start?: string;
+	backup_end?: string;
+	snapshot_id?: string;
+	dry_run?: boolean;
+}
+
+/** The transport-agnostic event written by the Go SSE endpoint. */
+export interface RunEvent {
+	sequence?: number;
+	time?: string;
+	run_id?: string;
+	repository?: string;
+	operation?: string;
+	type: string;
+	message?: string;
+	progress?: RunProgress;
+	summary?: RunSummary;
+	snapshot_id?: string;
+	status?: string;
+	exit_code?: number;
+	warnings?: RunWarning[] | null;
+	error?: string;
+}
+
+export interface RunApi {
+	listRuns(): Promise<Run[]>;
+	getRun(id: string): Promise<Run>;
+	cancelRun(id: string): Promise<Run>;
+	listPlans(): Promise<Plan[]>;
+	listRepositories(): Promise<Repository[]>;
+}
+
+export interface RunsState {
+	loading: boolean;
+	error: string | null;
+	runs: Run[];
+	plans: Plan[];
+	repositories: Repository[];
+	selectedId: string | null;
+	events: RunEvent[];
+	streamState: StreamState;
+	streamError: string | null;
+	canceling: boolean;
+}
+
+export function createRunsState(): RunsState {
+	return {
+		loading: false,
+		error: null,
+		runs: [],
+		plans: [],
+		repositories: [],
+		selectedId: null,
+		events: [],
+		streamState: 'idle',
+		streamError: null,
+		canceling: false
+	};
+}
+
+export function describeError(error: unknown): string {
+	if (typeof error === 'string' && error.trim() !== '') return error;
+	if (error instanceof Error && error.message.trim() !== '') return error.message;
+	return 'The request failed. Check the connection and try again.';
+}
+
+const STATUS_META: Record<RunStatus, { label: string; variant: 'default' | 'success' | 'warning' | 'muted' | 'danger' }> = {
+	running: { label: 'Running', variant: 'default' },
+	completed: { label: 'Completed', variant: 'success' },
+	completed_with_warnings: { label: 'Completed with warnings', variant: 'warning' },
+	failed: { label: 'Failed', variant: 'danger' },
+	interrupted: { label: 'Interrupted', variant: 'warning' },
+	canceled: { label: 'Canceled', variant: 'muted' }
+};
+
+export function runStatusMeta(status: string): {
+	label: string;
+	variant: 'default' | 'success' | 'warning' | 'muted' | 'danger';
+} {
+	return STATUS_META[status as RunStatus] ?? { label: status || 'Unknown', variant: 'muted' };
+}
+
+export function isTerminalStatus(status: string): boolean {
+	return (
+		status === 'completed' ||
+		status === 'completed_with_warnings' ||
+		status === 'failed' ||
+		status === 'interrupted' ||
+		status === 'canceled'
+	);
+}
+
+export function isTerminalEvent(event: RunEvent): boolean {
+	return event.type === 'run.completed' || event.type === 'run.failed';
+}
+
+export function selectedRun(state: RunsState): Run | undefined {
+	return state.runs.find((run) => run.id === state.selectedId);
+}
+
+export function planName(plans: Plan[], planId: string | undefined): string {
+	if (!planId) return 'Ad-hoc run';
+	return plans.find((plan) => plan.id === planId)?.name ?? planId;
+}
+
+export function repositoryName(repositories: Repository[], repoId: string): string {
+	return repositories.find((repository) => repository.id === repoId)?.name ?? repoId;
+}
+
+function startedMillis(run: Run): number {
+	const value = Date.parse(run.started_at);
+	return Number.isNaN(value) ? 0 : value;
+}
+
+function sortRuns(runs: Run[]): Run[] {
+	return [...runs].sort((left, right) => startedMillis(right) - startedMillis(left));
+}
+
+function upsertRun(runs: Run[], run: Run): Run[] {
+	return sortRuns([...runs.filter((item) => item.id !== run.id), run]);
+}
+
+export async function loadRuns(state: RunsState, api: RunApi): Promise<void> {
+	state.loading = true;
+	state.error = null;
+	try {
+		const [runs, plans, repositories] = await Promise.all([
+			api.listRuns(),
+			api.listPlans(),
+			api.listRepositories()
+		]);
+		state.runs = sortRuns(runs);
+		state.plans = plans;
+		state.repositories = [...repositories].sort((left, right) =>
+			left.name.localeCompare(right.name)
+		);
+		if (state.selectedId && !state.runs.some((run) => run.id === state.selectedId)) {
+			state.selectedId = null;
+			state.events = [];
+			state.streamState = 'idle';
+		}
+	} catch (error) {
+		state.error = describeError(error);
+	} finally {
+		state.loading = false;
+	}
+}
+
+export async function selectRun(
+	state: RunsState,
+	api: RunApi,
+	runId: string
+): Promise<Run | null> {
+	state.selectedId = runId;
+	state.events = [];
+	state.streamError = null;
+	state.streamState = 'connecting';
+	const known = state.runs.find((run) => run.id === runId);
+	if (known) return known;
+	try {
+		const run = await api.getRun(runId);
+		if (state.selectedId !== runId) return null;
+		state.runs = upsertRun(state.runs, run);
+		return run;
+	} catch (error) {
+		if (state.selectedId === runId) {
+			state.streamState = 'error';
+			state.streamError = describeError(error);
+		}
+		return null;
+	}
+}
+
+export function applyRunEvent(state: RunsState, event: RunEvent): boolean {
+	state.events = [...state.events, event].slice(-2000);
+	const runId = event.run_id ?? state.selectedId;
+	if (runId === state.selectedId) {
+		const current = selectedRun(state);
+		if (current) {
+			const next: Run = { ...current };
+			if (typeof event.status === 'string' && event.status) next.status = event.status;
+			if (typeof event.exit_code === 'number') next.exit_code = event.exit_code;
+			if (typeof event.snapshot_id === 'string' && event.snapshot_id) {
+				next.snapshot_id = event.snapshot_id;
+			}
+			if (event.summary) next.summary = event.summary;
+			if (event.error) next.error = event.error;
+			if (event.type === 'run.failed' && !next.error && event.message) next.error = event.message;
+			if (isTerminalEvent(event)) {
+				next.cancelable = false;
+				if (event.time) next.finished_at = event.time;
+			}
+			state.runs = upsertRun(state.runs, next);
+		}
+	}
+	return isTerminalEvent(event);
+}
+
+export async function cancelRun(
+	state: RunsState,
+	api: RunApi,
+	runId = state.selectedId
+): Promise<boolean> {
+	if (!runId) {
+		state.error = 'Select a run before canceling it.';
+		return false;
+	}
+	state.canceling = true;
+	state.error = null;
+	try {
+		const updated = await api.cancelRun(runId);
+		state.runs = upsertRun(state.runs, updated);
+		return true;
+	} catch (error) {
+		state.error = describeError(error);
+		return false;
+	} finally {
+		state.canceling = false;
+	}
+}
+
+export function formatRunTime(value: string | undefined): string {
+	if (!value) return '—';
+	const date = new Date(value);
+	if (Number.isNaN(date.getTime())) return value;
+	return new Intl.DateTimeFormat(undefined, {
+		dateStyle: 'medium',
+		timeStyle: 'short'
+	}).format(date);
+}
+
+export function formatDuration(startedAt: string, finishedAt: string | undefined): string {
+	if (!finishedAt) return 'In progress';
+	const start = Date.parse(startedAt);
+	const end = Date.parse(finishedAt);
+	if (Number.isNaN(start) || Number.isNaN(end) || end < start) return '—';
+	const seconds = Math.round((end - start) / 1000);
+	if (seconds < 60) return `${seconds}s`;
+	const minutes = Math.floor(seconds / 60);
+	const rest = seconds % 60;
+	if (minutes < 60) return `${minutes}m ${rest}s`;
+	const hours = Math.floor(minutes / 60);
+	return `${hours}h ${minutes % 60}m`;
+}
