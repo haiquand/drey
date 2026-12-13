@@ -24,6 +24,21 @@ const (
 	EventRunCompleted EventType = "run.completed"
 	// EventRunFailed is emitted when a run failed.
 	EventRunFailed EventType = "run.failed"
+
+	// Approval workflow events. These are procedure-level events carried on the
+	// same bus as restic run events.
+	EventApprovalWaiting  EventType = "procedure.approval.waiting"
+	EventApprovalApproved EventType = "procedure.approval.approved"
+	EventApprovalRejected EventType = "procedure.approval.rejected"
+	EventApprovalTimedOut EventType = "procedure.approval.timed_out"
+	EventApprovalCanceled EventType = "procedure.approval.canceled"
+
+	// Aliases for callers that prefer the longer procedure-prefixed names.
+	EventProcedureWaitingApproval  = EventApprovalWaiting
+	EventProcedureApproved         = EventApprovalApproved
+	EventProcedureRejected         = EventApprovalRejected
+	EventProcedureApprovalTimedOut = EventApprovalTimedOut
+	EventProcedureApprovalCanceled = EventApprovalCanceled
 )
 
 // DefaultEventBuffer is the per-subscriber buffer used by Subscribe.
@@ -42,6 +57,8 @@ type Event struct {
 	Progress   *Progress      `json:"progress,omitempty"`
 	Summary    *BackupSummary `json:"summary,omitempty"`
 	SnapshotID string         `json:"snapshot_id,omitempty"`
+	StepID     string         `json:"step_id,omitempty"`
+	Actor      string         `json:"actor,omitempty"`
 	Status     Status         `json:"status,omitempty"`
 	ExitCode   int            `json:"exit_code,omitempty"`
 	Warnings   []Warning      `json:"warnings,omitempty"`

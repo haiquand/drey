@@ -531,6 +531,18 @@ func (e *Engine) executeApproval(ctx context.Context, request RunRequest, step S
 		exec.status = StepCanceled
 		exec.err = ctx.Err()
 		exec.errorMessage = "run canceled"
+	case errors.Is(err, ErrApprovalTimedOut):
+		exec.status = StepTimedOut
+		exec.err = ErrApprovalTimedOut
+		exec.errorMessage = err.Error()
+	case errors.Is(err, ErrApprovalCanceled) || errors.Is(err, context.Canceled):
+		exec.status = StepCanceled
+		exec.err = err
+		exec.errorMessage = err.Error()
+	case errors.Is(err, ErrApprovalRejected):
+		exec.status = StepFailed
+		exec.err = err
+		exec.errorMessage = err.Error()
 	case err != nil:
 		exec.status = StepFailed
 		exec.err = err
@@ -541,7 +553,6 @@ func (e *Engine) executeApproval(ctx context.Context, request RunRequest, step S
 	case decision == ApprovalRejected:
 		exec.status = StepFailed
 		exec.err = ErrApprovalRejected
-		exec.errored = true
 		exec.errorMessage = ErrApprovalRejected.Error()
 	default:
 		exec.status = StepFailed

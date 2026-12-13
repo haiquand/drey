@@ -89,7 +89,7 @@ func (r *Runner) Init(ctx context.Context, repo Repository, opts InitOptions) (*
 
 	cmd := r.newCommand(ctx, repo, args)
 	stdout, stderr, waitErr := runCaptured(cmd)
-	status, code, runErr := classifyCommand(ctx, OperationInit, waitErr, stderr, repo.Password)
+	status, code, runErr := classifyCommandOutput(ctx, OperationInit, waitErr, stdout, stderr, repo.Password)
 
 	result := &InitResult{CommandResult: CommandResult{
 		RunID:     runID,
@@ -180,6 +180,7 @@ func (r *Runner) Backup(ctx context.Context, repo Repository, opts BackupOptions
 		return result, runErr
 	}
 	var stderr bytes.Buffer
+	var diagnostics strings.Builder
 	cmd.Stderr = &stderr
 
 	if err := cmd.Start(); err != nil {
@@ -242,6 +243,8 @@ func (r *Runner) Backup(ctx context.Context, repo Repository, opts BackupOptions
 		case "error":
 			w := msg.warning(repo.Password)
 			result.Warnings = append(result.Warnings, w)
+			diagnostics.WriteString(w.Message)
+			diagnostics.WriteByte('\n')
 			r.publishEvent(Event{
 				RunID:      runID,
 				Repository: repo.safeLocation(),
@@ -260,7 +263,7 @@ func (r *Runner) Backup(ctx context.Context, repo Repository, opts BackupOptions
 	}
 	waitErr := cmd.Wait()
 
-	status, code, runErr := classifyCommand(ctx, OperationBackup, waitErr, stderr.String(), repo.Password)
+	status, code, runErr := classifyCommandOutput(ctx, OperationBackup, waitErr, diagnostics.String(), stderr.String(), repo.Password)
 	result.Status = status
 	result.ExitCode = code
 	result.Output = sanitize(strings.TrimSpace(stderr.String()), repo.Password)
@@ -306,7 +309,7 @@ func (r *Runner) snapshots(ctx context.Context, repo Repository, opts SnapshotsO
 
 	cmd := r.newCommand(ctx, repo, args)
 	stdout, stderr, waitErr := runCaptured(cmd)
-	status, code, runErr := classifyCommand(ctx, op, waitErr, stderr, repo.Password)
+	status, code, runErr := classifyCommandOutput(ctx, op, waitErr, stdout, stderr, repo.Password)
 
 	result := &SnapshotsResult{CommandResult: CommandResult{
 		RunID:     runID,
@@ -370,7 +373,7 @@ func (r *Runner) Restore(ctx context.Context, repo Repository, opts RestoreOptio
 
 	cmd := r.newCommand(ctx, repo, args)
 	stdout, stderr, waitErr := runCaptured(cmd)
-	status, code, runErr := classifyCommand(ctx, OperationRestore, waitErr, stderr, repo.Password)
+	status, code, runErr := classifyCommandOutput(ctx, OperationRestore, waitErr, stdout, stderr, repo.Password)
 
 	result := &RestoreResult{CommandResult: CommandResult{
 		RunID:     runID,
@@ -415,7 +418,7 @@ func (r *Runner) Check(ctx context.Context, repo Repository, opts CheckOptions) 
 
 	cmd := r.newCommand(ctx, repo, args)
 	stdout, stderr, waitErr := runCaptured(cmd)
-	status, code, runErr := classifyCommand(ctx, OperationCheck, waitErr, stderr, repo.Password)
+	status, code, runErr := classifyCommandOutput(ctx, OperationCheck, waitErr, stdout, stderr, repo.Password)
 
 	result := &CheckResult{CommandResult: CommandResult{
 		RunID:     runID,
@@ -448,7 +451,7 @@ func (r *Runner) Unlock(ctx context.Context, repo Repository, opts UnlockOptions
 
 	cmd := r.newCommand(ctx, repo, args)
 	stdout, stderr, waitErr := runCaptured(cmd)
-	status, code, runErr := classifyCommand(ctx, OperationUnlock, waitErr, stderr, repo.Password)
+	status, code, runErr := classifyCommandOutput(ctx, OperationUnlock, waitErr, stdout, stderr, repo.Password)
 
 	result := &UnlockResult{CommandResult: CommandResult{
 		RunID:     runID,
@@ -610,6 +613,10 @@ func stopCommandAndDrain(cmd *exec.Cmd, stdout io.ReadCloser) {
 }
 
 func classifyCommand(ctx context.Context, op Operation, waitErr error, stderr, password string) (Status, int, error) {
+	return classifyCommandOutput(ctx, op, waitErr, "", stderr, password)
+}
+
+func classifyCommandOutput(ctx context.Context, op Operation, waitErr error, stdout, stderr, password string) (Status, int, error) {
 	if waitErr == nil {
 		return StatusCompleted, 0, nil
 	}
@@ -617,6 +624,15 @@ func classifyCommand(ctx context.Context, op Operation, waitErr error, stderr, p
 		return StatusFailed, exitCode(waitErr), fmt.Errorf("restic %s canceled: %w", op, ctxErr)
 	}
 	code := exitCode(waitErr)
+	sanitizedStderr := sanitize(stderr, password)
+	combined := sanitize(joinOutput(stdout, stderr), password)
+	if code == 11 || IsExternalLockOutput(combined) {
+		return StatusFailed, code, &ExternalLockError{
+			Operation: op,
+			ExitCode:  code,
+			Stderr:    combined,
+		}
+	}
 	if code == 3 {
 		return StatusCompletedWithWarnings, code, nil
 	}
@@ -624,7 +640,7 @@ func classifyCommand(ctx context.Context, op Operation, waitErr error, stderr, p
 		return StatusFailed, code, &ExitError{
 			Operation: op,
 			ExitCode:  code,
-			Stderr:    sanitize(stderr, password),
+			Stderr:    sanitizedStderr,
 		}
 	}
 	return StatusFailed, -1, &StartError{
