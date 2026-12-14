@@ -180,15 +180,21 @@ func TestOpenAPIEndpointIsServed(t *testing.T) {
 	}
 }
 
-// TestOpenAPIEndpointRequiresAdminToken proves the contract document is behind
-// the same bearer token as the rest of /api/v1.
-func TestOpenAPIEndpointRequiresAdminToken(t *testing.T) {
+// TestOpenAPIEndpointSchemaDocumentsArePublic proves the schema-only OpenAPI
+// document is reachable by the public /docs UI even when admin auth is enabled.
+func TestOpenAPIEndpointSchemaDocumentsArePublic(t *testing.T) {
 	env := newTestEnv(t, func(cfg *Config) { cfg.AdminToken = testAdminToken })
-	if rec := env.request(http.MethodGet, "/api/v1/openapi.json", nil); rec.Code != http.StatusUnauthorized {
-		t.Fatalf("status = %d, want 401", rec.Code)
+	if rec := env.request(http.MethodGet, "/api/v1/openapi.json", nil); rec.Code != http.StatusOK {
+		t.Fatalf("unauthenticated document status = %d, want 200", rec.Code)
 	}
-	if rec := env.requestWithToken(http.MethodGet, "/api/v1/openapi.json", testAdminToken); rec.Code != http.StatusOK {
-		t.Fatalf("authed status = %d, want 200", rec.Code)
+	if rec := env.request(http.MethodGet, "/api/v1/openapi.yaml", nil); rec.Code != http.StatusOK {
+		t.Fatalf("unauthenticated YAML document status = %d, want 200", rec.Code)
+	}
+	if rec := env.request(http.MethodGet, "/api/v1/state", nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated state status = %d, want 401", rec.Code)
+	}
+	if rec := env.requestWithToken(http.MethodGet, "/api/v1/state", testAdminToken); rec.Code != http.StatusOK {
+		t.Fatalf("authenticated state status = %d, want 200", rec.Code)
 	}
 }
 

@@ -190,6 +190,32 @@ func TestDreySmoke(t *testing.T) {
 			t.Fatalf("/docs body does not look like HTML: %s", truncateBody(docs.Body))
 		}
 
+		// /docs is public, so the schema-only OpenAPI documents its UI fetches
+		// must also be readable without the admin token. The advertised spec URL
+		// and the explicit JSON/YAML document routes are all checked.
+		specPath := ""
+		for _, candidate := range []string{
+			"/api/v1/openapi.yaml",
+			"/api/v1/openapi.json",
+			"/api/v1/openapi-3.0.yaml",
+			"/api/v1/openapi-3.0.json",
+		} {
+			if bytes.Contains(docs.Body, []byte(candidate)) {
+				specPath = candidate
+				break
+			}
+		}
+		if specPath == "" {
+			t.Fatalf("/docs does not reference an OpenAPI document: %s", truncateBody(docs.Body))
+		}
+		for _, path := range []string{specPath, "/api/v1/openapi.json", "/api/v1/openapi.yaml"} {
+			spec := server.request(t, http.MethodGet, path, nil, false)
+			requireStatus(t, spec, http.StatusOK)
+			if len(spec.Body) == 0 {
+				t.Fatalf("GET %s returned an empty OpenAPI document", path)
+			}
+		}
+
 		unauthenticated := server.request(t, http.MethodGet, "/api/v1/state", nil, false)
 		requireStatus(t, unauthenticated, http.StatusUnauthorized)
 		if got := unauthenticated.Header.Get("WWW-Authenticate"); got != `Bearer realm="drey"` {

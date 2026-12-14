@@ -269,6 +269,45 @@ func TestDocsEndpointServesHTML(t *testing.T) {
 	}
 }
 
+func TestDocsAndOpenAPIDocumentsStayPublicBehindAdminToken(t *testing.T) {
+	env := newTestEnv(t, func(cfg *Config) { cfg.AdminToken = testAdminToken })
+
+	docs := env.request(http.MethodGet, "/docs", nil)
+	if docs.Code != http.StatusOK {
+		t.Fatalf("/docs status = %d, want 200: %s", docs.Code, docs.Body.String())
+	}
+	if contentType := docs.Header().Get("Content-Type"); !strings.Contains(contentType, "text/html") {
+		t.Fatalf("/docs Content-Type = %q, want HTML", contentType)
+	}
+	if !strings.Contains(docs.Body.String(), "/api/v1/openapi") {
+		t.Fatalf("/docs does not reference the OpenAPI document: %s", docs.Body.String())
+	}
+
+	for _, path := range []string{
+		"/api/v1/openapi.json",
+		"/api/v1/openapi.yaml",
+		"/api/v1/openapi-3.0.json",
+		"/api/v1/openapi-3.0.yaml",
+	} {
+		rec := env.request(http.MethodGet, path, nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s without a token status = %d, want 200: %s", path, rec.Code, rec.Body.String())
+		}
+		if rec.Body.Len() == 0 {
+			t.Fatalf("GET %s returned an empty document", path)
+		}
+	}
+
+	// Only the schema-only document routes are exempt. Every other /api/v1
+	// endpoint, including non-GET requests to the document path, stays protected.
+	if rec := env.request(http.MethodGet, "/api/v1/state", nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("/api/v1/state without a token status = %d, want 401", rec.Code)
+	}
+	if rec := env.request(http.MethodPost, "/api/v1/openapi.json", nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("POST /api/v1/openapi.json without a token status = %d, want 401", rec.Code)
+	}
+}
+
 func newTestEnv(t *testing.T, mutate ...func(*Config)) *testEnv {
 	t.Helper()
 	env := &testEnv{
