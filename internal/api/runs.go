@@ -46,7 +46,7 @@ func toRunResponse(run *store.Run, cancelable bool) runResponse {
 		Error:      run.ErrorMsg,
 		StartedAt:  run.StartedAt,
 		FinishedAt: run.FinishedAt,
-		Cancelable: cancelable,
+		Cancelable: cancelable && run.Status == store.RunStatusRunning,
 	}
 }
 
@@ -57,6 +57,9 @@ func (s *Server) runBackup(ctx context.Context, cancel context.CancelFunc, runID
 	defer s.unregisterRun(runID)
 
 	result, runErr := s.executeBackup(ctx, runID, repository, password, backup)
+	// Unregister before persisting the terminal status so observers that see a
+	// completed row can never still see a stale cancelable=true flag.
+	s.unregisterRun(runID)
 	params := finishParams(ctx, result, runErr, password)
 	if _, err := s.finishRun(context.Background(), runID, params); err != nil {
 		// The error carries no secret (store messages name columns only).

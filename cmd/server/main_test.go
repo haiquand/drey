@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -394,15 +395,27 @@ func TestRunRequiresMasterKey(t *testing.T) {
 	}
 }
 
+func freeLoopbackAddr(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("reserve loopback port: %v", err)
+	}
+	addr := ln.Addr().String()
+	if err := ln.Close(); err != nil {
+		t.Fatalf("release loopback port: %v", err)
+	}
+	return addr
+}
+
 func TestRunShutsDownGracefully(t *testing.T) {
+	addr := freeLoopbackAddr(t)
 	ctx, cancel := context.WithCancel(context.Background())
-	// Let the server open the store, recover runs and start listening, then ask
-	// for a graceful shutdown.
-	time.AfterFunc(500*time.Millisecond, cancel)
+	defer cancel()
 
 	env := envMap(map[string]string{
 		secret.EnvMasterKey: testMasterKeyHex(),
-		"DREY_LISTEN":       "127.0.0.1:0",
+		"DREY_LISTEN":       addr,
 		"DREY_DATA_DIR":     t.TempDir(),
 		"DREY_DB_PATH":      filepath.Join(t.TempDir(), "drey.db"),
 		"DREY_LOG_LEVEL":    "error",
@@ -411,6 +424,34 @@ func TestRunShutsDownGracefully(t *testing.T) {
 	go func() {
 		done <- run(ctx, nil, env)
 	}()
+
+	// Wait for the server to finish startup (including SQLite migrations) and
+	// answer /healthz before requesting shutdown; fixed sleeps flake on loaded CI.
+	healthClient := &http.Client{Timeout: time.Second}
+	deadline := time.Now().Add(15 * time.Second)
+	healthy := false
+	for time.Now().Before(deadline) {
+		select {
+		case err := <-done:
+			t.Fatalf("run() exited before becoming healthy: %v", err)
+		default:
+		}
+		resp, err := healthClient.Get("http://" + addr + "/healthz")
+		if err == nil {
+			_, _ = io.Copy(io.Discard, resp.Body)
+			_ = resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				healthy = true
+				break
+			}
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if !healthy {
+		t.Fatal("run() did not become healthy within 15s")
+	}
+
+	cancel()
 	select {
 	case err := <-done:
 		if err != nil {

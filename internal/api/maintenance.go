@@ -381,6 +381,9 @@ func (s *Server) runRestore(ctx context.Context, cancel context.CancelFunc, runI
 	defer s.unregisterRun(runID)
 
 	result, runErr := s.executeRestore(ctx, runner, runID, repository, password, opts)
+	// Unregister before persisting the terminal status so observers that see a
+	// completed row can never still see a stale cancelable=true flag.
+	s.unregisterRun(runID)
 	params := restoreFinishParams(ctx, result, runErr, password)
 	if _, err := s.finishRun(context.Background(), runID, params); err != nil {
 		s.logger.Error("persist run result", "run_id", runID, "error", err)
