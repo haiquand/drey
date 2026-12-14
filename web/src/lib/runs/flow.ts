@@ -1,7 +1,7 @@
 import type { components } from '$lib/api/schema';
 
 export type Run = components['schemas']['RunResponse'];
-export type Plan = components['schemas']['PlanResponse'];
+export type Backup = components['schemas']['BackupResponse'];
 export type Repository = components['schemas']['RepositoryResponse'];
 
 export type RunStatus =
@@ -73,7 +73,7 @@ export interface RunApi {
 	listRuns(): Promise<Run[]>;
 	getRun(id: string): Promise<Run>;
 	cancelRun(id: string): Promise<Run>;
-	listPlans(): Promise<Plan[]>;
+	listBackups(): Promise<Backup[]>;
 	listRepositories(): Promise<Repository[]>;
 }
 
@@ -81,7 +81,7 @@ export interface RunsState {
 	loading: boolean;
 	error: string | null;
 	runs: Run[];
-	plans: Plan[];
+	backups: Backup[];
 	repositories: Repository[];
 	selectedId: string | null;
 	events: RunEvent[];
@@ -95,7 +95,7 @@ export function createRunsState(): RunsState {
 		loading: false,
 		error: null,
 		runs: [],
-		plans: [],
+		backups: [],
 		repositories: [],
 		selectedId: null,
 		events: [],
@@ -145,9 +145,9 @@ export function selectedRun(state: RunsState): Run | undefined {
 	return state.runs.find((run) => run.id === state.selectedId);
 }
 
-export function planName(plans: Plan[], planId: string | undefined): string {
-	if (!planId) return 'Ad-hoc run';
-	return plans.find((plan) => plan.id === planId)?.name ?? planId;
+export function backupName(backups: Backup[], backupId: string | undefined): string {
+	if (!backupId) return 'Ad-hoc run';
+	return backups.find((backup) => backup.id === backupId)?.name ?? backupId;
 }
 
 export function repositoryName(repositories: Repository[], repoId: string): string {
@@ -171,13 +171,13 @@ export async function loadRuns(state: RunsState, api: RunApi): Promise<void> {
 	state.loading = true;
 	state.error = null;
 	try {
-		const [runs, plans, repositories] = await Promise.all([
+		const [runs, backups, repositories] = await Promise.all([
 			api.listRuns(),
-			api.listPlans(),
+			api.listBackups(),
 			api.listRepositories()
 		]);
 		state.runs = sortRuns(runs);
-		state.plans = plans;
+		state.backups = backups;
 		state.repositories = [...repositories].sort((left, right) =>
 			left.name.localeCompare(right.name)
 		);

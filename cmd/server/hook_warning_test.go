@@ -30,20 +30,20 @@ func TestRecordHookFailurePersistsWarningsWithoutFlippingRun(t *testing.T) {
 
 	bus := core.NewEventBus()
 	defer bus.Close()
-	procedure, err := st.CreateProcedure(ctx, store.CreateProcedureParams{
-		Name: "hook-warning", Mode: store.ProcedureModeGraph,
+	job, err := st.CreateJob(ctx, store.CreateJobParams{
+		Name: "hook-warning", Mode: store.JobModeGraph,
 		Definition: map[string]any{"steps": []any{
 			map[string]any{"id": "plan", "action": "plan"},
 		}},
 	})
 	if err != nil {
-		t.Fatalf("CreateProcedure() error = %v", err)
+		t.Fatalf("CreateJob() error = %v", err)
 	}
-	run, err := st.CreateProcedureRun(ctx, store.CreateProcedureRunParams{
-		ProcedureID: &procedure.ID, Trigger: store.ProcedureTriggerManual,
+	run, err := st.CreateJobRun(ctx, store.CreateJobRunParams{
+		JobID: &job.ID, Trigger: store.JobTriggerManual,
 	})
 	if err != nil {
-		t.Fatalf("CreateProcedureRun() error = %v", err)
+		t.Fatalf("CreateJobRun() error = %v", err)
 	}
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -58,12 +58,12 @@ func TestRecordHookFailurePersistsWarningsWithoutFlippingRun(t *testing.T) {
 		Err: errors.New("hooks: hook returned a non-2xx status: HTTP 500"),
 	})
 
-	stored, err := st.GetProcedureRun(ctx, run.ID)
+	stored, err := st.GetJobRun(ctx, run.ID)
 	if err != nil {
-		t.Fatalf("GetProcedureRun() error = %v", err)
+		t.Fatalf("GetJobRun() error = %v", err)
 	}
-	if stored.Status != store.ProcedureRunRunning {
-		t.Fatalf("procedure run status = %q, want running (hook failure must not flip it)", stored.Status)
+	if stored.Status != store.JobRunRunning {
+		t.Fatalf("job run status = %q, want running (hook failure must not flip it)", stored.Status)
 	}
 	if len(stored.Warnings) != 1 {
 		t.Fatalf("warnings = %+v, want 1", stored.Warnings)
@@ -88,7 +88,7 @@ func TestRecordHookFailurePersistsWarningsWithoutFlippingRun(t *testing.T) {
 	// Successful deliveries and events without a run id never add warnings.
 	sink(hooks.Event{RunID: run.ID, HookID: "hook-1", Trigger: hooks.TriggerSuccess})
 	sink(hooks.Event{HookID: "hook-1", Trigger: hooks.TriggerSuccess, Err: errors.New("no run")})
-	stored, _ = st.GetProcedureRun(ctx, run.ID)
+	stored, _ = st.GetJobRun(ctx, run.ID)
 	if len(stored.Warnings) != 1 {
 		t.Fatalf("warnings after success/runless events = %+v, want unchanged", stored.Warnings)
 	}

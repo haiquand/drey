@@ -5,26 +5,26 @@ import (
 	"testing"
 )
 
-func createTestProcedure(t *testing.T, s *Store, name string) *Procedure {
+func createTestJob(t *testing.T, s *Store, name string) *Job {
 	t.Helper()
-	procedure, err := s.CreateProcedure(context.Background(), CreateProcedureParams{
+	job, err := s.CreateJob(context.Background(), CreateJobParams{
 		Name: name,
-		Mode: ProcedureModeGraph,
+		Mode: JobModeGraph,
 		Definition: map[string]any{
 			"nodes": []any{map[string]any{"id": "backup", "action": "backup"}},
 		},
 		Hooks: map[string]any{"on_success": []any{}},
 	})
 	if err != nil {
-		t.Fatalf("CreateProcedure(%q) error = %v", name, err)
+		t.Fatalf("CreateJob(%q) error = %v", name, err)
 	}
-	return procedure
+	return job
 }
 
-// createTestSchedule attaches an enabled embedded cron schedule to procedure
+// createTestSchedule attaches an enabled embedded cron schedule to job
 // and returns the refreshed row. The name argument is kept for call-site
 // readability now that schedules are embedded rather than named rows.
-func createTestSchedule(t *testing.T, s *Store, procedure *Procedure, _ string) *Procedure {
+func createTestSchedule(t *testing.T, s *Store, job *Job, _ string) *Job {
 	t.Helper()
 	schedule := Schedule{
 		Enabled:   true,
@@ -33,25 +33,25 @@ func createTestSchedule(t *testing.T, s *Store, procedure *Procedure, _ string) 
 		NextRunAt: nil,
 		LastRunAt: nil,
 	}
-	updated, err := s.UpdateProcedure(context.Background(), procedure.ID, UpdateProcedureParams{Schedule: &schedule})
+	updated, err := s.UpdateJob(context.Background(), job.ID, UpdateJobParams{Schedule: &schedule})
 	if err != nil {
-		t.Fatalf("attach procedure schedule error = %v", err)
+		t.Fatalf("attach job schedule error = %v", err)
 	}
 	return updated
 }
 
-func createTestProcedureRun(t *testing.T, s *Store, procedure *Procedure, schedule *Procedure, trigger ProcedureRunTrigger) *ProcedureRun {
+func createTestJobRun(t *testing.T, s *Store, job *Job, schedule *Job, trigger JobRunTrigger) *JobRun {
 	t.Helper()
-	params := CreateProcedureRunParams{Trigger: trigger}
-	if procedure != nil {
-		params.ProcedureID = &procedure.ID
+	params := CreateJobRunParams{Trigger: trigger}
+	if job != nil {
+		params.JobID = &job.ID
 	}
 	if schedule != nil {
 		params.ScheduleID = &schedule.ID
 	}
-	run, err := s.CreateProcedureRun(context.Background(), params)
+	run, err := s.CreateJobRun(context.Background(), params)
 	if err != nil {
-		t.Fatalf("CreateProcedureRun(%q) error = %v", trigger, err)
+		t.Fatalf("CreateJobRun(%q) error = %v", trigger, err)
 	}
 	return run
 }

@@ -62,9 +62,9 @@ func createTestRepo(t *testing.T, s *Store, name string) *Repository {
 	return repository
 }
 
-func createTestPlan(t *testing.T, s *Store, repo *Repository, name string) *Plan {
+func createTestBackup(t *testing.T, s *Store, repo *Repository, name string) *Backup {
 	t.Helper()
-	plan, err := s.CreatePlan(context.Background(), CreatePlanParams{
+	backup, err := s.CreateBackup(context.Background(), CreateBackupParams{
 		Name:     name,
 		RepoID:   repo.ID,
 		Sources:  []string{"/home/drey/docs"},
@@ -76,9 +76,9 @@ func createTestPlan(t *testing.T, s *Store, repo *Repository, name string) *Plan
 		},
 	})
 	if err != nil {
-		t.Fatalf("CreatePlan(%q) error = %v", name, err)
+		t.Fatalf("CreateBackup(%q) error = %v", name, err)
 	}
-	return plan
+	return backup
 }
 
 // newBusyContention opens two dedicated SQLite connections and holds a write
@@ -187,7 +187,7 @@ func TestMigrateCreatesSchema(t *testing.T) {
 		t.Fatalf("SchemaVersion() = %d, want %d", version, len(migrations))
 	}
 
-	for _, table := range []string{"repositories", "repo_tokens", "plans", "runs"} {
+	for _, table := range []string{"repositories", "repo_tokens", "backups", "runs"} {
 		var name string
 		err := s.db.QueryRowContext(ctx,
 			`SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`, table).Scan(&name)
@@ -316,18 +316,18 @@ func TestMigrationV2PreservesExistingRuns(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetRun() after migration error = %v", err)
 	}
-	if run.PlanID == nil || *run.PlanID != "plan-v1" {
-		t.Fatalf("PlanID after migration = %v, want plan-v1", run.PlanID)
+	if run.BackupID == nil || *run.BackupID != "plan-v1" {
+		t.Fatalf("BackupID after migration = %v, want plan-v1", run.BackupID)
 	}
-	if err := s.DeletePlan(ctx, "plan-v1"); err != nil {
-		t.Fatalf("DeletePlan() after migration error = %v", err)
+	if err := s.DeleteBackup(ctx, "plan-v1"); err != nil {
+		t.Fatalf("DeleteBackup() after migration error = %v", err)
 	}
 	run, err = s.GetRun(ctx, "run-v1")
 	if err != nil {
-		t.Fatalf("GetRun() after migrated plan delete error = %v", err)
+		t.Fatalf("GetRun() after migrated backup delete error = %v", err)
 	}
-	if run.PlanID != nil {
-		t.Fatalf("PlanID after migrated plan delete = %v, want nil", *run.PlanID)
+	if run.BackupID != nil {
+		t.Fatalf("BackupID after migrated backup delete = %v, want nil", *run.BackupID)
 	}
 }
 
@@ -347,7 +347,7 @@ func TestForeignKeysAreEnforced(t *testing.T) {
 	s := openTestStore(t)
 	ctx := context.Background()
 
-	_, err := s.db.ExecContext(ctx, `INSERT INTO plans (id, name, repo_id, created_at, updated_at)
+	_, err := s.db.ExecContext(ctx, `INSERT INTO backups (id, name, repo_id, created_at, updated_at)
 		VALUES ('p1', 'dangling', 'missing-repo', 0, 0)`)
 	if err == nil {
 		t.Fatal("insert with dangling repo_id succeeded, want foreign key error")
@@ -356,14 +356,14 @@ func TestForeignKeysAreEnforced(t *testing.T) {
 		t.Fatalf("classifyError(%v) = %v, want ErrConflict", err, classifyError(err))
 	}
 
-	// Foreign keys are checked on delete as well: plans cascade with their repo.
+	// Foreign keys are checked on delete as well: backups cascade with their repo.
 	repository := createTestRepo(t, s, "fk")
-	createTestPlan(t, s, repository, "fk-plan")
+	createTestBackup(t, s, repository, "fk-backup")
 	if err := s.DeleteRepository(ctx, repository.ID); err != nil {
 		t.Fatalf("DeleteRepository() error = %v", err)
 	}
-	if _, err := s.GetPlanByName(ctx, "fk-plan"); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("GetPlanByName() after cascade error = %v, want ErrNotFound", err)
+	if _, err := s.GetBackupByName(ctx, "fk-backup"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetBackupByName() after cascade error = %v, want ErrNotFound", err)
 	}
 }
 

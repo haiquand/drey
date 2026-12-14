@@ -4,6 +4,60 @@
  */
 
 export interface paths {
+    "/api/v1/backups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List backups */
+        get: operations["listBackups"];
+        put?: never;
+        /** Create a backup */
+        post: operations["createBackup"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/backups/{backupID}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get one backup */
+        get: operations["getBackup"];
+        put?: never;
+        post?: never;
+        /** Delete a backup (its run history is kept) */
+        delete: operations["deleteBackup"];
+        options?: never;
+        head?: never;
+        /** Update a backup */
+        patch: operations["updateBackup"];
+        trace?: never;
+    };
+    "/api/v1/backups/{backupID}/backup": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Start an asynchronous backup run */
+        post: operations["startBackup"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/hooks": {
         parameters: {
             query?: never;
@@ -58,69 +112,15 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/plans": {
+    "/api/v1/job-runs": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        /** List backup plans */
-        get: operations["listPlans"];
-        put?: never;
-        /** Create a backup plan */
-        post: operations["createPlan"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/plans/{planID}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Get one plan */
-        get: operations["getPlan"];
-        put?: never;
-        post?: never;
-        /** Delete a plan (its run history is kept) */
-        delete: operations["deletePlan"];
-        options?: never;
-        head?: never;
-        /** Update a plan */
-        patch: operations["updatePlan"];
-        trace?: never;
-    };
-    "/api/v1/plans/{planID}/backup": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Start an asynchronous backup run */
-        post: operations["startPlanBackup"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/procedure-runs": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** List procedure runs */
-        get: operations["listProcedureRuns"];
+        /** List job runs */
+        get: operations["listJobRuns"];
         put?: never;
         post?: never;
         delete?: never;
@@ -129,15 +129,15 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/procedure-runs/{id}": {
+    "/api/v1/job-runs/{id}": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        /** Get a procedure run with its steps */
-        get: operations["getProcedureRun"];
+        /** Get a job run with its steps */
+        get: operations["getJobRun"];
         put?: never;
         post?: never;
         delete?: never;
@@ -146,7 +146,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/procedure-runs/{id}/cancel": {
+    "/api/v1/job-runs/{id}/cancel": {
         parameters: {
             query?: never;
             header?: never;
@@ -155,15 +155,15 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Cancel a procedure run */
-        post: operations["cancelProcedureRun"];
+        /** Cancel a job run */
+        post: operations["cancelJobRun"];
         delete?: never;
         options?: never;
         head?: never;
         patch?: never;
         trace?: never;
     };
-    "/api/v1/procedure-runs/{id}/steps/{step_id}/approve": {
+    "/api/v1/job-runs/{id}/steps/{step_id}/approve": {
         parameters: {
             query?: never;
             header?: never;
@@ -172,15 +172,15 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Approve a waiting procedure step */
-        post: operations["approveProcedureStep"];
+        /** Approve a waiting job step */
+        post: operations["approveJobStep"];
         delete?: never;
         options?: never;
         head?: never;
         patch?: never;
         trace?: never;
     };
-    "/api/v1/procedure-runs/{id}/steps/{step_id}/reject": {
+    "/api/v1/job-runs/{id}/steps/{step_id}/reject": {
         parameters: {
             query?: never;
             header?: never;
@@ -189,52 +189,52 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Reject a waiting procedure step */
-        post: operations["rejectProcedureStep"];
+        /** Reject a waiting job step */
+        post: operations["rejectJobStep"];
         delete?: never;
         options?: never;
         head?: never;
         patch?: never;
         trace?: never;
     };
-    "/api/v1/procedures": {
+    "/api/v1/jobs": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        /** List procedures */
-        get: operations["listProcedures"];
+        /** List jobs */
+        get: operations["listJobs"];
         put?: never;
-        /** Create a procedure */
-        post: operations["createProcedure"];
+        /** Create a job */
+        post: operations["createJob"];
         delete?: never;
         options?: never;
         head?: never;
         patch?: never;
         trace?: never;
     };
-    "/api/v1/procedures/{id}": {
+    "/api/v1/jobs/{id}": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        /** Get one procedure */
-        get: operations["getProcedure"];
-        /** Update a procedure */
-        put: operations["updateProcedure"];
+        /** Get one job */
+        get: operations["getJob"];
+        /** Update a job */
+        put: operations["updateJob"];
         post?: never;
-        /** Delete a procedure */
-        delete: operations["deleteProcedure"];
+        /** Delete a job */
+        delete: operations["deleteJob"];
         options?: never;
         head?: never;
         patch?: never;
         trace?: never;
     };
-    "/api/v1/procedures/{id}/run": {
+    "/api/v1/jobs/{id}/run": {
         parameters: {
             query?: never;
             header?: never;
@@ -243,8 +243,8 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Manually trigger a procedure run */
-        post: operations["runProcedure"];
+        /** Manually trigger a job run */
+        post: operations["runJob"];
         delete?: never;
         options?: never;
         head?: never;
@@ -497,14 +497,45 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
-        ApproveProcedureStepInputBody: {
+        ApproveJobStepInputBody: {
             /**
              * Format: uri
              * @description A URL to the JSON Schema for this object.
-             * @example https://example.com/ApproveProcedureStepInputBody.json
+             * @example https://example.com/ApproveJobStepInputBody.json
              */
             readonly $schema?: string;
             approved_by: string;
+        };
+        BackupListResponse: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/BackupListResponse.json
+             */
+            readonly $schema?: string;
+            backups: components["schemas"]["BackupResponse"][] | null;
+        };
+        BackupResponse: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/BackupResponse.json
+             */
+            readonly $schema?: string;
+            /** Format: date-time */
+            created_at: string;
+            excludes: string[] | null;
+            id: string;
+            name: string;
+            repo_id?: string;
+            retention: {
+                [key: string]: unknown;
+            };
+            schedule?: components["schemas"]["ScheduleResponse"];
+            sources: string[] | null;
+            tags: string[] | null;
+            /** Format: date-time */
+            updated_at: string;
         };
         BackupSummary: {
             /** Format: date-time */
@@ -540,6 +571,23 @@ export interface components {
             /** Format: int64 */
             tree_blobs?: number;
         };
+        CreateBackupRequest: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/CreateBackupRequest.json
+             */
+            readonly $schema?: string;
+            excludes?: string[] | null;
+            name: string;
+            repo_id?: string;
+            retention?: {
+                [key: string]: unknown;
+            };
+            schedule?: components["schemas"]["ScheduleRequest"];
+            sources?: string[] | null;
+            tags?: string[] | null;
+        };
         CreateHookRequest: {
             /**
              * Format: uri
@@ -555,28 +603,11 @@ export interface components {
             secret?: string;
             type: string;
         };
-        CreatePlanRequest: {
+        CreateJobRequest: {
             /**
              * Format: uri
              * @description A URL to the JSON Schema for this object.
-             * @example https://example.com/CreatePlanRequest.json
-             */
-            readonly $schema?: string;
-            excludes?: string[] | null;
-            name: string;
-            repo_id?: string;
-            retention?: {
-                [key: string]: unknown;
-            };
-            schedule?: components["schemas"]["ScheduleRequest"];
-            sources?: string[] | null;
-            tags?: string[] | null;
-        };
-        CreateProcedureRequest: {
-            /**
-             * Format: uri
-             * @description A URL to the JSON Schema for this object.
-             * @example https://example.com/CreateProcedureRequest.json
+             * @example https://example.com/CreateJobRequest.json
              */
             readonly $schema?: string;
             definition: {
@@ -702,51 +733,20 @@ export interface components {
             /** Format: int64 */
             status_code: number;
         };
-        PlanListResponse: {
+        JobListResponse: {
             /**
              * Format: uri
              * @description A URL to the JSON Schema for this object.
-             * @example https://example.com/PlanListResponse.json
+             * @example https://example.com/JobListResponse.json
              */
             readonly $schema?: string;
-            plans: components["schemas"]["PlanResponse"][] | null;
+            jobs: components["schemas"]["JobResponse"][] | null;
         };
-        PlanResponse: {
+        JobResponse: {
             /**
              * Format: uri
              * @description A URL to the JSON Schema for this object.
-             * @example https://example.com/PlanResponse.json
-             */
-            readonly $schema?: string;
-            /** Format: date-time */
-            created_at: string;
-            excludes: string[] | null;
-            id: string;
-            name: string;
-            repo_id?: string;
-            retention: {
-                [key: string]: unknown;
-            };
-            schedule?: components["schemas"]["ScheduleResponse"];
-            sources: string[] | null;
-            tags: string[] | null;
-            /** Format: date-time */
-            updated_at: string;
-        };
-        ProcedureListResponse: {
-            /**
-             * Format: uri
-             * @description A URL to the JSON Schema for this object.
-             * @example https://example.com/ProcedureListResponse.json
-             */
-            readonly $schema?: string;
-            procedures: components["schemas"]["ProcedureResponse"][] | null;
-        };
-        ProcedureResponse: {
-            /**
-             * Format: uri
-             * @description A URL to the JSON Schema for this object.
-             * @example https://example.com/ProcedureResponse.json
+             * @example https://example.com/JobResponse.json
              */
             readonly $schema?: string;
             /** Format: date-time */
@@ -765,45 +765,45 @@ export interface components {
             /** Format: date-time */
             updated_at: string;
         };
-        ProcedureRunListResponse: {
+        JobRunListResponse: {
             /**
              * Format: uri
              * @description A URL to the JSON Schema for this object.
-             * @example https://example.com/ProcedureRunListResponse.json
+             * @example https://example.com/JobRunListResponse.json
              */
             readonly $schema?: string;
-            runs: components["schemas"]["ProcedureRunResponse"][] | null;
+            runs: components["schemas"]["JobRunResponse"][] | null;
         };
-        ProcedureRunResponse: {
+        JobRunResponse: {
             /**
              * Format: uri
              * @description A URL to the JSON Schema for this object.
-             * @example https://example.com/ProcedureRunResponse.json
+             * @example https://example.com/JobRunResponse.json
              */
             readonly $schema?: string;
             error_msg?: string;
             /** Format: date-time */
             finished_at?: string;
             id: string;
-            procedure_id?: string;
+            job_id?: string;
             schedule_id?: string;
             /** Format: date-time */
             started_at: string;
             status: string;
-            steps: components["schemas"]["ProcedureStepRunResponse"][] | null;
+            steps: components["schemas"]["JobStepRunResponse"][] | null;
             trigger: string;
-            warnings: components["schemas"]["ProcedureRunWarning"][] | null;
+            warnings: components["schemas"]["JobRunWarning"][] | null;
         };
-        ProcedureRunTriggerResponse: {
+        JobRunTriggerResponse: {
             /**
              * Format: uri
              * @description A URL to the JSON Schema for this object.
-             * @example https://example.com/ProcedureRunTriggerResponse.json
+             * @example https://example.com/JobRunTriggerResponse.json
              */
             readonly $schema?: string;
-            procedure_run_id: string;
+            job_run_id: string;
         };
-        ProcedureRunWarning: {
+        JobRunWarning: {
             /** Format: date-time */
             at: string;
             details?: {
@@ -816,11 +816,11 @@ export interface components {
             status_code?: number;
             trigger?: string;
         };
-        ProcedureStepRunResponse: {
+        JobStepRunResponse: {
             /**
              * Format: uri
              * @description A URL to the JSON Schema for this object.
-             * @example https://example.com/ProcedureStepRunResponse.json
+             * @example https://example.com/JobStepRunResponse.json
              */
             readonly $schema?: string;
             action: string;
@@ -833,21 +833,21 @@ export interface components {
             /** Format: date-time */
             finished_at?: string;
             id: string;
+            job_run_id: string;
             output: {
                 [key: string]: unknown;
             };
-            procedure_run_id: string;
             run_id?: string;
             /** Format: date-time */
             started_at?: string;
             status: string;
             step_id: string;
         };
-        RejectProcedureStepInputBody: {
+        RejectJobStepInputBody: {
             /**
              * Format: uri
              * @description A URL to the JSON Schema for this object.
-             * @example https://example.com/RejectProcedureStepInputBody.json
+             * @example https://example.com/RejectJobStepInputBody.json
              */
             readonly $schema?: string;
             reason: string;
@@ -908,6 +908,7 @@ export interface components {
              * @example https://example.com/RunResponse.json
              */
             readonly $schema?: string;
+            backup_id?: string;
             cancelable: boolean;
             error?: string;
             /** Format: int64 */
@@ -916,7 +917,6 @@ export interface components {
             finished_at?: string;
             id: string;
             operation: string;
-            plan_id?: string;
             repo_id: string;
             snapshot_id?: string;
             /** Format: date-time */
@@ -988,15 +988,15 @@ export interface components {
         };
         StateCountsResponse: {
             /** Format: int64 */
+            backups: number;
+            /** Format: int64 */
             failed: number;
             /** Format: int64 */
             interrupted: number;
             /** Format: int64 */
-            plans: number;
+            job_runs: number;
             /** Format: int64 */
-            procedure_runs: number;
-            /** Format: int64 */
-            procedures: number;
+            jobs: number;
             /** Format: int64 */
             repos: number;
             /** Format: int64 */
@@ -1011,10 +1011,10 @@ export interface components {
              * @example https://example.com/StateResponse.json
              */
             readonly $schema?: string;
-            active_procedure_runs: components["schemas"]["ProcedureRunResponse"][] | null;
+            active_job_runs: components["schemas"]["JobRunResponse"][] | null;
+            backups: components["schemas"]["BackupResponse"][] | null;
             counts: components["schemas"]["StateCountsResponse"];
             default_repo_dir?: string;
-            plans: components["schemas"]["PlanResponse"][] | null;
             recent_runs: components["schemas"]["RunResponse"][] | null;
             repositories: components["schemas"]["RepositoryResponse"][] | null;
             version: components["schemas"]["VersionResponse"];
@@ -1085,6 +1085,23 @@ export interface components {
             output?: string;
             status: string;
         };
+        UpdateBackupRequest: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/UpdateBackupRequest.json
+             */
+            readonly $schema?: string;
+            excludes?: string[];
+            name?: string;
+            repo_id?: string;
+            retention?: {
+                [key: string]: unknown;
+            };
+            schedule?: components["schemas"]["ScheduleRequest"];
+            sources?: string[];
+            tags?: string[];
+        };
         UpdateHookRequest: {
             /**
              * Format: uri
@@ -1100,28 +1117,11 @@ export interface components {
             secret?: string;
             type?: string;
         };
-        UpdatePlanRequest: {
+        UpdateJobRequest: {
             /**
              * Format: uri
              * @description A URL to the JSON Schema for this object.
-             * @example https://example.com/UpdatePlanRequest.json
-             */
-            readonly $schema?: string;
-            excludes?: string[];
-            name?: string;
-            repo_id?: string;
-            retention?: {
-                [key: string]: unknown;
-            };
-            schedule?: components["schemas"]["ScheduleRequest"];
-            sources?: string[];
-            tags?: string[];
-        };
-        UpdateProcedureRequest: {
-            /**
-             * Format: uri
-             * @description A URL to the JSON Schema for this object.
-             * @example https://example.com/UpdateProcedureRequest.json
+             * @example https://example.com/UpdateJobRequest.json
              */
             readonly $schema?: string;
             definition?: {
@@ -1205,6 +1205,198 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    listBackups: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackupListResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    createBackup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateBackupRequest"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackupResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    getBackup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Backup id */
+                backupID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackupResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    deleteBackup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Backup id */
+                backupID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    updateBackup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Backup id */
+                backupID: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateBackupRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackupResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    startBackup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Backup id */
+                backupID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Accepted */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     listHooks: {
         parameters: {
             query?: never;
@@ -1397,205 +1589,13 @@ export interface operations {
             };
         };
     };
-    listPlans: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["PlanListResponse"];
-                };
-            };
-            /** @description Error */
-            default: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ErrorModel"];
-                };
-            };
-        };
-    };
-    createPlan: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["CreatePlanRequest"];
-            };
-        };
-        responses: {
-            /** @description Created */
-            201: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["PlanResponse"];
-                };
-            };
-            /** @description Error */
-            default: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ErrorModel"];
-                };
-            };
-        };
-    };
-    getPlan: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                /** @description Plan id */
-                planID: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["PlanResponse"];
-                };
-            };
-            /** @description Error */
-            default: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ErrorModel"];
-                };
-            };
-        };
-    };
-    deletePlan: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                /** @description Plan id */
-                planID: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description No Content */
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Error */
-            default: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ErrorModel"];
-                };
-            };
-        };
-    };
-    updatePlan: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                /** @description Plan id */
-                planID: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["UpdatePlanRequest"];
-            };
-        };
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["PlanResponse"];
-                };
-            };
-            /** @description Error */
-            default: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ErrorModel"];
-                };
-            };
-        };
-    };
-    startPlanBackup: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                /** @description Plan id */
-                planID: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Accepted */
-            202: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["RunResponse"];
-                };
-            };
-            /** @description Error */
-            default: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ErrorModel"];
-                };
-            };
-        };
-    };
-    listProcedureRuns: {
+    listJobRuns: {
         parameters: {
             query?: {
-                /** @description Filter by procedure run status */
+                /** @description Filter by job run status */
                 status?: string;
-                /** @description Filter by procedure id */
-                procedure_id?: string;
+                /** @description Filter by job id */
+                job_id?: string;
                 /** @description Filter by schedule id */
                 schedule_id?: string;
                 /** @description Maximum number of runs (1-500, default 100) */
@@ -1613,7 +1613,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ProcedureRunListResponse"];
+                    "application/json": components["schemas"]["JobRunListResponse"];
                 };
             };
             /** @description Error */
@@ -1627,12 +1627,12 @@ export interface operations {
             };
         };
     };
-    getProcedureRun: {
+    getJobRun: {
         parameters: {
             query?: never;
             header?: never;
             path: {
-                /** @description Procedure run id */
+                /** @description Job run id */
                 id: string;
             };
             cookie?: never;
@@ -1645,7 +1645,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ProcedureRunResponse"];
+                    "application/json": components["schemas"]["JobRunResponse"];
                 };
             };
             /** @description Error */
@@ -1659,12 +1659,12 @@ export interface operations {
             };
         };
     };
-    cancelProcedureRun: {
+    cancelJobRun: {
         parameters: {
             query?: never;
             header?: never;
             path: {
-                /** @description Procedure run id */
+                /** @description Job run id */
                 id: string;
             };
             cookie?: never;
@@ -1677,7 +1677,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ProcedureRunResponse"];
+                    "application/json": components["schemas"]["JobRunResponse"];
                 };
             };
             /** @description Error */
@@ -1691,12 +1691,12 @@ export interface operations {
             };
         };
     };
-    approveProcedureStep: {
+    approveJobStep: {
         parameters: {
             query?: never;
             header?: never;
             path: {
-                /** @description Procedure run id */
+                /** @description Job run id */
                 id: string;
                 /** @description Step id */
                 step_id: string;
@@ -1705,7 +1705,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["ApproveProcedureStepInputBody"];
+                "application/json": components["schemas"]["ApproveJobStepInputBody"];
             };
         };
         responses: {
@@ -1715,7 +1715,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ProcedureStepRunResponse"];
+                    "application/json": components["schemas"]["JobStepRunResponse"];
                 };
             };
             /** @description Error */
@@ -1729,12 +1729,12 @@ export interface operations {
             };
         };
     };
-    rejectProcedureStep: {
+    rejectJobStep: {
         parameters: {
             query?: never;
             header?: never;
             path: {
-                /** @description Procedure run id */
+                /** @description Job run id */
                 id: string;
                 /** @description Step id */
                 step_id: string;
@@ -1743,7 +1743,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["RejectProcedureStepInputBody"];
+                "application/json": components["schemas"]["RejectJobStepInputBody"];
             };
         };
         responses: {
@@ -1753,7 +1753,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ProcedureStepRunResponse"];
+                    "application/json": components["schemas"]["JobStepRunResponse"];
                 };
             };
             /** @description Error */
@@ -1767,7 +1767,7 @@ export interface operations {
             };
         };
     };
-    listProcedures: {
+    listJobs: {
         parameters: {
             query?: never;
             header?: never;
@@ -1782,7 +1782,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ProcedureListResponse"];
+                    "application/json": components["schemas"]["JobListResponse"];
                 };
             };
             /** @description Error */
@@ -1796,7 +1796,7 @@ export interface operations {
             };
         };
     };
-    createProcedure: {
+    createJob: {
         parameters: {
             query?: never;
             header?: never;
@@ -1805,7 +1805,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["CreateProcedureRequest"];
+                "application/json": components["schemas"]["CreateJobRequest"];
             };
         };
         responses: {
@@ -1815,7 +1815,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ProcedureResponse"];
+                    "application/json": components["schemas"]["JobResponse"];
                 };
             };
             /** @description Error */
@@ -1829,12 +1829,12 @@ export interface operations {
             };
         };
     };
-    getProcedure: {
+    getJob: {
         parameters: {
             query?: never;
             header?: never;
             path: {
-                /** @description Procedure id */
+                /** @description Job id */
                 id: string;
             };
             cookie?: never;
@@ -1847,7 +1847,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ProcedureResponse"];
+                    "application/json": components["schemas"]["JobResponse"];
                 };
             };
             /** @description Error */
@@ -1861,19 +1861,19 @@ export interface operations {
             };
         };
     };
-    updateProcedure: {
+    updateJob: {
         parameters: {
             query?: never;
             header?: never;
             path: {
-                /** @description Procedure id */
+                /** @description Job id */
                 id: string;
             };
             cookie?: never;
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["UpdateProcedureRequest"];
+                "application/json": components["schemas"]["UpdateJobRequest"];
             };
         };
         responses: {
@@ -1883,7 +1883,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ProcedureResponse"];
+                    "application/json": components["schemas"]["JobResponse"];
                 };
             };
             /** @description Error */
@@ -1897,12 +1897,12 @@ export interface operations {
             };
         };
     };
-    deleteProcedure: {
+    deleteJob: {
         parameters: {
             query?: never;
             header?: never;
             path: {
-                /** @description Procedure id */
+                /** @description Job id */
                 id: string;
             };
             cookie?: never;
@@ -1927,12 +1927,12 @@ export interface operations {
             };
         };
     };
-    runProcedure: {
+    runJob: {
         parameters: {
             query?: never;
             header?: never;
             path: {
-                /** @description Procedure id */
+                /** @description Job id */
                 id: string;
             };
             cookie?: never;
@@ -1945,7 +1945,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ProcedureRunTriggerResponse"];
+                    "application/json": components["schemas"]["JobRunTriggerResponse"];
                 };
             };
             /** @description Error */
@@ -2396,8 +2396,8 @@ export interface operations {
     listRuns: {
         parameters: {
             query?: {
-                /** @description Filter by plan id */
-                plan_id?: string;
+                /** @description Filter by backup id */
+                backup_id?: string;
                 /** @description Filter by repository id */
                 repo_id?: string;
                 /** @description Filter by run status */

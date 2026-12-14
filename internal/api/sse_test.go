@@ -50,9 +50,9 @@ func parseSSE(t *testing.T, body string) []sseFrame {
 }
 
 // startBackup starts a backup through the router and returns the run id.
-func startBackup(t *testing.T, env *testEnv, planID string) string {
+func startBackup(t *testing.T, env *testEnv, backupID string) string {
 	t.Helper()
-	rec := env.request(http.MethodPost, "/api/v1/plans/"+planID+"/backup", nil)
+	rec := env.request(http.MethodPost, "/api/v1/backups/"+backupID+"/backup", nil)
 	if rec.Code != http.StatusAccepted {
 		t.Fatalf("backup status = %d, want 202: %s", rec.Code, rec.Body.String())
 	}
@@ -64,7 +64,7 @@ func startBackup(t *testing.T, env *testEnv, planID string) string {
 func TestSSEStreamsProgressToTerminalEvent(t *testing.T) {
 	env := newTestEnv(t)
 	repository := env.createRepositoryViaStore("sse-repo", "/srv/restic/sse", "p")
-	plan := env.createPlanViaStore("sse-plan", repository, "/data")
+	backup := env.createBackupViaStore("sse-backup", repository, "/data")
 
 	started := make(chan struct{})
 	release := make(chan struct{})
@@ -98,7 +98,7 @@ func TestSSEStreamsProgressToTerminalEvent(t *testing.T) {
 		}, nil
 	}
 
-	runID := startBackup(t, env, plan.ID)
+	runID := startBackup(t, env, backup.ID)
 	select {
 	case <-started:
 	case <-time.After(5 * time.Second):

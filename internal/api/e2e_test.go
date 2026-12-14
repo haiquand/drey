@@ -26,7 +26,7 @@ import (
 //
 //  1. External restic CLI: init -> backup -> snapshots -> restore through
 //     /rest/{repo}/.
-//  2. Internal API: create a plan, POST /api/v1/plans/{id}/backup and follow
+//  2. Internal API: create a backup, POST /api/v1/backups/{id}/backup and follow
 //     /api/v1/runs/{id}/events (SSE) to completion.
 //  3. The same shared repository contains the external and the internal
 //     snapshots, visible both through GET /api/v1/repos/{id}/snapshots and
@@ -149,26 +149,26 @@ func TestMVPEdgeToEndWithRestic(t *testing.T) {
 	internalSource := filepath.Join(t.TempDir(), "internal-source")
 	writeFile(t, filepath.Join(internalSource, "app.log"), "internal snapshot payload\n")
 
-	planRec := doJSON(t, httpServer.URL, http.MethodPost, "/api/v1/plans", map[string]any{
-		"name":    "e2e-plan",
+	backupRec := doJSON(t, httpServer.URL, http.MethodPost, "/api/v1/backups", map[string]any{
+		"name":    "e2e-backup",
 		"repo_id": repository.ID,
 		"sources": []string{internalSource},
 		"tags":    []string{"internal"},
 	})
-	if planRec.Code != http.StatusCreated {
-		t.Fatalf("create plan status = %d: %s", planRec.Code, planRec.Body.String())
+	if backupRec.Code != http.StatusCreated {
+		t.Fatalf("create backup status = %d: %s", backupRec.Code, backupRec.Body.String())
 	}
-	var plan planResponse
-	if err := json.Unmarshal(planRec.Body.Bytes(), &plan); err != nil {
-		t.Fatalf("decode plan: %v", err)
+	var backup backupResponse
+	if err := json.Unmarshal(backupRec.Body.Bytes(), &backup); err != nil {
+		t.Fatalf("decode backup: %v", err)
 	}
 
-	backupRec := doJSON(t, httpServer.URL, http.MethodPost, "/api/v1/plans/"+plan.ID+"/backup", nil)
-	if backupRec.Code != http.StatusAccepted {
-		t.Fatalf("start backup status = %d: %s", backupRec.Code, backupRec.Body.String())
+	startRec := doJSON(t, httpServer.URL, http.MethodPost, "/api/v1/backups/"+backup.ID+"/backup", nil)
+	if startRec.Code != http.StatusAccepted {
+		t.Fatalf("start backup status = %d: %s", startRec.Code, startRec.Body.String())
 	}
 	var accepted runResponse
-	if err := json.Unmarshal(backupRec.Body.Bytes(), &accepted); err != nil {
+	if err := json.Unmarshal(startRec.Body.Bytes(), &accepted); err != nil {
 		t.Fatalf("decode run: %v", err)
 	}
 

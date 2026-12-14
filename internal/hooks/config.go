@@ -31,12 +31,12 @@ const (
 	MaxHeaders = 32
 )
 
-// Payload carries the procedure-run values available to a body template.
+// Payload carries the job-run values available to a body template.
 type Payload struct {
-	ProcedureName string
-	RunID         string
-	Status        string
-	ErrorMsg      string
+	JobName  string
+	RunID    string
+	Status   string
+	ErrorMsg string
 }
 
 // Config is the validated, generic HTTP hook configuration persisted in a
@@ -195,11 +195,11 @@ func validHeaderName(name string) bool {
 	return true
 }
 
-var placeholderPattern = regexp.MustCompile(`\{\{\s*(procedure_name|run_id|status|error_msg)\s*\}\}`)
+var placeholderPattern = regexp.MustCompile(`\{\{\s*(job_name|run_id|status|error_msg)\s*\}\}`)
 
 // RenderBody substitutes the supported placeholders in a body template.
 //
-// Supported placeholders are {{procedure_name}}, {{run_id}}, {{status}} and
+// Supported placeholders are {{job_name}}, {{run_id}}, {{status}} and
 // {{error_msg}}; whitespace inside the braces is ignored and unknown
 // placeholders are left untouched. When jsonBody is true the values are
 // JSON-string-escaped so they can be embedded inside a JSON string literal
@@ -213,8 +213,8 @@ func RenderBody(template string, payload Payload, jsonBody bool) string {
 		key := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(match, "{{"), "}}"))
 		var value string
 		switch key {
-		case "procedure_name":
-			value = payload.ProcedureName
+		case "job_name":
+			value = payload.JobName
 		case "run_id":
 			value = payload.RunID
 		case "status":

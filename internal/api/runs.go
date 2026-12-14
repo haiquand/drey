@@ -12,7 +12,7 @@ import (
 
 type runResponse struct {
 	ID         string          `json:"id"`
-	PlanID     *string         `json:"plan_id,omitempty"`
+	BackupID   *string         `json:"backup_id,omitempty"`
 	RepoID     string          `json:"repo_id"`
 	Operation  string          `json:"operation"`
 	Status     string          `json:"status"`
@@ -36,7 +36,7 @@ func toRunResponse(run *store.Run, cancelable bool) runResponse {
 	}
 	return runResponse{
 		ID:         run.ID,
-		PlanID:     run.PlanID,
+		BackupID:   run.BackupID,
 		RepoID:     run.RepoID,
 		Operation:  run.Operation,
 		Status:     string(run.Status),
@@ -51,12 +51,12 @@ func toRunResponse(run *store.Run, cancelable bool) runResponse {
 }
 
 // runBackup executes the restic backup and persists its outcome.
-func (s *Server) runBackup(ctx context.Context, cancel context.CancelFunc, runID string, repository *store.Repository, password []byte, plan *store.Plan) {
+func (s *Server) runBackup(ctx context.Context, cancel context.CancelFunc, runID string, repository *store.Repository, password []byte, backup *store.Backup) {
 	defer s.wg.Done()
 	defer cancel()
 	defer s.unregisterRun(runID)
 
-	result, runErr := s.executeBackup(ctx, runID, repository, password, plan)
+	result, runErr := s.executeBackup(ctx, runID, repository, password, backup)
 	params := finishParams(ctx, result, runErr, password)
 	if _, err := s.finishRun(context.Background(), runID, params); err != nil {
 		// The error carries no secret (store messages name columns only).
@@ -64,7 +64,7 @@ func (s *Server) runBackup(ctx context.Context, cancel context.CancelFunc, runID
 	}
 }
 
-func (s *Server) executeBackup(ctx context.Context, runID string, repository *store.Repository, password []byte, plan *store.Plan) (result *core.BackupResult, err error) {
+func (s *Server) executeBackup(ctx context.Context, runID string, repository *store.Repository, password []byte, backup *store.Backup) (result *core.BackupResult, err error) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			// A panic may embed the repository password (restic errors do), so
@@ -79,9 +79,9 @@ func (s *Server) executeBackup(ctx context.Context, runID string, repository *st
 		Password: string(password),
 	}, core.BackupOptions{
 		RunID:    runID,
-		Paths:    plan.Sources,
-		Tags:     plan.Tags,
-		Excludes: plan.Excludes,
+		Paths:    backup.Sources,
+		Tags:     backup.Tags,
+		Excludes: backup.Excludes,
 	})
 }
 

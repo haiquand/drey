@@ -15,7 +15,7 @@
 	const overview = $state<OverviewState>(createOverviewState());
 	const cards = $derived([
 		{ label: 'Repositories', value: overview.stats.counts.repositories, href: '/repositories' },
-		{ label: 'Plans', value: overview.stats.counts.plans, href: '/plans' },
+		{ label: 'Backups', value: overview.stats.counts.backups, href: '/backups' },
 		{ label: 'Runs', value: overview.stats.counts.runs, href: '/runs' },
 		{ label: 'Snapshots', value: overview.stats.counts.snapshots, href: '/snapshots' }
 	]);
@@ -65,14 +65,14 @@
 				</Badge>
 			</div>
 			{#if overview.stats.pendingApprovals.length === 0}
-				<p class="mt-3 text-sm text-slate-500 dark:text-slate-400">No procedure run is waiting for approval.</p>
+				<p class="mt-3 text-sm text-slate-500 dark:text-slate-400">No job run is waiting for approval.</p>
 			{:else}
 				<ul class="mt-3 space-y-2">
 					{#each overview.stats.pendingApprovals as run (run.id)}
 						<li>
 							<a
 								class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 p-3 text-sm hover:bg-amber-50 dark:border-amber-500/30 dark:hover:bg-amber-500/10"
-								href={`/procedures/runs/${encodeURIComponent(run.id)}`}
+								href={`/jobs/runs/${encodeURIComponent(run.id)}`}
 							>
 								<span class="font-mono text-xs">{run.id}</span>
 								<span class="text-xs text-slate-500 dark:text-slate-400">Open run →</span>
@@ -108,15 +108,15 @@
 	<Card class="p-6">
 		<h2 class="text-lg font-semibold">Automation</h2>
 		<p class="mt-2 text-sm text-slate-500 dark:text-slate-400">
-			Plans and procedures own their embedded cron schedules. Hooks notify external systems at lifecycle boundaries.
+			Backups and jobs own their embedded cron schedules. Hooks notify external systems at lifecycle boundaries.
 		</p>
 		<div class="mt-4 grid gap-3 sm:grid-cols-3">
-			<a class="rounded-xl border border-slate-200 p-4 transition hover:border-indigo-300 hover:bg-indigo-50/50 dark:border-slate-800 dark:hover:border-indigo-500/40 dark:hover:bg-indigo-500/5" href="/plans">
-				<p class="text-sm font-semibold">Plans</p>
+			<a class="rounded-xl border border-slate-200 p-4 transition hover:border-indigo-300 hover:bg-indigo-50/50 dark:border-slate-800 dark:hover:border-indigo-500/40 dark:hover:bg-indigo-500/5" href="/backups">
+				<p class="text-sm font-semibold">Backups</p>
 				<p class="mt-1 text-xs text-slate-500 dark:text-slate-400">Backup sources, retention and embedded cron triggers.</p>
 			</a>
-			<a class="rounded-xl border border-slate-200 p-4 transition hover:border-indigo-300 hover:bg-indigo-50/50 dark:border-slate-800 dark:hover:border-indigo-500/40 dark:hover:bg-indigo-500/5" href="/procedures">
-				<p class="text-sm font-semibold">Procedures</p>
+			<a class="rounded-xl border border-slate-200 p-4 transition hover:border-indigo-300 hover:bg-indigo-50/50 dark:border-slate-800 dark:hover:border-indigo-500/40 dark:hover:bg-indigo-500/5" href="/jobs">
+				<p class="text-sm font-semibold">Jobs</p>
 				<p class="mt-1 text-xs text-slate-500 dark:text-slate-400">Workflow definitions, approvals and hook warnings.</p>
 			</a>
 			<a class="rounded-xl border border-slate-200 p-4 transition hover:border-indigo-300 hover:bg-indigo-50/50 dark:border-slate-800 dark:hover:border-indigo-500/40 dark:hover:bg-indigo-500/5" href="/hooks">

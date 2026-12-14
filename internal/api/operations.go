@@ -72,21 +72,21 @@ type snapshotsInput struct {
 
 type snapshotsOutput struct{ Body snapshotListResponse }
 
-type planIDInput struct {
-	PlanID string `path:"planID" doc:"Plan id"`
+type backupIDInput struct {
+	BackupID string `path:"backupID" doc:"Backup id"`
 }
 
-type planOutput struct{ Body planResponse }
+type backupOutput struct{ Body backupResponse }
 
-type planListOutput struct{ Body planListResponse }
+type backupListOutput struct{ Body backupListResponse }
 
-type createPlanInput struct {
-	Body createPlanRequest
+type createBackupInput struct {
+	Body createBackupRequest
 }
 
-type updatePlanInput struct {
-	PlanID string `path:"planID" doc:"Plan id"`
-	Body   updatePlanRequest
+type updateBackupInput struct {
+	BackupID string `path:"backupID" doc:"Backup id"`
+	Body     updateBackupRequest
 }
 
 type runIDInput struct {
@@ -98,9 +98,9 @@ type runOutput struct{ Body runResponse }
 type runListOutput struct{ Body runListResponse }
 
 type listRunsInput struct {
-	PlanID string `query:"plan_id" doc:"Filter by plan id"`
-	RepoID string `query:"repo_id" doc:"Filter by repository id"`
-	Status string `query:"status" doc:"Filter by run status"`
+	BackupID string `query:"backup_id" doc:"Filter by backup id"`
+	RepoID   string `query:"repo_id" doc:"Filter by repository id"`
+	Status   string `query:"status" doc:"Filter by run status"`
 	// Limit is parsed manually so invalid values keep the historical 400 status
 	// instead of Huma's generic 422 for query validation.
 	Limit string `query:"limit" doc:"Maximum number of runs (1-500, default 100)"`
@@ -208,52 +208,52 @@ func (s *Server) registerOperations(api huma.API) {
 	}, s.listSnapshots)
 
 	huma.Register(api, huma.Operation{
-		OperationID: "listPlans",
+		OperationID: "listBackups",
 		Method:      http.MethodGet,
-		Path:        apiPrefix + "/plans",
-		Summary:     "List backup plans",
-		Tags:        []string{"plans"},
-	}, s.listPlans)
+		Path:        apiPrefix + "/backups",
+		Summary:     "List backups",
+		Tags:        []string{"backups"},
+	}, s.listBackups)
 	huma.Register(api, huma.Operation{
-		OperationID: "getPlan",
+		OperationID: "getBackup",
 		Method:      http.MethodGet,
-		Path:        apiPrefix + "/plans/{planID}",
-		Summary:     "Get one plan",
-		Tags:        []string{"plans"},
-	}, s.getPlan)
+		Path:        apiPrefix + "/backups/{backupID}",
+		Summary:     "Get one backup",
+		Tags:        []string{"backups"},
+	}, s.getBackup)
 	huma.Register(api, huma.Operation{
-		OperationID:   "createPlan",
+		OperationID:   "createBackup",
 		Method:        http.MethodPost,
-		Path:          apiPrefix + "/plans",
-		Summary:       "Create a backup plan",
-		Tags:          []string{"plans"},
+		Path:          apiPrefix + "/backups",
+		Summary:       "Create a backup",
+		Tags:          []string{"backups"},
 		DefaultStatus: http.StatusCreated,
 		MaxBodyBytes:  MaxRequestBodyBytes,
-	}, s.createPlan)
+	}, s.createBackup)
 	huma.Register(api, huma.Operation{
-		OperationID:  "updatePlan",
+		OperationID:  "updateBackup",
 		Method:       http.MethodPatch,
-		Path:         apiPrefix + "/plans/{planID}",
-		Summary:      "Update a plan",
-		Tags:         []string{"plans"},
+		Path:         apiPrefix + "/backups/{backupID}",
+		Summary:      "Update a backup",
+		Tags:         []string{"backups"},
 		MaxBodyBytes: MaxRequestBodyBytes,
-	}, s.updatePlan)
+	}, s.updateBackup)
 	huma.Register(api, huma.Operation{
-		OperationID:   "deletePlan",
+		OperationID:   "deleteBackup",
 		Method:        http.MethodDelete,
-		Path:          apiPrefix + "/plans/{planID}",
-		Summary:       "Delete a plan (its run history is kept)",
-		Tags:          []string{"plans"},
+		Path:          apiPrefix + "/backups/{backupID}",
+		Summary:       "Delete a backup (its run history is kept)",
+		Tags:          []string{"backups"},
 		DefaultStatus: http.StatusNoContent,
-	}, s.deletePlan)
+	}, s.deleteBackup)
 	huma.Register(api, huma.Operation{
-		OperationID:   "startPlanBackup",
+		OperationID:   "startBackup",
 		Method:        http.MethodPost,
-		Path:          apiPrefix + "/plans/{planID}/backup",
+		Path:          apiPrefix + "/backups/{backupID}/backup",
 		Summary:       "Start an asynchronous backup run",
 		Tags:          []string{"runs"},
 		DefaultStatus: http.StatusAccepted,
-	}, s.startPlanBackup)
+	}, s.startBackup)
 
 	huma.Register(api, huma.Operation{
 		OperationID: "listRuns",
@@ -545,27 +545,27 @@ func (s *Server) listSnapshots(ctx context.Context, in *snapshotsInput) (*snapsh
 	return &snapshotsOutput{Body: snapshotListResponse{Snapshots: out, Count: len(out)}}, nil
 }
 
-func (s *Server) listPlans(ctx context.Context, _ *struct{}) (*planListOutput, error) {
-	plans, err := s.store.ListPlans(ctx)
+func (s *Server) listBackups(ctx context.Context, _ *struct{}) (*backupListOutput, error) {
+	backups, err := s.store.ListBackups(ctx)
 	if err != nil {
 		return nil, apiError(err)
 	}
-	out := make([]planResponse, 0, len(plans))
-	for i := range plans {
-		out = append(out, toPlanResponse(&plans[i]))
+	out := make([]backupResponse, 0, len(backups))
+	for i := range backups {
+		out = append(out, toBackupResponse(&backups[i]))
 	}
-	return &planListOutput{Body: planListResponse{Plans: out}}, nil
+	return &backupListOutput{Body: backupListResponse{Backups: out}}, nil
 }
 
-func (s *Server) getPlan(ctx context.Context, in *planIDInput) (*planOutput, error) {
-	plan, err := s.store.GetPlan(ctx, in.PlanID)
+func (s *Server) getBackup(ctx context.Context, in *backupIDInput) (*backupOutput, error) {
+	backup, err := s.store.GetBackup(ctx, in.BackupID)
 	if err != nil {
 		return nil, apiError(err)
 	}
-	return &planOutput{Body: toPlanResponse(plan)}, nil
+	return &backupOutput{Body: toBackupResponse(backup)}, nil
 }
 
-func (s *Server) createPlan(ctx context.Context, in *createPlanInput) (*planOutput, error) {
+func (s *Server) createBackup(ctx context.Context, in *createBackupInput) (*backupOutput, error) {
 	name, err := requiredText("name", in.Body.Name)
 	if err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
@@ -577,19 +577,19 @@ func (s *Server) createPlan(ctx context.Context, in *createPlanInput) (*planOutp
 	if _, err := s.store.GetRepository(ctx, repoID); err != nil {
 		return nil, apiError(err)
 	}
-	sources, err := validatePlanSources(in.Body.Sources)
+	sources, err := validateBackupSources(in.Body.Sources)
 	if err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
 	}
-	excludes, err := validatePlanExcludes(in.Body.Excludes)
+	excludes, err := validateBackupExcludes(in.Body.Excludes)
 	if err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
 	}
-	schedule, err := scheduleFromRequest("plan", in.Body.Schedule)
+	schedule, err := scheduleFromRequest("backup", in.Body.Schedule)
 	if err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
 	}
-	plan, err := s.store.CreatePlan(ctx, store.CreatePlanParams{
+	backup, err := s.store.CreateBackup(ctx, store.CreateBackupParams{
 		Name:      name,
 		RepoID:    repoID,
 		Sources:   sources,
@@ -602,88 +602,88 @@ func (s *Server) createPlan(ctx context.Context, in *createPlanInput) (*planOutp
 		return nil, apiError(err)
 	}
 	s.notifyScheduleReload(ctx)
-	return &planOutput{Body: toPlanResponse(plan)}, nil
+	return &backupOutput{Body: toBackupResponse(backup)}, nil
 }
 
-func (s *Server) updatePlan(ctx context.Context, in *updatePlanInput) (*planOutput, error) {
-	params := store.UpdatePlanParams{
+func (s *Server) updateBackup(ctx context.Context, in *updateBackupInput) (*backupOutput, error) {
+	params := store.UpdateBackupParams{
 		Name:      trimmedPointer(in.Body.Name),
 		RepoID:    trimmedPointer(in.Body.RepoID),
 		Tags:      in.Body.Tags,
 		Retention: in.Body.Retention,
 	}
 	if in.Body.Sources != nil {
-		sources, err := validatePlanSources(*in.Body.Sources)
+		sources, err := validateBackupSources(*in.Body.Sources)
 		if err != nil {
 			return nil, huma.Error400BadRequest(err.Error())
 		}
 		params.Sources = &sources
 	}
 	if in.Body.Excludes != nil {
-		excludes, err := validatePlanExcludes(*in.Body.Excludes)
+		excludes, err := validateBackupExcludes(*in.Body.Excludes)
 		if err != nil {
 			return nil, huma.Error400BadRequest(err.Error())
 		}
 		params.Excludes = &excludes
 	}
 	if in.Body.Schedule != nil {
-		current, err := s.store.GetPlan(ctx, in.PlanID)
+		current, err := s.store.GetBackup(ctx, in.BackupID)
 		if err != nil {
 			return nil, apiError(err)
 		}
-		schedule, err := scheduleFromRequest("plan", mergeScheduleRequest(current.Schedule, in.Body.Schedule))
+		schedule, err := scheduleFromRequest("backup", mergeScheduleRequest(current.Schedule, in.Body.Schedule))
 		if err != nil {
 			return nil, huma.Error400BadRequest(err.Error())
 		}
 		params.Schedule = schedule
 	}
-	plan, err := s.store.UpdatePlan(ctx, in.PlanID, params)
+	backup, err := s.store.UpdateBackup(ctx, in.BackupID, params)
 	if err != nil {
 		return nil, apiError(err)
 	}
 	s.notifyScheduleReload(ctx)
-	return &planOutput{Body: toPlanResponse(plan)}, nil
+	return &backupOutput{Body: toBackupResponse(backup)}, nil
 }
 
-func (s *Server) deletePlan(ctx context.Context, in *planIDInput) (*deleteOutput, error) {
-	if err := s.store.DeletePlan(ctx, in.PlanID); err != nil {
+func (s *Server) deleteBackup(ctx context.Context, in *backupIDInput) (*deleteOutput, error) {
+	if err := s.store.DeleteBackup(ctx, in.BackupID); err != nil {
 		return nil, apiError(err)
 	}
 	s.notifyScheduleReload(ctx)
 	return &deleteOutput{}, nil
 }
 
-// startPlanBackup creates the running row and launches the background backup.
-func (s *Server) startPlanBackup(ctx context.Context, in *planIDInput) (*runOutput, error) {
-	run, err := s.StartPlanBackup(ctx, in.PlanID)
+// startBackup creates the running row and launches the background backup.
+func (s *Server) startBackup(ctx context.Context, in *backupIDInput) (*runOutput, error) {
+	run, err := s.StartBackup(ctx, in.BackupID)
 	if err != nil {
 		return nil, err
 	}
 	return &runOutput{Body: toRunResponse(run, true)}, nil
 }
 
-// StartPlanBackup validates a plan, creates its running row and launches the
+// StartBackup validates a backup, creates its running row and launches the
 // background restic backup. It is exported so the in-process scheduler can
-// start plan runs through exactly the same path as the HTTP API.
-func (s *Server) StartPlanBackup(ctx context.Context, planID string) (*store.Run, error) {
-	plan, err := s.store.GetPlan(ctx, planID)
+// start backup runs through exactly the same path as the HTTP API.
+func (s *Server) StartBackup(ctx context.Context, backupID string) (*store.Run, error) {
+	backup, err := s.store.GetBackup(ctx, backupID)
 	if err != nil {
 		return nil, apiError(err)
 	}
-	if len(plan.Sources) == 0 {
-		return nil, huma.Error400BadRequest("plan has no sources to back up")
+	if len(backup.Sources) == 0 {
+		return nil, huma.Error400BadRequest("backup has no sources to back up")
 	}
-	// Plans can pre-date the validation rules or be inserted directly through the
+	// Backups can pre-date the validation rules or be inserted directly through the
 	// store, so the stored paths are re-checked before restic runs them.
-	sources, err := validatePlanSources(plan.Sources)
+	sources, err := validateBackupSources(backup.Sources)
 	if err != nil {
-		return nil, huma.Error400BadRequest("stored plan has invalid sources: " + err.Error())
+		return nil, huma.Error400BadRequest("stored backup has invalid sources: " + err.Error())
 	}
-	excludes, err := validatePlanExcludes(plan.Excludes)
+	excludes, err := validateBackupExcludes(backup.Excludes)
 	if err != nil {
-		return nil, huma.Error400BadRequest("stored plan has invalid excludes: " + err.Error())
+		return nil, huma.Error400BadRequest("stored backup has invalid excludes: " + err.Error())
 	}
-	repository, err := s.store.GetRepository(ctx, plan.RepoID)
+	repository, err := s.store.GetRepository(ctx, backup.RepoID)
 	if err != nil {
 		return nil, apiError(err)
 	}
@@ -700,8 +700,8 @@ func (s *Server) StartPlanBackup(ctx context.Context, planID string) (*store.Run
 	}
 
 	run, err := s.store.CreateRun(ctx, store.CreateRunParams{
-		PlanID:    &plan.ID,
-		RepoID:    plan.RepoID,
+		BackupID:  &backup.ID,
+		RepoID:    backup.RepoID,
 		Operation: string(core.OperationBackup),
 	})
 	if err != nil {
@@ -718,10 +718,10 @@ func (s *Server) StartPlanBackup(ctx context.Context, planID string) (*store.Run
 		return nil, huma.Error503ServiceUnavailable("server is shutting down")
 	}
 	// Run with the validated (cleaned) paths rather than the raw stored values.
-	validatedPlan := *plan
-	validatedPlan.Sources = sources
-	validatedPlan.Excludes = excludes
-	go s.runBackup(runCtx, cancel, run.ID, repository, password, &validatedPlan)
+	validatedBackup := *backup
+	validatedBackup.Sources = sources
+	validatedBackup.Excludes = excludes
+	go s.runBackup(runCtx, cancel, run.ID, repository, password, &validatedBackup)
 
 	return run, nil
 }
@@ -732,8 +732,8 @@ func (s *Server) listRuns(ctx context.Context, in *listRunsInput) (*runListOutpu
 		err  error
 	)
 	switch {
-	case strings.TrimSpace(in.PlanID) != "":
-		runs, err = s.store.ListRunsByPlan(ctx, in.PlanID)
+	case strings.TrimSpace(in.BackupID) != "":
+		runs, err = s.store.ListRunsByBackup(ctx, in.BackupID)
 	case strings.TrimSpace(in.RepoID) != "":
 		runs, err = s.store.ListRunsByRepo(ctx, in.RepoID)
 	default:

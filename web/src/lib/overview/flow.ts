@@ -2,12 +2,12 @@ import type { components } from '$lib/api/schema';
 
 export type StateResponse = components['schemas']['StateResponse'];
 export type StateCounts = components['schemas']['StateCountsResponse'];
-export type ProcedureRun = components['schemas']['ProcedureRunResponse'];
+export type JobRun = components['schemas']['JobRunResponse'];
 export type Run = components['schemas']['RunResponse'];
 
 export interface OverviewCounts {
 	repositories: number;
-	plans: number;
+	backups: number;
 	runs: number;
 	snapshots: number | null;
 }
@@ -15,7 +15,7 @@ export interface OverviewCounts {
 export interface OverviewStats {
 	state: StateResponse | null;
 	counts: OverviewCounts;
-	pendingApprovals: ProcedureRun[];
+	pendingApprovals: JobRun[];
 	warnings: string[];
 	errors: string[];
 }
@@ -37,7 +37,7 @@ export function createOverviewState(): OverviewState {
 		error: null,
 		stats: {
 			state: null,
-			counts: { repositories: 0, plans: 0, runs: 0, snapshots: null },
+			counts: { repositories: 0, backups: 0, runs: 0, snapshots: null },
 			pendingApprovals: [],
 			warnings: [],
 			errors: []
@@ -53,9 +53,9 @@ export function describeError(error: unknown): string {
 
 export function overviewWarnings(state: StateResponse): string[] {
 	const messages: string[] = [];
-	for (const run of state.active_procedure_runs ?? []) {
+	for (const run of state.active_job_runs ?? []) {
 		for (const warning of run.warnings ?? []) {
-			if (warning.message) messages.push(`Procedure run ${run.id}: ${warning.message}`);
+			if (warning.message) messages.push(`Job run ${run.id}: ${warning.message}`);
 		}
 	}
 	for (const run of state.recent_runs ?? []) {
@@ -94,14 +94,14 @@ export async function loadOverview(state: OverviewState, api: OverviewApi): Prom
 			if (result.status === 'fulfilled') snapshots = (snapshots ?? 0) + result.value.length;
 		}
 		if (results.some((result) => result.status === 'rejected')) snapshots = null;
-		const pendingApprovals = (snapshot.active_procedure_runs ?? []).filter(
+		const pendingApprovals = (snapshot.active_job_runs ?? []).filter(
 			(run) => run.status === 'waiting_approval'
 		);
 		state.stats = {
 			state: snapshot,
 			counts: {
 				repositories: snapshot.counts.repos,
-				plans: snapshot.counts.plans,
+				backups: snapshot.counts.backups,
 				runs: snapshot.counts.runs,
 				snapshots
 			},

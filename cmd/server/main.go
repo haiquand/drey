@@ -323,7 +323,7 @@ func runServer(ctx context.Context, args []string, getenv func(string) string, o
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.shutdownTimeout)
 		defer cancel()
 		if err := deps.runtime.Close(shutdownCtx); err != nil {
-			logger.Warn("procedure runtime shutdown incomplete", "error", err)
+			logger.Warn("job runtime shutdown incomplete", "error", err)
 		}
 		if err := deps.scheduler.Stop(shutdownCtx); err != nil {
 			logger.Warn("scheduler shutdown incomplete", "error", err)

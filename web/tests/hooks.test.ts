@@ -82,7 +82,7 @@ function createFakeApi(initial: Hook[] = [hook()]): HookApi {
 
 describe('hook form UX source contracts', () => {
 	it('uses aligned placeholders and puts Test next to Save', () => {
-		expect(hookFormSource).toContain('{{procedure_name}}');
+		expect(hookFormSource).toContain('{{job_name}}');
 		expect(hookFormSource).toContain('{{run_id}}');
 		expect(hookFormSource).toContain('{{status}}');
 		expect(hookFormSource).toContain('{{error_msg}}');

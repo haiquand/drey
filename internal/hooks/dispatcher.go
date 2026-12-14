@@ -175,7 +175,7 @@ func newHTTPClient(base *http.Client) *http.Client {
 //
 // It returns immediately. Delivery failures, non-2xx responses, timeouts and
 // store/decrypt errors are recorded through the audit sink and never returned,
-// so a hook can never flip or block a procedure run. The only error returned is
+// so a hook can never flip or block a job run. The only error returned is
 // ErrInvalidTrigger for an unknown trigger or ErrClosed after Close.
 //
 // ctx supplies values (tracing, correlation ids) only; deliveries are not

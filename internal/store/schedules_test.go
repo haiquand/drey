@@ -7,33 +7,33 @@ import (
 	"time"
 )
 
-func TestPlanEmbeddedScheduleCRUDAndValidation(t *testing.T) {
+func TestBackupEmbeddedScheduleCRUDAndValidation(t *testing.T) {
 	s := openTestStore(t)
 	ctx := context.Background()
 	repository := createTestRepo(t, s, "schedule-repo")
 
 	next := time.Date(2026, 2, 3, 4, 5, 6, 0, time.UTC)
-	plan, err := s.CreatePlan(ctx, CreatePlanParams{
+	backup, err := s.CreateBackup(ctx, CreateBackupParams{
 		Name: "nightly", RepoID: repository.ID,
 		Sources:  []string{"/data"},
 		Schedule: &Schedule{Enabled: true, CronExpr: "0 2 * * *", NextRunAt: &next},
 	})
 	if err != nil {
-		t.Fatalf("CreatePlan(schedule) error = %v", err)
+		t.Fatalf("CreateBackup(schedule) error = %v", err)
 	}
-	if !plan.Schedule.Enabled {
+	if !backup.Schedule.Enabled {
 		t.Fatal("schedule Enabled = false, want true")
 	}
-	if plan.Schedule.Timezone != "UTC" || plan.Schedule.OverlapPolicy != ScheduleOverlapSkip {
-		t.Fatalf("schedule defaults = %+v, want UTC/skip", plan.Schedule)
+	if backup.Schedule.Timezone != "UTC" || backup.Schedule.OverlapPolicy != ScheduleOverlapSkip {
+		t.Fatalf("schedule defaults = %+v, want UTC/skip", backup.Schedule)
 	}
-	if plan.Schedule.NextRunAt == nil || !plan.Schedule.NextRunAt.Equal(next) {
-		t.Fatalf("NextRunAt = %v, want %v", plan.Schedule.NextRunAt, next)
+	if backup.Schedule.NextRunAt == nil || !backup.Schedule.NextRunAt.Equal(next) {
+		t.Fatalf("NextRunAt = %v, want %v", backup.Schedule.NextRunAt, next)
 	}
 
-	enabled, err := s.ListEnabledPlanSchedules(ctx)
-	if err != nil || len(enabled) != 1 || enabled[0].ID != plan.ID {
-		t.Fatalf("ListEnabledPlanSchedules() = %+v, %v", enabled, err)
+	enabled, err := s.ListEnabledBackupSchedules(ctx)
+	if err != nil || len(enabled) != 1 || enabled[0].ID != backup.ID {
+		t.Fatalf("ListEnabledBackupSchedules() = %+v, %v", enabled, err)
 	}
 
 	renamed := "nightly-v2"
@@ -42,59 +42,59 @@ func TestPlanEmbeddedScheduleCRUDAndValidation(t *testing.T) {
 	overlap := ScheduleOverlapQueue
 	last := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
 	schedule := Schedule{Enabled: true, CronExpr: cron, Timezone: tz, OverlapPolicy: overlap, LastRunAt: &last}
-	updated, err := s.UpdatePlan(ctx, plan.ID, UpdatePlanParams{Name: &renamed, Schedule: &schedule})
+	updated, err := s.UpdateBackup(ctx, backup.ID, UpdateBackupParams{Name: &renamed, Schedule: &schedule})
 	if err != nil {
-		t.Fatalf("UpdatePlan(schedule) error = %v", err)
+		t.Fatalf("UpdateBackup(schedule) error = %v", err)
 	}
 	if updated.Name != renamed || updated.Schedule.CronExpr != cron || updated.Schedule.Timezone != tz ||
 		updated.Schedule.OverlapPolicy != overlap || updated.Schedule.LastRunAt == nil {
-		t.Fatalf("updated plan schedule = %+v", updated.Schedule)
+		t.Fatalf("updated backup schedule = %+v", updated.Schedule)
 	}
 
-	if _, err := s.CreatePlan(ctx, CreatePlanParams{
+	if _, err := s.CreateBackup(ctx, CreateBackupParams{
 		Name: "bad-policy", RepoID: repository.ID, Sources: []string{"/data"},
 		Schedule: &Schedule{Enabled: true, CronExpr: "* * * * *", OverlapPolicy: "parallel"},
 	}); !errors.Is(err, ErrInvalid) {
-		t.Fatalf("CreatePlan(bad overlap) error = %v, want ErrInvalid", err)
+		t.Fatalf("CreateBackup(bad overlap) error = %v, want ErrInvalid", err)
 	}
-	if _, err := s.CreatePlan(ctx, CreatePlanParams{
+	if _, err := s.CreateBackup(ctx, CreateBackupParams{
 		Name: "bad-cron", RepoID: repository.ID, Sources: []string{"/data"},
 		Schedule: &Schedule{Enabled: true, CronExpr: "not a cron"},
 	}); !errors.Is(err, ErrInvalid) {
-		t.Fatalf("CreatePlan(bad cron) error = %v, want ErrInvalid", err)
+		t.Fatalf("CreateBackup(bad cron) error = %v, want ErrInvalid", err)
 	}
-	if _, err := s.CreatePlan(ctx, CreatePlanParams{
+	if _, err := s.CreateBackup(ctx, CreateBackupParams{
 		Name: "bad-tz", RepoID: repository.ID, Sources: []string{"/data"},
 		Schedule: &Schedule{Enabled: true, CronExpr: "0 2 * * *", Timezone: "Mars/Olympus"},
 	}); !errors.Is(err, ErrInvalid) {
-		t.Fatalf("CreatePlan(bad timezone) error = %v, want ErrInvalid", err)
+		t.Fatalf("CreateBackup(bad timezone) error = %v, want ErrInvalid", err)
 	}
 }
 
-func TestProcedureEmbeddedScheduleAndRunTimes(t *testing.T) {
+func TestJobEmbeddedScheduleAndRunTimes(t *testing.T) {
 	s := openTestStore(t)
 	ctx := context.Background()
-	procedure := createTestProcedure(t, s, "scheduled")
+	job := createTestJob(t, s, "scheduled")
 
-	enabled, err := s.ListEnabledProcedureSchedules(ctx)
+	enabled, err := s.ListEnabledJobSchedules(ctx)
 	if err != nil || len(enabled) != 0 {
-		t.Fatalf("ListEnabledProcedureSchedules(initial) = %+v, %v", enabled, err)
+		t.Fatalf("ListEnabledJobSchedules(initial) = %+v, %v", enabled, err)
 	}
 
-	scheduled := createTestSchedule(t, s, procedure, "nightly")
+	scheduled := createTestSchedule(t, s, job, "nightly")
 	if !scheduled.Schedule.Enabled || scheduled.Schedule.CronExpr != "0 2 * * *" {
-		t.Fatalf("procedure schedule = %+v", scheduled.Schedule)
+		t.Fatalf("job schedule = %+v", scheduled.Schedule)
 	}
-	enabled, err = s.ListEnabledProcedureSchedules(ctx)
-	if err != nil || len(enabled) != 1 || enabled[0].ID != procedure.ID {
-		t.Fatalf("ListEnabledProcedureSchedules() = %+v, %v", enabled, err)
+	enabled, err = s.ListEnabledJobSchedules(ctx)
+	if err != nil || len(enabled) != 1 || enabled[0].ID != job.ID {
+		t.Fatalf("ListEnabledJobSchedules() = %+v, %v", enabled, err)
 	}
 
 	last := time.Date(2026, 5, 6, 7, 8, 9, 0, time.UTC)
 	next := time.Date(2026, 5, 7, 7, 8, 9, 0, time.UTC)
-	updated, err := s.UpdateProcedureScheduleRunTimes(ctx, procedure.ID, &last, &next)
+	updated, err := s.UpdateJobScheduleRunTimes(ctx, job.ID, &last, &next)
 	if err != nil {
-		t.Fatalf("UpdateProcedureScheduleRunTimes() error = %v", err)
+		t.Fatalf("UpdateJobScheduleRunTimes() error = %v", err)
 	}
 	if updated.Schedule.LastRunAt == nil || !updated.Schedule.LastRunAt.Equal(last) {
 		t.Fatalf("last_run_at = %v, want %v", updated.Schedule.LastRunAt, last)
@@ -106,66 +106,66 @@ func TestProcedureEmbeddedScheduleAndRunTimes(t *testing.T) {
 		t.Fatalf("schedule timestamp update changed UpdatedAt: %v != %v", updated.UpdatedAt, scheduled.UpdatedAt)
 	}
 
-	// Disabling removes the procedure from the scheduler scan.
+	// Disabling removes the job from the scheduler scan.
 	disabled := Schedule{Enabled: false, CronExpr: "0 2 * * *", Timezone: "UTC", OverlapPolicy: ScheduleOverlapSkip}
-	if _, err := s.UpdateProcedure(ctx, procedure.ID, UpdateProcedureParams{Schedule: &disabled}); err != nil {
-		t.Fatalf("UpdateProcedure(disable) error = %v", err)
+	if _, err := s.UpdateJob(ctx, job.ID, UpdateJobParams{Schedule: &disabled}); err != nil {
+		t.Fatalf("UpdateJob(disable) error = %v", err)
 	}
-	enabled, err = s.ListEnabledProcedureSchedules(ctx)
+	enabled, err = s.ListEnabledJobSchedules(ctx)
 	if err != nil || len(enabled) != 0 {
-		t.Fatalf("ListEnabledProcedureSchedules(disabled) = %+v, %v", enabled, err)
+		t.Fatalf("ListEnabledJobSchedules(disabled) = %+v, %v", enabled, err)
 	}
 
 	// An empty embedded schedule is accepted and clears the trigger.
-	if _, err := s.UpdateProcedure(ctx, procedure.ID, UpdateProcedureParams{Schedule: &Schedule{}}); err != nil {
-		t.Fatalf("UpdateProcedure(clear) error = %v", err)
+	if _, err := s.UpdateJob(ctx, job.ID, UpdateJobParams{Schedule: &Schedule{}}); err != nil {
+		t.Fatalf("UpdateJob(clear) error = %v", err)
 	}
-	cleared, err := s.GetProcedure(ctx, procedure.ID)
+	cleared, err := s.GetJob(ctx, job.ID)
 	if err != nil || cleared.Schedule.Enabled || cleared.Schedule.CronExpr != "" {
 		t.Fatalf("cleared schedule = %+v, %v", cleared, err)
 	}
 }
 
-func TestProcedureRunWarningsAppendAndRead(t *testing.T) {
+func TestJobRunWarningsAppendAndRead(t *testing.T) {
 	s := openTestStore(t)
 	ctx := context.Background()
-	procedure := createTestProcedure(t, s, "warnings")
-	run, err := s.CreateProcedureRun(ctx, CreateProcedureRunParams{ProcedureID: &procedure.ID})
+	job := createTestJob(t, s, "warnings")
+	run, err := s.CreateJobRun(ctx, CreateJobRunParams{JobID: &job.ID})
 	if err != nil {
-		t.Fatalf("CreateProcedureRun() error = %v", err)
+		t.Fatalf("CreateJobRun() error = %v", err)
 	}
 	if run.Warnings == nil || len(run.Warnings) != 0 {
 		t.Fatalf("initial warnings = %v, want empty non-nil list", run.Warnings)
 	}
 
 	at := time.Date(2026, 6, 1, 2, 3, 4, 0, time.UTC)
-	updated, err := s.AppendProcedureRunWarnings(ctx, run.ID, ProcedureRunWarning{
+	updated, err := s.AppendJobRunWarnings(ctx, run.ID, JobRunWarning{
 		HookID: "hook-1", HookName: "notify", Trigger: "on_success",
 		StatusCode: 500, Message: "hook returned 500", At: at,
 	})
 	if err != nil {
-		t.Fatalf("AppendProcedureRunWarnings() error = %v", err)
+		t.Fatalf("AppendJobRunWarnings() error = %v", err)
 	}
 	if len(updated.Warnings) != 1 || updated.Warnings[0].HookID != "hook-1" ||
 		updated.Warnings[0].Message != "hook returned 500" || !updated.Warnings[0].At.Equal(at) {
 		t.Fatalf("warnings = %+v", updated.Warnings)
 	}
-	if _, err := s.AddProcedureRunWarning(ctx, run.ID, ProcedureRunWarning{Message: "second"}); err != nil {
-		t.Fatalf("AddProcedureRunWarning() error = %v", err)
+	if _, err := s.AddJobRunWarning(ctx, run.ID, JobRunWarning{Message: "second"}); err != nil {
+		t.Fatalf("AddJobRunWarning() error = %v", err)
 	}
-	stored, err := s.GetProcedureRun(ctx, run.ID)
+	stored, err := s.GetJobRun(ctx, run.ID)
 	if err != nil || len(stored.Warnings) != 2 || stored.Warnings[1].Message != "second" {
-		t.Fatalf("GetProcedureRun() warnings = %+v, %v", stored, err)
+		t.Fatalf("GetJobRun() warnings = %+v, %v", stored, err)
 	}
 
 	// Warnings can be attached after the run finished.
-	if _, err := s.FinishProcedureRun(ctx, run.ID, FinishProcedureRunParams{Status: ProcedureRunCompleted}); err != nil {
-		t.Fatalf("FinishProcedureRun() error = %v", err)
+	if _, err := s.FinishJobRun(ctx, run.ID, FinishJobRunParams{Status: JobRunCompleted}); err != nil {
+		t.Fatalf("FinishJobRun() error = %v", err)
 	}
-	if _, err := s.AppendProcedureRunWarnings(ctx, run.ID, ProcedureRunWarning{Message: "late hook failure"}); err != nil {
-		t.Fatalf("AppendProcedureRunWarnings(terminal) error = %v", err)
+	if _, err := s.AppendJobRunWarnings(ctx, run.ID, JobRunWarning{Message: "late hook failure"}); err != nil {
+		t.Fatalf("AppendJobRunWarnings(terminal) error = %v", err)
 	}
-	stored, _ = s.GetProcedureRun(ctx, run.ID)
+	stored, _ = s.GetJobRun(ctx, run.ID)
 	if len(stored.Warnings) != 3 {
 		t.Fatalf("terminal warnings = %+v, want 3", stored.Warnings)
 	}

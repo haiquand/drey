@@ -17,7 +17,7 @@ func TestGetStateEmpty(t *testing.T) {
 	}
 
 	raw := rec.Body.String()
-	for _, want := range []string{`"repositories":[]`, `"plans":[]`, `"recent_runs":[]`} {
+	for _, want := range []string{`"repositories":[]`, `"backups":[]`, `"recent_runs":[]`} {
 		if !strings.Contains(raw, want) {
 			t.Fatalf("empty state must serialize %s, got %s", want, raw)
 		}
@@ -43,8 +43,8 @@ func TestGetStatePopulatedMasksPasswordsAndCounts(t *testing.T) {
 	)
 	repoA := env.createRepositoryViaStore("alpha", "/srv/restic/alpha", secretA)
 	repoB := env.createRepositoryViaStore("beta", "/srv/restic/beta", secretB)
-	planA := env.createPlanViaStore("daily-alpha", repoA, "/data/alpha")
-	_ = env.createPlanViaStore("daily-beta", repoB, "/data/beta")
+	backupA := env.createBackupViaStore("daily-alpha", repoA, "/data/alpha")
+	_ = env.createBackupViaStore("daily-beta", repoB, "/data/beta")
 
 	base := time.Date(2026, 7, 1, 10, 0, 0, 0, time.UTC)
 	const totalRuns = 22
@@ -52,7 +52,7 @@ func TestGetStatePopulatedMasksPasswordsAndCounts(t *testing.T) {
 	for i := range totalRuns {
 		run, err := env.store.CreateRun(ctx, store.CreateRunParams{
 			RepoID:    repoA.ID,
-			PlanID:    &planA.ID,
+			BackupID:  &backupA.ID,
 			Operation: "backup",
 			StartedAt: base.Add(time.Duration(i) * time.Minute),
 		})
@@ -105,8 +105,8 @@ func TestGetStatePopulatedMasksPasswordsAndCounts(t *testing.T) {
 			t.Fatalf("repo %q password = %q, want %q", repo.Name, repo.Password, maskedPassword)
 		}
 	}
-	if len(body.Plans) != 2 {
-		t.Fatalf("plans len = %d, want 2", len(body.Plans))
+	if len(body.Backups) != 2 {
+		t.Fatalf("backups len = %d, want 2", len(body.Backups))
 	}
 	if len(body.RecentRuns) != stateRecentRunsLimit {
 		t.Fatalf("recent_runs len = %d, want %d", len(body.RecentRuns), stateRecentRunsLimit)
@@ -122,7 +122,7 @@ func TestGetStatePopulatedMasksPasswordsAndCounts(t *testing.T) {
 
 	wantCounts := stateCountsResponse{
 		Repos:       2,
-		Plans:       2,
+		Backups:     2,
 		Runs:        totalRuns,
 		Running:     2,
 		Interrupted: 3,

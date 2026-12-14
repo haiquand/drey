@@ -25,25 +25,25 @@ const (
 	// EventRunFailed is emitted when a run failed.
 	EventRunFailed EventType = "run.failed"
 
-	// EventProcedureWarning aliases the generic warning type for procedure hook
-	// failures. It keeps existing SSE consumers working while giving procedure
+	// EventJobWarning aliases the generic warning type for job hook
+	// failures. It keeps existing SSE consumers working while giving job
 	// code a descriptive name.
-	EventProcedureWarning = EventRunWarning
+	EventJobWarning = EventRunWarning
 
-	// Approval workflow events. These are procedure-level events carried on the
+	// Approval workflow events. These are job-level events carried on the
 	// same bus as restic run events.
-	EventApprovalWaiting  EventType = "procedure.approval.waiting"
-	EventApprovalApproved EventType = "procedure.approval.approved"
-	EventApprovalRejected EventType = "procedure.approval.rejected"
-	EventApprovalTimedOut EventType = "procedure.approval.timed_out"
-	EventApprovalCanceled EventType = "procedure.approval.canceled"
+	EventApprovalWaiting  EventType = "job.approval.waiting"
+	EventApprovalApproved EventType = "job.approval.approved"
+	EventApprovalRejected EventType = "job.approval.rejected"
+	EventApprovalTimedOut EventType = "job.approval.timed_out"
+	EventApprovalCanceled EventType = "job.approval.canceled"
 
-	// Aliases for callers that prefer the longer procedure-prefixed names.
-	EventProcedureWaitingApproval  = EventApprovalWaiting
-	EventProcedureApproved         = EventApprovalApproved
-	EventProcedureRejected         = EventApprovalRejected
-	EventProcedureApprovalTimedOut = EventApprovalTimedOut
-	EventProcedureApprovalCanceled = EventApprovalCanceled
+	// Aliases for callers that prefer the longer job-prefixed names.
+	EventJobWaitingApproval  = EventApprovalWaiting
+	EventJobApproved         = EventApprovalApproved
+	EventJobRejected         = EventApprovalRejected
+	EventJobApprovalTimedOut = EventApprovalTimedOut
+	EventJobApprovalCanceled = EventApprovalCanceled
 )
 
 // DefaultEventBuffer is the per-subscriber buffer used by Subscribe.

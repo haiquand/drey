@@ -79,65 +79,65 @@ func parseSchedule(kind, raw string) (Schedule, error) {
 	return schedule, nil
 }
 
-// ListEnabledPlanSchedules returns the plans whose embedded schedule is active.
-func (s *Store) ListEnabledPlanSchedules(ctx context.Context) ([]Plan, error) {
-	plans, err := s.ListPlans(ctx)
+// ListEnabledBackupSchedules returns the backups whose embedded schedule is active.
+func (s *Store) ListEnabledBackupSchedules(ctx context.Context) ([]Backup, error) {
+	backups, err := s.ListBackups(ctx)
 	if err != nil {
 		return nil, err
 	}
-	enabled := make([]Plan, 0, len(plans))
-	for _, plan := range plans {
-		if plan.Schedule.Active() {
-			enabled = append(enabled, plan)
+	enabled := make([]Backup, 0, len(backups))
+	for _, backup := range backups {
+		if backup.Schedule.Active() {
+			enabled = append(enabled, backup)
 		}
 	}
 	return enabled, nil
 }
 
-// ListEnabledProcedureSchedules returns the procedures whose embedded schedule
+// ListEnabledJobSchedules returns the jobs whose embedded schedule
 // is active.
-func (s *Store) ListEnabledProcedureSchedules(ctx context.Context) ([]Procedure, error) {
-	procedures, err := s.ListProcedures(ctx)
+func (s *Store) ListEnabledJobSchedules(ctx context.Context) ([]Job, error) {
+	jobs, err := s.ListJobs(ctx)
 	if err != nil {
 		return nil, err
 	}
-	enabled := make([]Procedure, 0, len(procedures))
-	for _, procedure := range procedures {
-		if procedure.Schedule.Active() {
-			enabled = append(enabled, procedure)
+	enabled := make([]Job, 0, len(jobs))
+	for _, job := range jobs {
+		if job.Schedule.Active() {
+			enabled = append(enabled, job)
 		}
 	}
 	return enabled, nil
 }
 
-// UpdatePlanScheduleRunTimes persists last_run_at/next_run_at without touching
-// the rest of the plan or its audit timestamps. A nil value leaves that field
+// UpdateBackupScheduleRunTimes persists last_run_at/next_run_at without touching
+// the rest of the backup or its audit timestamps. A nil value leaves that field
 // unchanged.
-func (s *Store) UpdatePlanScheduleRunTimes(ctx context.Context, id string, lastRunAt, nextRunAt *time.Time) (*Plan, error) {
-	var updated *Plan
+func (s *Store) UpdateBackupScheduleRunTimes(ctx context.Context, id string, lastRunAt, nextRunAt *time.Time) (*Backup, error) {
+	var updated *Backup
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
-		plan, err := scanPlan(tx.QueryRowContext(ctx,
-			`SELECT `+planColumns+` FROM plans WHERE id = ?`, id), id)
+		backup, err := scanBackup(tx.QueryRowContext(ctx,
+			`SELECT `+backupColumns+` FROM backups WHERE id = ?`, id), id)
 		if err != nil {
 			return err
 		}
 		if lastRunAt != nil {
 			value := *lastRunAt
-			plan.Schedule.LastRunAt = &value
+			backup.Schedule.LastRunAt = &value
 		}
 		if nextRunAt != nil {
 			value := *nextRunAt
-			plan.Schedule.NextRunAt = &value
+			backup.Schedule.NextRunAt = &value
 		}
-		scheduleJSON, err := marshalSchedule("plan", plan.Schedule)
+		scheduleJSON, err := marshalSchedule("backup", backup.Schedule)
 		if err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE plans SET schedule_json = ? WHERE id = ?`, scheduleJSON, id); err != nil {
-			return fmt.Errorf("store: update plan schedule %q: %w", id, classifyError(err))
+		if _, err := tx.ExecContext(ctx, `UPDATE backups SET schedule_json = ? WHERE id = ?`, scheduleJSON, id); err != nil {
+			return fmt.Errorf("store: update backup schedule %q: %w", id, classifyError(err))
 		}
-		stored, err := scanPlan(tx.QueryRowContext(ctx,
-			`SELECT `+planColumns+` FROM plans WHERE id = ?`, id), id)
+		stored, err := scanBackup(tx.QueryRowContext(ctx,
+			`SELECT `+backupColumns+` FROM backups WHERE id = ?`, id), id)
 		if err != nil {
 			return err
 		}
@@ -150,33 +150,33 @@ func (s *Store) UpdatePlanScheduleRunTimes(ctx context.Context, id string, lastR
 	return updated, nil
 }
 
-// UpdateProcedureScheduleRunTimes persists last_run_at/next_run_at without
-// touching the rest of the procedure or its audit timestamps.
-func (s *Store) UpdateProcedureScheduleRunTimes(ctx context.Context, id string, lastRunAt, nextRunAt *time.Time) (*Procedure, error) {
-	var updated *Procedure
+// UpdateJobScheduleRunTimes persists last_run_at/next_run_at without
+// touching the rest of the job or its audit timestamps.
+func (s *Store) UpdateJobScheduleRunTimes(ctx context.Context, id string, lastRunAt, nextRunAt *time.Time) (*Job, error) {
+	var updated *Job
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
-		procedure, err := scanProcedure(tx.QueryRowContext(ctx,
-			`SELECT `+procedureColumns+` FROM procedures WHERE id = ?`, id), id)
+		job, err := scanJob(tx.QueryRowContext(ctx,
+			`SELECT `+jobColumns+` FROM jobs WHERE id = ?`, id), id)
 		if err != nil {
 			return err
 		}
 		if lastRunAt != nil {
 			value := *lastRunAt
-			procedure.Schedule.LastRunAt = &value
+			job.Schedule.LastRunAt = &value
 		}
 		if nextRunAt != nil {
 			value := *nextRunAt
-			procedure.Schedule.NextRunAt = &value
+			job.Schedule.NextRunAt = &value
 		}
-		scheduleJSON, err := marshalSchedule("procedure", procedure.Schedule)
+		scheduleJSON, err := marshalSchedule("job", job.Schedule)
 		if err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE procedures SET schedule_json = ? WHERE id = ?`, scheduleJSON, id); err != nil {
-			return fmt.Errorf("store: update procedure schedule %q: %w", id, classifyError(err))
+		if _, err := tx.ExecContext(ctx, `UPDATE jobs SET schedule_json = ? WHERE id = ?`, scheduleJSON, id); err != nil {
+			return fmt.Errorf("store: update job schedule %q: %w", id, classifyError(err))
 		}
-		stored, err := scanProcedure(tx.QueryRowContext(ctx,
-			`SELECT `+procedureColumns+` FROM procedures WHERE id = ?`, id), id)
+		stored, err := scanJob(tx.QueryRowContext(ctx,
+			`SELECT `+jobColumns+` FROM jobs WHERE id = ?`, id), id)
 		if err != nil {
 			return err
 		}

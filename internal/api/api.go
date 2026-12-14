@@ -1,5 +1,5 @@
 // Package api implements Drey's HTTP control plane: the /api/v1 JSON API that
-// the web UI and operators use to manage repositories, Agent tokens, plans and
+// the web UI and operators use to manage repositories, Agent tokens, backups and
 // runs, plus the SSE stream that reports run progress.
 //
 // Security rules enforced here:
@@ -87,9 +87,9 @@ type Config struct {
 	Events *core.EventBus
 	// InvalidateRepository evicts cached restserver handlers. Optional.
 	InvalidateRepository InvalidateFunc
-	// Procedures starts and resolves procedure runs. Optional in lightweight
+	// Jobs starts and resolves job runs. Optional in lightweight
 	// embedders; cmd/server wires the real engine.
-	Procedures ProcedureRuntime
+	Jobs JobRuntime
 	// Schedules receives hot schedule changes. Optional until the scheduler starts.
 	Schedules ScheduleNotifier
 	// Hooks performs synchronous hook tests. Optional.
@@ -118,7 +118,7 @@ type Server struct {
 	restic          Restic
 	events          *core.EventBus
 	invalidate      InvalidateFunc
-	procedures      ProcedureRuntime
+	jobs            JobRuntime
 	schedules       ScheduleNotifier
 	hooks           HookTester
 	repoDir         string
@@ -169,7 +169,7 @@ func New(cfg Config) (*Server, error) {
 		restic:          cfg.Restic,
 		events:          cfg.Events,
 		invalidate:      cfg.InvalidateRepository,
-		procedures:      cfg.Procedures,
+		jobs:            cfg.Jobs,
 		schedules:       cfg.Schedules,
 		hooks:           cfg.Hooks,
 		repoDir:         cfg.RepoDir,

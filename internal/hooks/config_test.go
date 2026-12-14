@@ -82,14 +82,14 @@ func TestParseConfigRejectsInvalidInput(t *testing.T) {
 
 func TestRenderBodyText(t *testing.T) {
 	payload := Payload{
-		ProcedureName: "nightly backup",
-		RunID:         "run-123",
-		Status:        "completed",
-		ErrorMsg:      "",
+		JobName:  "nightly backup",
+		RunID:    "run-123",
+		Status:   "completed",
+		ErrorMsg: "",
 	}
-	template := "procedure={{procedure_name}} run={{ run_id }} status={{status}} error={{error_msg}} {{unknown}}"
+	template := "job={{job_name}} run={{ run_id }} status={{status}} error={{error_msg}} {{unknown}}"
 	got := RenderBody(template, payload, false)
-	want := "procedure=nightly backup run=run-123 status=completed error= {{unknown}}"
+	want := "job=nightly backup run=run-123 status=completed error= {{unknown}}"
 	if got != want {
 		t.Fatalf("RenderBody() = %q, want %q", got, want)
 	}
@@ -100,19 +100,19 @@ func TestRenderBodyText(t *testing.T) {
 
 func TestRenderBodyJSONEscapesValues(t *testing.T) {
 	payload := Payload{
-		ProcedureName: `nightly "quoted" backup`,
-		RunID:         "run-123",
-		Status:        "failed",
-		ErrorMsg:      "line one\nline \"two\"\\end",
+		JobName:  `nightly "quoted" backup`,
+		RunID:    "run-123",
+		Status:   "failed",
+		ErrorMsg: "line one\nline \"two\"\\end",
 	}
-	template := `{"procedure":"{{procedure_name}}","run_id":"{{run_id}}","status":"{{status}}","error":"{{error_msg}}"}`
+	template := `{"job":"{{job_name}}","run_id":"{{run_id}}","status":"{{status}}","error":"{{error_msg}}"}`
 	rendered := RenderBody(template, payload, true)
 
 	var decoded map[string]string
 	if err := json.Unmarshal([]byte(rendered), &decoded); err != nil {
 		t.Fatalf("JSON-escaped body is not valid JSON: %v (%q)", err, rendered)
 	}
-	if decoded["procedure"] != payload.ProcedureName || decoded["error"] != payload.ErrorMsg {
+	if decoded["job"] != payload.JobName || decoded["error"] != payload.ErrorMsg {
 		t.Fatalf("decoded payload = %+v, want values preserved", decoded)
 	}
 
@@ -128,14 +128,14 @@ func TestTriggerForStatus(t *testing.T) {
 		want   Trigger
 		ok     bool
 	}{
-		{status: string(store.ProcedureRunCompleted), want: TriggerSuccess, ok: true},
-		{status: string(store.ProcedureRunCompletedWithWarnings), want: TriggerSuccess, ok: true},
-		{status: string(store.ProcedureRunFailed), want: TriggerFailure, ok: true},
+		{status: string(store.JobRunCompleted), want: TriggerSuccess, ok: true},
+		{status: string(store.JobRunCompletedWithWarnings), want: TriggerSuccess, ok: true},
+		{status: string(store.JobRunFailed), want: TriggerFailure, ok: true},
 		{status: "timed_out", want: TriggerFailure, ok: true},
 		// canceled must never fire on_success (or anything else).
-		{status: string(store.ProcedureRunCanceled), ok: false},
-		{status: string(store.ProcedureRunInterrupted), ok: false},
-		{status: string(store.ProcedureRunRunning), ok: false},
+		{status: string(store.JobRunCanceled), ok: false},
+		{status: string(store.JobRunInterrupted), ok: false},
+		{status: string(store.JobRunRunning), ok: false},
 		{status: "unknown", ok: false},
 	}
 	for _, tt := range tests {
@@ -147,7 +147,7 @@ func TestTriggerForStatus(t *testing.T) {
 		})
 	}
 
-	if _, ok := TriggerForRunStatus(store.ProcedureRunCanceled); ok {
+	if _, ok := TriggerForRunStatus(store.JobRunCanceled); ok {
 		t.Fatal("TriggerForRunStatus(canceled) fired a trigger, want none")
 	}
 	for _, trigger := range []Trigger{TriggerStart, TriggerSuccess, TriggerFailure} {

@@ -1,0 +1,59 @@
+package api
+
+import (
+	"time"
+
+	"github.com/haiquand/drey/internal/store"
+)
+
+type backupResponse struct {
+	ID        string            `json:"id"`
+	Name      string            `json:"name"`
+	RepoID    string            `json:"repo_id,omitempty"`
+	Sources   []string          `json:"sources"`
+	Excludes  []string          `json:"excludes"`
+	Tags      []string          `json:"tags"`
+	Retention map[string]any    `json:"retention"`
+	Schedule  *scheduleResponse `json:"schedule,omitempty"`
+	CreatedAt time.Time         `json:"created_at"`
+	UpdatedAt time.Time         `json:"updated_at"`
+}
+
+type backupListResponse struct {
+	Backups []backupResponse `json:"backups"`
+}
+
+type createBackupRequest struct {
+	Name      string           `json:"name"`
+	RepoID    string           `json:"repo_id,omitempty"`
+	Sources   []string         `json:"sources,omitempty"`
+	Excludes  []string         `json:"excludes,omitempty"`
+	Tags      []string         `json:"tags,omitempty"`
+	Retention map[string]any   `json:"retention,omitempty"`
+	Schedule  *scheduleRequest `json:"schedule,omitempty"`
+}
+
+type updateBackupRequest struct {
+	Name      *string          `json:"name,omitempty"`
+	RepoID    *string          `json:"repo_id,omitempty"`
+	Sources   *[]string        `json:"sources,omitempty"`
+	Excludes  *[]string        `json:"excludes,omitempty"`
+	Tags      *[]string        `json:"tags,omitempty"`
+	Retention *map[string]any  `json:"retention,omitempty"`
+	Schedule  *scheduleRequest `json:"schedule,omitempty"`
+}
+
+func toBackupResponse(backup *store.Backup) backupResponse {
+	return backupResponse{
+		ID:        backup.ID,
+		Name:      backup.Name,
+		RepoID:    backup.RepoID,
+		Sources:   backup.Sources,
+		Excludes:  backup.Excludes,
+		Tags:      backup.Tags,
+		Retention: backup.Retention,
+		Schedule:  toScheduleResponse(&backup.Schedule),
+		CreatedAt: backup.CreatedAt,
+		UpdatedAt: backup.UpdatedAt,
+	}
+}

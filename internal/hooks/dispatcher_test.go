@@ -155,12 +155,12 @@ func TestDispatchSupportsMethodsAndRendersBodies(t *testing.T) {
 	}), nil)
 	fake.add(testHook("post", "post-hook", server.URL+"/post", func(config map[string]any) {
 		config["headers"] = map[string]any{"Content-Type": "text/plain"}
-		config["body_template"] = "procedure={{procedure_name}} run={{run_id}} status={{status}} error={{error_msg}}"
+		config["body_template"] = "job={{job_name}} run={{run_id}} status={{status}} error={{error_msg}}"
 	}), nil)
 	fake.add(testHook("put", "put-hook", server.URL+"/put", func(config map[string]any) {
 		config["method"] = MethodPut
 		config["headers"] = map[string]any{"Content-Type": "application/json"}
-		config["body_template"] = `{"procedure":"{{procedure_name}}","run_id":"{{run_id}}","status":"{{status}}","error":"{{error_msg}}"}`
+		config["body_template"] = `{"job":"{{job_name}}","run_id":"{{run_id}}","status":"{{status}}","error":"{{error_msg}}"}`
 	}), nil)
 
 	recorder := &auditRecorder{}
@@ -168,10 +168,10 @@ func TestDispatchSupportsMethodsAndRendersBodies(t *testing.T) {
 	defer func() { _ = d.Close() }()
 
 	payload := Payload{
-		ProcedureName: "nightly backup",
-		RunID:         "run-123",
-		Status:        "completed_with_warnings",
-		ErrorMsg:      "line one\nline \"two\"",
+		JobName:  "nightly backup",
+		RunID:    "run-123",
+		Status:   "completed_with_warnings",
+		ErrorMsg: "line one\nline \"two\"",
 	}
 	if err := d.Dispatch(context.Background(), TriggerSuccess, []string{"get", "post", "put"}, payload); err != nil {
 		t.Fatalf("Dispatch() error = %v", err)
@@ -192,7 +192,7 @@ func TestDispatchSupportsMethodsAndRendersBodies(t *testing.T) {
 	if got := captures["/get"]; got.method != http.MethodGet || got.body != "" || got.custom != "custom-value" {
 		t.Fatalf("GET capture = %+v", got)
 	}
-	wantPostBody := "procedure=nightly backup run=run-123 status=completed_with_warnings error=line one\nline \"two\""
+	wantPostBody := "job=nightly backup run=run-123 status=completed_with_warnings error=line one\nline \"two\""
 	if got := captures["/post"]; got.method != http.MethodPost || got.body != wantPostBody {
 		t.Fatalf("POST capture = %+v, want body %q", got, wantPostBody)
 	}
@@ -204,7 +204,7 @@ func TestDispatchSupportsMethodsAndRendersBodies(t *testing.T) {
 	if err := json.Unmarshal([]byte(put.body), &decoded); err != nil {
 		t.Fatalf("PUT body is not valid JSON: %v (%q)", err, put.body)
 	}
-	if decoded["procedure"] != payload.ProcedureName || decoded["error"] != payload.ErrorMsg ||
+	if decoded["job"] != payload.JobName || decoded["error"] != payload.ErrorMsg ||
 		decoded["run_id"] != payload.RunID || decoded["status"] != payload.Status {
 		t.Fatalf("PUT decoded body = %+v", decoded)
 	}
@@ -431,7 +431,7 @@ func TestDispatchTimesOutAfterConfiguredBudget(t *testing.T) {
 	if elapsed > 2*time.Second {
 		t.Fatalf("Dispatch+Wait took %v, timeout budget was not honoured", elapsed)
 	}
-	// The procedure-facing call returned immediately and never returned the
+	// The job-facing call returned immediately and never returned the
 	// timeout as an error.
 	if err := d.Dispatch(context.Background(), TriggerSuccess, []string{"slow"}, Payload{}); err != nil {
 		t.Fatalf("second Dispatch() error = %v", err)
