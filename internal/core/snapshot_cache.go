@@ -29,10 +29,11 @@ type snapshotCacheItem struct {
 // TTL. It is intentionally transport-free so both the API server and server
 // wiring (job steps) can share one instance.
 type SnapshotCache struct {
-	mu      sync.RWMutex
-	ttl     time.Duration
-	now     func() time.Time
-	entries map[string]snapshotCacheItem
+	mu          sync.RWMutex
+	ttl         time.Duration
+	now         func() time.Time
+	entries     map[string]snapshotCacheItem
+	generations map[string]uint64
 }
 
 // NewSnapshotCache creates a cache with the given TTL and clock. A non-positive
@@ -45,36 +46,58 @@ func NewSnapshotCache(ttl time.Duration, now func() time.Time) *SnapshotCache {
 		now = time.Now
 	}
 	return &SnapshotCache{
-		ttl:     ttl,
-		now:     now,
-		entries: make(map[string]snapshotCacheItem),
+		ttl:         ttl,
+		now:         now,
+		entries:     make(map[string]snapshotCacheItem),
+		generations: make(map[string]uint64),
 	}
 }
 
 // Get returns the cached entry for repoID when it exists and has not expired.
 // Returned values are defensive copies, so callers cannot mutate cached state.
 func (c *SnapshotCache) Get(repoID string) (SnapshotCacheEntry, bool) {
+	entry, _, ok := c.GetWithGeneration(repoID)
+	return entry, ok
+}
+
+// GetWithGeneration returns the cached entry (when present and unexpired) and
+// the repository's current invalidation generation. The generation advances on
+// every Delete/Invalidate and is tracked even while no entry is cached, so an
+// in-flight loader can use SetIfUnchanged to avoid overwriting an invalidation.
+func (c *SnapshotCache) GetWithGeneration(repoID string) (SnapshotCacheEntry, uint64, bool) {
 	if c == nil {
-		return SnapshotCacheEntry{}, false
+		return SnapshotCacheEntry{}, 0, false
 	}
 	c.mu.RLock()
 	item, ok := c.entries[repoID]
+	generation := c.generations[repoID]
+	expired := ok && !c.now().Before(item.expiresAt)
 	c.mu.RUnlock()
-	if !ok {
-		return SnapshotCacheEntry{}, false
+	if ok && !expired {
+		return cloneSnapshotCacheEntry(item.entry), generation, true
 	}
-	if !c.now().Before(item.expiresAt) {
+	if ok && expired {
 		c.mu.Lock()
 		if current, exists := c.entries[repoID]; exists && !c.now().Before(current.expiresAt) {
 			delete(c.entries, repoID)
 		}
+		generation = c.generations[repoID]
 		c.mu.Unlock()
-		return SnapshotCacheEntry{}, false
 	}
-	return cloneSnapshotCacheEntry(item.entry), true
+	return SnapshotCacheEntry{}, generation, false
 }
 
-// Set stores entry for repoID with a fresh TTL.
+// Generation returns the current invalidation generation for repoID.
+func (c *SnapshotCache) Generation(repoID string) uint64 {
+	if c == nil {
+		return 0
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.generations[repoID]
+}
+
+// Set stores entry for repoID with a fresh TTL at the current generation.
 func (c *SnapshotCache) Set(repoID string, entry SnapshotCacheEntry) {
 	if c == nil || repoID == "" {
 		return
@@ -86,12 +109,31 @@ func (c *SnapshotCache) Set(repoID string, entry SnapshotCacheEntry) {
 	c.mu.Unlock()
 }
 
-// Delete evicts one repository entry.
+// SetIfUnchanged stores entry only when repoID's generation still matches
+// expectedGen. It reports whether the entry was written.
+func (c *SnapshotCache) SetIfUnchanged(repoID string, expectedGen uint64, entry SnapshotCacheEntry) bool {
+	if c == nil || repoID == "" {
+		return false
+	}
+	copied := cloneSnapshotCacheEntry(entry)
+	now := c.now()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.generations[repoID] != expectedGen {
+		return false
+	}
+	c.entries[repoID] = snapshotCacheItem{copied, now.Add(c.ttl)}
+	return true
+}
+
+// Delete evicts one repository entry and advances its generation so any
+// in-flight load that started before the invalidation cannot repopulate it.
 func (c *SnapshotCache) Delete(repoID string) {
 	if c == nil || repoID == "" {
 		return
 	}
 	c.mu.Lock()
+	c.generations[repoID]++
 	delete(c.entries, repoID)
 	c.mu.Unlock()
 }
@@ -100,13 +142,17 @@ func (c *SnapshotCache) Delete(repoID string) {
 // invalidation.
 func (c *SnapshotCache) Invalidate(repoID string) { c.Delete(repoID) }
 
-// Clear removes every entry.
+// Clear removes every entry and advances the generation of every repository
+// that has been observed by this cache.
 func (c *SnapshotCache) Clear() {
 	if c == nil {
 		return
 	}
 	c.mu.Lock()
 	c.entries = make(map[string]snapshotCacheItem)
+	for repoID := range c.generations {
+		c.generations[repoID]++
+	}
 	c.mu.Unlock()
 }
 

@@ -137,3 +137,41 @@ func TestSnapshotCacheConcurrentAccess(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestSnapshotCacheGenerationGuardsStaleWrites(t *testing.T) {
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	cache := NewSnapshotCache(time.Minute, func() time.Time { return now })
+
+	if _, gen, ok := cache.GetWithGeneration("repo-1"); ok || gen != 0 {
+		t.Fatalf("initial GetWithGeneration = gen %d, ok %v; want 0, false", gen, ok)
+	}
+	stale := testSnapshot("stale", now)
+	if !cache.SetIfUnchanged("repo-1", 0, SnapshotCacheEntry{Count: 1, Latest: &stale, Snapshots: []Snapshot{stale}}) {
+		t.Fatal("SetIfUnchanged(gen 0) = false, want true")
+	}
+	_, gen, ok := cache.GetWithGeneration("repo-1")
+	if !ok || gen != 0 || cache.Generation("repo-1") != 0 {
+		t.Fatalf("after write: ok=%v gen=%d generation=%d", ok, gen, cache.Generation("repo-1"))
+	}
+
+	// Invalidation advances the generation and removes the entry.
+	cache.Delete("repo-1")
+	if _, gen, ok := cache.GetWithGeneration("repo-1"); ok || gen != 1 {
+		t.Fatalf("after Delete: ok=%v gen=%d, want false/1", ok, gen)
+	}
+	if cache.SetIfUnchanged("repo-1", 0, SnapshotCacheEntry{Count: 1}) {
+		t.Fatal("stale SetIfUnchanged(gen 0) succeeded after invalidation")
+	}
+	if _, ok := cache.Get("repo-1"); ok {
+		t.Fatal("stale SetIfUnchanged populated the cache")
+	}
+
+	fresh := testSnapshot("fresh", now)
+	if !cache.SetIfUnchanged("repo-1", 1, SnapshotCacheEntry{Count: 1, Latest: &fresh, Snapshots: []Snapshot{fresh}}) {
+		t.Fatal("SetIfUnchanged(gen 1) = false, want true")
+	}
+	entry, gen, ok := cache.GetWithGeneration("repo-1")
+	if !ok || gen != 1 || entry.Latest == nil || entry.Latest.ID != "fresh" {
+		t.Fatalf("fresh entry = %+v gen=%d ok=%v", entry, gen, ok)
+	}
+}

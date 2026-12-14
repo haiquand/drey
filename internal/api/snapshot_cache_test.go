@@ -1,9 +1,13 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -236,5 +240,137 @@ func TestSnapshotCacheInvalidatedOnBackupRestoreUnlockCompletion(t *testing.T) {
 	}
 	if got := calls(); got != before+1 {
 		t.Fatalf("snapshot calls after unlock = %d, want %d", got, before+1)
+	}
+}
+
+func TestSnapshotCacheStaleLoadAfterInvalidationDoesNotPopulate(t *testing.T) {
+	env := newTestEnv(t)
+	repository := env.createRepositoryViaStore("stale-load", "/srv/restic/stale-load", "pw")
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var calls atomic.Int32
+	env.restic.snapshotsFn = func(context.Context, core.Repository, core.SnapshotsOptions) (*core.SnapshotsResult, error) {
+		n := calls.Add(1)
+		if n == 1 {
+			close(started)
+			<-release
+			return &core.SnapshotsResult{Snapshots: []core.Snapshot{{
+				ID: "stale-snapshot", ShortID: "stale",
+				Time: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+			}}}, nil
+		}
+		return &core.SnapshotsResult{Snapshots: []core.Snapshot{{
+			ID: "fresh-snapshot", ShortID: "fresh",
+			Time: time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC),
+		}}}, nil
+	}
+
+	firstDone := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/repos/"+repository.ID+"/snapshots", nil)
+		env.server.Router().ServeHTTP(rec, req)
+		firstDone <- rec
+	}()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("snapshot load did not start")
+	}
+
+	// Invalidate while the old load is still in flight, then release it.
+	env.server.invalidateSnapshots(repository.ID)
+	close(release)
+	select {
+	case rec := <-firstDone:
+		if rec.Code != http.StatusOK {
+			t.Fatalf("in-flight snapshot request status = %d: %s", rec.Code, rec.Body.String())
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("in-flight snapshot request did not finish")
+	}
+	if _, ok := env.server.SnapshotCache().Get(repository.ID); ok {
+		t.Fatal("stale in-flight load repopulated the cache after invalidation")
+	}
+
+	// The next request must reload fresh data from restic.
+	next := env.request(http.MethodGet, "/api/v1/repos/"+repository.ID+"/snapshots", nil)
+	if next.Code != http.StatusOK {
+		t.Fatalf("fresh snapshot request status = %d: %s", next.Code, next.Body.String())
+	}
+	var listBody snapshotListResponse
+	decodeBody(t, next, &listBody)
+	if listBody.Count != 1 || listBody.Snapshots[0].ID != "fresh-snapshot" {
+		t.Fatalf("fresh snapshot list = %+v", listBody)
+	}
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("snapshot calls = %d, want 2", got)
+	}
+	entry, ok := env.server.SnapshotCache().Get(repository.ID)
+	if !ok || entry.Count != 1 || entry.Latest == nil || entry.Latest.ID != "fresh-snapshot" {
+		t.Fatalf("cache after fresh load = %+v, %v", entry, ok)
+	}
+}
+
+func TestSnapshotCacheCoalescesConcurrentColdMisses(t *testing.T) {
+	env := newTestEnv(t)
+	repository := env.createRepositoryViaStore("coalesce-load", "/srv/restic/coalesce-load", "pw")
+
+	var calls atomic.Int32
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var startedOnce sync.Once
+	env.restic.snapshotsFn = func(context.Context, core.Repository, core.SnapshotsOptions) (*core.SnapshotsResult, error) {
+		calls.Add(1)
+		startedOnce.Do(func() { close(started) })
+		<-release
+		return &core.SnapshotsResult{Snapshots: []core.Snapshot{{
+			ID: "shared-snapshot", ShortID: "shared",
+			Time: time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC),
+		}}}, nil
+	}
+
+	const workers = 8
+	start := make(chan struct{})
+	entered := make(chan struct{}, workers)
+	results := make([]*httptest.ResponseRecorder, workers)
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for i := 0; i < workers; i++ {
+		go func(i int) {
+			defer wg.Done()
+			entered <- struct{}{}
+			<-start
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/repos/"+repository.ID+"/snapshots", nil)
+			env.server.Router().ServeHTTP(rec, req)
+			results[i] = rec
+		}(i)
+	}
+	for i := 0; i < workers; i++ {
+		<-entered
+	}
+	close(start)
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("snapshot load did not start")
+	}
+	// Let the other callers join the single in-flight load.
+	time.Sleep(100 * time.Millisecond)
+	close(release)
+	wg.Wait()
+
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("snapshot calls = %d, want exactly 1 coalesced load", got)
+	}
+	for i, rec := range results {
+		if rec == nil || rec.Code != http.StatusOK {
+			t.Fatalf("worker %d result = %v", i, rec)
+		}
+		if !strings.Contains(rec.Body.String(), "shared-snapshot") {
+			t.Fatalf("worker %d body missing shared snapshot: %s", i, rec.Body.String())
+		}
 	}
 }

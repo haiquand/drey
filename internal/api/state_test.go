@@ -183,6 +183,18 @@ func TestGetStateDefaultTimezone(t *testing.T) {
 	if want := time.Local.String(); body.DefaultTimezone != want {
 		t.Fatalf("fallback default_timezone = %q, want %q", body.DefaultTimezone, want)
 	}
+
+	for _, tz := range []string{"", "Local"} {
+		t.Setenv("TZ", tz)
+		rec = env.request(http.MethodGet, "/api/v1/state", nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("TZ=%q status = %d: %s", tz, rec.Code, rec.Body.String())
+		}
+		decodeBody(t, rec, &body)
+		if body.DefaultTimezone != "Local" {
+			t.Fatalf("TZ=%q default_timezone = %q, want Local", tz, body.DefaultTimezone)
+		}
+	}
 }
 
 func TestGetStateRecentIssuesSummary(t *testing.T) {

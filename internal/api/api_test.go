@@ -41,6 +41,7 @@ type fakeRestic struct {
 	snapshotsCalls []core.Repository
 	snapshotsOut   *core.SnapshotsResult
 	snapshotsErr   error
+	snapshotsFn    func(ctx context.Context, repo core.Repository, opts core.SnapshotsOptions) (*core.SnapshotsResult, error)
 	backupCalls    []core.BackupOptions
 	backupFn       func(ctx context.Context, repo core.Repository, opts core.BackupOptions) (*core.BackupResult, error)
 
@@ -140,13 +141,16 @@ func (f *fakeRestic) VerifyExisting(_ context.Context, repo core.Repository, _ .
 	return &core.VerifyResult{CommandResult: core.CommandResult{Operation: core.OperationVerifyExisting, Status: core.StatusCompleted}}, nil
 }
 
-func (f *fakeRestic) Snapshots(_ context.Context, repo core.Repository, _ core.SnapshotsOptions) (*core.SnapshotsResult, error) {
+func (f *fakeRestic) Snapshots(ctx context.Context, repo core.Repository, opts core.SnapshotsOptions) (*core.SnapshotsResult, error) {
 	f.mu.Lock()
 	f.snapshotsCalls = append(f.snapshotsCalls, repo)
-	out, err, panicValue := f.snapshotsOut, f.snapshotsErr, f.panicSnapshots
+	out, err, panicValue, fn := f.snapshotsOut, f.snapshotsErr, f.panicSnapshots, f.snapshotsFn
 	f.mu.Unlock()
 	if panicValue != nil {
 		panic(panicValue)
+	}
+	if fn != nil {
+		return fn(ctx, repo, opts)
 	}
 	if err != nil {
 		return nil, err

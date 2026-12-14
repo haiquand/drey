@@ -125,6 +125,7 @@ type Server struct {
 	schedules       ScheduleNotifier
 	hooks           HookTester
 	snapshotCache   *core.SnapshotCache
+	snapshotLoads   *snapshotFlightGroup
 	repoDir         string
 	version         string
 	specVersion     string
@@ -180,6 +181,7 @@ func New(cfg Config) (*Server, error) {
 		schedules:       cfg.Schedules,
 		hooks:           cfg.Hooks,
 		snapshotCache:   cfg.SnapshotCache,
+		snapshotLoads:   newSnapshotFlightGroup(),
 		repoDir:         cfg.RepoDir,
 		version:         cfg.Version,
 		specVersion:     cfg.SpecVersion,
