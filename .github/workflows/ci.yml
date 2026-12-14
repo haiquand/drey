@@ -42,3 +42,53 @@ jobs:
         run: pnpm --dir web check
       - name: Build frontend
         run: pnpm --dir web build
+
+  # L1a: black-box smoke suite. This is the medium-speed gate for dev pushes and
+  # pull requests explicitly labelled run-smoke.
+  smoke:
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/dev') || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'run-smoke'))
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+        with:
+          install: true
+      - name: Install restic
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y restic
+      - name: Install frontend dependencies
+        run: mise exec -- pnpm --dir web install --frozen-lockfile
+      - name: Run smoke suite
+        run: make smoke-test
+
+  # L1b: full Playwright golden-path E2E on main pushes and PRs targeting main.
+  e2e:
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.base_ref == 'main')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+        with:
+          install: true
+      - name: Install restic
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y restic
+      - name: Install frontend dependencies
+        run: mise exec -- pnpm --dir web install --frozen-lockfile
+      - name: Install Playwright Chromium
+        run: mise exec -- pnpm --dir web exec playwright install --with-deps chromium
+      - name: Run smoke suite
+        run: make smoke-test
+      - name: Run Playwright golden paths
+        run: make e2e-test
+      - name: Upload Playwright failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-artifacts
+          path: |
+            web/test-results
+            web/playwright-report
+          if-no-files-found: ignore

@@ -13,6 +13,8 @@ coverage.txt
 # Frontend / Node / pnpm
 node_modules/
 .svelte-kit/
+web/test-results/
+web/playwright-report/
 /internal/assets/dist/*
 !/internal/assets/dist/.gitkeep
 
