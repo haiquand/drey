@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-const planColumns = `id, name, repo_id, sources, excludes, tags, retention, created_at, updated_at`
+const planColumns = `id, name, repo_id, sources, excludes, tags, retention, schedule_json, created_at, updated_at`
 
 // CreatePlan inserts a plan. Sources, excludes and tags must be non-empty
 // string lists; retention must be a JSON object. A missing repository surfaces
@@ -35,6 +35,13 @@ func (s *Store) CreatePlan(ctx context.Context, params CreatePlanParams) (*Plan,
 	if plan.Retention, err = normalizeObject("retention", params.Retention); err != nil {
 		return nil, err
 	}
+	schedule := Schedule{}
+	if params.Schedule != nil {
+		schedule = *params.Schedule
+	}
+	if plan.Schedule, err = normalizeSchedule("plan", schedule); err != nil {
+		return nil, err
+	}
 	sources, err := marshalStringList("sources", plan.Sources)
 	if err != nil {
 		return nil, err
@@ -51,14 +58,18 @@ func (s *Store) CreatePlan(ctx context.Context, params CreatePlanParams) (*Plan,
 	if err != nil {
 		return nil, err
 	}
+	scheduleJSON, err := marshalSchedule("plan", plan.Schedule)
+	if err != nil {
+		return nil, err
+	}
 	id, err := newID()
 	if err != nil {
 		return nil, err
 	}
 	now := s.nowMillis()
 	if _, err := s.db.ExecContext(ctx, `INSERT INTO plans (`+planColumns+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		id, plan.Name, plan.RepoID, sources, excludes, tags, retention, now, now,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		id, plan.Name, plan.RepoID, sources, excludes, tags, retention, scheduleJSON, now, now,
 	); err != nil {
 		return nil, fmt.Errorf("store: create plan %q: %w", plan.Name, classifyError(err))
 	}
@@ -127,6 +138,11 @@ func (s *Store) UpdatePlan(ctx context.Context, id string, params UpdatePlanPara
 				return err
 			}
 		}
+		if params.Schedule != nil {
+			if plan.Schedule, err = normalizeSchedule("plan", *params.Schedule); err != nil {
+				return err
+			}
+		}
 		sources, err := marshalStringList("sources", plan.Sources)
 		if err != nil {
 			return err
@@ -143,11 +159,15 @@ func (s *Store) UpdatePlan(ctx context.Context, id string, params UpdatePlanPara
 		if err != nil {
 			return err
 		}
+		scheduleJSON, err := marshalSchedule("plan", plan.Schedule)
+		if err != nil {
+			return err
+		}
 		plan.UpdatedAt = toTime(s.nowMillis())
 		if _, err := tx.ExecContext(ctx, `UPDATE plans
-			SET name = ?, repo_id = ?, sources = ?, excludes = ?, tags = ?, retention = ?, updated_at = ?
+			SET name = ?, repo_id = ?, sources = ?, excludes = ?, tags = ?, retention = ?, schedule_json = ?, updated_at = ?
 			WHERE id = ?`,
-			plan.Name, plan.RepoID, sources, excludes, tags, retention, toMillis(plan.UpdatedAt), id,
+			plan.Name, plan.RepoID, sources, excludes, tags, retention, scheduleJSON, toMillis(plan.UpdatedAt), id,
 		); err != nil {
 			return fmt.Errorf("store: update plan %q: %w", id, classifyError(err))
 		}
@@ -206,13 +226,14 @@ func (s *Store) queryPlans(ctx context.Context, query string, args ...any) ([]Pl
 
 func scanPlan(row scanner, id string) (*Plan, error) {
 	var (
-		plan               Plan
-		sources, excludes  string
-		tags, retention    string
-		createdAt, updated int64
+		plan                 Plan
+		sources, excludes    string
+		tags, retention      string
+		scheduleJSON         string
+		createdAt, updatedAt int64
 	)
 	if err := row.Scan(&plan.ID, &plan.Name, &plan.RepoID, &sources, &excludes,
-		&tags, &retention, &createdAt, &updated); err != nil {
+		&tags, &retention, &scheduleJSON, &createdAt, &updatedAt); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			if id == "" {
 				return nil, ErrNotFound
@@ -234,8 +255,11 @@ func scanPlan(row scanner, id string) (*Plan, error) {
 	if plan.Retention, err = parseObject("retention", retention); err != nil {
 		return nil, err
 	}
+	if plan.Schedule, err = parseSchedule("plan", scheduleJSON); err != nil {
+		return nil, err
+	}
 	plan.CreatedAt = toTime(createdAt)
-	plan.UpdatedAt = toTime(updated)
+	plan.UpdatedAt = toTime(updatedAt)
 	return &plan, nil
 }
 

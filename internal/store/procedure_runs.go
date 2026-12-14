@@ -3,13 +3,14 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 )
 
 const (
-	procedureRunColumns = `id, procedure_id, schedule_id, trigger, status, error_msg, started_at, finished_at`
+	procedureRunColumns = `id, procedure_id, schedule_id, trigger, status, error_msg, warnings_json, started_at, finished_at`
 
 	procedureRunInterruptedMessage  = "procedure run interrupted: server restarted before the run finished"
 	procedureStepInterruptedMessage = "procedure step interrupted: server restarted before the step finished"
@@ -54,7 +55,7 @@ func (s *Store) CreateProcedureRun(ctx context.Context, params CreateProcedureRu
 		return nil, err
 	}
 	if _, err := s.db.ExecContext(ctx, `INSERT INTO procedure_runs (`+procedureRunColumns+`)
-		VALUES (?, ?, ?, ?, ?, '', ?, ?)`,
+		VALUES (?, ?, ?, ?, ?, '', '[]', ?, ?)`,
 		id, procedureID, scheduleID, string(trigger), string(status), toMillis(startedAt), finishedAt,
 	); err != nil {
 		return nil, fmt.Errorf("store: create procedure run: %w", classifyError(err))
@@ -156,6 +157,13 @@ func (s *Store) UpdateProcedureRun(ctx context.Context, id string, params Update
 		if params.ErrorMsg != nil {
 			run.ErrorMsg = strings.TrimSpace(*params.ErrorMsg)
 		}
+		if params.Warnings != nil {
+			run.Warnings = append([]ProcedureRunWarning(nil), (*params.Warnings)...)
+		}
+		warningsJSON, err := marshalProcedureRunWarnings(run.Warnings)
+		if err != nil {
+			return err
+		}
 		switch {
 		case params.FinishedAt != nil:
 			finished := *params.FinishedAt
@@ -171,10 +179,10 @@ func (s *Store) UpdateProcedureRun(ctx context.Context, id string, params Update
 			finishedAt = toMillis(*run.FinishedAt)
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE procedure_runs
-			SET procedure_id = ?, schedule_id = ?, trigger = ?, status = ?, error_msg = ?, finished_at = ?
+			SET procedure_id = ?, schedule_id = ?, trigger = ?, status = ?, error_msg = ?, warnings_json = ?, finished_at = ?
 			WHERE id = ?`,
 			nullableID(run.ProcedureID), nullableID(run.ScheduleID), string(run.Trigger),
-			string(run.Status), run.ErrorMsg, finishedAt, id,
+			string(run.Status), run.ErrorMsg, warningsJSON, finishedAt, id,
 		); err != nil {
 			return fmt.Errorf("store: update procedure run %q: %w", id, classifyError(err))
 		}
@@ -186,6 +194,53 @@ func (s *Store) UpdateProcedureRun(ctx context.Context, id string, params Update
 		return nil, err
 	}
 	return updated, nil
+}
+
+// AppendProcedureRunWarnings atomically appends warnings to a procedure run and
+// returns the stored row. It works on terminal runs too, because a hook failure
+// can be reported after the run itself finished.
+func (s *Store) AppendProcedureRunWarnings(ctx context.Context, id string, warnings ...ProcedureRunWarning) (*ProcedureRun, error) {
+	if len(warnings) == 0 {
+		return s.GetProcedureRun(ctx, id)
+	}
+	var updated *ProcedureRun
+	err := s.inTx(ctx, func(tx *sql.Tx) error {
+		run, err := scanProcedureRun(tx.QueryRowContext(ctx,
+			`SELECT `+procedureRunColumns+` FROM procedure_runs WHERE id = ?`, id), id)
+		if err != nil {
+			return err
+		}
+		run.Warnings = append(run.Warnings, warnings...)
+		warningsJSON, err := marshalProcedureRunWarnings(run.Warnings)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE procedure_runs SET warnings_json = ? WHERE id = ?`, warningsJSON, id); err != nil {
+			return fmt.Errorf("store: append procedure run warnings %q: %w", id, classifyError(err))
+		}
+		stored, err := scanProcedureRun(tx.QueryRowContext(ctx,
+			`SELECT `+procedureRunColumns+` FROM procedure_runs WHERE id = ?`, id), id)
+		if err != nil {
+			return err
+		}
+		updated = stored
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return updated, nil
+}
+
+// AppendProcedureRunWarning appends exactly one warning.
+func (s *Store) AppendProcedureRunWarning(ctx context.Context, id string, warning ProcedureRunWarning) (*ProcedureRun, error) {
+	return s.AppendProcedureRunWarnings(ctx, id, warning)
+}
+
+// AddProcedureRunWarning is a convenience wrapper around AppendProcedureRunWarnings.
+func (s *Store) AddProcedureRunWarning(ctx context.Context, id string, warning ProcedureRunWarning) (*ProcedureRun, error) {
+	return s.AppendProcedureRunWarnings(ctx, id, warning)
 }
 
 // FinishProcedureRun closes a procedure run with a terminal status.
@@ -294,11 +349,12 @@ func scanProcedureRun(row scanner, id string) (*ProcedureRun, error) {
 		run                     ProcedureRun
 		procedureID, scheduleID sql.NullString
 		trigger, status         string
+		warningsJSON            string
 		startedAt               int64
 		finishedAt              sql.NullInt64
 	)
 	if err := row.Scan(&run.ID, &procedureID, &scheduleID, &trigger, &status, &run.ErrorMsg,
-		&startedAt, &finishedAt); err != nil {
+		&warningsJSON, &startedAt, &finishedAt); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			if id == "" {
 				return nil, ErrNotFound
@@ -317,12 +373,41 @@ func scanProcedureRun(row scanner, id string) (*ProcedureRun, error) {
 	}
 	run.Trigger = ProcedureRunTrigger(trigger)
 	run.Status = ProcedureRunStatus(status)
+	var err error
+	if run.Warnings, err = parseProcedureRunWarnings(warningsJSON); err != nil {
+		return nil, err
+	}
 	run.StartedAt = toTime(startedAt)
 	if finishedAt.Valid {
 		finished := toTime(finishedAt.Int64)
 		run.FinishedAt = &finished
 	}
 	return &run, nil
+}
+
+func marshalProcedureRunWarnings(warnings []ProcedureRunWarning) (string, error) {
+	if warnings == nil {
+		warnings = []ProcedureRunWarning{}
+	}
+	encoded, err := json.Marshal(warnings)
+	if err != nil {
+		return "", fmt.Errorf("%w: procedure run warnings are not encodable: %v", ErrInvalid, err)
+	}
+	return string(encoded), nil
+}
+
+func parseProcedureRunWarnings(raw string) ([]ProcedureRunWarning, error) {
+	if strings.TrimSpace(raw) == "" {
+		return []ProcedureRunWarning{}, nil
+	}
+	var warnings []ProcedureRunWarning
+	if err := json.Unmarshal([]byte(raw), &warnings); err != nil {
+		return nil, fmt.Errorf("store: stored procedure run warnings are not a JSON list: %w", err)
+	}
+	if warnings == nil {
+		warnings = []ProcedureRunWarning{}
+	}
+	return warnings, nil
 }
 
 func optionalCreateID(kind string, raw *string) (any, error) {

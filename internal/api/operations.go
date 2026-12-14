@@ -562,6 +562,10 @@ func (s *Server) createPlan(ctx context.Context, in *createPlanInput) (*planOutp
 	if err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
 	}
+	schedule, err := scheduleFromRequest("plan", in.Body.Schedule)
+	if err != nil {
+		return nil, huma.Error400BadRequest(err.Error())
+	}
 	plan, err := s.store.CreatePlan(ctx, store.CreatePlanParams{
 		Name:      name,
 		RepoID:    repoID,
@@ -569,10 +573,12 @@ func (s *Server) createPlan(ctx context.Context, in *createPlanInput) (*planOutp
 		Excludes:  excludes,
 		Tags:      in.Body.Tags,
 		Retention: in.Body.Retention,
+		Schedule:  schedule,
 	})
 	if err != nil {
 		return nil, apiError(err)
 	}
+	s.notifyScheduleReload(ctx)
 	return &planOutput{Body: toPlanResponse(plan)}, nil
 }
 
@@ -597,10 +603,22 @@ func (s *Server) updatePlan(ctx context.Context, in *updatePlanInput) (*planOutp
 		}
 		params.Excludes = &excludes
 	}
+	if in.Body.Schedule != nil {
+		current, err := s.store.GetPlan(ctx, in.PlanID)
+		if err != nil {
+			return nil, apiError(err)
+		}
+		schedule, err := scheduleFromRequest("plan", mergeScheduleRequest(current.Schedule, in.Body.Schedule))
+		if err != nil {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
+		params.Schedule = schedule
+	}
 	plan, err := s.store.UpdatePlan(ctx, in.PlanID, params)
 	if err != nil {
 		return nil, apiError(err)
 	}
+	s.notifyScheduleReload(ctx)
 	return &planOutput{Body: toPlanResponse(plan)}, nil
 }
 
@@ -608,12 +626,24 @@ func (s *Server) deletePlan(ctx context.Context, in *planIDInput) (*deleteOutput
 	if err := s.store.DeletePlan(ctx, in.PlanID); err != nil {
 		return nil, apiError(err)
 	}
+	s.notifyScheduleReload(ctx)
 	return &deleteOutput{}, nil
 }
 
 // startPlanBackup creates the running row and launches the background backup.
 func (s *Server) startPlanBackup(ctx context.Context, in *planIDInput) (*runOutput, error) {
-	plan, err := s.store.GetPlan(ctx, in.PlanID)
+	run, err := s.StartPlanBackup(ctx, in.PlanID)
+	if err != nil {
+		return nil, err
+	}
+	return &runOutput{Body: toRunResponse(run, true)}, nil
+}
+
+// StartPlanBackup validates a plan, creates its running row and launches the
+// background restic backup. It is exported so the in-process scheduler can
+// start plan runs through exactly the same path as the HTTP API.
+func (s *Server) StartPlanBackup(ctx context.Context, planID string) (*store.Run, error) {
+	plan, err := s.store.GetPlan(ctx, planID)
 	if err != nil {
 		return nil, apiError(err)
 	}
@@ -670,7 +700,7 @@ func (s *Server) startPlanBackup(ctx context.Context, in *planIDInput) (*runOutp
 	validatedPlan.Excludes = excludes
 	go s.runBackup(runCtx, cancel, run.ID, repository, password, &validatedPlan)
 
-	return &runOutput{Body: toRunResponse(run, true)}, nil
+	return run, nil
 }
 
 func (s *Server) listRuns(ctx context.Context, in *listRunsInput) (*runListOutput, error) {

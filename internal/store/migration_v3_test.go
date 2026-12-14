@@ -20,18 +20,35 @@ func applyMigrationForTest(t *testing.T, db *sql.DB, migration migration) {
 	}
 }
 
-func TestMigrationV3CreatesNewTablesAndIndexes(t *testing.T) {
+func TestMigrationV4CreatesNewColumnsAndDropsSchedules(t *testing.T) {
 	s := openTestStore(t)
 	ctx := context.Background()
 
-	if version, err := s.SchemaVersion(ctx); err != nil || version != 3 {
-		t.Fatalf("SchemaVersion() = %d, %v, want 3", version, err)
+	if version, err := s.SchemaVersion(ctx); err != nil || version != 4 {
+		t.Fatalf("SchemaVersion() = %d, %v, want 4", version, err)
 	}
-	for _, table := range []string{"procedures", "schedules", "procedure_runs", "procedure_step_runs", "hooks"} {
+	for _, table := range []string{"procedures", "procedure_runs", "procedure_step_runs", "hooks"} {
 		var name string
 		if err := s.db.QueryRowContext(ctx,
 			`SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`, table).Scan(&name); err != nil {
 			t.Fatalf("table %q missing: %v", table, err)
+		}
+	}
+	var schedules int
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'schedules'`).Scan(&schedules); err != nil {
+		t.Fatalf("count schedules table error = %v", err)
+	}
+	if schedules != 0 {
+		t.Fatal("schedules table still exists after migration v4")
+	}
+	for _, tableColumn := range []struct{ table, column string }{
+		{"plans", "schedule_json"},
+		{"procedures", "schedule_json"},
+		{"procedure_runs", "warnings_json"},
+	} {
+		if !tableHasColumn(t, s, tableColumn.table, tableColumn.column) {
+			t.Fatalf("column %s.%s missing", tableColumn.table, tableColumn.column)
 		}
 	}
 	for _, index := range []string{
@@ -40,8 +57,6 @@ func TestMigrationV3CreatesNewTablesAndIndexes(t *testing.T) {
 		"idx_procedure_runs_schedule_id",
 		"idx_procedure_step_runs_status",
 		"idx_procedure_step_runs_run_id",
-		"idx_schedules_procedure_id",
-		"idx_schedules_next_run_at",
 		"idx_hooks_enabled",
 	} {
 		var name string
@@ -50,6 +65,32 @@ func TestMigrationV3CreatesNewTablesAndIndexes(t *testing.T) {
 			t.Fatalf("index %q missing: %v", index, err)
 		}
 	}
+}
+
+func tableHasColumn(t *testing.T, s *Store, table, column string) bool {
+	t.Helper()
+	rows, err := s.db.QueryContext(context.Background(), `PRAGMA table_info(`+table+`)`)
+	if err != nil {
+		t.Fatalf("PRAGMA table_info(%s) error = %v", table, err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var (
+			cid        int
+			name       string
+			ctype      string
+			notnull    int
+			defaultV   sql.NullString
+			primaryKey int
+		)
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &defaultV, &primaryKey); err != nil {
+			t.Fatalf("scan table_info(%s) error = %v", table, err)
+		}
+		if name == column {
+			return true
+		}
+	}
+	return false
 }
 
 func TestMigrationV3PreservesV2Rows(t *testing.T) {
@@ -89,8 +130,8 @@ func TestMigrationV3PreservesV2Rows(t *testing.T) {
 	}
 	defer s.Close()
 
-	if version, err := s.SchemaVersion(ctx); err != nil || version != 3 {
-		t.Fatalf("SchemaVersion() = %d, %v, want 3", version, err)
+	if version, err := s.SchemaVersion(ctx); err != nil || version != 4 {
+		t.Fatalf("SchemaVersion() = %d, %v, want 4", version, err)
 	}
 	run, err := s.GetRun(ctx, "run-v2")
 	if err != nil {

@@ -21,22 +21,26 @@ func createTestProcedure(t *testing.T, s *Store, name string) *Procedure {
 	return procedure
 }
 
-func createTestSchedule(t *testing.T, s *Store, procedure *Procedure, name string) *Schedule {
+// createTestSchedule attaches an enabled embedded cron schedule to procedure
+// and returns the refreshed row. The name argument is kept for call-site
+// readability now that schedules are embedded rather than named rows.
+func createTestSchedule(t *testing.T, s *Store, procedure *Procedure, _ string) *Procedure {
 	t.Helper()
-	schedule, err := s.CreateSchedule(context.Background(), CreateScheduleParams{
-		Name:        name,
-		ProcedureID: procedure.ID,
-		CronExpr:    "0 2 * * *",
-		Timezone:    "Europe/Berlin",
-		Enabled:     true,
-	})
-	if err != nil {
-		t.Fatalf("CreateSchedule(%q) error = %v", name, err)
+	schedule := Schedule{
+		Enabled:   true,
+		CronExpr:  "0 2 * * *",
+		Timezone:  "Europe/Berlin",
+		NextRunAt: nil,
+		LastRunAt: nil,
 	}
-	return schedule
+	updated, err := s.UpdateProcedure(context.Background(), procedure.ID, UpdateProcedureParams{Schedule: &schedule})
+	if err != nil {
+		t.Fatalf("attach procedure schedule error = %v", err)
+	}
+	return updated
 }
 
-func createTestProcedureRun(t *testing.T, s *Store, procedure *Procedure, schedule *Schedule, trigger ProcedureRunTrigger) *ProcedureRun {
+func createTestProcedureRun(t *testing.T, s *Store, procedure *Procedure, schedule *Procedure, trigger ProcedureRunTrigger) *ProcedureRun {
 	t.Helper()
 	params := CreateProcedureRunParams{Trigger: trigger}
 	if procedure != nil {
