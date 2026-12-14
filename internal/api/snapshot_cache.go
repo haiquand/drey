@@ -1,0 +1,146 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"sort"
+	"sync"
+
+	"github.com/danielgtaylor/huma/v2"
+
+	"github.com/haiquand/drey/internal/core"
+	"github.com/haiquand/drey/internal/store"
+)
+
+// errSnapshotListingFailed is deliberately generic: a panic in a restic call
+// may contain repository passwords or other secrets, so waiters must never see
+// the raw panic value.
+var errSnapshotListingFailed = errors.New("snapshot listing failed")
+
+type snapshotFlightKey struct {
+	repoID     string
+	generation uint64
+}
+
+type snapshotFlight struct {
+	done  chan struct{}
+	entry core.SnapshotCacheEntry
+	err   error
+}
+
+type snapshotFlightGroup struct {
+	mu      sync.Mutex
+	flights map[snapshotFlightKey]*snapshotFlight
+}
+
+func newSnapshotFlightGroup() *snapshotFlightGroup {
+	return &snapshotFlightGroup{flights: make(map[snapshotFlightKey]*snapshotFlight)}
+}
+
+// cachedSnapshots returns the snapshot list for a repository, serving it from
+// the in-memory cache when fresh and populating the cache after a restic call.
+// The returned slice is sorted newest first. Cold misses for the same
+// repository generation are coalesced so concurrent requests trigger only one
+// restic subprocess, and stale loads cannot overwrite an invalidation.
+func (s *Server) cachedSnapshots(ctx context.Context, repository *store.Repository) (core.SnapshotCacheEntry, error) {
+	entry, generation, ok := s.snapshotCache.GetWithGeneration(repository.ID)
+	if ok {
+		return entry, nil
+	}
+	return s.loadSnapshotsCoalesced(ctx, repository, generation)
+}
+
+func (s *Server) loadSnapshotsCoalesced(ctx context.Context, repository *store.Repository, generation uint64) (core.SnapshotCacheEntry, error) {
+	group := s.snapshotLoads
+	if group == nil {
+		entry, err := s.loadSnapshotsFromRestic(ctx, repository)
+		if err == nil {
+			s.snapshotCache.SetIfUnchanged(repository.ID, generation, entry)
+		}
+		return entry, err
+	}
+	key := snapshotFlightKey{repoID: repository.ID, generation: generation}
+	group.mu.Lock()
+	if flight, ok := group.flights[key]; ok {
+		group.mu.Unlock()
+		select {
+		case <-flight.done:
+			return flight.entry, flight.err
+		case <-ctx.Done():
+			return core.SnapshotCacheEntry{}, huma.Error503ServiceUnavailable("snapshot request canceled")
+		}
+	}
+	flight := &snapshotFlight{done: make(chan struct{})}
+	group.flights[key] = flight
+	group.mu.Unlock()
+
+	cleanupFlight := func() {
+		group.mu.Lock()
+		if group.flights[key] == flight {
+			delete(group.flights, key)
+		}
+		group.mu.Unlock()
+		close(flight.done)
+	}
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			flight.entry = core.SnapshotCacheEntry{}
+			flight.err = errSnapshotListingFailed
+			cleanupFlight()
+			// Re-panic so recoverPanics at the HTTP router boundary still turns
+			// the leader request into a 500 response.
+			panic(recovered)
+		}
+		cleanupFlight()
+	}()
+
+	entry, err := s.loadSnapshotsFromRestic(ctx, repository)
+	if err == nil {
+		// Only publish the result if no invalidation happened while the restic
+		// call was in flight.
+		s.snapshotCache.SetIfUnchanged(repository.ID, generation, entry)
+	}
+	flight.entry, flight.err = entry, err
+	return entry, err
+}
+
+func (s *Server) loadSnapshotsFromRestic(ctx context.Context, repository *store.Repository) (core.SnapshotCacheEntry, error) {
+	password, err := s.store.DecryptRepositoryPassword(repository)
+	if err != nil {
+		return core.SnapshotCacheEntry{}, apiError(err)
+	}
+	result, err := s.restic.Snapshots(ctx, core.Repository{
+		Location: repository.Location,
+		Password: string(password),
+	}, core.SnapshotsOptions{})
+	if err != nil {
+		return core.SnapshotCacheEntry{}, apiResticStatusError(http.StatusBadGateway, err, password)
+	}
+	snapshots := append([]core.Snapshot(nil), result.Snapshots...)
+	if snapshots == nil {
+		snapshots = []core.Snapshot{}
+	}
+	sortSnapshotsNewestFirst(snapshots)
+	entry := core.SnapshotCacheEntry{Count: len(snapshots), Snapshots: snapshots}
+	if len(snapshots) > 0 {
+		latest := snapshots[0]
+		entry.Latest = &latest
+	}
+	return entry, nil
+}
+
+func sortSnapshotsNewestFirst(snapshots []core.Snapshot) {
+	sort.SliceStable(snapshots, func(i, j int) bool {
+		if snapshots[i].Time.Equal(snapshots[j].Time) {
+			return snapshots[i].ID > snapshots[j].ID
+		}
+		return snapshots[i].Time.After(snapshots[j].Time)
+	})
+}
+
+func (s *Server) invalidateSnapshots(repoID string) {
+	if s.snapshotCache != nil {
+		s.snapshotCache.Delete(repoID)
+	}
+}

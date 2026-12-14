@@ -94,6 +94,9 @@ type Config struct {
 	Schedules ScheduleNotifier
 	// Hooks performs synchronous hook tests. Optional.
 	Hooks HookTester
+	// SnapshotCache caches per-repository snapshot counts and latest snapshot
+	// data. A fresh cache with core.DefaultSnapshotCacheTTL is created when nil.
+	SnapshotCache *core.SnapshotCache
 	// RepoDir is the default directory for managed local repositories. It is
 	// exposed by GET /api/v1/state for the init preflight UI.
 	RepoDir string
@@ -121,6 +124,8 @@ type Server struct {
 	jobs            JobRuntime
 	schedules       ScheduleNotifier
 	hooks           HookTester
+	snapshotCache   *core.SnapshotCache
+	snapshotLoads   *snapshotFlightGroup
 	repoDir         string
 	version         string
 	specVersion     string
@@ -162,6 +167,9 @@ func New(cfg Config) (*Server, error) {
 	if cfg.SpecVersion == "" {
 		cfg.SpecVersion = "1.0.0"
 	}
+	if cfg.SnapshotCache == nil {
+		cfg.SnapshotCache = core.NewSnapshotCache(core.DefaultSnapshotCacheTTL, time.Now)
+	}
 	baseCtx, cancel := context.WithCancel(context.Background())
 	adminHash := hashAdminToken(cfg.AdminToken)
 	return &Server{
@@ -172,6 +180,8 @@ func New(cfg Config) (*Server, error) {
 		jobs:            cfg.Jobs,
 		schedules:       cfg.Schedules,
 		hooks:           cfg.Hooks,
+		snapshotCache:   cfg.SnapshotCache,
+		snapshotLoads:   newSnapshotFlightGroup(),
 		repoDir:         cfg.RepoDir,
 		version:         cfg.Version,
 		specVersion:     cfg.SpecVersion,
@@ -309,6 +319,9 @@ func (s *Server) Close() {
 
 // Events returns the run event bus used by this server.
 func (s *Server) Events() *core.EventBus { return s.events }
+
+// SnapshotCache returns the per-repository snapshot cache used by the server.
+func (s *Server) SnapshotCache() *core.SnapshotCache { return s.snapshotCache }
 
 // --- handlers: health & version --------------------------------------------
 

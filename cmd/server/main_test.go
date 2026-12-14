@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -121,6 +122,83 @@ func TestEnsureDBDirCreatesParent(t *testing.T) {
 	}
 	if err := ensureDBDir(":memory:"); err != nil {
 		t.Fatalf("ensureDBDir(:memory:) error = %v", err)
+	}
+}
+
+func assertDirCreatedWithMode(t *testing.T, path string) {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat %s: %v", path, err)
+	}
+	if !info.IsDir() {
+		t.Fatalf("%s is not a directory", path)
+	}
+	perm := info.Mode().Perm()
+	// 0750 masked by the process umask: no bits outside 0750 and owner rwx set.
+	if perm&^os.FileMode(0o750) != 0 || perm&0o700 != 0o700 {
+		t.Fatalf("%s mode = %04o, want 0750 within umask", path, perm)
+	}
+}
+
+func TestEnsureDataDirsCreatesReservedDirectories(t *testing.T) {
+	dataDir := filepath.Join(t.TempDir(), "drey-data")
+	cfg := config{
+		dataDir:   dataDir,
+		repoDir:   filepath.Join(dataDir, "restic-repos"),
+		gitopsDir: filepath.Join(dataDir, "gitops"),
+	}
+	if err := ensureDataDirs(cfg); err != nil {
+		t.Fatalf("ensureDataDirs() error = %v", err)
+	}
+	for _, path := range []string{
+		filepath.Join(dataDir, "data"),
+		cfg.repoDir,
+		cfg.gitopsDir,
+	} {
+		assertDirCreatedWithMode(t, path)
+	}
+}
+
+func TestRunServerCreatesDataDirectories(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	root := t.TempDir()
+	dataDir := filepath.Join(root, "drey-data")
+	addrCh := make(chan string, 1)
+	done := make(chan error, 1)
+	env := envMap(map[string]string{
+		secret.EnvMasterKey: testMasterKeyHex(),
+		"DREY_DATA_DIR":     dataDir,
+		"DREY_DB_PATH":      filepath.Join(root, "custom", "drey.db"),
+		"DREY_LISTEN":       "127.0.0.1:0",
+		"DREY_LOG_LEVEL":    "error",
+	})
+	go func() {
+		done <- runServer(ctx, nil, env, func(addr string) { addrCh <- addr })
+	}()
+	select {
+	case <-addrCh:
+	case err := <-done:
+		t.Fatalf("runServer() exited early: %v", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for server to listen")
+	}
+	for _, path := range []string{
+		filepath.Join(dataDir, "data"),
+		filepath.Join(dataDir, "restic-repos"),
+		filepath.Join(dataDir, "gitops"),
+	} {
+		assertDirCreatedWithMode(t, path)
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("runServer() shutdown error = %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("runServer() did not shut down gracefully")
 	}
 }
 
@@ -317,15 +395,28 @@ func TestRunRequiresMasterKey(t *testing.T) {
 	}
 }
 
+func freeLoopbackAddr(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("reserve loopback port: %v", err)
+	}
+	addr := ln.Addr().String()
+	if err := ln.Close(); err != nil {
+		t.Fatalf("release loopback port: %v", err)
+	}
+	return addr
+}
+
 func TestRunShutsDownGracefully(t *testing.T) {
+	addr := freeLoopbackAddr(t)
 	ctx, cancel := context.WithCancel(context.Background())
-	// Let the server open the store, recover runs and start listening, then ask
-	// for a graceful shutdown.
-	time.AfterFunc(500*time.Millisecond, cancel)
+	defer cancel()
 
 	env := envMap(map[string]string{
 		secret.EnvMasterKey: testMasterKeyHex(),
-		"DREY_LISTEN":       "127.0.0.1:0",
+		"DREY_LISTEN":       addr,
+		"DREY_DATA_DIR":     t.TempDir(),
 		"DREY_DB_PATH":      filepath.Join(t.TempDir(), "drey.db"),
 		"DREY_LOG_LEVEL":    "error",
 	})
@@ -333,6 +424,34 @@ func TestRunShutsDownGracefully(t *testing.T) {
 	go func() {
 		done <- run(ctx, nil, env)
 	}()
+
+	// Wait for the server to finish startup (including SQLite migrations) and
+	// answer /healthz before requesting shutdown; fixed sleeps flake on loaded CI.
+	healthClient := &http.Client{Timeout: time.Second}
+	deadline := time.Now().Add(15 * time.Second)
+	healthy := false
+	for time.Now().Before(deadline) {
+		select {
+		case err := <-done:
+			t.Fatalf("run() exited before becoming healthy: %v", err)
+		default:
+		}
+		resp, err := healthClient.Get("http://" + addr + "/healthz")
+		if err == nil {
+			_, _ = io.Copy(io.Discard, resp.Body)
+			_ = resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				healthy = true
+				break
+			}
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if !healthy {
+		t.Fatal("run() did not become healthy within 15s")
+	}
+
+	cancel()
 	select {
 	case err := <-done:
 		if err != nil {
@@ -483,12 +602,14 @@ func TestRunStartupRecoveryExposedInState(t *testing.T) {
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
+	dataDir := t.TempDir()
 	addrCh := make(chan string, 1)
 	done := make(chan error, 1)
 	env := envMap(map[string]string{
 		secret.EnvMasterKey: testMasterKeyHex(),
 		api.EnvAdminToken:   adminToken,
 		"DREY_LISTEN":       "127.0.0.1:0",
+		"DREY_DATA_DIR":     dataDir,
 		"DREY_DB_PATH":      dbPath,
 		"DREY_RESTIC_PATH":  "/nonexistent/restic-must-not-run",
 		"DREY_LOG_LEVEL":    "error",
@@ -571,8 +692,8 @@ func TestRunStartupRecoveryExposedInState(t *testing.T) {
 		t.Fatalf("Unmarshal(state) error = %v", err)
 	}
 
-	if state.DefaultRepoDir != filepath.Join(defaultDataDir, "restic-repos") {
-		t.Fatalf("default_repo_dir = %q, want %q", state.DefaultRepoDir, filepath.Join(defaultDataDir, "restic-repos"))
+	if want := filepath.Join(dataDir, "restic-repos"); state.DefaultRepoDir != want {
+		t.Fatalf("default_repo_dir = %q, want %q", state.DefaultRepoDir, want)
 	}
 	if len(state.Repositories) != 1 || state.Repositories[0].Password != "***" {
 		t.Fatalf("repositories = %+v, want 1 repo with masked password", state.Repositories)

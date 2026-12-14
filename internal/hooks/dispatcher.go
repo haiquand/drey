@@ -306,6 +306,18 @@ func (d *Dispatcher) TestHook(ctx context.Context, hookID string) (Result, error
 	return d.send(ctx, cfg, Payload{Status: "test"}, secret)
 }
 
+// TestConfig validates and executes a single transient hook request without
+// persisting anything. It is used by POST /api/v1/hooks/test for unsaved hook
+// forms. The provided secret is only used for this one request and is never
+// included in the result or any returned error.
+func (d *Dispatcher) TestConfig(ctx context.Context, cfg Config, secret []byte) (Result, error) {
+	normalized, err := cfg.Validate()
+	if err != nil {
+		return Result{}, err
+	}
+	return d.send(ctx, normalized, Payload{Status: "test"}, secret)
+}
+
 // secretFor fetches a hook's plaintext secret at request-build time. Hooks
 // without a stored secret return nil.
 func (d *Dispatcher) secretFor(ctx context.Context, hook *store.Hook) ([]byte, error) {

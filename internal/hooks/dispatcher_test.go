@@ -693,6 +693,79 @@ func TestTestHookReturnsStatusWithoutEchoingSecrets(t *testing.T) {
 	}
 }
 
+func TestTestConfigValidatesAndSendsTransientConfigWithoutLeakingSecret(t *testing.T) {
+	const secret = "transient-hook-secret-0123456789"
+	var (
+		mu       sync.Mutex
+		received []*http.Request
+		bodies   []string
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		received = append(received, r.Clone(context.Background()))
+		bodies = append(bodies, string(body))
+		mu.Unlock()
+		switch r.URL.Path {
+		case "/ok":
+			w.WriteHeader(http.StatusNoContent)
+		case "/fail":
+			w.WriteHeader(http.StatusTeapot)
+			_, _ = w.Write([]byte("echo " + r.Header.Get("X-Api-Key")))
+		}
+	}))
+	defer server.Close()
+
+	var logs strings.Builder
+	logger := slog.New(slog.NewTextHandler(&logs, nil))
+	d := NewDispatcher(nil, WithLogger(logger), WithTimeout(2*time.Second))
+	defer func() { _ = d.Close() }()
+
+	cfg := Config{
+		Method:       MethodPost,
+		URL:          server.URL + "/ok",
+		Headers:      map[string]string{"X-Custom": "value"},
+		BodyTemplate: "status={{status}}",
+		SecretHeader: "X-Api-Key",
+	}
+	result, err := d.TestConfig(context.Background(), cfg, []byte(secret))
+	if err != nil {
+		t.Fatalf("TestConfig() error = %v", err)
+	}
+	if result.StatusCode != http.StatusNoContent {
+		t.Fatalf("status = %d, want 204", result.StatusCode)
+	}
+	mu.Lock()
+	if len(received) != 1 {
+		mu.Unlock()
+		t.Fatalf("requests = %d, want 1", len(received))
+	}
+	req := received[0]
+	body := bodies[0]
+	mu.Unlock()
+	if req.Method != http.MethodPost || req.Header.Get("X-Custom") != "value" ||
+		req.Header.Get("X-Api-Key") != secret || body != "status=test" {
+		t.Fatalf("request = method %s headers %v body %q", req.Method, req.Header, body)
+	}
+
+	failCfg := cfg
+	failCfg.URL = server.URL + "/fail"
+	if _, err := d.TestConfig(context.Background(), failCfg, []byte(secret)); !errors.Is(err, ErrUnexpectedStatus) {
+		t.Fatalf("TestConfig(fail) error = %v, want ErrUnexpectedStatus", err)
+	} else if strings.Contains(err.Error(), secret) {
+		t.Fatalf("TestConfig(fail) error leaked secret: %v", err)
+	}
+	if strings.Contains(logs.String(), secret) {
+		t.Fatalf("logs leaked secret: %s", logs.String())
+	}
+
+	// Validation happens before any network request.
+	bad := Config{URL: "ftp://example.com/hook"}
+	if _, err := d.TestConfig(context.Background(), bad, []byte(secret)); !errors.Is(err, ErrUnsupportedScheme) {
+		t.Fatalf("TestConfig(bad) error = %v, want ErrUnsupportedScheme", err)
+	}
+}
+
 // TestConcurrentDispatchAndWaitAreSafe is the regression test for the
 // WaitGroup misuse panic: Dispatch used to call wg.Add while concurrent Wait
 // calls were inside wg.Wait, which Go flags as fatal. The cond-based in-flight

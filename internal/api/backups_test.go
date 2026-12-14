@@ -133,6 +133,8 @@ func TestSnapshotsEndpoint(t *testing.T) {
 		t.Fatalf("snapshots calls = %+v, want the decrypted password", calls)
 	}
 
+	// Evict the successful cache entry so the failure path hits restic again.
+	env.server.SnapshotCache().Clear()
 	env.restic.snapshotsErr = &passwordLeakError{password: password}
 	failed := env.request(http.MethodGet, "/api/v1/repos/"+repository.ID+"/snapshots", nil)
 	if failed.Code != http.StatusBadGateway {

@@ -24,6 +24,29 @@ type updateHookInput struct {
 }
 type testHookOutput struct{ Body hookTestResponse }
 
+// transientHookTestRequest carries an unsaved hook form config for POST
+// /api/v1/hooks/test. Secret holds the transient hook secret; it is never
+// persisted, logged, or echoed back.
+type transientHookTestRequest struct {
+	URL          string            `json:"url" doc:"Hook endpoint URL"`
+	Method       string            `json:"method,omitempty" doc:"HTTP method (GET, POST or PUT)"`
+	Headers      map[string]string `json:"headers,omitempty" doc:"Static request headers"`
+	BodyTemplate string            `json:"body_template,omitempty" doc:"Body template with {{status}} placeholders"`
+	Secret       string            `json:"secret,omitempty" doc:"Transient hook secret (never persisted or returned)"`
+	SecretHeader string            `json:"secret_header,omitempty" doc:"Header that receives the hook secret"`
+	SecretPrefix string            `json:"secret_prefix,omitempty" doc:"Prefix prepended to the hook secret"`
+}
+
+type testHookConfigInput struct{ Body transientHookTestRequest }
+
+// HookConfigTester is the optional capability used by POST /api/v1/hooks/test.
+// *hooks.Dispatcher implements it without touching the hook store.
+type HookConfigTester interface {
+	TestConfig(ctx context.Context, cfg hooks.Config, secret []byte) (hooks.Result, error)
+}
+
+var _ HookConfigTester = (*hooks.Dispatcher)(nil)
+
 func registerHookOperations(api huma.API, s *Server) {
 	huma.Register(api, huma.Operation{
 		OperationID: "listHooks", Method: http.MethodGet,
@@ -53,6 +76,11 @@ func registerHookOperations(api huma.API, s *Server) {
 		Path: apiPrefix + "/hooks/{id}/test", Summary: "Test a hook without exposing its secret", Tags: []string{"hooks"},
 		DefaultStatus: http.StatusOK,
 	}, s.testHook)
+	huma.Register(api, huma.Operation{
+		OperationID: "testHookConfig", Method: http.MethodPost,
+		Path: apiPrefix + "/hooks/test", Summary: "Test a transient hook config without persisting it", Tags: []string{"hooks"},
+		DefaultStatus: http.StatusOK, MaxBodyBytes: MaxRequestBodyBytes,
+	}, s.testHookConfig)
 }
 
 func (s *Server) listHooks(ctx context.Context, _ *struct{}) (*hookListOutput, error) {
@@ -159,24 +187,75 @@ func (s *Server) testHook(ctx context.Context, in *hookIDInput) (*testHookOutput
 	}
 	result, err := s.hooks.TestHook(ctx, in.ID)
 	if err != nil {
-		switch {
-		case errors.Is(err, hooks.ErrHookNotFound):
-			return nil, huma.Error404NotFound("hook not found")
-		case errors.Is(err, hooks.ErrInvalidConfig), errors.Is(err, hooks.ErrUnsupportedMethod),
-			errors.Is(err, hooks.ErrUnsupportedScheme), errors.Is(err, hooks.ErrMissingHost),
-			errors.Is(err, hooks.ErrURLCredentials), errors.Is(err, hooks.ErrInvalidHeader):
-			return nil, huma.Error400BadRequest(err.Error())
-		case errors.Is(err, hooks.ErrTimeout):
-			return nil, huma.Error504GatewayTimeout("hook request timed out")
-		case errors.Is(err, hooks.ErrUnexpectedStatus):
-			return nil, huma.Error502BadGateway("hook returned a non-2xx status")
-		case errors.Is(err, hooks.ErrTransport), errors.Is(err, hooks.ErrCanceled):
-			return nil, huma.Error502BadGateway("hook request failed")
-		default:
-			return nil, huma.Error500InternalServerError("hook test failed")
-		}
+		return nil, hookTestHTTPError(err)
 	}
 	return &testHookOutput{Body: hookTestResponse{
 		StatusCode: result.StatusCode, DurationMS: result.Duration.Milliseconds(),
 	}}, nil
+}
+
+func (s *Server) testHookConfig(ctx context.Context, in *testHookConfigInput) (*testHookOutput, error) {
+	if s.hooks == nil {
+		return nil, huma.Error501NotImplemented("hook test is not configured")
+	}
+	tester, ok := s.hooks.(HookConfigTester)
+	if !ok {
+		return nil, huma.Error501NotImplemented("hook test is not configured")
+	}
+	req := in.Body
+	cfg := hooks.Config{
+		Method:       req.Method,
+		URL:          req.URL,
+		Headers:      req.Headers,
+		BodyTemplate: req.BodyTemplate,
+		SecretHeader: req.SecretHeader,
+		SecretPrefix: req.SecretPrefix,
+	}
+	var secret []byte
+	if req.Secret != "" {
+		secret = []byte(req.Secret)
+	}
+	result, err := tester.TestConfig(ctx, cfg, secret)
+	if err != nil {
+		redactions := make([][]byte, 0, 1+len(req.Headers))
+		if req.Secret != "" {
+			redactions = append(redactions, []byte(req.Secret))
+		}
+		for _, value := range req.Headers {
+			if value != "" {
+				redactions = append(redactions, []byte(value))
+			}
+		}
+		return nil, hookTestHTTPErrorRedacted(err, redactions)
+	}
+	return &testHookOutput{Body: hookTestResponse{
+		StatusCode: result.StatusCode, DurationMS: result.Duration.Milliseconds(),
+	}}, nil
+}
+
+func hookTestHTTPError(err error) error {
+	return hookTestHTTPErrorRedacted(err, nil)
+}
+
+func hookTestHTTPErrorRedacted(err error, redactions [][]byte) error {
+	switch {
+	case errors.Is(err, hooks.ErrHookNotFound):
+		return huma.Error404NotFound("hook not found")
+	case errors.Is(err, hooks.ErrInvalidConfig), errors.Is(err, hooks.ErrUnsupportedMethod),
+		errors.Is(err, hooks.ErrUnsupportedScheme), errors.Is(err, hooks.ErrMissingHost),
+		errors.Is(err, hooks.ErrURLCredentials), errors.Is(err, hooks.ErrInvalidHeader):
+		message := strings.TrimSpace(sanitizeSecret(err.Error(), redactions...))
+		if message == "" {
+			message = "invalid hook config"
+		}
+		return huma.Error400BadRequest(message)
+	case errors.Is(err, hooks.ErrTimeout):
+		return huma.Error504GatewayTimeout("hook request timed out")
+	case errors.Is(err, hooks.ErrUnexpectedStatus):
+		return huma.Error502BadGateway("hook returned a non-2xx status")
+	case errors.Is(err, hooks.ErrTransport), errors.Is(err, hooks.ErrCanceled):
+		return huma.Error502BadGateway("hook request failed")
+	default:
+		return huma.Error500InternalServerError("hook test failed")
+	}
 }
