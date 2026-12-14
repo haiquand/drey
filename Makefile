@@ -1,9 +1,19 @@
-.PHONY: test dev-server build-server build-agent build-desktop build-all web-test web-check web-build check-arch clean
+.PHONY: test smoke-test dev-server build-server build-agent build-desktop build-all web-test web-check web-build check-arch clean
 
 BIN_DIR ?= bin
 
 test:
 	CGO_ENABLED=1 go test -race ./...
+
+# Black-box smoke suite (issue #60). It drives the compiled bin/drey-server over
+# HTTP and cross-checks the resulting restic repository with the real CLI, so the
+# web assets and the server binary must be rebuilt before the test runs. The
+# build steps are recursive make invocations to keep their order deterministic
+# even under `make -j`.
+smoke-test:
+	$(MAKE) web-build
+	$(MAKE) build-server
+	CGO_ENABLED=1 go test -v -tags=smoke ./test/smoke/...
 
 build-server:
 	mkdir -p $(BIN_DIR)
