@@ -3,148 +3,146 @@ package store
 import (
 	"context"
 	"database/sql"
-	"errors"
+	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
+
+	"github.com/robfig/cron/v3"
 )
 
-const scheduleColumns = `id, name, procedure_id, cron_expr, timezone, overlap_policy, enabled, last_run_at, next_run_at, created_at, updated_at`
+// scheduleParser accepts the same 5-field cron dialect as the scheduler and the
+// API: no seconds, no descriptors and no CRON_TZ prefix.
+var scheduleParser = cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow)
 
-// CreateSchedule inserts a schedule for a procedure. Timezone defaults to UTC
-// and the overlap policy defaults to skip.
-func (s *Store) CreateSchedule(ctx context.Context, params CreateScheduleParams) (*Schedule, error) {
-	name, err := validateName("schedule", params.Name)
+// normalizeSchedule validates an embedded schedule and fills its defaults. A
+// schedule that is neither enabled nor carries a cron expression is stored as
+// an inactive placeholder and is not validated further.
+func normalizeSchedule(kind string, schedule Schedule) (Schedule, error) {
+	schedule.CronExpr = strings.TrimSpace(schedule.CronExpr)
+	schedule.Timezone = strings.TrimSpace(schedule.Timezone)
+	if !schedule.Enabled && schedule.CronExpr == "" {
+		return schedule, nil
+	}
+	if schedule.CronExpr == "" {
+		return Schedule{}, fmt.Errorf("%w: %s schedule cron_expr must not be empty", ErrInvalid, kind)
+	}
+	if strings.HasPrefix(strings.ToUpper(schedule.CronExpr), "CRON_TZ=") {
+		return Schedule{}, fmt.Errorf("%w: %s schedule cron_expr must not contain CRON_TZ; use timezone", ErrInvalid, kind)
+	}
+	if _, err := scheduleParser.Parse(schedule.CronExpr); err != nil {
+		return Schedule{}, fmt.Errorf("%w: %s schedule cron_expr %q must be a valid 5-field cron expression: %v",
+			ErrInvalid, kind, schedule.CronExpr, err)
+	}
+	if schedule.Timezone == "" {
+		schedule.Timezone = "UTC"
+	}
+	loc, err := time.LoadLocation(schedule.Timezone)
+	if err != nil {
+		return Schedule{}, fmt.Errorf("%w: %s schedule timezone %q is not a valid IANA timezone", ErrInvalid, kind, schedule.Timezone)
+	}
+	schedule.Timezone = loc.String()
+	if schedule.OverlapPolicy == "" {
+		schedule.OverlapPolicy = ScheduleOverlapSkip
+	}
+	if !schedule.OverlapPolicy.valid() {
+		return Schedule{}, fmt.Errorf("%w: %s schedule overlap_policy %q must be %q or %q",
+			ErrInvalid, kind, string(schedule.OverlapPolicy), ScheduleOverlapSkip, ScheduleOverlapQueue)
+	}
+	return schedule, nil
+}
+
+func marshalSchedule(kind string, schedule Schedule) (string, error) {
+	normalized, err := normalizeSchedule(kind, schedule)
+	if err != nil {
+		return "", err
+	}
+	if !normalized.Enabled && normalized.CronExpr == "" && normalized.Timezone == "" &&
+		normalized.OverlapPolicy == "" && normalized.LastRunAt == nil && normalized.NextRunAt == nil {
+		return "{}", nil
+	}
+	encoded, err := json.Marshal(normalized)
+	if err != nil {
+		return "", fmt.Errorf("%w: %s schedule is not encodable: %v", ErrInvalid, kind, err)
+	}
+	return string(encoded), nil
+}
+
+func parseSchedule(kind, raw string) (Schedule, error) {
+	if strings.TrimSpace(raw) == "" || strings.TrimSpace(raw) == "{}" {
+		return Schedule{}, nil
+	}
+	var schedule Schedule
+	if err := json.Unmarshal([]byte(raw), &schedule); err != nil {
+		return Schedule{}, fmt.Errorf("store: stored %s schedule is not a JSON object: %w", kind, err)
+	}
+	return schedule, nil
+}
+
+// ListEnabledPlanSchedules returns the plans whose embedded schedule is active.
+func (s *Store) ListEnabledPlanSchedules(ctx context.Context) ([]Plan, error) {
+	plans, err := s.ListPlans(ctx)
 	if err != nil {
 		return nil, err
 	}
-	procedureID, err := validateText("schedule procedure id", params.ProcedureID)
+	enabled := make([]Plan, 0, len(plans))
+	for _, plan := range plans {
+		if plan.Schedule.Active() {
+			enabled = append(enabled, plan)
+		}
+	}
+	return enabled, nil
+}
+
+// ListEnabledProcedureSchedules returns the procedures whose embedded schedule
+// is active.
+func (s *Store) ListEnabledProcedureSchedules(ctx context.Context) ([]Procedure, error) {
+	procedures, err := s.ListProcedures(ctx)
 	if err != nil {
 		return nil, err
 	}
-	cronExpr, err := validateText("schedule cron expression", params.CronExpr)
-	if err != nil {
-		return nil, err
+	enabled := make([]Procedure, 0, len(procedures))
+	for _, procedure := range procedures {
+		if procedure.Schedule.Active() {
+			enabled = append(enabled, procedure)
+		}
 	}
-	timezone := strings.TrimSpace(params.Timezone)
-	if timezone == "" {
-		timezone = "UTC"
-	}
-	overlap := params.OverlapPolicy
-	if overlap == "" {
-		overlap = ScheduleOverlapSkip
-	}
-	if !overlap.valid() {
-		return nil, fmt.Errorf("%w: schedule overlap policy %q must be %q or %q",
-			ErrInvalid, string(overlap), ScheduleOverlapSkip, ScheduleOverlapQueue)
-	}
-	id, err := newID()
-	if err != nil {
-		return nil, err
-	}
-	now := s.nowMillis()
-	if _, err := s.db.ExecContext(ctx, `INSERT INTO schedules (`+scheduleColumns+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		id, name, procedureID, cronExpr, timezone, string(overlap), boolInt(params.Enabled),
-		timePtrMillis(params.LastRunAt), timePtrMillis(params.NextRunAt), now, now,
-	); err != nil {
-		return nil, fmt.Errorf("store: create schedule %q: %w", name, classifyError(err))
-	}
-	return s.GetSchedule(ctx, id)
+	return enabled, nil
 }
 
-// GetSchedule loads a schedule by id.
-func (s *Store) GetSchedule(ctx context.Context, id string) (*Schedule, error) {
-	row := s.db.QueryRowContext(ctx, `SELECT `+scheduleColumns+` FROM schedules WHERE id = ?`, id)
-	return scanSchedule(row, id)
-}
-
-// GetScheduleByName loads a schedule by its unique name.
-func (s *Store) GetScheduleByName(ctx context.Context, name string) (*Schedule, error) {
-	trimmed := strings.TrimSpace(name)
-	row := s.db.QueryRowContext(ctx, `SELECT `+scheduleColumns+` FROM schedules WHERE name = ?`, trimmed)
-	return scanSchedule(row, trimmed)
-}
-
-// ListSchedules returns every schedule ordered by name.
-func (s *Store) ListSchedules(ctx context.Context) ([]Schedule, error) {
-	return s.querySchedules(ctx, `SELECT `+scheduleColumns+` FROM schedules ORDER BY name`)
-}
-
-// ListSchedulesByProcedure returns the schedules of one procedure ordered by name.
-func (s *Store) ListSchedulesByProcedure(ctx context.Context, procedureID string) ([]Schedule, error) {
-	return s.querySchedules(ctx, `SELECT `+scheduleColumns+` FROM schedules
-		WHERE procedure_id = ? ORDER BY name`, strings.TrimSpace(procedureID))
-}
-
-// ListEnabledSchedules returns enabled schedules ordered by their next run.
-func (s *Store) ListEnabledSchedules(ctx context.Context) ([]Schedule, error) {
-	return s.querySchedules(ctx, `SELECT `+scheduleColumns+` FROM schedules
-		WHERE enabled = 1 ORDER BY next_run_at, name`)
-}
-
-// UpdateSchedule applies the non-nil fields and returns the stored row.
-func (s *Store) UpdateSchedule(ctx context.Context, id string, params UpdateScheduleParams) (*Schedule, error) {
-	var updated *Schedule
+// UpdatePlanScheduleRunTimes persists last_run_at/next_run_at without touching
+// the rest of the plan or its audit timestamps. A nil value leaves that field
+// unchanged.
+func (s *Store) UpdatePlanScheduleRunTimes(ctx context.Context, id string, lastRunAt, nextRunAt *time.Time) (*Plan, error) {
+	var updated *Plan
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
-		schedule, err := scanSchedule(tx.QueryRowContext(ctx,
-			`SELECT `+scheduleColumns+` FROM schedules WHERE id = ?`, id), id)
+		plan, err := scanPlan(tx.QueryRowContext(ctx,
+			`SELECT `+planColumns+` FROM plans WHERE id = ?`, id), id)
 		if err != nil {
 			return err
 		}
-		if params.Name != nil {
-			if schedule.Name, err = validateName("schedule", *params.Name); err != nil {
-				return err
-			}
+		if lastRunAt != nil {
+			value := *lastRunAt
+			plan.Schedule.LastRunAt = &value
 		}
-		if params.ProcedureID != nil {
-			if schedule.ProcedureID, err = validateText("schedule procedure id", *params.ProcedureID); err != nil {
-				return err
-			}
+		if nextRunAt != nil {
+			value := *nextRunAt
+			plan.Schedule.NextRunAt = &value
 		}
-		if params.CronExpr != nil {
-			if schedule.CronExpr, err = validateText("schedule cron expression", *params.CronExpr); err != nil {
-				return err
-			}
+		scheduleJSON, err := marshalSchedule("plan", plan.Schedule)
+		if err != nil {
+			return err
 		}
-		if params.Timezone != nil {
-			schedule.Timezone = strings.TrimSpace(*params.Timezone)
-			if schedule.Timezone == "" {
-				schedule.Timezone = "UTC"
-			}
+		if _, err := tx.ExecContext(ctx, `UPDATE plans SET schedule_json = ? WHERE id = ?`, scheduleJSON, id); err != nil {
+			return fmt.Errorf("store: update plan schedule %q: %w", id, classifyError(err))
 		}
-		if params.OverlapPolicy != nil {
-			if !params.OverlapPolicy.valid() {
-				return fmt.Errorf("%w: schedule overlap policy %q must be %q or %q",
-					ErrInvalid, string(*params.OverlapPolicy), ScheduleOverlapSkip, ScheduleOverlapQueue)
-			}
-			schedule.OverlapPolicy = *params.OverlapPolicy
+		stored, err := scanPlan(tx.QueryRowContext(ctx,
+			`SELECT `+planColumns+` FROM plans WHERE id = ?`, id), id)
+		if err != nil {
+			return err
 		}
-		if params.Enabled != nil {
-			schedule.Enabled = *params.Enabled
-		}
-		if params.LastRunAt != nil {
-			value := *params.LastRunAt
-			schedule.LastRunAt = &value
-		}
-		if params.NextRunAt != nil {
-			value := *params.NextRunAt
-			schedule.NextRunAt = &value
-		}
-		schedule.UpdatedAt = toTime(s.nowMillis())
-		if _, err := tx.ExecContext(ctx, `UPDATE schedules
-			SET name = ?, procedure_id = ?, cron_expr = ?, timezone = ?, overlap_policy = ?,
-				enabled = ?, last_run_at = ?, next_run_at = ?, updated_at = ?
-			WHERE id = ?`,
-			schedule.Name, schedule.ProcedureID, schedule.CronExpr, schedule.Timezone,
-			string(schedule.OverlapPolicy), boolInt(schedule.Enabled),
-			timePtrMillis(schedule.LastRunAt), timePtrMillis(schedule.NextRunAt),
-			toMillis(schedule.UpdatedAt), id,
-		); err != nil {
-			return fmt.Errorf("store: update schedule %q: %w", id, classifyError(err))
-		}
-		updated, err = scanSchedule(tx.QueryRowContext(ctx,
-			`SELECT `+scheduleColumns+` FROM schedules WHERE id = ?`, id), id)
-		return err
+		updated = stored
+		return nil
 	})
 	if err != nil {
 		return nil, err
@@ -152,81 +150,41 @@ func (s *Store) UpdateSchedule(ctx context.Context, id string, params UpdateSche
 	return updated, nil
 }
 
-// DeleteSchedule removes a schedule. Its procedure runs are kept and lose the
-// schedule association.
-func (s *Store) DeleteSchedule(ctx context.Context, id string) error {
-	result, err := s.db.ExecContext(ctx, `DELETE FROM schedules WHERE id = ?`, id)
-	if err != nil {
-		return fmt.Errorf("store: delete schedule %q: %w", id, classifyError(err))
-	}
-	affected, err := result.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("store: delete schedule %q: %w", id, err)
-	}
-	if affected == 0 {
-		return fmt.Errorf("store: schedule %q: %w", id, ErrNotFound)
-	}
-	return nil
-}
-
-func (s *Store) querySchedules(ctx context.Context, query string, args ...any) ([]Schedule, error) {
-	rows, err := s.db.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, fmt.Errorf("store: list schedules: %w", classifyError(err))
-	}
-	defer rows.Close()
-
-	schedules := make([]Schedule, 0, 8)
-	for rows.Next() {
-		schedule, err := scanSchedule(rows, "")
+// UpdateProcedureScheduleRunTimes persists last_run_at/next_run_at without
+// touching the rest of the procedure or its audit timestamps.
+func (s *Store) UpdateProcedureScheduleRunTimes(ctx context.Context, id string, lastRunAt, nextRunAt *time.Time) (*Procedure, error) {
+	var updated *Procedure
+	err := s.inTx(ctx, func(tx *sql.Tx) error {
+		procedure, err := scanProcedure(tx.QueryRowContext(ctx,
+			`SELECT `+procedureColumns+` FROM procedures WHERE id = ?`, id), id)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		schedules = append(schedules, *schedule)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("store: list schedules: %w", err)
-	}
-	return schedules, nil
-}
-
-func scanSchedule(row scanner, id string) (*Schedule, error) {
-	var (
-		schedule             Schedule
-		overlap              string
-		enabled              int
-		lastRunAt, nextRunAt sql.NullInt64
-		createdAt, updated   int64
-	)
-	if err := row.Scan(&schedule.ID, &schedule.Name, &schedule.ProcedureID,
-		&schedule.CronExpr, &schedule.Timezone, &overlap, &enabled,
-		&lastRunAt, &nextRunAt, &createdAt, &updated); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			if id == "" {
-				return nil, ErrNotFound
-			}
-			return nil, fmt.Errorf("store: schedule %q: %w", id, ErrNotFound)
+		if lastRunAt != nil {
+			value := *lastRunAt
+			procedure.Schedule.LastRunAt = &value
 		}
-		return nil, fmt.Errorf("store: scan schedule: %w", err)
+		if nextRunAt != nil {
+			value := *nextRunAt
+			procedure.Schedule.NextRunAt = &value
+		}
+		scheduleJSON, err := marshalSchedule("procedure", procedure.Schedule)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE procedures SET schedule_json = ? WHERE id = ?`, scheduleJSON, id); err != nil {
+			return fmt.Errorf("store: update procedure schedule %q: %w", id, classifyError(err))
+		}
+		stored, err := scanProcedure(tx.QueryRowContext(ctx,
+			`SELECT `+procedureColumns+` FROM procedures WHERE id = ?`, id), id)
+		if err != nil {
+			return err
+		}
+		updated = stored
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
-	schedule.OverlapPolicy = ScheduleOverlapPolicy(overlap)
-	schedule.Enabled = enabled != 0
-	if lastRunAt.Valid {
-		value := toTime(lastRunAt.Int64)
-		schedule.LastRunAt = &value
-	}
-	if nextRunAt.Valid {
-		value := toTime(nextRunAt.Int64)
-		schedule.NextRunAt = &value
-	}
-	schedule.CreatedAt = toTime(createdAt)
-	schedule.UpdatedAt = toTime(updated)
-	return &schedule, nil
-}
-
-func boolInt(value bool) int {
-	if value {
-		return 1
-	}
-	return 0
+	return updated, nil
 }

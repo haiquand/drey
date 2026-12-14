@@ -57,7 +57,6 @@ func (s *Server) registerM3Operations(api huma.API) {
 	}, s.runProcedure)
 
 	registerProcedureRunOperations(api, s)
-	registerScheduleOperations(api, s)
 	registerHookOperations(api, s)
 }
 
@@ -90,12 +89,18 @@ func (s *Server) createProcedure(ctx context.Context, in *createProcedureInput) 
 	if err := validateProcedureDefinition(mode, in.Body.Definition); err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
 	}
+	schedule, err := scheduleFromRequest("procedure", in.Body.Schedule)
+	if err != nil {
+		return nil, huma.Error400BadRequest(err.Error())
+	}
 	created, err := s.store.CreateProcedure(ctx, store.CreateProcedureParams{
-		Name: name, Mode: mode, Definition: in.Body.Definition, Hooks: in.Body.Hooks, ManagedBy: in.Body.ManagedBy,
+		Name: name, Mode: mode, Definition: in.Body.Definition, Hooks: in.Body.Hooks,
+		Schedule: schedule, ManagedBy: in.Body.ManagedBy,
 	})
 	if err != nil {
 		return nil, apiError(err)
 	}
+	s.notifyScheduleReload(ctx)
 	return &procedureOutput{Body: toProcedureResponse(created)}, nil
 }
 
@@ -126,10 +131,18 @@ func (s *Server) updateProcedure(ctx context.Context, in *updateProcedureInput) 
 	if in.Body.Definition != nil {
 		params.Definition = &definition
 	}
+	if in.Body.Schedule != nil {
+		schedule, err := scheduleFromRequest("procedure", in.Body.Schedule)
+		if err != nil {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
+		params.Schedule = schedule
+	}
 	updated, err := s.store.UpdateProcedure(ctx, in.ID, params)
 	if err != nil {
 		return nil, apiError(err)
 	}
+	s.notifyScheduleReload(ctx)
 	return &procedureOutput{Body: toProcedureResponse(updated)}, nil
 }
 
@@ -137,6 +150,7 @@ func (s *Server) deleteProcedure(ctx context.Context, in *procedureIDInput) (*de
 	if err := s.store.DeleteProcedure(ctx, in.ID); err != nil {
 		return nil, apiError(err)
 	}
+	s.notifyScheduleReload(ctx)
 	return &deleteOutput{}, nil
 }
 

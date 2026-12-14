@@ -212,4 +212,97 @@ var migrations = []migration{
 			`CREATE INDEX idx_hooks_enabled ON hooks(enabled)`,
 		},
 	},
+	{
+		version: 4,
+		name:    "embed schedules in plans and procedures and add procedure run warnings",
+		statements: []string{
+			// Plans and procedures now own their cron trigger. The zero value is
+			// an inactive schedule; enabled rows carry a 5-field cron expression.
+			`ALTER TABLE plans ADD COLUMN schedule_json TEXT NOT NULL DEFAULT '{}'`,
+			`ALTER TABLE procedures ADD COLUMN schedule_json TEXT NOT NULL DEFAULT '{}'`,
+
+			// Preserve the legacy schedules rows inside their procedure. Only one
+			// embedded schedule fits per procedure, so the deterministic first
+			// enabled/oldest row wins; the others are intentionally dropped with
+			// the table below.
+			`UPDATE procedures SET schedule_json = (
+				SELECT json_object(
+					'enabled', json(CASE WHEN s.enabled = 1 THEN 'true' ELSE 'false' END),
+					'cron_expr', s.cron_expr,
+					'timezone', s.timezone,
+					'overlap_policy', s.overlap_policy,
+					'last_run_at', CASE WHEN s.last_run_at IS NULL THEN NULL
+						ELSE strftime('%Y-%m-%dT%H:%M:%fZ', s.last_run_at / 1000.0, 'unixepoch') END,
+					'next_run_at', CASE WHEN s.next_run_at IS NULL THEN NULL
+						ELSE strftime('%Y-%m-%dT%H:%M:%fZ', s.next_run_at / 1000.0, 'unixepoch') END
+				)
+				FROM schedules s
+				WHERE s.procedure_id = procedures.id
+				ORDER BY s.enabled DESC, s.created_at, s.name
+				LIMIT 1
+			) WHERE EXISTS (SELECT 1 FROM schedules s WHERE s.procedure_id = procedures.id)`,
+
+			// procedure_runs must lose its foreign key to schedules before the
+			// table can be dropped. procedure_step_runs references procedure_runs,
+			// so it is parked in a constraint-free copy first to avoid an implicit
+			// cascading delete while the parent is rebuilt.
+			`CREATE TABLE procedure_step_runs_keep AS SELECT * FROM procedure_step_runs`,
+			`DROP TABLE procedure_step_runs`,
+
+			`CREATE TABLE procedure_runs_v4 (
+				id            TEXT PRIMARY KEY,
+				procedure_id  TEXT REFERENCES procedures(id) ON DELETE SET NULL,
+				schedule_id   TEXT,
+				trigger       TEXT NOT NULL CHECK (trigger IN ('manual', 'schedule')),
+				status        TEXT NOT NULL CHECK (status IN ('running', 'waiting_approval', 'completed', 'completed_with_warnings', 'failed', 'canceled', 'interrupted')),
+				error_msg     TEXT NOT NULL DEFAULT '',
+				warnings_json TEXT NOT NULL DEFAULT '[]',
+				started_at    INTEGER NOT NULL,
+				finished_at   INTEGER
+			)`,
+			`INSERT INTO procedure_runs_v4 (
+				id, procedure_id, schedule_id, trigger, status, error_msg, warnings_json,
+				started_at, finished_at
+			) SELECT
+				id, procedure_id, schedule_id, trigger, status, error_msg, '[]',
+				started_at, finished_at
+			FROM procedure_runs`,
+			`DROP TABLE procedure_runs`,
+			`ALTER TABLE procedure_runs_v4 RENAME TO procedure_runs`,
+			`CREATE INDEX idx_procedure_runs_status ON procedure_runs(status)`,
+			`CREATE INDEX idx_procedure_runs_procedure_id ON procedure_runs(procedure_id)`,
+			`CREATE INDEX idx_procedure_runs_schedule_id ON procedure_runs(schedule_id)`,
+
+			`CREATE TABLE procedure_step_runs (
+				id                TEXT PRIMARY KEY,
+				procedure_run_id  TEXT NOT NULL REFERENCES procedure_runs(id) ON DELETE CASCADE,
+				step_id           TEXT NOT NULL CHECK (length(trim(step_id)) > 0),
+				action            TEXT NOT NULL CHECK (action IN ('plan', 'backup', 'check', 'forget', 'approval')),
+				status            TEXT NOT NULL CHECK (status IN ('pending', 'running', 'waiting_approval', 'completed', 'completed_with_warnings', 'failed', 'skipped', 'timed_out', 'canceled', 'interrupted')),
+				attempt           INTEGER NOT NULL DEFAULT 1 CHECK (attempt > 0),
+				run_id            TEXT REFERENCES runs(id) ON DELETE SET NULL,
+				output_json       TEXT NOT NULL DEFAULT '{}',
+				approval_deadline INTEGER,
+				approved_by       TEXT NOT NULL DEFAULT '',
+				error_msg         TEXT NOT NULL DEFAULT '',
+				started_at        INTEGER,
+				finished_at       INTEGER,
+				UNIQUE (procedure_run_id, step_id)
+			)`,
+			`INSERT INTO procedure_step_runs (
+				id, procedure_run_id, step_id, action, status, attempt, run_id,
+				output_json, approval_deadline, approved_by, error_msg, started_at, finished_at
+			) SELECT
+				id, procedure_run_id, step_id, action, status, attempt, run_id,
+				output_json, approval_deadline, approved_by, error_msg, started_at, finished_at
+			FROM procedure_step_runs_keep`,
+			`DROP TABLE procedure_step_runs_keep`,
+			`CREATE INDEX idx_procedure_step_runs_status ON procedure_step_runs(status)`,
+			`CREATE INDEX idx_procedure_step_runs_run_id ON procedure_step_runs(run_id)`,
+
+			// The standalone schedules table is superseded by the embedded
+			// schedule_json columns.
+			`DROP TABLE schedules`,
+		},
+	},
 }

@@ -313,31 +313,21 @@ func TestProcedureRunForeignKeysPreserveHistory(t *testing.T) {
 	if err := s.DeleteProcedure(ctx, procedure.ID); err != nil {
 		t.Fatalf("DeleteProcedure() error = %v", err)
 	}
-	if _, err := s.GetSchedule(ctx, schedule.ID); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("schedule after procedure delete = %v, want ErrNotFound", err)
+	if _, err := s.GetProcedure(ctx, procedure.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("procedure after delete = %v, want ErrNotFound", err)
 	}
 	preserved, err := s.GetProcedureRun(ctx, procedureRun.ID)
 	if err != nil {
 		t.Fatalf("GetProcedureRun() after procedure delete error = %v", err)
 	}
-	if preserved.ProcedureID != nil || preserved.ScheduleID != nil {
-		t.Fatalf("preserved run associations = procedure %v schedule %v, want nil/nil",
-			preserved.ProcedureID, preserved.ScheduleID)
+	if preserved.ProcedureID != nil {
+		t.Fatalf("preserved run procedure = %v, want nil", preserved.ProcedureID)
+	}
+	if preserved.ScheduleID == nil || *preserved.ScheduleID != schedule.ID {
+		t.Fatalf("historical schedule id = %v, want %s", preserved.ScheduleID, schedule.ID)
 	}
 	if _, err := s.GetProcedureStepRun(ctx, step.ID); err != nil {
 		t.Fatalf("step should survive procedure delete: %v", err)
-	}
-
-	// Deleting a schedule keeps the run and only clears schedule_id.
-	procedure2 := createTestProcedure(t, s, "fk-procedure-2")
-	schedule2 := createTestSchedule(t, s, procedure2, "fk-schedule-2")
-	run2 := createTestProcedureRun(t, s, procedure2, schedule2, ProcedureTriggerSchedule)
-	if err := s.DeleteSchedule(ctx, schedule2.ID); err != nil {
-		t.Fatalf("DeleteSchedule() error = %v", err)
-	}
-	preserved2, err := s.GetProcedureRun(ctx, run2.ID)
-	if err != nil || preserved2.ScheduleID != nil || preserved2.ProcedureID == nil {
-		t.Fatalf("run after schedule delete = %+v, %v", preserved2, err)
 	}
 
 	// Deleting a procedure run cascades its step runs.

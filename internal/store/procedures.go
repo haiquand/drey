@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-const procedureColumns = `id, name, mode, definition_json, hooks_json, managed_by, created_at, updated_at`
+const procedureColumns = `id, name, mode, definition_json, hooks_json, schedule_json, managed_by, created_at, updated_at`
 
 // CreateProcedure inserts a reusable procedure definition.
 func (s *Store) CreateProcedure(ctx context.Context, params CreateProcedureParams) (*Procedure, error) {
@@ -28,6 +28,13 @@ func (s *Store) CreateProcedure(ctx context.Context, params CreateProcedureParam
 	if err != nil {
 		return nil, err
 	}
+	schedule := Schedule{}
+	if params.Schedule != nil {
+		schedule = *params.Schedule
+	}
+	if schedule, err = normalizeSchedule("procedure", schedule); err != nil {
+		return nil, err
+	}
 	managedBy := strings.TrimSpace(params.ManagedBy)
 	if managedBy == "" {
 		managedBy = DefaultManagedBy
@@ -40,14 +47,18 @@ func (s *Store) CreateProcedure(ctx context.Context, params CreateProcedureParam
 	if err != nil {
 		return nil, err
 	}
+	scheduleJSON, err := marshalSchedule("procedure", schedule)
+	if err != nil {
+		return nil, err
+	}
 	id, err := newID()
 	if err != nil {
 		return nil, err
 	}
 	now := s.nowMillis()
 	if _, err := s.db.ExecContext(ctx, `INSERT INTO procedures (`+procedureColumns+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		id, name, string(params.Mode), definitionJSON, hooksJSON, managedBy, now, now,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		id, name, string(params.Mode), definitionJSON, hooksJSON, scheduleJSON, managedBy, now, now,
 	); err != nil {
 		return nil, fmt.Errorf("store: create procedure %q: %w", name, classifyError(err))
 	}
@@ -103,6 +114,11 @@ func (s *Store) UpdateProcedure(ctx context.Context, id string, params UpdatePro
 				return err
 			}
 		}
+		if params.Schedule != nil {
+			if procedure.Schedule, err = normalizeSchedule("procedure", *params.Schedule); err != nil {
+				return err
+			}
+		}
 		if params.ManagedBy != nil {
 			if procedure.ManagedBy, err = validateText("procedure managed_by", *params.ManagedBy); err != nil {
 				return err
@@ -116,11 +132,15 @@ func (s *Store) UpdateProcedure(ctx context.Context, id string, params UpdatePro
 		if err != nil {
 			return err
 		}
+		scheduleJSON, err := marshalSchedule("procedure", procedure.Schedule)
+		if err != nil {
+			return err
+		}
 		procedure.UpdatedAt = toTime(s.nowMillis())
 		if _, err := tx.ExecContext(ctx, `UPDATE procedures
-			SET name = ?, mode = ?, definition_json = ?, hooks_json = ?, managed_by = ?, updated_at = ?
+			SET name = ?, mode = ?, definition_json = ?, hooks_json = ?, schedule_json = ?, managed_by = ?, updated_at = ?
 			WHERE id = ?`,
-			procedure.Name, string(procedure.Mode), definitionJSON, hooksJSON, procedure.ManagedBy,
+			procedure.Name, string(procedure.Mode), definitionJSON, hooksJSON, scheduleJSON, procedure.ManagedBy,
 			toMillis(procedure.UpdatedAt), id,
 		); err != nil {
 			return fmt.Errorf("store: update procedure %q: %w", id, classifyError(err))
@@ -139,8 +159,8 @@ func (s *Store) UpdateProcedure(ctx context.Context, id string, params UpdatePro
 	return updated, nil
 }
 
-// DeleteProcedure removes a procedure. Its schedules cascade; historical
-// procedure runs are kept and lose their procedure association.
+// DeleteProcedure removes a procedure. Historical procedure runs are kept and
+// lose their procedure association.
 func (s *Store) DeleteProcedure(ctx context.Context, id string) error {
 	result, err := s.db.ExecContext(ctx, `DELETE FROM procedures WHERE id = ?`, id)
 	if err != nil {
@@ -179,13 +199,14 @@ func (s *Store) queryProcedures(ctx context.Context, query string, args ...any) 
 
 func scanProcedure(row scanner, id string) (*Procedure, error) {
 	var (
-		procedure          Procedure
-		mode               string
-		definition, hooks  string
-		createdAt, updated int64
+		procedure            Procedure
+		mode                 string
+		definition, hooks    string
+		scheduleJSON         string
+		createdAt, updatedAt int64
 	)
 	if err := row.Scan(&procedure.ID, &procedure.Name, &mode, &definition, &hooks,
-		&procedure.ManagedBy, &createdAt, &updated); err != nil {
+		&scheduleJSON, &procedure.ManagedBy, &createdAt, &updatedAt); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			if id == "" {
 				return nil, ErrNotFound
@@ -202,7 +223,10 @@ func scanProcedure(row scanner, id string) (*Procedure, error) {
 	if procedure.Hooks, err = parseObject("procedure hooks", hooks); err != nil {
 		return nil, err
 	}
+	if procedure.Schedule, err = parseSchedule("procedure", scheduleJSON); err != nil {
+		return nil, err
+	}
 	procedure.CreatedAt = toTime(createdAt)
-	procedure.UpdatedAt = toTime(updated)
+	procedure.UpdatedAt = toTime(updatedAt)
 	return &procedure, nil
 }

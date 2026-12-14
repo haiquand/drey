@@ -1,4 +1,4 @@
-.PHONY: test build-server build-agent build-desktop build-all web-test web-check web-build check-arch clean
+.PHONY: test dev-server build-server build-agent build-desktop build-all web-test web-check web-build check-arch clean
 
 BIN_DIR ?= bin
 
@@ -8,6 +8,10 @@ test:
 build-server:
 	mkdir -p $(BIN_DIR)
 	go build -o $(BIN_DIR)/drey-server ./cmd/server
+
+# Developer entrypoint: same server as the release build, but debug logging.
+dev-server: build-server
+	$(BIN_DIR)/drey-server --log-level debug
 
 build-agent:
 	mkdir -p $(BIN_DIR)

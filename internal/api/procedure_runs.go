@@ -85,10 +85,14 @@ func toProcedureRunResponse(run *store.ProcedureRun, steps []store.ProcedureStep
 	for i := range steps {
 		stepOut = append(stepOut, toProcedureStepRunResponse(&steps[i]))
 	}
+	warnings := run.Warnings
+	if warnings == nil {
+		warnings = []store.ProcedureRunWarning{}
+	}
 	return procedureRunResponse{
 		ID: run.ID, ProcedureID: run.ProcedureID, ScheduleID: run.ScheduleID,
 		Trigger: string(run.Trigger), Status: string(run.Status), ErrorMsg: run.ErrorMsg,
-		StartedAt: run.StartedAt, FinishedAt: run.FinishedAt, Steps: stepOut,
+		Warnings: warnings, StartedAt: run.StartedAt, FinishedAt: run.FinishedAt, Steps: stepOut,
 	}
 }
 

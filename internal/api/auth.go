@@ -66,10 +66,11 @@ func LoadAdminTokenFromEnv(getenv func(string) string, openFile func(string) (io
 
 func validateAdminToken(token string) (string, error) {
 	if len(token) < minAdminTokenBytes {
-		return "", fmt.Errorf("admin token must be at least %d bytes", minAdminTokenBytes)
+		return "", fmt.Errorf("admin token must be at least %d bytes; generate one with `openssl rand -hex 32` and set %s or %s",
+			minAdminTokenBytes, EnvAdminToken, EnvAdminTokenFile)
 	}
 	if hasControlChars(token) {
-		return "", fmt.Errorf("admin token must not contain control characters")
+		return "", fmt.Errorf("admin token must not contain control characters; use a single line from `openssl rand -hex 32`")
 	}
 	return token, nil
 }

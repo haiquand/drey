@@ -1,7 +1,7 @@
 // Package store is Drey's SQLite persistence layer.
 //
 // It owns schema migrations and CRUD for repositories, repository tokens, plans,
-// runs, procedures, schedules and hooks. The database is opened in WAL mode
+// runs, procedures with embedded schedules, and hooks. The database is opened in WAL mode
 // with a busy timeout and foreign keys enforced, so concurrent readers do not
 // block the single writer and referential integrity is checked by SQLite itself.
 //
@@ -323,6 +323,13 @@ func retryOnBusy(ctx context.Context, fn func() error) error {
 		delay *= 2
 	}
 	return fmt.Errorf("%w: %w", ErrBusy, err)
+}
+
+func boolInt(value bool) int {
+	if value {
+		return 1
+	}
+	return 0
 }
 
 func (s *Store) nowMillis() int64 { return s.now().UnixMilli() }
