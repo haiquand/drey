@@ -13,6 +13,7 @@
 		hookURL,
 		loadHooks,
 		testHook,
+		testHookConfig,
 		updateHook,
 		type Hook,
 		type HookFormValues,
@@ -77,8 +78,16 @@
 		await testHook(hooksState, api, hook.id);
 	}
 
+	async function testFromDialog(values: HookFormValues): Promise<boolean> {
+		if (formMode === 'create' || !formTarget) {
+			return testHookConfig(hooksState, api, values);
+		}
+		return testHook(hooksState, api, formTarget.id);
+	}
+
 	function testedHookName(): string {
 		if (!hooksState.testResult) return '';
+		if (hooksState.testResult.label) return hooksState.testResult.label;
 		return hooksState.hooks.find((hook) => hook.id === hooksState.testResult?.hookId)?.name ?? hooksState.testResult.hookId;
 	}
 </script>
@@ -196,7 +205,7 @@
 	testing={hooksState.testingId !== null}
 	error={hooksState.error}
 	onSubmit={submitHook}
-	onTest={async () => (formTarget ? testHook(hooksState, api, formTarget.id) : false)}
+	onTest={testFromDialog}
 />
 
 <ConfirmDialog

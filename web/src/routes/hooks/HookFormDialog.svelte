@@ -21,7 +21,7 @@
 		testing?: boolean;
 		error?: string | null;
 		onSubmit: (values: HookFormValues) => Promise<boolean>;
-		onTest?: () => Promise<boolean>;
+		onTest?: (values: HookFormValues) => Promise<boolean>;
 	}
 
 	let {
@@ -47,10 +47,15 @@
 	let lastKey = $state('');
 
 	$effect(() => {
-		const key = open ? (hook?.id ?? 'new') : '';
+		if (!open) {
+			lastKey = '';
+			// Clear transient secret whenever the dialog closes.
+			secret = '';
+			return;
+		}
+		const key = hook?.id ?? 'new';
 		if (key === lastKey) return;
 		lastKey = key;
-		if (!key) return;
 		const values = hook ? hookToForm(hook) : emptyHookForm();
 		name = values.name;
 		method = values.method;
@@ -63,9 +68,10 @@
 		enabled = values.enabled;
 	});
 
-	async function submit(event: SubmitEvent): Promise<void> {
-		event.preventDefault();
-		const saved = await onSubmit({
+	const canTest = $derived(mode === 'create' ? url.trim() !== '' : Boolean(hook));
+
+	function formValues(): HookFormValues {
+		return {
 			name,
 			type: 'http',
 			method,
@@ -76,10 +82,19 @@
 			secretHeader,
 			secretPrefix,
 			enabled
-		});
+		};
+	}
+
+	async function submit(event: SubmitEvent): Promise<void> {
+		event.preventDefault();
+		const saved = await onSubmit(formValues());
 		// The secret is write-only: never keep it in component state after submit.
 		secret = '';
 		if (saved) open = false;
+	}
+
+	async function testCurrent(): Promise<void> {
+		await onTest?.(formValues());
 	}
 </script>
 
@@ -93,7 +108,9 @@
 	<form class="space-y-4" onsubmit={submit}>
 		<div class="flex flex-wrap items-center gap-2">
 			<div class="min-w-0 flex-1 space-y-2">
-				<label class="text-sm font-medium" for="hook-name">Name</label>
+				<label class="text-sm font-medium" for="hook-name">
+					Name<span class="ml-0.5 text-rose-500" aria-hidden="true">*</span>
+				</label>
 				<Input id="hook-name" bind:value={name} placeholder="slack-notify" autocomplete="off" required />
 			</div>
 			{#if mode === 'edit'}
@@ -105,10 +122,13 @@
 
 		<div class="grid gap-4 sm:grid-cols-[8rem_1fr]">
 			<div class="space-y-2">
-				<label class="text-sm font-medium" for="hook-method">Method</label>
+				<label class="text-sm font-medium" for="hook-method">
+					Method<span class="ml-0.5 text-rose-500" aria-hidden="true">*</span>
+				</label>
 				<select
 					id="hook-method"
 					bind:value={method}
+					required
 					class="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 shadow-sm outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
 				>
 					{#each HOOK_METHODS as option (option)}
@@ -117,7 +137,9 @@
 				</select>
 			</div>
 			<div class="space-y-2">
-				<label class="text-sm font-medium" for="hook-url">URL</label>
+				<label class="text-sm font-medium" for="hook-url">
+					URL<span class="ml-0.5 text-rose-500" aria-hidden="true">*</span>
+				</label>
 				<Input
 					id="hook-url"
 					bind:value={url}
@@ -213,9 +235,11 @@
 			{#if onTest}
 				<Button
 					variant="secondary"
-					onclick={() => void onTest?.()}
-					disabled={saving || testing || !hook}
-					title={hook ? 'Send a test request with the stored config' : 'Save the hook before testing it'}
+					onclick={() => void testCurrent()}
+					disabled={saving || testing || !canTest}
+					title={mode === 'create'
+						? 'Send a test request with the current form (not saved)'
+						: 'Send a test request with the stored config'}
 				>
 					{testing ? 'Testing…' : 'Test hook'}
 				</Button>

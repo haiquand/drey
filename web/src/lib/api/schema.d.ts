@@ -76,6 +76,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/hooks/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Test a transient hook config without persisting it */
+        post: operations["testHookConfig"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/hooks/{id}": {
         parameters: {
             query?: never;
@@ -881,6 +898,13 @@ export interface components {
             /** Format: date-time */
             updated_at: string;
         };
+        RepositorySnapshotSummary: {
+            available: boolean;
+            /** Format: int64 */
+            count: number;
+            latest?: components["schemas"]["SnapshotResponse"];
+            repo_id: string;
+        };
         RestoreRequest: {
             /**
              * Format: uri
@@ -1003,6 +1027,19 @@ export interface components {
             running: number;
             /** Format: int64 */
             runs: number;
+            /** Format: int64 */
+            snapshots: number;
+        };
+        StateIssueResponse: {
+            id: string;
+            kind: string;
+            message: string;
+            name: string;
+            operation?: string;
+            status: string;
+            /** Format: date-time */
+            timestamp: string;
+            warnings?: string[] | null;
         };
         StateResponse: {
             /**
@@ -1015,8 +1052,15 @@ export interface components {
             backups: components["schemas"]["BackupResponse"][] | null;
             counts: components["schemas"]["StateCountsResponse"];
             default_repo_dir?: string;
+            default_timezone: string;
+            recent_issues: components["schemas"]["StateIssueResponse"][] | null;
             recent_runs: components["schemas"]["RunResponse"][] | null;
             repositories: components["schemas"]["RepositoryResponse"][] | null;
+            snapshot_counts: {
+                [key: string]: number;
+            };
+            snapshot_summaries: components["schemas"]["RepositorySnapshotSummary"][] | null;
+            snapshots_available: boolean;
             version: components["schemas"]["VersionResponse"];
         };
         TokenListResponse: {
@@ -1047,6 +1091,30 @@ export interface components {
             /** Format: date-time */
             revoked_at?: string;
             token?: string;
+        };
+        TransientHookTestRequest: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/TransientHookTestRequest.json
+             */
+            readonly $schema?: string;
+            /** @description Body template with {{status}} placeholders */
+            body_template?: string;
+            /** @description Static request headers */
+            headers?: {
+                [key: string]: string;
+            };
+            /** @description HTTP method (GET, POST or PUT) */
+            method?: string;
+            /** @description Transient hook secret (never persisted or returned) */
+            secret?: string;
+            /** @description Header that receives the hook secret */
+            secret_header?: string;
+            /** @description Prefix prepended to the hook secret */
+            secret_prefix?: string;
+            /** @description Hook endpoint URL */
+            url: string;
         };
         TreeNode: {
             /** Format: int64 */
@@ -1446,6 +1514,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HookResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    testHookConfig: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TransientHookTestRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HookTestResponse"];
                 };
             };
             /** @description Error */
