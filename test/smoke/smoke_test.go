@@ -33,22 +33,38 @@ type versionInfo struct {
 }
 
 type stateCounts struct {
-	Repos         int `json:"repos"`
-	Backups         int `json:"backups"`
-	Runs          int `json:"runs"`
-	Running       int `json:"running"`
-	Interrupted   int `json:"interrupted"`
-	Failed        int `json:"failed"`
-	Jobs    int `json:"jobs"`
-	JobRuns int `json:"job_runs"`
+	Repos       int `json:"repos"`
+	Backups     int `json:"backups"`
+	Runs        int `json:"runs"`
+	Running     int `json:"running"`
+	Interrupted int `json:"interrupted"`
+	Failed      int `json:"failed"`
+	Jobs        int `json:"jobs"`
+	JobRuns     int `json:"job_runs"`
+	Snapshots   int `json:"snapshots"`
+}
+
+type stateIssue struct {
+	ID        string    `json:"id"`
+	Kind      string    `json:"kind"`
+	Name      string    `json:"name"`
+	Status    string    `json:"status"`
+	Operation string    `json:"operation,omitempty"`
+	Message   string    `json:"message"`
+	Warnings  []string  `json:"warnings,omitempty"`
+	Timestamp time.Time `json:"timestamp"`
 }
 
 type stateResponse struct {
-	Version        versionInfo  `json:"version"`
-	DefaultRepoDir string       `json:"default_repo_dir"`
-	Repositories   []repository `json:"repositories"`
-	Backups          []backup       `json:"backups"`
-	Counts         stateCounts  `json:"counts"`
+	Version            versionInfo    `json:"version"`
+	DefaultRepoDir     string         `json:"default_repo_dir"`
+	DefaultTimezone    string         `json:"default_timezone"`
+	Repositories       []repository   `json:"repositories"`
+	Backups            []backup       `json:"backups"`
+	Counts             stateCounts    `json:"counts"`
+	SnapshotsAvailable bool           `json:"snapshots_available"`
+	SnapshotCounts     map[string]int `json:"snapshot_counts"`
+	RecentIssues       []stateIssue   `json:"recent_issues"`
 }
 
 type repository struct {
@@ -86,7 +102,7 @@ type backup struct {
 
 type run struct {
 	ID         string          `json:"id"`
-	BackupID     *string         `json:"backup_id,omitempty"`
+	BackupID   *string         `json:"backup_id,omitempty"`
 	RepoID     string          `json:"repo_id"`
 	Operation  string          `json:"operation"`
 	Status     string          `json:"status"`
@@ -133,13 +149,13 @@ type jobStepRun struct {
 }
 
 type jobRun struct {
-	ID       string                `json:"id"`
-	Trigger  string                `json:"trigger"`
-	Status   string                `json:"status"`
-	ErrorMsg string                `json:"error_msg,omitempty"`
+	ID       string          `json:"id"`
+	Trigger  string          `json:"trigger"`
+	Status   string          `json:"status"`
+	ErrorMsg string          `json:"error_msg,omitempty"`
 	Warnings []jobRunWarning `json:"warnings"`
 	Steps    []jobStepRun    `json:"steps"`
-	Finished *time.Time            `json:"finished_at,omitempty"`
+	Finished *time.Time      `json:"finished_at,omitempty"`
 }
 
 type jobRunTrigger struct {
@@ -162,12 +178,28 @@ func TestDreySmoke(t *testing.T) {
 	server := startDreyServer(t, resticBin)
 
 	var (
-		repo       repository
+		repo         repository
 		backupRecord backup
-		sourceDir  string
-		firstRun   run
-		secondRun  run
+		sourceDir    string
+		firstRun     run
+		secondRun    run
 	)
+
+	t.Run("startup creates data directories", func(t *testing.T) {
+		for _, name := range []string{"restic-repos", "gitops"} {
+			path := filepath.Join(server.dataDir, name)
+			info, err := os.Stat(path)
+			if err != nil {
+				t.Fatalf("startup did not create %s: %v", path, err)
+			}
+			if !info.IsDir() {
+				t.Fatalf("%s is not a directory", path)
+			}
+			if got := info.Mode().Perm(); got != os.FileMode(0o750) {
+				t.Fatalf("%s mode = %04o, want 0750", path, got)
+			}
+		}
+	})
 
 	t.Run("health docs and admin auth", func(t *testing.T) {
 		health := server.request(t, http.MethodGet, "/healthz", nil, false)
@@ -231,6 +263,15 @@ func TestDreySmoke(t *testing.T) {
 		}
 		if want := filepath.Join(server.dataDir, "restic-repos"); state.DefaultRepoDir != want {
 			t.Fatalf("default_repo_dir = %q, want %q", state.DefaultRepoDir, want)
+		}
+		if state.DefaultTimezone == "" {
+			t.Fatal("state default_timezone is empty")
+		}
+		if !state.SnapshotsAvailable {
+			t.Fatal("state snapshots_available = false, want true")
+		}
+		if state.Counts.Snapshots != 0 {
+			t.Fatalf("initial state counts.snapshots = %d, want 0", state.Counts.Snapshots)
 		}
 	})
 
@@ -364,6 +405,16 @@ func TestDreySmoke(t *testing.T) {
 		if !snapshots.Snapshots[0].IsLatest {
 			t.Fatal("the only snapshot is not marked is_latest")
 		}
+		state := getState(t, server)
+		if !state.SnapshotsAvailable {
+			t.Fatal("state snapshots_available = false after first backup")
+		}
+		if state.Counts.Snapshots != 1 {
+			t.Fatalf("state counts.snapshots = %d after first backup, want 1", state.Counts.Snapshots)
+		}
+		if got := state.SnapshotCounts[repo.ID]; got != 1 {
+			t.Fatalf("state snapshot_counts[%s] = %d, want 1", repo.ID, got)
+		}
 	})
 
 	t.Run("second backup cross-verified with restic CLI", func(t *testing.T) {
@@ -459,6 +510,84 @@ func TestDreySmoke(t *testing.T) {
 		requireZipEntry(t, reader, "source/alpha.txt", "alpha v2\n")
 		requireZipEntry(t, reader, "source/nested/beta.txt", "beta v1\n")
 		requireZipEntry(t, reader, "source/nested/new.txt", "new payload\n")
+	})
+
+	t.Run("stateless hook test endpoint", func(t *testing.T) {
+		const (
+			secret     = "smoke-transient-hook-secret-0123456789"
+			customHead = "smoke-custom-value"
+		)
+		var (
+			mu        sync.Mutex
+			method    string
+			path      string
+			secretHdr string
+			customHdr string
+			body      string
+		)
+		target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			payload, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+			mu.Lock()
+			method = r.Method
+			path = r.URL.Path
+			secretHdr = r.Header.Get("X-Api-Key")
+			customHdr = r.Header.Get("X-Custom")
+			body = string(payload)
+			mu.Unlock()
+			w.WriteHeader(http.StatusNoContent)
+		}))
+		t.Cleanup(target.Close)
+
+		res := server.api(t, http.MethodPost, "/api/v1/hooks/test", map[string]any{
+			"url":           target.URL + "/stateless",
+			"method":        http.MethodPost,
+			"headers":       map[string]string{"Content-Type": "application/json", "X-Custom": customHead},
+			"body_template": `{"status":"{{status}}"}`,
+			"secret":        secret,
+			"secret_header": "X-Api-Key",
+			"secret_prefix": "Token ",
+		})
+		requireStatus(t, res, http.StatusOK)
+		if bytes.Contains(res.Body, []byte(secret)) {
+			t.Fatalf("stateless hook test response leaked the secret: %s", truncateBody(res.Body))
+		}
+		var result struct {
+			StatusCode int   `json:"status_code"`
+			DurationMS int64 `json:"duration_ms"`
+		}
+		res.decode(t, &result)
+		if result.StatusCode != http.StatusNoContent {
+			t.Fatalf("stateless hook test status_code = %d, want 204", result.StatusCode)
+		}
+
+		mu.Lock()
+		gotMethod, gotPath, gotSecret, gotCustom, gotBody := method, path, secretHdr, customHdr, body
+		mu.Unlock()
+		if gotMethod != http.MethodPost || gotPath != "/stateless" {
+			t.Fatalf("stateless hook request = %s %s, want POST /stateless", gotMethod, gotPath)
+		}
+		if gotSecret != "Token "+secret {
+			t.Fatalf("stateless hook secret header = %q, want %q", gotSecret, "Token "+secret)
+		}
+		if gotCustom != customHead {
+			t.Fatalf("stateless hook custom header = %q, want %q", gotCustom, customHead)
+		}
+		if gotBody != `{"status":"test"}` {
+			t.Fatalf("stateless hook request body = %q", gotBody)
+		}
+		if bytes.Contains([]byte(server.logs.String()), []byte(secret)) {
+			t.Fatal("stateless hook test leaked the secret into server logs")
+		}
+
+		list := server.api(t, http.MethodGet, "/api/v1/hooks", nil)
+		requireStatus(t, list, http.StatusOK)
+		var hooksList struct {
+			Hooks []hook `json:"hooks"`
+		}
+		list.decode(t, &hooksList)
+		if len(hooksList.Hooks) != 0 {
+			t.Fatalf("stateless hook test persisted hooks: %+v", hooksList.Hooks)
+		}
 	})
 
 	t.Run("job webhooks and non-fatal hook warnings", func(t *testing.T) {
@@ -563,6 +692,26 @@ func TestDreySmoke(t *testing.T) {
 		if len(failureDetail.Steps) != 1 || failureDetail.Steps[0].Status != "failed" {
 			t.Fatalf("failure job steps = %+v", failureDetail.Steps)
 		}
+
+		state := getState(t, server)
+		var warningIssue *stateIssue
+		for i := range state.RecentIssues {
+			issue := &state.RecentIssues[i]
+			if issue.ID == successRunID {
+				warningIssue = issue
+				break
+			}
+		}
+		if warningIssue == nil {
+			t.Fatalf("warning-bearing job run %s missing from recent_issues: %+v",
+				successRunID, state.RecentIssues)
+		}
+		if warningIssue.Kind != "job" || warningIssue.Name != successJob.Name {
+			t.Fatalf("recent issue = %+v, want job/%s", *warningIssue, successJob.Name)
+		}
+		if warningIssue.Status == "" || warningIssue.Message == "" || len(warningIssue.Warnings) == 0 {
+			t.Fatalf("recent issue missing warning details: %+v", *warningIssue)
+		}
 	})
 }
 
@@ -571,6 +720,15 @@ func requireID(t *testing.T, kind, id string) {
 	if strings.TrimSpace(id) == "" {
 		t.Fatalf("%s is empty; an earlier smoke step failed", kind)
 	}
+}
+
+func getState(t *testing.T, server *serverProcess) stateResponse {
+	t.Helper()
+	res := server.api(t, http.MethodGet, "/api/v1/state", nil)
+	requireStatus(t, res, http.StatusOK)
+	var state stateResponse
+	res.decode(t, &state)
+	return state
 }
 
 func startBackup(t *testing.T, server *serverProcess, backupID string) run {

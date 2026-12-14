@@ -4,11 +4,24 @@ import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { apiRequest, expect, login, test, type DreyServer } from './fixtures';
 
+interface StateIssueResponse {
+	id: string;
+	kind: string;
+	name: string;
+	status: string;
+	message: string;
+	warnings?: string[] | null;
+	timestamp: string;
+}
+
 interface StateResponse {
 	repositories: { id: string; name: string }[];
 	backups: { id: string; name: string }[];
-	counts: { repos: number; backups: number; runs: number };
+	counts: { repos: number; backups: number; runs: number; snapshots: number };
 	default_repo_dir?: string;
+	default_timezone: string;
+	snapshots_available: boolean;
+	recent_issues: StateIssueResponse[] | null;
 }
 
 interface RepositoryResponse {
@@ -105,7 +118,7 @@ test.describe.serial('Drey golden paths', () => {
 			['Repositories', state.counts.repos],
 			['Backups', state.counts.backups],
 			['Runs', state.counts.runs],
-			['Snapshots', 0]
+			['Snapshots', state.counts.snapshots]
 		] as const;
 		for (const [label, count] of expected) {
 			const card = page.getByRole('main').getByRole('link', { name: new RegExp(label) }).first();
@@ -125,10 +138,14 @@ test.describe.serial('Drey golden paths', () => {
 		await page.getByRole('button', { name: 'Add repository' }).first().click();
 		const dialog = page.getByRole('dialog');
 		await expect(dialog).toBeVisible();
+		await expect(dialog.getByRole('button', { name: /validate path/i })).toHaveCount(0);
 		await dialog.locator('#repository-name').fill(repoName);
 
 		const location = dialog.locator('#repository-location');
 		await expect(location).toBeDisabled();
+		await expect(location).toHaveClass(/bg-slate-100/);
+		await expect(location).toHaveClass(/cursor-not-allowed/);
+		await expect(location).toHaveClass(/select-none/);
 		await expect(location).toHaveValue(`${defaultRepoDir}/${repoName}`);
 		const customPath = dialog.getByRole('checkbox');
 		await customPath.check();
@@ -147,6 +164,31 @@ test.describe.serial('Drey golden paths', () => {
 		await expect(dialog).toBeHidden();
 		await expect(page.getByRole('heading', { name: repoName, level: 2 })).toBeVisible();
 
+		// Attach mode auto-validates inline on debounce and blur without a validate button.
+		await page.getByRole('button', { name: 'Add repository' }).first().click();
+		const attachDialog = page.getByRole('dialog');
+		await expect(attachDialog).toBeVisible();
+		await expect(attachDialog.getByRole('button', { name: /validate path/i })).toHaveCount(0);
+		await attachDialog.locator('#repository-origin').selectOption('attach');
+		const attachLocation = attachDialog.locator('#repository-location');
+		await expect(attachLocation).toBeEnabled();
+		await attachLocation.fill(`${defaultRepoDir}/${repoName}`);
+		await expect(attachDialog.getByText(/existing restic repository/i)).toBeVisible({ timeout: 10_000 });
+		await expect(attachDialog.locator('#repository-name')).toHaveValue(repoName);
+		await attachLocation.fill(path.join(server.tempDir, 'missing-attach-path'));
+		await attachLocation.blur();
+		await expect(attachDialog.getByText(/path does not exist/i)).toBeVisible({ timeout: 10_000 });
+		await attachDialog.getByRole('button', { name: 'Close' }).click();
+		await expect(attachDialog).toBeHidden();
+
+		const { data: reposAfterCreate } = await apiRequest<{ repositories: { id: string; name: string }[] }>(
+			server,
+			'GET',
+			'/api/v1/repos'
+		);
+		const createdRepo = reposAfterCreate.repositories.find((candidate) => candidate.name === repoName);
+		if (!createdRepo) throw new Error('created repository was not found');
+
 		sourceDir = path.join(server.tempDir, 'source');
 		await fs.mkdir(path.join(sourceDir, 'nested'), { recursive: true });
 		await fs.writeFile(path.join(sourceDir, 'alpha.txt'), 'alpha from playwright\n');
@@ -157,11 +199,21 @@ test.describe.serial('Drey golden paths', () => {
 		await page.getByRole('button', { name: 'Create backup' }).first().click();
 		const backupDialog = page.getByRole('dialog');
 		await expect(backupDialog).toBeVisible();
-		await backupDialog.locator('#backup-name').fill(backupName);
-		await backupDialog.locator('#backup-repo').selectOption({ label: repoName });
-		await backupDialog.locator('#backup-sources').fill(sourceDir);
+		await expect(backupDialog.locator('#backup-repo')).toHaveValue(createdRepo.id);
+		await expect(backupDialog.locator('#backup-repo')).not.toContainText('Select a repository');
 		const cronFieldset = backupDialog.locator('fieldset').filter({ hasText: 'Cron schedule' });
-		await cronFieldset.getByRole('checkbox').check();
+		await expect(cronFieldset.getByRole('checkbox')).toBeChecked();
+		await expect(cronFieldset.getByRole('checkbox')).toBeDisabled();
+		const browserTimezone = await page.evaluate(
+			() => Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
+		);
+		const expectedTimezone =
+			state.default_timezone && state.default_timezone !== 'Local'
+				? state.default_timezone
+				: browserTimezone || 'UTC';
+		await expect(backupDialog.locator('#backup-schedule-timezone')).toHaveValue(expectedTimezone);
+		await backupDialog.locator('#backup-name').fill(backupName);
+		await backupDialog.locator('#backup-sources').fill(sourceDir);
 		await backupDialog.locator('#backup-schedule-cron').fill('0 2 * * *');
 		await backupDialog.locator('#backup-schedule-timezone').fill('UTC');
 
@@ -251,8 +303,12 @@ test.describe.serial('Drey golden paths', () => {
 	});
 
 	test('Path 4: hook defaults, adjacent test button, job run warnings', async ({ page, server }) => {
+		let statelessRequests = 0;
+		let statelessAuthorization = '';
 		const webhook = http.createServer((request, response) => {
 			if ((request.url ?? '').startsWith('/ok')) {
+				statelessRequests += 1;
+				statelessAuthorization = request.headers.authorization ?? '';
 				response.writeHead(204).end();
 				return;
 			}
@@ -262,6 +318,8 @@ test.describe.serial('Drey golden paths', () => {
 		const webhookPort = (webhook.address() as AddressInfo).port;
 		const hookName = 'e2e-failing-hook';
 		const hookURL = `http://127.0.0.1:${webhookPort}/fail`;
+		const hookOKURL = `http://127.0.0.1:${webhookPort}/ok`;
+		const transientSecret = 'e2e-transient-hook-secret-0123456789';
 
 		try {
 			await login(page, server);
@@ -282,6 +340,22 @@ test.describe.serial('Drey golden paths', () => {
 				expect(testBox.x).toBeLessThan(saveBox.x);
 			}
 			await dialog.locator('#hook-name').fill(hookName);
+			await dialog.locator('#hook-url').fill(hookOKURL);
+			await dialog.locator('#hook-secret').fill(transientSecret);
+			await expect(testButton).toBeEnabled();
+			const statelessResponse = page.waitForResponse(
+				(response) => response.request().method() === 'POST' && response.url().endsWith('/api/v1/hooks/test')
+			);
+			await testButton.click();
+			const testResult = await statelessResponse;
+			expect(testResult.status()).toBe(200);
+			expect(await testResult.text()).not.toContain(transientSecret);
+			await expect(page.getByText('Hook test succeeded', { exact: true })).toBeVisible();
+			expect(statelessRequests).toBe(1);
+			expect(statelessAuthorization).toBe(`Bearer ${transientSecret}`);
+			const { data: beforeSave } = await apiRequest<{ hooks: unknown[] }>(server, 'GET', '/api/v1/hooks');
+			expect(beforeSave.hooks ?? []).toHaveLength(0);
+
 			await dialog.locator('#hook-url').fill(hookURL);
 			await saveButton.click();
 			await expect(dialog).toBeHidden();
@@ -324,9 +398,13 @@ test.describe.serial('Drey golden paths', () => {
 				return data.runs?.[0]?.warnings?.length ?? 0;
 			}, { timeout: 30_000 }).toBeGreaterThan(0);
 
-			await page.reload();
-			await expect(page.getByText(/warning/i).first()).toBeVisible({ timeout: 15_000 });
-			await page.goto(`${server.baseURL}/jobs/runs/${run.id}`);
+			await page.goto(`${server.baseURL}/`);
+			const issueLink = page.locator(`a[href="/jobs/runs/${run.id}"]`);
+			await expect(issueLink).toBeVisible({ timeout: 15_000 });
+			await expect(issueLink).toContainText(jobName);
+			await expect(issueLink).toContainText(/HTTP 500|non-2xx|hook returned|warning/i);
+			await issueLink.click();
+			await expect(page).toHaveURL(new RegExp(`/jobs/runs/${run.id}$`));
 			await expect(page.getByText('Hook warnings (1)', { exact: true })).toBeVisible();
 			await expect(page.getByText(/HTTP 500|non-2xx|hook returned/i).first()).toBeVisible();
 		} finally {
