@@ -1,0 +1,140 @@
+import { test as base, expect } from '@playwright/test';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { once } from 'node:events';
+import { promises as fs } from 'node:fs';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+
+export interface DreyServer {
+	baseURL: string;
+	dataDir: string;
+	tempDir: string;
+	adminToken: string;
+	process: ChildProcess;
+}
+
+async function freePort(): Promise<number> {
+	const server = net.createServer();
+	await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+	const address = server.address();
+	if (!address || typeof address === 'string') {
+		server.close();
+		throw new Error('could not allocate a localhost port for drey-server');
+	}
+	const port = address.port;
+	await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
+	return port;
+}
+
+async function waitForHealth(baseURL: string, child: ChildProcess): Promise<void> {
+	const deadline = Date.now() + 30_000;
+	let lastError = '';
+	while (Date.now() < deadline) {
+		if (child.exitCode !== null) {
+			throw new Error(`drey-server exited before becoming healthy (code ${child.exitCode})`);
+		}
+		try {
+			const response = await fetch(`${baseURL}/healthz`);
+			if (response.ok) return;
+			lastError = `HTTP ${response.status}`;
+		} catch (error) {
+			lastError = error instanceof Error ? error.message : String(error);
+		}
+		await new Promise((resolve) => setTimeout(resolve, 150));
+	}
+	throw new Error(`timed out waiting for drey-server /healthz: ${lastError}`);
+}
+
+async function stopServer(child: ChildProcess): Promise<void> {
+	if (child.exitCode !== null) return;
+	child.kill('SIGTERM');
+	const timeout = setTimeout(() => child.kill('SIGKILL'), 10_000);
+	try {
+		await once(child, 'exit');
+	} catch {
+		// The process may already be gone.
+	} finally {
+		clearTimeout(timeout);
+	}
+}
+
+const ADMIN_TOKEN = 'e2e-admin-token-0123456789abcdef';
+const MASTER_KEY = '0123456789abcdef'.repeat(4);
+
+export const test = base.extend<Record<string, never>, { server: DreyServer }>({
+	server: [
+		async ({}, use) => {
+			const serverBin = path.resolve(process.cwd(), '..', 'bin', 'drey-server');
+			try {
+				await fs.access(serverBin);
+			} catch {
+				throw new Error(`missing ${serverBin}; run "make e2e-test" so the web assets and server binary are built`);
+			}
+
+			const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'drey-e2e-'));
+			const dataDir = path.join(tempDir, 'data');
+			const cacheDir = path.join(tempDir, 'restic-cache');
+			const port = await freePort();
+			const baseURL = `http://127.0.0.1:${port}`;
+			const child = spawn(serverBin, [], {
+				env: {
+					...process.env,
+					DREY_DATA_DIR: dataDir,
+					DREY_LISTEN: `127.0.0.1:${port}`,
+					DREY_MASTER_KEY: MASTER_KEY,
+					DREY_ADMIN_TOKEN: ADMIN_TOKEN,
+					DREY_RESTIC_PATH: process.env.DREY_RESTIC_PATH || 'restic',
+					DREY_LOG_LEVEL: process.env.DREY_E2E_LOG_LEVEL || 'warn',
+					RESTIC_CACHE_DIR: cacheDir
+				},
+				stdio: ['ignore', 'pipe', 'pipe']
+			});
+			const output: string[] = [];
+			child.stdout?.on('data', (chunk) => output.push(String(chunk)));
+			child.stderr?.on('data', (chunk) => output.push(String(chunk)));
+
+			try {
+				await waitForHealth(baseURL, child);
+			} catch (error) {
+				await stopServer(child);
+				await fs.rm(tempDir, { recursive: true, force: true });
+				throw new Error(`${error instanceof Error ? error.message : String(error)}\n${output.join('')}`);
+			}
+
+			await use({ baseURL, dataDir, tempDir, adminToken: ADMIN_TOKEN, process: child });
+
+			await stopServer(child);
+			await fs.rm(tempDir, { recursive: true, force: true });
+		},
+		{ scope: 'worker' }
+	]
+});
+
+export { expect };
+
+export async function login(page: import('@playwright/test').Page, server: DreyServer): Promise<void> {
+	await page.goto(server.baseURL);
+	await page.locator('#admin-token').fill(server.adminToken);
+	await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+	await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible();
+}
+
+export async function apiRequest<T>(
+	server: DreyServer,
+	method: string,
+	requestPath: string,
+	body?: unknown
+): Promise<{ status: number; data: T }> {
+	const response = await fetch(`${server.baseURL}${requestPath}`, {
+		method,
+		headers: {
+			Authorization: `Bearer ${server.adminToken}`,
+			...(body === undefined ? {} : { 'Content-Type': 'application/json' })
+		},
+		body: body === undefined ? undefined : JSON.stringify(body)
+	});
+	const text = await response.text();
+	const data = text ? (JSON.parse(text) as T) : (undefined as T);
+	return { status: response.status, data };
+}

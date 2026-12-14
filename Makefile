@@ -1,4 +1,4 @@
-.PHONY: test smoke-test dev-server build-server build-agent build-desktop build-all web-test web-check web-build check-arch clean
+.PHONY: test smoke-test e2e-test dev-server build-server build-agent build-desktop build-all web-test web-check web-build check-arch clean
 
 BIN_DIR ?= bin
 
@@ -14,6 +14,13 @@ smoke-test:
 	$(MAKE) web-build
 	$(MAKE) build-server
 	CGO_ENABLED=1 go test -v -tags=smoke ./test/smoke/...
+
+# Playwright golden-path suite (issue #61). The browser tests drive the real
+# compiled server and web assets against temporary data directories.
+e2e-test:
+	$(MAKE) web-build
+	$(MAKE) build-server
+	mise exec -- pnpm --dir web e2e
 
 build-server:
 	mkdir -p $(BIN_DIR)
