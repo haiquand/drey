@@ -19,7 +19,7 @@ import (
 func TestStartBackupCompletes(t *testing.T) {
 	env := newTestEnv(t)
 	repository := env.createRepositoryViaStore("run-complete", "/srv/restic/run", "run-password")
-	plan := env.createPlanViaStore("run-complete-plan", repository, "/data", "/etc")
+	backup := env.createBackupViaStore("run-complete-backup", repository, "/data", "/etc")
 
 	env.restic.backupFn = func(_ context.Context, _ core.Repository, opts core.BackupOptions) (*core.BackupResult, error) {
 		return &core.BackupResult{
@@ -34,7 +34,7 @@ func TestStartBackupCompletes(t *testing.T) {
 		}, nil
 	}
 
-	rec := env.request(http.MethodPost, "/api/v1/plans/"+plan.ID+"/backup", nil)
+	rec := env.request(http.MethodPost, "/api/v1/backups/"+backup.ID+"/backup", nil)
 	if rec.Code != http.StatusAccepted {
 		t.Fatalf("status = %d, want 202: %s", rec.Code, rec.Body.String())
 	}
@@ -76,7 +76,7 @@ func TestStartBackupCompletes(t *testing.T) {
 		t.Fatalf("runner run id = %q, want the stored run id %q", calls[0].RunID, accepted.ID)
 	}
 	if strings.Join(calls[0].Paths, ",") != "/data,/etc" {
-		t.Fatalf("paths = %v, want plan sources", calls[0].Paths)
+		t.Fatalf("paths = %v, want backup sources", calls[0].Paths)
 	}
 
 	detail := env.request(http.MethodGet, "/api/v1/runs/"+accepted.ID, nil)
@@ -93,7 +93,7 @@ func TestStartBackupCompletes(t *testing.T) {
 func TestStartBackupWarningsExitCode3(t *testing.T) {
 	env := newTestEnv(t)
 	repository := env.createRepositoryViaStore("run-warn", "/srv/restic/warn", "p")
-	plan := env.createPlanViaStore("run-warn-plan", repository, "/data")
+	backup := env.createBackupViaStore("run-warn-backup", repository, "/data")
 
 	env.restic.backupFn = func(_ context.Context, _ core.Repository, opts core.BackupOptions) (*core.BackupResult, error) {
 		return &core.BackupResult{
@@ -108,7 +108,7 @@ func TestStartBackupWarningsExitCode3(t *testing.T) {
 		}, nil
 	}
 
-	rec := env.request(http.MethodPost, "/api/v1/plans/"+plan.ID+"/backup", nil)
+	rec := env.request(http.MethodPost, "/api/v1/backups/"+backup.ID+"/backup", nil)
 	if rec.Code != http.StatusAccepted {
 		t.Fatalf("status = %d, want 202", rec.Code)
 	}
@@ -128,7 +128,7 @@ func TestStartBackupFailureIsSanitized(t *testing.T) {
 	env := newTestEnv(t)
 	const password = "run-failure-password"
 	repository := env.createRepositoryViaStore("run-fail", "/srv/restic/fail", password)
-	plan := env.createPlanViaStore("run-fail-plan", repository, "/data")
+	backup := env.createBackupViaStore("run-fail-backup", repository, "/data")
 
 	env.restic.backupFn = func(_ context.Context, _ core.Repository, opts core.BackupOptions) (*core.BackupResult, error) {
 		return &core.BackupResult{
@@ -141,7 +141,7 @@ func TestStartBackupFailureIsSanitized(t *testing.T) {
 		}, errors.New("restic backup exited with status 12: Fatal: wrong password " + password)
 	}
 
-	rec := env.request(http.MethodPost, "/api/v1/plans/"+plan.ID+"/backup", nil)
+	rec := env.request(http.MethodPost, "/api/v1/backups/"+backup.ID+"/backup", nil)
 	if rec.Code != http.StatusAccepted {
 		t.Fatalf("status = %d, want 202", rec.Code)
 	}
@@ -168,7 +168,7 @@ func TestStartBackupFailureIsSanitized(t *testing.T) {
 func TestCancelRun(t *testing.T) {
 	env := newTestEnv(t)
 	repository := env.createRepositoryViaStore("run-cancel", "/srv/restic/cancel", "p")
-	plan := env.createPlanViaStore("run-cancel-plan", repository, "/data")
+	backup := env.createBackupViaStore("run-cancel-backup", repository, "/data")
 
 	started := make(chan struct{})
 	release := make(chan struct{})
@@ -182,7 +182,7 @@ func TestCancelRun(t *testing.T) {
 		}
 	}
 
-	rec := env.request(http.MethodPost, "/api/v1/plans/"+plan.ID+"/backup", nil)
+	rec := env.request(http.MethodPost, "/api/v1/backups/"+backup.ID+"/backup", nil)
 	if rec.Code != http.StatusAccepted {
 		t.Fatalf("status = %d, want 202", rec.Code)
 	}
@@ -250,16 +250,16 @@ func TestCancelRunConflicts(t *testing.T) {
 func TestStartBackupValidation(t *testing.T) {
 	env := newTestEnv(t)
 	repository := env.createRepositoryViaStore("run-validation", "/srv/restic/rv", "p")
-	emptyPlan, err := env.store.CreatePlan(t.Context(), store.CreatePlanParams{Name: "empty-plan", RepoID: repository.ID})
+	emptyBackup, err := env.store.CreateBackup(t.Context(), store.CreateBackupParams{Name: "empty-backup", RepoID: repository.ID})
 	if err != nil {
-		t.Fatalf("CreatePlan() error = %v", err)
+		t.Fatalf("CreateBackup() error = %v", err)
 	}
 
-	if got := env.request(http.MethodPost, "/api/v1/plans/"+emptyPlan.ID+"/backup", nil).Code; got != http.StatusBadRequest {
-		t.Fatalf("empty plan status = %d, want 400", got)
+	if got := env.request(http.MethodPost, "/api/v1/backups/"+emptyBackup.ID+"/backup", nil).Code; got != http.StatusBadRequest {
+		t.Fatalf("empty backup status = %d, want 400", got)
 	}
-	if got := env.request(http.MethodPost, "/api/v1/plans/missing/backup", nil).Code; got != http.StatusNotFound {
-		t.Fatalf("missing plan status = %d, want 404", got)
+	if got := env.request(http.MethodPost, "/api/v1/backups/missing/backup", nil).Code; got != http.StatusNotFound {
+		t.Fatalf("missing backup status = %d, want 404", got)
 	}
 	_, _, _, backups := env.restic.counts()
 	if backups != 0 {
@@ -270,10 +270,10 @@ func TestStartBackupValidation(t *testing.T) {
 func TestStartBackupAfterShutdown(t *testing.T) {
 	env := newTestEnv(t)
 	repository := env.createRepositoryViaStore("run-shutdown", "/srv/restic/shutdown", "p")
-	plan := env.createPlanViaStore("run-shutdown-plan", repository, "/data")
+	backup := env.createBackupViaStore("run-shutdown-backup", repository, "/data")
 	env.server.Close()
 
-	if got := env.request(http.MethodPost, "/api/v1/plans/"+plan.ID+"/backup", nil).Code; got != http.StatusServiceUnavailable {
+	if got := env.request(http.MethodPost, "/api/v1/backups/"+backup.ID+"/backup", nil).Code; got != http.StatusServiceUnavailable {
 		t.Fatalf("status = %d, want 503", got)
 	}
 }
@@ -282,7 +282,7 @@ func TestListRuns(t *testing.T) {
 	env := newTestEnv(t)
 	first := env.createRepositoryViaStore("run-list-a", "/srv/restic/la", "p")
 	second := env.createRepositoryViaStore("run-list-b", "/srv/restic/lb", "p")
-	plan := env.createPlanViaStore("run-list-plan", first, "/data")
+	backup := env.createBackupViaStore("run-list-backup", first, "/data")
 
 	base := time.Date(2026, 7, 8, 9, 10, 11, 0, time.UTC)
 	statuses := []store.RunStatus{store.RunStatusCompleted, store.RunStatusFailed, store.RunStatusRunning}
@@ -305,8 +305,8 @@ func TestListRuns(t *testing.T) {
 			}
 		}
 	}
-	if _, err := env.store.CreateRun(t.Context(), store.CreateRunParams{RepoID: first.ID, PlanID: &plan.ID, Operation: "backup", StartedAt: base.Add(time.Hour)}); err != nil {
-		t.Fatalf("CreateRun(plan) error = %v", err)
+	if _, err := env.store.CreateRun(t.Context(), store.CreateRunParams{RepoID: first.ID, BackupID: &backup.ID, Operation: "backup", StartedAt: base.Add(time.Hour)}); err != nil {
+		t.Fatalf("CreateRun(backup) error = %v", err)
 	}
 
 	all := env.request(http.MethodGet, "/api/v1/runs", nil)
@@ -319,11 +319,11 @@ func TestListRuns(t *testing.T) {
 		t.Fatalf("runs = %d, want 4", len(body.Runs))
 	}
 
-	byPlan := env.request(http.MethodGet, "/api/v1/runs?plan_id="+plan.ID, nil)
-	var planRuns runListResponse
-	decodeBody(t, byPlan, &planRuns)
-	if len(planRuns.Runs) != 1 || planRuns.Runs[0].PlanID == nil || *planRuns.Runs[0].PlanID != plan.ID {
-		t.Fatalf("plan runs = %+v", planRuns.Runs)
+	byBackup := env.request(http.MethodGet, "/api/v1/runs?backup_id="+backup.ID, nil)
+	var backupRuns runListResponse
+	decodeBody(t, byBackup, &backupRuns)
+	if len(backupRuns.Runs) != 1 || backupRuns.Runs[0].BackupID == nil || *backupRuns.Runs[0].BackupID != backup.ID {
+		t.Fatalf("backup runs = %+v", backupRuns.Runs)
 	}
 
 	byRepo := env.request(http.MethodGet, "/api/v1/runs?repo_id="+second.ID, nil)
@@ -364,7 +364,7 @@ func TestGetRunNotFound(t *testing.T) {
 func TestConcurrentStartBackupAndClose(t *testing.T) {
 	env := newTestEnv(t)
 	repository := env.createRepositoryViaStore("run-close-race", "/srv/restic/close-race", "p")
-	plan := env.createPlanViaStore("run-close-race-plan", repository, "/data")
+	backup := env.createBackupViaStore("run-close-race-backup", repository, "/data")
 
 	started := make(chan struct{}, 16)
 	env.restic.backupFn = func(ctx context.Context, _ core.Repository, _ core.BackupOptions) (*core.BackupResult, error) {
@@ -383,7 +383,7 @@ func TestConcurrentStartBackupAndClose(t *testing.T) {
 			defer wg.Done()
 			<-start
 			// Build the request inline: t.Fatalf must not be called from here.
-			req := httptest.NewRequest(http.MethodPost, "/api/v1/plans/"+plan.ID+"/backup", nil)
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/backups/"+backup.ID+"/backup", nil)
 			rec := httptest.NewRecorder()
 			env.server.Router().ServeHTTP(rec, req)
 			codes[i] = rec.Code
@@ -447,13 +447,13 @@ func TestBackupPanicDoesNotLeakPasswordToLogs(t *testing.T) {
 	})
 	const password = "panic-repository-password"
 	repository := env.createRepositoryViaStore("run-panic", "/srv/restic/panic", password)
-	plan := env.createPlanViaStore("run-panic-plan", repository, "/data")
+	backup := env.createBackupViaStore("run-panic-backup", repository, "/data")
 
 	env.restic.backupFn = func(_ context.Context, _ core.Repository, _ core.BackupOptions) (*core.BackupResult, error) {
 		panic("restic crashed while using " + password)
 	}
 
-	rec := env.request(http.MethodPost, "/api/v1/plans/"+plan.ID+"/backup", nil)
+	rec := env.request(http.MethodPost, "/api/v1/backups/"+backup.ID+"/backup", nil)
 	if rec.Code != http.StatusAccepted {
 		t.Fatalf("status = %d, want 202", rec.Code)
 	}
@@ -477,41 +477,41 @@ func TestBackupPanicDoesNotLeakPasswordToLogs(t *testing.T) {
 	}
 }
 
-func TestStartBackupRejectsInvalidStoredPlan(t *testing.T) {
+func TestStartBackupRejectsInvalidStoredBackup(t *testing.T) {
 	env := newTestEnv(t)
-	repository := env.createRepositoryViaStore("run-invalid-plan", "/srv/restic/invalid-plan", "p")
+	repository := env.createRepositoryViaStore("run-invalid-backup", "/srv/restic/invalid-backup", "p")
 
-	badSources, err := env.store.CreatePlan(t.Context(), store.CreatePlanParams{
+	badSources, err := env.store.CreateBackup(t.Context(), store.CreateBackupParams{
 		Name:    "stored-bad-sources",
 		RepoID:  repository.ID,
 		Sources: []string{"../etc"},
 	})
 	if err != nil {
-		t.Fatalf("CreatePlan(bad sources) error = %v", err)
+		t.Fatalf("CreateBackup(bad sources) error = %v", err)
 	}
-	rec := env.request(http.MethodPost, "/api/v1/plans/"+badSources.ID+"/backup", nil)
+	rec := env.request(http.MethodPost, "/api/v1/backups/"+badSources.ID+"/backup", nil)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("bad sources status = %d, want 400: %s", rec.Code, rec.Body.String())
 	}
-	if !strings.Contains(rec.Body.String(), "stored plan has invalid sources") {
-		t.Fatalf("body = %s, want the stored-plan error", rec.Body.String())
+	if !strings.Contains(rec.Body.String(), "stored backup has invalid sources") {
+		t.Fatalf("body = %s, want the stored-backup error", rec.Body.String())
 	}
 
-	badExcludes, err := env.store.CreatePlan(t.Context(), store.CreatePlanParams{
+	badExcludes, err := env.store.CreateBackup(t.Context(), store.CreateBackupParams{
 		Name:     "stored-bad-excludes",
 		RepoID:   repository.ID,
 		Sources:  []string{"/data"},
 		Excludes: []string{"../secret"},
 	})
 	if err != nil {
-		t.Fatalf("CreatePlan(bad excludes) error = %v", err)
+		t.Fatalf("CreateBackup(bad excludes) error = %v", err)
 	}
-	rec = env.request(http.MethodPost, "/api/v1/plans/"+badExcludes.ID+"/backup", nil)
+	rec = env.request(http.MethodPost, "/api/v1/backups/"+badExcludes.ID+"/backup", nil)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("bad excludes status = %d, want 400: %s", rec.Code, rec.Body.String())
 	}
-	if !strings.Contains(rec.Body.String(), "stored plan has invalid excludes") {
-		t.Fatalf("body = %s, want the stored-plan error", rec.Body.String())
+	if !strings.Contains(rec.Body.String(), "stored backup has invalid excludes") {
+		t.Fatalf("body = %s, want the stored-backup error", rec.Body.String())
 	}
 
 	// Nothing ran and no run row was created.
@@ -523,6 +523,6 @@ func TestStartBackupRejectsInvalidStoredPlan(t *testing.T) {
 		t.Fatalf("ListRuns() error = %v", err)
 	}
 	if len(runs) != 0 {
-		t.Fatalf("runs = %d, want none for rejected stored plans", len(runs))
+		t.Fatalf("runs = %d, want none for rejected stored backups", len(runs))
 	}
 }

@@ -10,24 +10,24 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/robfig/cron/v3"
 
-	"github.com/haiquand/drey/internal/core/procedure"
+	"github.com/haiquand/drey/internal/core/job"
 	"github.com/haiquand/drey/internal/hooks"
 	"github.com/haiquand/drey/internal/scheduler"
 	"github.com/haiquand/drey/internal/store"
 )
 
-// ProcedureRuntime starts, cancels and resolves procedure executions. The
+// JobRuntime starts, cancels and resolves job executions. The
 // cmd/server wiring provides the concrete engine, approval broker and state
 // adapters; API tests can substitute a fake.
-type ProcedureRuntime interface {
-	StartProcedureRun(ctx context.Context, run *store.ProcedureRun, proc *store.Procedure) error
-	CancelProcedureRun(ctx context.Context, runID string) error
-	ApproveProcedureStep(ctx context.Context, runID, stepID, actor string) error
-	RejectProcedureStep(ctx context.Context, runID, stepID, actor, reason string) error
+type JobRuntime interface {
+	StartJobRun(ctx context.Context, run *store.JobRun, proc *store.Job) error
+	CancelJobRun(ctx context.Context, runID string) error
+	ApproveJobStep(ctx context.Context, runID, stepID, actor string) error
+	RejectJobStep(ctx context.Context, runID, stepID, actor, reason string) error
 }
 
 // ScheduleNotifier receives hot schedule changes after persistence. The
-// scheduler rescans the embedded plan/procedure schedules on Reload.
+// scheduler rescans the embedded backup/job schedules on Reload.
 type ScheduleNotifier interface {
 	Reload(ctx context.Context) error
 }
@@ -42,7 +42,7 @@ var (
 	_ HookTester       = (*hooks.Dispatcher)(nil)
 )
 
-type procedureResponse struct {
+type jobResponse struct {
 	ID         string            `json:"id"`
 	Name       string            `json:"name"`
 	Mode       string            `json:"mode"`
@@ -54,11 +54,11 @@ type procedureResponse struct {
 	UpdatedAt  time.Time         `json:"updated_at"`
 }
 
-type procedureListResponse struct {
-	Procedures []procedureResponse `json:"procedures"`
+type jobListResponse struct {
+	Jobs []jobResponse `json:"jobs"`
 }
 
-type createProcedureRequest struct {
+type createJobRequest struct {
 	Name       string           `json:"name"`
 	Mode       string           `json:"mode"`
 	Definition map[string]any   `json:"definition"`
@@ -67,7 +67,7 @@ type createProcedureRequest struct {
 	ManagedBy  string           `json:"managed_by,omitempty"`
 }
 
-type updateProcedureRequest struct {
+type updateJobRequest struct {
 	Name       *string          `json:"name,omitempty"`
 	Mode       *string          `json:"mode,omitempty"`
 	Definition *map[string]any  `json:"definition,omitempty"`
@@ -76,8 +76,8 @@ type updateProcedureRequest struct {
 	ManagedBy  *string          `json:"managed_by,omitempty"`
 }
 
-func toProcedureResponse(proc *store.Procedure) procedureResponse {
-	return procedureResponse{
+func toJobResponse(proc *store.Job) jobResponse {
+	return jobResponse{
 		ID:         proc.ID,
 		Name:       proc.Name,
 		Mode:       string(proc.Mode),
@@ -90,30 +90,30 @@ func toProcedureResponse(proc *store.Procedure) procedureResponse {
 	}
 }
 
-type procedureRunTriggerResponse struct {
-	ProcedureRunID string `json:"procedure_run_id"`
+type jobRunTriggerResponse struct {
+	JobRunID string `json:"job_run_id"`
 }
 
-type procedureRunResponse struct {
-	ID          string                      `json:"id"`
-	ProcedureID *string                     `json:"procedure_id,omitempty"`
-	ScheduleID  *string                     `json:"schedule_id,omitempty"`
-	Trigger     string                      `json:"trigger"`
-	Status      string                      `json:"status"`
-	ErrorMsg    string                      `json:"error_msg,omitempty"`
-	Warnings    []store.ProcedureRunWarning `json:"warnings"`
-	StartedAt   time.Time                   `json:"started_at"`
-	FinishedAt  *time.Time                  `json:"finished_at,omitempty"`
-	Steps       []procedureStepRunResponse  `json:"steps"`
+type jobRunResponse struct {
+	ID         string                `json:"id"`
+	JobID      *string               `json:"job_id,omitempty"`
+	ScheduleID *string               `json:"schedule_id,omitempty"`
+	Trigger    string                `json:"trigger"`
+	Status     string                `json:"status"`
+	ErrorMsg   string                `json:"error_msg,omitempty"`
+	Warnings   []store.JobRunWarning `json:"warnings"`
+	StartedAt  time.Time             `json:"started_at"`
+	FinishedAt *time.Time            `json:"finished_at,omitempty"`
+	Steps      []jobStepRunResponse  `json:"steps"`
 }
 
-type procedureRunListResponse struct {
-	Runs []procedureRunResponse `json:"runs"`
+type jobRunListResponse struct {
+	Runs []jobRunResponse `json:"runs"`
 }
 
-type procedureStepRunResponse struct {
+type jobStepRunResponse struct {
 	ID               string         `json:"id"`
-	ProcedureRunID   string         `json:"procedure_run_id"`
+	JobRunID         string         `json:"job_run_id"`
 	StepID           string         `json:"step_id"`
 	Action           string         `json:"action"`
 	Status           string         `json:"status"`
@@ -321,18 +321,18 @@ func validateScheduleTimes(cronExpr, timezone string) (string, string, error) {
 	return cronExpr, loc.String(), nil
 }
 
-func validateProcedureDefinition(mode store.ProcedureMode, definition map[string]any) error {
+func validateJobDefinition(mode store.JobMode, definition map[string]any) error {
 	if !modeValid(mode) {
 		return fmt.Errorf("mode must be graph or stages")
 	}
-	if _, err := procedure.Compile(procedure.Mode(mode), definition); err != nil {
-		return fmt.Errorf("invalid procedure definition: %w", err)
+	if _, err := job.Compile(job.Mode(mode), definition); err != nil {
+		return fmt.Errorf("invalid job definition: %w", err)
 	}
 	return nil
 }
 
-func modeValid(mode store.ProcedureMode) bool {
-	return mode == store.ProcedureModeGraph || mode == store.ProcedureModeStages
+func modeValid(mode store.JobMode) bool {
+	return mode == store.JobModeGraph || mode == store.JobModeStages
 }
 
 func mapStringIDs(value any) []string {
@@ -358,11 +358,11 @@ func mapStringIDs(value any) []string {
 	return ids
 }
 
-func hookIDsFor(procedureHooks map[string]any, trigger string) []string {
-	if procedureHooks == nil {
+func hookIDsFor(jobHooks map[string]any, trigger string) []string {
+	if jobHooks == nil {
 		return nil
 	}
-	return mapStringIDs(procedureHooks[trigger])
+	return mapStringIDs(jobHooks[trigger])
 }
 
 func hookValidationError(err error) error {

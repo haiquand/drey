@@ -26,7 +26,7 @@ func RecoverRuns(ctx context.Context, st *store.Store, logger *slog.Logger) (int
 	if err != nil {
 		return 0, err
 	}
-	recoveredProcedureRuns, err := st.MarkInterruptedProcedureRuns(ctx)
+	recoveredJobRuns, err := st.MarkInterruptedJobRuns(ctx)
 	if err != nil {
 		return recovered, err
 	}
@@ -35,10 +35,10 @@ func RecoverRuns(ctx context.Context, st *store.Store, logger *slog.Logger) (int
 			logger.Warn("marked interrupted runs from a previous process as interrupted; they are not re-run automatically",
 				"runs", recovered)
 		}
-		if recoveredProcedureRuns > 0 {
-			logger.Warn("marked interrupted procedure runs and steps from a previous process as interrupted",
-				"procedure_runs", recoveredProcedureRuns)
+		if recoveredJobRuns > 0 {
+			logger.Warn("marked interrupted job runs and steps from a previous process as interrupted",
+				"job_runs", recoveredJobRuns)
 		}
 	}
-	return recovered + recoveredProcedureRuns, nil
+	return recovered + recoveredJobRuns, nil
 }

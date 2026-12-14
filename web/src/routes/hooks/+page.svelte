@@ -88,7 +88,7 @@
 		<div>
 			<h1 class="text-2xl font-semibold tracking-tight">Hooks</h1>
 			<p class="mt-2 max-w-2xl text-sm text-slate-500 dark:text-slate-400">
-				Deliver generic HTTP notifications at procedure lifecycle boundaries. Secrets are sealed at rest
+				Deliver generic HTTP notifications at job lifecycle boundaries. Secrets are sealed at rest
 				and never returned by the API.
 			</p>
 		</div>
@@ -122,7 +122,7 @@
 			<p class="mt-6 text-sm text-slate-500 dark:text-slate-400">Loading hooks…</p>
 		{:else if hooksState.hooks.length === 0}
 			<p class="mt-6 text-sm text-slate-500 dark:text-slate-400">
-				No hooks yet. Create one to notify an external system when procedures start, succeed or fail.
+				No hooks yet. Create one to notify an external system when jobs start, succeed or fail.
 			</p>
 		{:else}
 			<div class="mt-4 overflow-x-auto">
@@ -203,7 +203,7 @@
 	bind:open={deleteOpen}
 	title="Delete hook"
 	description={deleteTarget ? `Delete ${deleteTarget.name}?` : 'Delete this hook?'}
-	message="The hook and its sealed secret are removed. Procedures referencing it simply stop dispatching it."
+	message="The hook and its sealed secret are removed. Jobs referencing it simply stop dispatching it."
 	confirmLabel="Delete hook"
 	busy={hooksState.mutating}
 	error={hooksState.error}

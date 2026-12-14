@@ -66,8 +66,8 @@ func TestConcurrentReadsAndWrites(t *testing.T) {
 			}
 
 			for i := 0; i < iterations; i++ {
-				plan, err := s.CreatePlan(ctx, CreatePlanParams{
-					Name:    fmt.Sprintf("concurrent-plan-%d-%d", w, i),
+				backup, err := s.CreateBackup(ctx, CreateBackupParams{
+					Name:    fmt.Sprintf("concurrent-backup-%d-%d", w, i),
 					RepoID:  repository.ID,
 					Sources: []string{"/data"},
 				})
@@ -76,13 +76,13 @@ func TestConcurrentReadsAndWrites(t *testing.T) {
 					continue
 				}
 
-				// Read-then-write transactions: UpdatePlan and UpdateRepository
+				// Read-then-write transactions: UpdateBackup and UpdateRepository
 				// upgrade a read snapshot to a write lock. With a deferred BEGIN
 				// these are the statements that failed with SQLITE_BUSY_SNAPSHOT
 				// under concurrent writers.
-				renamed := plan.Name + "-renamed"
+				renamed := backup.Name + "-renamed"
 				excludes := []string{fmt.Sprintf("*.tmp%d", i)}
-				if _, err := s.UpdatePlan(ctx, plan.ID, UpdatePlanParams{
+				if _, err := s.UpdateBackup(ctx, backup.ID, UpdateBackupParams{
 					Name:     &renamed,
 					Excludes: &excludes,
 				}); err != nil {
@@ -98,7 +98,7 @@ func TestConcurrentReadsAndWrites(t *testing.T) {
 
 				run, err := s.CreateRun(ctx, CreateRunParams{
 					RepoID:    repository.ID,
-					PlanID:    &plan.ID,
+					BackupID:  &backup.ID,
 					Operation: "backup",
 				})
 				if err != nil {
@@ -140,7 +140,7 @@ func TestConcurrentReadsAndWrites(t *testing.T) {
 				if _, err := s.ListRepositories(ctx); err != nil {
 					record(err)
 				}
-				if _, err := s.ListPlans(ctx); err != nil {
+				if _, err := s.ListBackups(ctx); err != nil {
 					record(err)
 				}
 				if _, err := s.ListRunsByRepo(ctx, repository.ID); err != nil {
@@ -167,12 +167,12 @@ func TestConcurrentReadsAndWrites(t *testing.T) {
 		t.Fatalf("%d concurrent operation(s) failed, first error: %v", len(errs), errs[0])
 	}
 
-	plans, err := s.ListPlansByRepo(ctx, repository.ID)
+	backups, err := s.ListBackupsByRepo(ctx, repository.ID)
 	if err != nil {
-		t.Fatalf("ListPlansByRepo() error = %v", err)
+		t.Fatalf("ListBackupsByRepo() error = %v", err)
 	}
-	if want := writerCount * iterations; len(plans) != want {
-		t.Fatalf("plans after concurrent writes = %d, want %d", len(plans), want)
+	if want := writerCount * iterations; len(backups) != want {
+		t.Fatalf("backups after concurrent writes = %d, want %d", len(backups), want)
 	}
 	runs, err := s.ListRunsByRepo(ctx, repository.ID)
 	if err != nil {
@@ -186,9 +186,9 @@ func TestConcurrentReadsAndWrites(t *testing.T) {
 			t.Fatalf("run %q left unfinished: status %q finished %v", run.ID, run.Status, run.FinishedAt)
 		}
 	}
-	for _, plan := range plans {
-		if !strings.HasSuffix(plan.Name, "-renamed") {
-			t.Fatalf("plan %q was not updated by its writer", plan.Name)
+	for _, backup := range backups {
+		if !strings.HasSuffix(backup.Name, "-renamed") {
+			t.Fatalf("backup %q was not updated by its writer", backup.Name)
 		}
 	}
 	tokens, err := s.ListRepoTokens(ctx, repository.ID)

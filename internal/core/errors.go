@@ -20,7 +20,7 @@ func (externalLockSentinel) Error() string {
 }
 
 // ExternalLock implements the shared external-lock interface recognized by
-// internal/core/procedure so lock conflicts are never retried.
+// internal/core/job so lock conflicts are never retried.
 func (externalLockSentinel) ExternalLock() bool { return true }
 
 // ExternalLockError carries the operation and sanitized restic output for a

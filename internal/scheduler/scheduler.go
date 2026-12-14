@@ -1,12 +1,12 @@
-// Package scheduler runs Drey plans and procedures on their embedded cron
+// Package scheduler runs Drey backups and jobs on their embedded cron
 // schedules.
 //
 // It is the in-process implementation of Spec §4.1: enabled schedule_json rows
-// from the plans and procedures tables are registered with a robfig/cron
+// from the backups and jobs tables are registered with a robfig/cron
 // engine, each schedule keeps its own timezone, and overlapping activations
 // honour the schedule's overlap_policy. The scheduler owns no transport
 // concerns; it talks to the persistence layer through the narrow Store
-// interface and to plan/procedure execution through Trigger, so both can be
+// interface and to backup/job execution through Trigger, so both can be
 // replaced in tests and by future adapters.
 package scheduler
 
@@ -47,31 +47,31 @@ const (
 // Store is the narrow persistence port the scheduler needs. *store.Store
 // satisfies it.
 type Store interface {
-	// ListEnabledPlanSchedules returns plans with an active embedded schedule.
-	ListEnabledPlanSchedules(ctx context.Context) ([]store.Plan, error)
-	// ListEnabledProcedureSchedules returns procedures with an active embedded schedule.
-	ListEnabledProcedureSchedules(ctx context.Context) ([]store.Procedure, error)
-	// ListRunsByPlan returns runs of one plan, newest first.
-	ListRunsByPlan(ctx context.Context, planID string) ([]store.Run, error)
-	// ListProcedureRunsByProcedure returns runs of one procedure, newest first.
-	ListProcedureRunsByProcedure(ctx context.Context, procedureID string, limit ...int) ([]store.ProcedureRun, error)
-	// UpdatePlanScheduleRunTimes persists the embedded schedule timestamps.
-	UpdatePlanScheduleRunTimes(ctx context.Context, id string, lastRunAt, nextRunAt *time.Time) (*store.Plan, error)
-	// UpdateProcedureScheduleRunTimes persists the embedded schedule timestamps.
-	UpdateProcedureScheduleRunTimes(ctx context.Context, id string, lastRunAt, nextRunAt *time.Time) (*store.Procedure, error)
+	// ListEnabledBackupSchedules returns backups with an active embedded schedule.
+	ListEnabledBackupSchedules(ctx context.Context) ([]store.Backup, error)
+	// ListEnabledJobSchedules returns jobs with an active embedded schedule.
+	ListEnabledJobSchedules(ctx context.Context) ([]store.Job, error)
+	// ListRunsByBackup returns runs of one backup, newest first.
+	ListRunsByBackup(ctx context.Context, backupID string) ([]store.Run, error)
+	// ListJobRunsByJob returns runs of one job, newest first.
+	ListJobRunsByJob(ctx context.Context, jobID string, limit ...int) ([]store.JobRun, error)
+	// UpdateBackupScheduleRunTimes persists the embedded schedule timestamps.
+	UpdateBackupScheduleRunTimes(ctx context.Context, id string, lastRunAt, nextRunAt *time.Time) (*store.Backup, error)
+	// UpdateJobScheduleRunTimes persists the embedded schedule timestamps.
+	UpdateJobScheduleRunTimes(ctx context.Context, id string, lastRunAt, nextRunAt *time.Time) (*store.Job, error)
 }
 
 var _ Store = (*store.Store)(nil)
 
-// Trigger launches a plan backup or a procedure run.
+// Trigger launches a backup or a job run.
 //
 // Implementations must persist the run synchronously (with status running)
 // before returning so the scheduler can observe it on the next tick; the actual
 // execution may continue asynchronously. Returning an error means no run was
 // started and the tick is logged as failed.
 type Trigger interface {
-	TriggerPlan(ctx context.Context, plan store.Plan) error
-	TriggerProcedure(ctx context.Context, procedure store.Procedure) error
+	TriggerBackup(ctx context.Context, backup store.Backup) error
+	TriggerJob(ctx context.Context, job store.Job) error
 }
 
 // Option customises a Scheduler.
@@ -108,49 +108,49 @@ func WithQueuePollInterval(interval time.Duration) Option {
 type targetKind int
 
 const (
-	targetPlan targetKind = iota + 1
-	targetProcedure
+	targetBackup targetKind = iota + 1
+	targetJob
 )
 
 func (k targetKind) String() string {
-	if k == targetPlan {
-		return "plan"
+	if k == targetBackup {
+		return "backup"
 	}
-	return "procedure"
+	return "job"
 }
 
-// target is one registered schedule and the plan or procedure that owns it.
+// target is one registered schedule and the backup or job that owns it.
 type target struct {
-	kind      targetKind
-	plan      *store.Plan
-	procedure *store.Procedure
-	schedule  store.Schedule
+	kind     targetKind
+	backup   *store.Backup
+	job      *store.Job
+	schedule store.Schedule
 }
 
 func (t target) id() string {
-	if t.kind == targetPlan {
-		if t.plan == nil {
+	if t.kind == targetBackup {
+		if t.backup == nil {
 			return ""
 		}
-		return t.plan.ID
+		return t.backup.ID
 	}
-	if t.procedure == nil {
+	if t.job == nil {
 		return ""
 	}
-	return t.procedure.ID
+	return t.job.ID
 }
 
 func (t target) name() string {
-	if t.kind == targetPlan {
-		if t.plan == nil {
+	if t.kind == targetBackup {
+		if t.backup == nil {
 			return ""
 		}
-		return t.plan.Name
+		return t.backup.Name
 	}
-	if t.procedure == nil {
+	if t.job == nil {
 		return ""
 	}
-	return t.procedure.Name
+	return t.job.Name
 }
 
 func (t target) key() string {
@@ -215,7 +215,7 @@ func New(st Store, trigger Trigger, opts ...Option) (*Scheduler, error) {
 	return s, nil
 }
 
-// Start loads every enabled plan and procedure schedule from the store,
+// Start loads every enabled backup and job schedule from the store,
 // registers it with the cron engine and persists its next_run_at. Invalid
 // stored schedules are logged and skipped instead of preventing startup.
 func (s *Scheduler) Start(ctx context.Context) error {
@@ -327,7 +327,7 @@ func (s *Scheduler) Stop(ctx context.Context) error {
 	}
 }
 
-// Reload re-reads the enabled plan and procedure schedules and reconciles the
+// Reload re-reads the enabled backup and job schedules and reconciles the
 // cron engine with them: new schedules are added, changed ones re-registered,
 // and rows that were disabled or deleted are removed. It is safe to call while
 // the scheduler runs.
@@ -392,23 +392,23 @@ func (s *Scheduler) Reload(ctx context.Context) error {
 }
 
 func (s *Scheduler) loadTargets(ctx context.Context) ([]target, error) {
-	plans, err := s.store.ListEnabledPlanSchedules(ctx)
+	backups, err := s.store.ListEnabledBackupSchedules(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("scheduler: load enabled plan schedules: %w", err)
+		return nil, fmt.Errorf("scheduler: load enabled backup schedules: %w", err)
 	}
-	procedures, err := s.store.ListEnabledProcedureSchedules(ctx)
+	jobs, err := s.store.ListEnabledJobSchedules(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("scheduler: load enabled procedure schedules: %w", err)
+		return nil, fmt.Errorf("scheduler: load enabled job schedules: %w", err)
 	}
-	targets := make([]target, 0, len(plans)+len(procedures))
-	for i := range plans {
-		plan := plans[i]
-		targets = append(targets, target{kind: targetPlan, plan: &plan, schedule: plan.Schedule})
+	targets := make([]target, 0, len(backups)+len(jobs))
+	for i := range backups {
+		backup := backups[i]
+		targets = append(targets, target{kind: targetBackup, backup: &backup, schedule: backup.Schedule})
 	}
-	for i := range procedures {
-		procedure := procedures[i]
+	for i := range jobs {
+		job := jobs[i]
 		targets = append(targets, target{
-			kind: targetProcedure, procedure: &procedure, schedule: procedure.Schedule,
+			kind: targetJob, job: &job, schedule: job.Schedule,
 		})
 	}
 	return targets, nil
@@ -572,16 +572,16 @@ func (s *Scheduler) launch(e *entry, ctx context.Context) {
 
 func (s *Scheduler) triggerTarget(ctx context.Context, target target) error {
 	switch target.kind {
-	case targetPlan:
-		if target.plan == nil {
-			return errors.New("scheduler: plan target is missing")
+	case targetBackup:
+		if target.backup == nil {
+			return errors.New("scheduler: backup target is missing")
 		}
-		return s.trigger.TriggerPlan(ctx, *target.plan)
+		return s.trigger.TriggerBackup(ctx, *target.backup)
 	default:
-		if target.procedure == nil {
-			return errors.New("scheduler: procedure target is missing")
+		if target.job == nil {
+			return errors.New("scheduler: job target is missing")
 		}
-		return s.trigger.TriggerProcedure(ctx, *target.procedure)
+		return s.trigger.TriggerJob(ctx, *target.job)
 	}
 }
 
@@ -598,33 +598,33 @@ func (s *Scheduler) persistNextRun(ctx context.Context, target target, next time
 
 func (s *Scheduler) updateTargetTimes(ctx context.Context, target target, lastRunAt, nextRunAt *time.Time) (target, error) {
 	switch target.kind {
-	case targetPlan:
-		updated, err := s.store.UpdatePlanScheduleRunTimes(ctx, target.id(), lastRunAt, nextRunAt)
+	case targetBackup:
+		updated, err := s.store.UpdateBackupScheduleRunTimes(ctx, target.id(), lastRunAt, nextRunAt)
 		if err != nil {
 			return target, err
 		}
-		plan := *updated
-		target.plan = &plan
-		target.schedule = plan.Schedule
+		backup := *updated
+		target.backup = &backup
+		target.schedule = backup.Schedule
 		return target, nil
 	default:
-		updated, err := s.store.UpdateProcedureScheduleRunTimes(ctx, target.id(), lastRunAt, nextRunAt)
+		updated, err := s.store.UpdateJobScheduleRunTimes(ctx, target.id(), lastRunAt, nextRunAt)
 		if err != nil {
 			return target, err
 		}
-		procedure := *updated
-		target.procedure = &procedure
-		target.schedule = procedure.Schedule
+		job := *updated
+		target.job = &job
+		target.schedule = job.Schedule
 		return target, nil
 	}
 }
 
-// activeRun reports whether the newest run of the plan/procedure is still
-// running (or, for procedures, waiting for approval).
+// activeRun reports whether the newest run of the backup/job is still
+// running (or, for jobs, waiting for approval).
 func (s *Scheduler) activeRun(ctx context.Context, target target) (string, bool, error) {
 	switch target.kind {
-	case targetPlan:
-		runs, err := s.store.ListRunsByPlan(ctx, target.id())
+	case targetBackup:
+		runs, err := s.store.ListRunsByBackup(ctx, target.id())
 		if err != nil {
 			return "", false, err
 		}
@@ -634,7 +634,7 @@ func (s *Scheduler) activeRun(ctx context.Context, target target) (string, bool,
 		status := runs[0].Status
 		return string(status), status == store.RunStatusRunning, nil
 	default:
-		runs, err := s.store.ListProcedureRunsByProcedure(ctx, target.id(), 1)
+		runs, err := s.store.ListJobRunsByJob(ctx, target.id(), 1)
 		if err != nil {
 			return "", false, err
 		}
@@ -642,7 +642,7 @@ func (s *Scheduler) activeRun(ctx context.Context, target target) (string, bool,
 			return "", false, nil
 		}
 		status := runs[0].Status
-		active := status == store.ProcedureRunRunning || status == store.ProcedureRunWaitingApproval
+		active := status == store.JobRunRunning || status == store.JobRunWaitingApproval
 		return string(status), active, nil
 	}
 }

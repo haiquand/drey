@@ -7,12 +7,12 @@ import {
 	isTerminalEvent,
 	isTerminalStatus,
 	loadRuns,
-	planName,
+	backupName,
 	repositoryName,
 	runStatusMeta,
 	selectRun,
 	selectedRun,
-	type Plan,
+	type Backup,
 	type Repository,
 	type Run,
 	type RunApi,
@@ -45,9 +45,9 @@ function repository(overrides: Partial<Repository> = {}): Repository {
 	};
 }
 
-function plan(overrides: Partial<Plan> = {}): Plan {
+function backup(overrides: Partial<Backup> = {}): Backup {
 	return {
-		id: 'plan-1',
+		id: 'backup-1',
 		name: 'nightly',
 		repo_id: 'repo-1',
 		sources: ['/home/drey'],
@@ -63,7 +63,7 @@ function plan(overrides: Partial<Plan> = {}): Plan {
 function run(overrides: Partial<Run> = {}): Run {
 	return {
 		id: 'run-1',
-		plan_id: 'plan-1',
+		backup_id: 'backup-1',
 		repo_id: 'repo-1',
 		operation: 'backup',
 		status: 'running',
@@ -79,7 +79,7 @@ function createFakeApi(runs: Run[] = [run()]): RunApi {
 		listRuns: vi.fn(async () => runs.map((item) => ({ ...item }))),
 		getRun: vi.fn(async (id) => runs.find((item) => item.id === id) ?? run({ id })),
 		cancelRun: vi.fn(async (id) => run({ id, cancelable: false })),
-		listPlans: vi.fn(async () => [plan()]),
+		listBackups: vi.fn(async () => [backup()]),
 		listRepositories: vi.fn(async () => [repository()])
 	};
 }
@@ -237,7 +237,7 @@ describe('authenticated SSE stream', () => {
 });
 
 describe('runs state and status handling', () => {
-	it('loads runs newest-first with plan and repository labels', async () => {
+	it('loads runs newest-first with backup and repository labels', async () => {
 		const api = createFakeApi([
 			run({ id: 'old', started_at: '2026-01-01T00:00:00Z' }),
 			run({ id: 'new', started_at: '2026-01-03T00:00:00Z' })
@@ -247,7 +247,7 @@ describe('runs state and status handling', () => {
 		await loadRuns(state, api);
 
 		expect(state.runs.map((item) => item.id)).toEqual(['new', 'old']);
-		expect(planName(state.plans, 'plan-1')).toBe('nightly');
+		expect(backupName(state.backups, 'backup-1')).toBe('nightly');
 		expect(repositoryName(state.repositories, 'repo-1')).toBe('prod');
 		expect(state.loading).toBe(false);
 	});

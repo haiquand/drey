@@ -176,9 +176,9 @@ func TestUpdateRepositoryLocationValidation(t *testing.T) {
 	}
 }
 
-func TestPlanSourcesValidation(t *testing.T) {
+func TestBackupSourcesValidation(t *testing.T) {
 	env := newTestEnv(t)
-	repository := env.createRepositoryViaStore("plan-source-validation", "/srv/restic/pv", "p")
+	repository := env.createRepositoryViaStore("backup-source-validation", "/srv/restic/pv", "p")
 
 	invalid := map[string][]string{
 		"relative":        {"data"},
@@ -191,8 +191,8 @@ func TestPlanSourcesValidation(t *testing.T) {
 	}
 	for name, sources := range invalid {
 		t.Run(name, func(t *testing.T) {
-			rec := env.request(http.MethodPost, "/api/v1/plans", map[string]any{
-				"name":    "plan-" + strings.ReplaceAll(name, " ", "-"),
+			rec := env.request(http.MethodPost, "/api/v1/backups", map[string]any{
+				"name":    "backup-" + strings.ReplaceAll(name, " ", "-"),
 				"repo_id": repository.ID,
 				"sources": sources,
 			})
@@ -202,8 +202,8 @@ func TestPlanSourcesValidation(t *testing.T) {
 		})
 	}
 
-	created := env.request(http.MethodPost, "/api/v1/plans", map[string]any{
-		"name":     "plan-valid",
+	created := env.request(http.MethodPost, "/api/v1/backups", map[string]any{
+		"name":     "backup-valid",
 		"repo_id":  repository.ID,
 		"sources":  []string{"/data//nested/", "/var/backups"},
 		"excludes": []string{"*.tmp", "/cache/**"},
@@ -211,36 +211,36 @@ func TestPlanSourcesValidation(t *testing.T) {
 	if created.Code != http.StatusCreated {
 		t.Fatalf("status = %d, want 201: %s", created.Code, created.Body.String())
 	}
-	var plan planResponse
-	decodeBody(t, created, &plan)
-	if plan.Sources[0] != "/data/nested" {
-		t.Fatalf("sources = %v, want the cleaned path first", plan.Sources)
+	var backup backupResponse
+	decodeBody(t, created, &backup)
+	if backup.Sources[0] != "/data/nested" {
+		t.Fatalf("sources = %v, want the cleaned path first", backup.Sources)
 	}
-	if plan.Excludes[0] != "*.tmp" {
-		t.Fatalf("excludes = %v, want the pattern preserved", plan.Excludes)
+	if backup.Excludes[0] != "*.tmp" {
+		t.Fatalf("excludes = %v, want the pattern preserved", backup.Excludes)
 	}
 
 	// PATCH goes through the same validation.
-	if got := env.request(http.MethodPatch, "/api/v1/plans/"+plan.ID, map[string]any{"sources": []string{"relative"}}).Code; got != http.StatusBadRequest {
+	if got := env.request(http.MethodPatch, "/api/v1/backups/"+backup.ID, map[string]any{"sources": []string{"relative"}}).Code; got != http.StatusBadRequest {
 		t.Fatalf("patch relative source status = %d, want 400", got)
 	}
-	if got := env.request(http.MethodPatch, "/api/v1/plans/"+plan.ID, map[string]any{"sources": []string{"/data/../etc"}}).Code; got != http.StatusBadRequest {
+	if got := env.request(http.MethodPatch, "/api/v1/backups/"+backup.ID, map[string]any{"sources": []string{"/data/../etc"}}).Code; got != http.StatusBadRequest {
 		t.Fatalf("patch traversal source status = %d, want 400", got)
 	}
-	patched := env.request(http.MethodPatch, "/api/v1/plans/"+plan.ID, map[string]any{"sources": []string{"/srv//data/"}})
+	patched := env.request(http.MethodPatch, "/api/v1/backups/"+backup.ID, map[string]any{"sources": []string{"/srv//data/"}})
 	if patched.Code != http.StatusOK {
 		t.Fatalf("patch valid source status = %d, want 200: %s", patched.Code, patched.Body.String())
 	}
-	var patchedPlan planResponse
-	decodeBody(t, patched, &patchedPlan)
-	if patchedPlan.Sources[0] != "/srv/data" {
-		t.Fatalf("patched sources = %v, want /srv/data", patchedPlan.Sources)
+	var patchedBackup backupResponse
+	decodeBody(t, patched, &patchedBackup)
+	if patchedBackup.Sources[0] != "/srv/data" {
+		t.Fatalf("patched sources = %v, want /srv/data", patchedBackup.Sources)
 	}
 }
 
-func TestPlanExcludesValidation(t *testing.T) {
+func TestBackupExcludesValidation(t *testing.T) {
 	env := newTestEnv(t)
-	repository := env.createRepositoryViaStore("plan-exclude-validation", "/srv/restic/pe", "p")
+	repository := env.createRepositoryViaStore("backup-exclude-validation", "/srv/restic/pe", "p")
 
 	for name, excludes := range map[string][]string{
 		"nul":                 {"bad\x00pattern"},
@@ -254,7 +254,7 @@ func TestPlanExcludesValidation(t *testing.T) {
 		"mixed valid/invalid": {"*.tmp", "../secret"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			rec := env.request(http.MethodPost, "/api/v1/plans", map[string]any{
+			rec := env.request(http.MethodPost, "/api/v1/backups", map[string]any{
 				"name":     "exclude-" + strings.ReplaceAll(name, " ", "-"),
 				"repo_id":  repository.ID,
 				"sources":  []string{"/data"},

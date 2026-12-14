@@ -337,4 +337,43 @@ var migrations = []migration{
 			`DROP TABLE schedules`,
 		},
 	},
+	{
+		version: 5,
+		name:    "rename plans to backups and procedures to jobs",
+		statements: []string{
+			// Rename the parent tables first. SQLite rewrites foreign key
+			// references in child tables when a table or column is renamed, so
+			// the existing ON DELETE semantics are preserved without dropping
+			// and recreating rows (which would trigger cascades).
+			`ALTER TABLE plans RENAME TO backups`,
+			`DROP INDEX idx_plans_repo_id`,
+			`CREATE INDEX idx_backups_repo_id ON backups(repo_id)`,
+
+			`ALTER TABLE procedures RENAME TO jobs`,
+
+			`ALTER TABLE procedure_runs RENAME TO job_runs`,
+			`ALTER TABLE job_runs RENAME COLUMN procedure_id TO job_id`,
+			`DROP INDEX idx_procedure_runs_status`,
+			`DROP INDEX idx_procedure_runs_procedure_id`,
+			`DROP INDEX idx_procedure_runs_schedule_id`,
+			`CREATE INDEX idx_job_runs_status ON job_runs(status)`,
+			`CREATE INDEX idx_job_runs_job_id ON job_runs(job_id)`,
+			`CREATE INDEX idx_job_runs_schedule_id ON job_runs(schedule_id)`,
+
+			`ALTER TABLE procedure_step_runs RENAME TO job_step_runs`,
+			`ALTER TABLE job_step_runs RENAME COLUMN procedure_run_id TO job_run_id`,
+			`DROP INDEX idx_procedure_step_runs_status`,
+			`DROP INDEX idx_procedure_step_runs_run_id`,
+			`CREATE INDEX idx_job_step_runs_status ON job_step_runs(status)`,
+			`CREATE INDEX idx_job_step_runs_run_id ON job_step_runs(run_id)`,
+
+			`ALTER TABLE runs RENAME COLUMN plan_id TO backup_id`,
+			`DROP INDEX idx_runs_plan_id`,
+			`CREATE INDEX idx_runs_backup_id ON runs(backup_id)`,
+
+			// Keep overflow legacy schedules intact while aligning the column
+			// name with the new jobs terminology.
+			`ALTER TABLE legacy_schedules RENAME COLUMN procedure_id TO job_id`,
+		},
+	},
 }

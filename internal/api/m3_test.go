@@ -12,7 +12,7 @@ import (
 	"github.com/haiquand/drey/internal/store"
 )
 
-type fakeProcedureRuntime struct {
+type fakeJobRuntime struct {
 	mu       sync.Mutex
 	starts   []string
 	cancels  []string
@@ -20,35 +20,35 @@ type fakeProcedureRuntime struct {
 	rejects  []string
 }
 
-func (f *fakeProcedureRuntime) StartProcedureRun(_ context.Context, run *store.ProcedureRun, _ *store.Procedure) error {
+func (f *fakeJobRuntime) StartJobRun(_ context.Context, run *store.JobRun, _ *store.Job) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.starts = append(f.starts, run.ID)
 	return nil
 }
 
-func (f *fakeProcedureRuntime) CancelProcedureRun(_ context.Context, runID string) error {
+func (f *fakeJobRuntime) CancelJobRun(_ context.Context, runID string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.cancels = append(f.cancels, runID)
 	return nil
 }
 
-func (f *fakeProcedureRuntime) ApproveProcedureStep(_ context.Context, runID, stepID, actor string) error {
+func (f *fakeJobRuntime) ApproveJobStep(_ context.Context, runID, stepID, actor string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.approves = append(f.approves, runID+"/"+stepID+"/"+actor)
 	return nil
 }
 
-func (f *fakeProcedureRuntime) RejectProcedureStep(_ context.Context, runID, stepID, actor, reason string) error {
+func (f *fakeJobRuntime) RejectJobStep(_ context.Context, runID, stepID, actor, reason string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.rejects = append(f.rejects, runID+"/"+stepID+"/"+actor+"/"+reason)
 	return nil
 }
 
-func (f *fakeProcedureRuntime) snapshot() (starts, cancels, approves, rejects []string) {
+func (f *fakeJobRuntime) snapshot() (starts, cancels, approves, rejects []string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]string(nil), f.starts...), append([]string(nil), f.cancels...),
@@ -87,21 +87,21 @@ func (f *fakeHookTester) TestHook(_ context.Context, hookID string) (hooks.Resul
 	return f.result, f.err
 }
 
-func createM3Procedure(t *testing.T, st *store.Store, name string) *store.Procedure {
+func createM3Job(t *testing.T, st *store.Store, name string) *store.Job {
 	t.Helper()
-	proc, err := st.CreateProcedure(t.Context(), store.CreateProcedureParams{
-		Name: name, Mode: store.ProcedureModeGraph,
+	proc, err := st.CreateJob(t.Context(), store.CreateJobParams{
+		Name: name, Mode: store.JobModeGraph,
 		Definition: map[string]any{"steps": []any{
 			map[string]any{"id": "backup", "action": "backup"},
 		}},
 	})
 	if err != nil {
-		t.Fatalf("CreateProcedure(%q) error = %v", name, err)
+		t.Fatalf("CreateJob(%q) error = %v", name, err)
 	}
 	return proc
 }
 
-func TestProcedureCRUDAndDAGValidation(t *testing.T) {
+func TestJobCRUDAndDAGValidation(t *testing.T) {
 	env := newTestEnv(t)
 	valid := map[string]any{
 		"name": "nightly", "mode": "graph",
@@ -111,23 +111,23 @@ func TestProcedureCRUDAndDAGValidation(t *testing.T) {
 		}},
 		"hooks": map[string]any{"on_success": []any{}},
 	}
-	rec := env.request(http.MethodPost, "/api/v1/procedures", valid)
+	rec := env.request(http.MethodPost, "/api/v1/jobs", valid)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create status = %d: %s", rec.Code, rec.Body.String())
 	}
-	var created procedureResponse
+	var created jobResponse
 	decodeBody(t, rec, &created)
 	if created.Name != "nightly" || created.Mode != "graph" || created.ID == "" {
-		t.Fatalf("created procedure = %+v", created)
+		t.Fatalf("created job = %+v", created)
 	}
 
-	rec = env.request(http.MethodGet, "/api/v1/procedures", nil)
-	var list procedureListResponse
+	rec = env.request(http.MethodGet, "/api/v1/jobs", nil)
+	var list jobListResponse
 	decodeBody(t, rec, &list)
-	if rec.Code != http.StatusOK || len(list.Procedures) != 1 {
+	if rec.Code != http.StatusOK || len(list.Jobs) != 1 {
 		t.Fatalf("list = %d %+v", rec.Code, list)
 	}
-	rec = env.request(http.MethodGet, "/api/v1/procedures/"+created.ID, nil)
+	rec = env.request(http.MethodGet, "/api/v1/jobs/"+created.ID, nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("get status = %d", rec.Code)
 	}
@@ -138,11 +138,11 @@ func TestProcedureCRUDAndDAGValidation(t *testing.T) {
 			map[string]any{"id": "backup", "action": "backup"},
 		}},
 	}
-	rec = env.request(http.MethodPut, "/api/v1/procedures/"+created.ID, update)
+	rec = env.request(http.MethodPut, "/api/v1/jobs/"+created.ID, update)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("update status = %d: %s", rec.Code, rec.Body.String())
 	}
-	var updated procedureResponse
+	var updated jobResponse
 	decodeBody(t, rec, &updated)
 	if updated.Name != "nightly-v2" || len(updated.Definition["steps"].([]any)) != 1 {
 		t.Fatalf("updated = %+v", updated)
@@ -155,7 +155,7 @@ func TestProcedureCRUDAndDAGValidation(t *testing.T) {
 			map[string]any{"id": "b", "action": "check", "depends": []any{"a"}},
 		}},
 	}
-	rec = env.request(http.MethodPost, "/api/v1/procedures", invalid)
+	rec = env.request(http.MethodPost, "/api/v1/jobs", invalid)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("invalid DAG status = %d: %s", rec.Code, rec.Body.String())
 	}
@@ -163,51 +163,51 @@ func TestProcedureCRUDAndDAGValidation(t *testing.T) {
 		t.Fatalf("invalid DAG error lost detail: %s", rec.Body.String())
 	}
 
-	if rec = env.request(http.MethodDelete, "/api/v1/procedures/"+created.ID, nil); rec.Code != http.StatusNoContent {
+	if rec = env.request(http.MethodDelete, "/api/v1/jobs/"+created.ID, nil); rec.Code != http.StatusNoContent {
 		t.Fatalf("delete status = %d", rec.Code)
 	}
 }
 
-func TestProcedureRunTriggerApproveRejectCancel(t *testing.T) {
-	runtime := &fakeProcedureRuntime{}
-	env := newTestEnv(t, func(cfg *Config) { cfg.Procedures = runtime })
-	proc := createM3Procedure(t, env.store, "run-procedure")
+func TestJobRunTriggerApproveRejectCancel(t *testing.T) {
+	runtime := &fakeJobRuntime{}
+	env := newTestEnv(t, func(cfg *Config) { cfg.Jobs = runtime })
+	proc := createM3Job(t, env.store, "run-job")
 
-	rec := env.request(http.MethodPost, "/api/v1/procedures/"+proc.ID+"/run", nil)
+	rec := env.request(http.MethodPost, "/api/v1/jobs/"+proc.ID+"/run", nil)
 	if rec.Code != http.StatusAccepted {
 		t.Fatalf("run status = %d: %s", rec.Code, rec.Body.String())
 	}
-	var trigger procedureRunTriggerResponse
+	var trigger jobRunTriggerResponse
 	decodeBody(t, rec, &trigger)
-	if trigger.ProcedureRunID == "" {
-		t.Fatal("run response has no procedure_run_id")
+	if trigger.JobRunID == "" {
+		t.Fatal("run response has no job_run_id")
 	}
 	starts, _, _, _ := runtime.snapshot()
-	if len(starts) != 1 || starts[0] != trigger.ProcedureRunID {
+	if len(starts) != 1 || starts[0] != trigger.JobRunID {
 		t.Fatalf("runtime starts = %v", starts)
 	}
-	if _, err := env.store.GetProcedureRun(t.Context(), trigger.ProcedureRunID); err != nil {
-		t.Fatalf("procedure run row missing: %v", err)
+	if _, err := env.store.GetJobRun(t.Context(), trigger.JobRunID); err != nil {
+		t.Fatalf("job run row missing: %v", err)
 	}
 
-	step, err := env.store.CreateProcedureStepRun(t.Context(), store.CreateProcedureStepRunParams{
-		ProcedureRunID: trigger.ProcedureRunID, StepID: "approve", Action: store.ProcedureStepApproval,
-		Status: store.ProcedureStepWaitingApproval,
+	step, err := env.store.CreateJobStepRun(t.Context(), store.CreateJobStepRunParams{
+		JobRunID: trigger.JobRunID, StepID: "approve", Action: store.JobStepApproval,
+		Status: store.JobStepWaitingApproval,
 	})
 	if err != nil {
-		t.Fatalf("CreateProcedureStepRun() error = %v", err)
+		t.Fatalf("CreateJobStepRun() error = %v", err)
 	}
-	rec = env.request(http.MethodGet, "/api/v1/procedure-runs/"+trigger.ProcedureRunID, nil)
+	rec = env.request(http.MethodGet, "/api/v1/job-runs/"+trigger.JobRunID, nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("get run status = %d: %s", rec.Code, rec.Body.String())
 	}
-	var detail procedureRunResponse
+	var detail jobRunResponse
 	decodeBody(t, rec, &detail)
 	if len(detail.Steps) != 1 || detail.Steps[0].StepID != "approve" {
 		t.Fatalf("run detail = %+v", detail)
 	}
 
-	rec = env.request(http.MethodPost, "/api/v1/procedure-runs/"+trigger.ProcedureRunID+"/steps/approve/approve", map[string]any{"approved_by": "alice"})
+	rec = env.request(http.MethodPost, "/api/v1/job-runs/"+trigger.JobRunID+"/steps/approve/approve", map[string]any{"approved_by": "alice"})
 	if rec.Code != http.StatusAccepted {
 		t.Fatalf("approve status = %d: %s", rec.Code, rec.Body.String())
 	}
@@ -216,7 +216,7 @@ func TestProcedureRunTriggerApproveRejectCancel(t *testing.T) {
 		t.Fatalf("runtime approves = %v", approves)
 	}
 
-	rec = env.request(http.MethodPost, "/api/v1/procedure-runs/"+trigger.ProcedureRunID+"/steps/approve/reject", map[string]any{"rejected_by": "bob", "reason": "freeze"})
+	rec = env.request(http.MethodPost, "/api/v1/job-runs/"+trigger.JobRunID+"/steps/approve/reject", map[string]any{"rejected_by": "bob", "reason": "freeze"})
 	if rec.Code != http.StatusAccepted {
 		t.Fatalf("reject status = %d: %s", rec.Code, rec.Body.String())
 	}
@@ -227,17 +227,17 @@ func TestProcedureRunTriggerApproveRejectCancel(t *testing.T) {
 
 	// Keep the run active for cancel.
 	_ = step
-	rec = env.request(http.MethodPost, "/api/v1/procedure-runs/"+trigger.ProcedureRunID+"/cancel", nil)
+	rec = env.request(http.MethodPost, "/api/v1/job-runs/"+trigger.JobRunID+"/cancel", nil)
 	if rec.Code != http.StatusAccepted {
 		t.Fatalf("cancel status = %d: %s", rec.Code, rec.Body.String())
 	}
 	_, cancels, _, _ := runtime.snapshot()
-	if len(cancels) != 1 || cancels[0] != trigger.ProcedureRunID {
+	if len(cancels) != 1 || cancels[0] != trigger.JobRunID {
 		t.Fatalf("runtime cancels = %v", cancels)
 	}
 }
 
-func TestPlanAndProcedureEmbeddedScheduleAPI(t *testing.T) {
+func TestBackupAndJobEmbeddedScheduleAPI(t *testing.T) {
 	notifier := &fakeScheduleNotifier{}
 	env := newTestEnv(t, func(cfg *Config) { cfg.Schedules = notifier })
 	repo := env.createRepositoryViaStore("scheduled-repo", "/srv/restic/scheduled", "schedule-secret")
@@ -249,44 +249,44 @@ func TestPlanAndProcedureEmbeddedScheduleAPI(t *testing.T) {
 			"overlap_policy": "queue", "enabled": true,
 		},
 	}
-	rec := env.request(http.MethodPost, "/api/v1/plans", create)
+	rec := env.request(http.MethodPost, "/api/v1/backups", create)
 	if rec.Code != http.StatusCreated {
-		t.Fatalf("create plan status = %d: %s", rec.Code, rec.Body.String())
+		t.Fatalf("create backup status = %d: %s", rec.Code, rec.Body.String())
 	}
-	var created planResponse
+	var created backupResponse
 	decodeBody(t, rec, &created)
 	if created.Schedule == nil || created.Schedule.Timezone != "Europe/Berlin" ||
 		created.Schedule.OverlapPolicy != "queue" || !created.Schedule.Enabled {
-		t.Fatalf("created plan schedule = %+v", created.Schedule)
+		t.Fatalf("created backup schedule = %+v", created.Schedule)
 	}
 	if notifier.count() != 1 {
 		t.Fatalf("notifier reloads = %d, want 1 after create", notifier.count())
 	}
 
-	rec = env.request(http.MethodPatch, "/api/v1/plans/"+created.ID, map[string]any{
+	rec = env.request(http.MethodPatch, "/api/v1/backups/"+created.ID, map[string]any{
 		"schedule": map[string]any{"cron_expr": "30 1 * * *", "timezone": "UTC", "enabled": true},
 	})
 	if rec.Code != http.StatusOK {
-		t.Fatalf("update plan schedule status = %d: %s", rec.Code, rec.Body.String())
+		t.Fatalf("update backup schedule status = %d: %s", rec.Code, rec.Body.String())
 	}
-	var updated planResponse
+	var updated backupResponse
 	decodeBody(t, rec, &updated)
 	if updated.Schedule == nil || updated.Schedule.CronExpr != "30 1 * * *" ||
 		updated.Schedule.Timezone != "UTC" || !updated.Schedule.Enabled {
-		t.Fatalf("updated plan schedule = %+v", updated.Schedule)
+		t.Fatalf("updated backup schedule = %+v", updated.Schedule)
 	}
 	if notifier.count() != 2 {
 		t.Fatalf("notifier reloads = %d, want 2 after update", notifier.count())
 	}
 
 	// A partial schedule update must preserve the omitted cron/timezone fields.
-	rec = env.request(http.MethodPatch, "/api/v1/plans/"+created.ID, map[string]any{
+	rec = env.request(http.MethodPatch, "/api/v1/backups/"+created.ID, map[string]any{
 		"schedule": map[string]any{"enabled": false},
 	})
 	if rec.Code != http.StatusOK {
-		t.Fatalf("disable plan schedule status = %d: %s", rec.Code, rec.Body.String())
+		t.Fatalf("disable backup schedule status = %d: %s", rec.Code, rec.Body.String())
 	}
-	var disabled planResponse
+	var disabled backupResponse
 	decodeBody(t, rec, &disabled)
 	if disabled.Schedule == nil || disabled.Schedule.Enabled ||
 		disabled.Schedule.CronExpr != "30 1 * * *" || disabled.Schedule.Timezone != "UTC" {
@@ -296,47 +296,47 @@ func TestPlanAndProcedureEmbeddedScheduleAPI(t *testing.T) {
 		t.Fatalf("notifier reloads = %d, want 3 after partial update", notifier.count())
 	}
 
-	if rec = env.request(http.MethodPost, "/api/v1/plans", map[string]any{
+	if rec = env.request(http.MethodPost, "/api/v1/backups", map[string]any{
 		"name": "bad-cron", "repo_id": repo.ID, "sources": []string{"/data"},
 		"schedule": map[string]any{"cron_expr": "bad", "enabled": true},
 	}); rec.Code != http.StatusBadRequest {
 		t.Fatalf("bad cron status = %d: %s", rec.Code, rec.Body.String())
 	}
-	if rec = env.request(http.MethodPost, "/api/v1/plans", map[string]any{
+	if rec = env.request(http.MethodPost, "/api/v1/backups", map[string]any{
 		"name": "bad-tz", "repo_id": repo.ID, "sources": []string{"/data"},
 		"schedule": map[string]any{"cron_expr": "* * * * *", "timezone": "Mars/Olympus", "enabled": true},
 	}); rec.Code != http.StatusBadRequest {
 		t.Fatalf("bad timezone status = %d: %s", rec.Code, rec.Body.String())
 	}
 
-	procedureCreate := map[string]any{
-		"name": "scheduled-procedure", "mode": "graph",
+	jobCreate := map[string]any{
+		"name": "scheduled-job", "mode": "graph",
 		"definition": map[string]any{"steps": []any{
 			map[string]any{"id": "backup", "action": "backup"},
 		}},
 		"schedule": map[string]any{"cron_expr": "0 3 * * *", "enabled": true},
 	}
-	rec = env.request(http.MethodPost, "/api/v1/procedures", procedureCreate)
+	rec = env.request(http.MethodPost, "/api/v1/jobs", jobCreate)
 	if rec.Code != http.StatusCreated {
-		t.Fatalf("create procedure status = %d: %s", rec.Code, rec.Body.String())
+		t.Fatalf("create job status = %d: %s", rec.Code, rec.Body.String())
 	}
-	var proc procedureResponse
+	var proc jobResponse
 	decodeBody(t, rec, &proc)
 	if proc.Schedule == nil || proc.Schedule.CronExpr != "0 3 * * *" || !proc.Schedule.Enabled ||
 		proc.Schedule.Timezone != "UTC" {
-		t.Fatalf("created procedure schedule = %+v", proc.Schedule)
+		t.Fatalf("created job schedule = %+v", proc.Schedule)
 	}
-	rec = env.request(http.MethodPut, "/api/v1/procedures/"+proc.ID, map[string]any{
+	rec = env.request(http.MethodPut, "/api/v1/jobs/"+proc.ID, map[string]any{
 		"schedule": map[string]any{"enabled": false},
 	})
 	if rec.Code != http.StatusOK {
-		t.Fatalf("disable procedure schedule status = %d: %s", rec.Code, rec.Body.String())
+		t.Fatalf("disable job schedule status = %d: %s", rec.Code, rec.Body.String())
 	}
-	var disabledProc procedureResponse
+	var disabledProc jobResponse
 	decodeBody(t, rec, &disabledProc)
 	if disabledProc.Schedule == nil || disabledProc.Schedule.Enabled ||
 		disabledProc.Schedule.CronExpr != "0 3 * * *" || disabledProc.Schedule.Timezone != "UTC" {
-		t.Fatalf("partial procedure schedule update = %+v", disabledProc.Schedule)
+		t.Fatalf("partial job schedule update = %+v", disabledProc.Schedule)
 	}
 
 	// The standalone schedule routes are gone.
@@ -347,22 +347,22 @@ func TestPlanAndProcedureEmbeddedScheduleAPI(t *testing.T) {
 	}
 }
 
-func TestProcedureRunExposesHookWarnings(t *testing.T) {
+func TestJobRunExposesHookWarnings(t *testing.T) {
 	env := newTestEnv(t)
-	proc := createM3Procedure(t, env.store, "warning-procedure")
-	run := createProcedureRunViaStore(t, env.store, &proc.ID, nil, store.ProcedureRunRunning)
-	if _, err := env.store.AppendProcedureRunWarnings(t.Context(), run.ID, store.ProcedureRunWarning{
+	proc := createM3Job(t, env.store, "warning-job")
+	run := createJobRunViaStore(t, env.store, &proc.ID, nil, store.JobRunRunning)
+	if _, err := env.store.AppendJobRunWarnings(t.Context(), run.ID, store.JobRunWarning{
 		HookID: "hook-1", HookName: "notify", Trigger: "on_success",
 		Message: "hook returned 500", At: time.Date(2026, 6, 1, 2, 3, 4, 0, time.UTC),
 	}); err != nil {
-		t.Fatalf("AppendProcedureRunWarnings() error = %v", err)
+		t.Fatalf("AppendJobRunWarnings() error = %v", err)
 	}
 
-	rec := env.request(http.MethodGet, "/api/v1/procedure-runs/"+run.ID, nil)
+	rec := env.request(http.MethodGet, "/api/v1/job-runs/"+run.ID, nil)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("get procedure run status = %d: %s", rec.Code, rec.Body.String())
+		t.Fatalf("get job run status = %d: %s", rec.Code, rec.Body.String())
 	}
-	var detail procedureRunResponse
+	var detail jobRunResponse
 	decodeBody(t, rec, &detail)
 	if len(detail.Warnings) != 1 || detail.Warnings[0].Message != "hook returned 500" ||
 		detail.Warnings[0].HookID != "hook-1" {
@@ -438,12 +438,12 @@ func TestHookCRUDAndTestNeverEchoesSecret(t *testing.T) {
 	}
 }
 
-func TestStateIncludesActiveProcedureRuns(t *testing.T) {
+func TestStateIncludesActiveJobRuns(t *testing.T) {
 	env := newTestEnv(t)
-	proc := createM3Procedure(t, env.store, "state-procedure")
-	running := createProcedureRunViaStore(t, env.store, &proc.ID, nil, store.ProcedureRunRunning)
-	waiting := createProcedureRunViaStore(t, env.store, &proc.ID, &proc.ID, store.ProcedureRunWaitingApproval)
-	createProcedureRunViaStore(t, env.store, &proc.ID, nil, store.ProcedureRunCompleted)
+	proc := createM3Job(t, env.store, "state-job")
+	running := createJobRunViaStore(t, env.store, &proc.ID, nil, store.JobRunRunning)
+	waiting := createJobRunViaStore(t, env.store, &proc.ID, &proc.ID, store.JobRunWaitingApproval)
+	createJobRunViaStore(t, env.store, &proc.ID, nil, store.JobRunCompleted)
 
 	rec := env.request(http.MethodGet, "/api/v1/state", nil)
 	if rec.Code != http.StatusOK {
@@ -451,11 +451,11 @@ func TestStateIncludesActiveProcedureRuns(t *testing.T) {
 	}
 	var state stateResponse
 	decodeBody(t, rec, &state)
-	if len(state.ActiveProcedureRuns) != 2 {
-		t.Fatalf("active procedure runs = %+v", state.ActiveProcedureRuns)
+	if len(state.ActiveJobRuns) != 2 {
+		t.Fatalf("active job runs = %+v", state.ActiveJobRuns)
 	}
 	ids := map[string]bool{running.ID: false, waiting.ID: false}
-	for _, run := range state.ActiveProcedureRuns {
+	for _, run := range state.ActiveJobRuns {
 		if _, ok := ids[run.ID]; !ok {
 			t.Fatalf("unexpected active run %+v", run)
 		}
@@ -466,31 +466,31 @@ func TestStateIncludesActiveProcedureRuns(t *testing.T) {
 			t.Fatalf("active run %s missing", id)
 		}
 	}
-	if state.Counts.Procedures != 1 || state.Counts.ProcedureRuns != 2 {
+	if state.Counts.Jobs != 1 || state.Counts.JobRuns != 2 {
 		t.Fatalf("counts = %+v", state.Counts)
 	}
 }
 
-func createProcedureRunViaStore(t *testing.T, st *store.Store, procedureID, scheduleID *string, status store.ProcedureRunStatus) *store.ProcedureRun {
+func createJobRunViaStore(t *testing.T, st *store.Store, jobID, scheduleID *string, status store.JobRunStatus) *store.JobRun {
 	t.Helper()
-	run, err := st.CreateProcedureRun(t.Context(), store.CreateProcedureRunParams{
-		ProcedureID: procedureID, ScheduleID: scheduleID, Trigger: store.ProcedureTriggerManual, Status: status,
+	run, err := st.CreateJobRun(t.Context(), store.CreateJobRunParams{
+		JobID: jobID, ScheduleID: scheduleID, Trigger: store.JobTriggerManual, Status: status,
 	})
 	if err != nil {
-		t.Fatalf("CreateProcedureRun() error = %v", err)
+		t.Fatalf("CreateJobRun() error = %v", err)
 	}
 	return run
 }
 
-func TestRecoverRunsMarksInterruptedProcedureRunsAndSteps(t *testing.T) {
+func TestRecoverRunsMarksInterruptedJobRunsAndSteps(t *testing.T) {
 	env := newTestEnv(t)
-	proc := createM3Procedure(t, env.store, "recover-procedure")
-	run := createProcedureRunViaStore(t, env.store, &proc.ID, nil, store.ProcedureRunRunning)
-	step, err := env.store.CreateProcedureStepRun(t.Context(), store.CreateProcedureStepRunParams{
-		ProcedureRunID: run.ID, StepID: "backup", Action: store.ProcedureStepBackup,
+	proc := createM3Job(t, env.store, "recover-job")
+	run := createJobRunViaStore(t, env.store, &proc.ID, nil, store.JobRunRunning)
+	step, err := env.store.CreateJobStepRun(t.Context(), store.CreateJobStepRunParams{
+		JobRunID: run.ID, StepID: "backup", Action: store.JobStepBackup,
 	})
 	if err != nil {
-		t.Fatalf("CreateProcedureStepRun() error = %v", err)
+		t.Fatalf("CreateJobStepRun() error = %v", err)
 	}
 	recovered, err := RecoverRuns(t.Context(), env.store, nil)
 	if err != nil {
@@ -499,12 +499,12 @@ func TestRecoverRunsMarksInterruptedProcedureRunsAndSteps(t *testing.T) {
 	if recovered != 1 {
 		t.Fatalf("recovered = %d, want 1", recovered)
 	}
-	gotRun, err := env.store.GetProcedureRun(t.Context(), run.ID)
-	if err != nil || gotRun.Status != store.ProcedureRunInterrupted || gotRun.FinishedAt == nil {
-		t.Fatalf("procedure run after recovery = %+v, %v", gotRun, err)
+	gotRun, err := env.store.GetJobRun(t.Context(), run.ID)
+	if err != nil || gotRun.Status != store.JobRunInterrupted || gotRun.FinishedAt == nil {
+		t.Fatalf("job run after recovery = %+v, %v", gotRun, err)
 	}
-	gotStep, err := env.store.GetProcedureStepRun(t.Context(), step.ID)
-	if err != nil || gotStep.Status != store.ProcedureStepInterrupted || gotStep.FinishedAt == nil {
-		t.Fatalf("procedure step after recovery = %+v, %v", gotStep, err)
+	gotStep, err := env.store.GetJobStepRun(t.Context(), step.ID)
+	if err != nil || gotStep.Status != store.JobStepInterrupted || gotStep.FinishedAt == nil {
+		t.Fatalf("job step after recovery = %+v, %v", gotStep, err)
 	}
 }

@@ -8,14 +8,14 @@ import (
 	"strings"
 )
 
-const runColumns = `id, plan_id, repo_id, operation, status, exit_code, snapshot_id, summary_json, error_msg, started_at, finished_at`
+const runColumns = `id, backup_id, repo_id, operation, status, exit_code, snapshot_id, summary_json, error_msg, started_at, finished_at`
 
 // interruptedMessage is written into error_msg when a run is recovered after a
 // crash, unless the run already carried an error.
 const interruptedMessage = "run interrupted: server restarted before the run finished"
 
 // CreateRun records the start of an operation. Status defaults to running;
-// when PlanID is set the plan must exist and belong to RepoID.
+// when BackupID is set the backup must exist and belong to RepoID.
 func (s *Store) CreateRun(ctx context.Context, params CreateRunParams) (*Run, error) {
 	repoID, err := validateText("run repository id", params.RepoID)
 	if err != nil {
@@ -42,31 +42,31 @@ func (s *Store) CreateRun(ctx context.Context, params CreateRunParams) (*Run, er
 		return nil, err
 	}
 
-	var planID any
-	if params.PlanID != nil {
-		trimmed := strings.TrimSpace(*params.PlanID)
+	var backupID any
+	if params.BackupID != nil {
+		trimmed := strings.TrimSpace(*params.BackupID)
 		if trimmed == "" {
-			return nil, fmt.Errorf("%w: run plan id must not be empty", ErrInvalid)
+			return nil, fmt.Errorf("%w: run backup id must not be empty", ErrInvalid)
 		}
 		var owner string
-		err := s.db.QueryRowContext(ctx, `SELECT repo_id FROM plans WHERE id = ?`, trimmed).Scan(&owner)
+		err := s.db.QueryRowContext(ctx, `SELECT repo_id FROM backups WHERE id = ?`, trimmed).Scan(&owner)
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
-			return nil, fmt.Errorf("store: plan %q: %w", trimmed, ErrNotFound)
+			return nil, fmt.Errorf("store: backup %q: %w", trimmed, ErrNotFound)
 		case err != nil:
-			return nil, fmt.Errorf("store: load plan %q: %w", trimmed, err)
+			return nil, fmt.Errorf("store: load backup %q: %w", trimmed, err)
 		case owner != repoID:
-			return nil, fmt.Errorf("%w: plan %q belongs to repository %q, not %q",
+			return nil, fmt.Errorf("%w: backup %q belongs to repository %q, not %q",
 				ErrInvalid, trimmed, owner, repoID)
 		}
-		planID = trimmed
+		backupID = trimmed
 	} else {
-		planID = nil
+		backupID = nil
 	}
 
 	if _, err := s.db.ExecContext(ctx, `INSERT INTO runs (`+runColumns+`)
 		VALUES (?, ?, ?, ?, ?, NULL, '', '{}', '', ?, NULL)`,
-		id, planID, repoID, operation, string(status), toMillis(startedAt),
+		id, backupID, repoID, operation, string(status), toMillis(startedAt),
 	); err != nil {
 		return nil, fmt.Errorf("store: create run: %w", classifyError(err))
 	}
@@ -82,7 +82,7 @@ func (s *Store) GetRun(ctx context.Context, id string) (*Run, error) {
 // DefaultRunListLimit bounds ListRuns when the caller does not pass a limit.
 const DefaultRunListLimit = 100
 
-// ListRuns returns the most recent runs across all plans and repositories,
+// ListRuns returns the most recent runs across all backups and repositories,
 // newest first. A non-positive limit falls back to DefaultRunListLimit.
 func (s *Store) ListRuns(ctx context.Context, limit int) ([]Run, error) {
 	if limit <= 0 {
@@ -92,10 +92,10 @@ func (s *Store) ListRuns(ctx context.Context, limit int) ([]Run, error) {
 		ORDER BY started_at DESC, id DESC LIMIT ?`, limit)
 }
 
-// ListRunsByPlan returns the runs of a plan, newest first.
-func (s *Store) ListRunsByPlan(ctx context.Context, planID string) ([]Run, error) {
-	return s.queryRuns(ctx, `SELECT `+runColumns+` FROM runs WHERE plan_id = ?
-		ORDER BY started_at DESC, id DESC`, strings.TrimSpace(planID))
+// ListRunsByBackup returns the runs of a backup, newest first.
+func (s *Store) ListRunsByBackup(ctx context.Context, backupID string) ([]Run, error) {
+	return s.queryRuns(ctx, `SELECT `+runColumns+` FROM runs WHERE backup_id = ?
+		ORDER BY started_at DESC, id DESC`, strings.TrimSpace(backupID))
 }
 
 // ListRunsByRepo returns the runs of a repository, newest first.
@@ -239,14 +239,14 @@ func (s *Store) queryRuns(ctx context.Context, query string, args ...any) ([]Run
 func scanRun(row scanner, id string) (*Run, error) {
 	var (
 		run        Run
-		planID     sql.NullString
+		backupID   sql.NullString
 		status     string
 		exitCode   sql.NullInt64
 		summary    string
 		startedAt  int64
 		finishedAt sql.NullInt64
 	)
-	if err := row.Scan(&run.ID, &planID, &run.RepoID, &run.Operation, &status, &exitCode,
+	if err := row.Scan(&run.ID, &backupID, &run.RepoID, &run.Operation, &status, &exitCode,
 		&run.SnapshotID, &summary, &run.ErrorMsg, &startedAt, &finishedAt); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			if id == "" {
@@ -257,9 +257,9 @@ func scanRun(row scanner, id string) (*Run, error) {
 		return nil, fmt.Errorf("store: scan run: %w", err)
 	}
 	run.Status = RunStatus(status)
-	if planID.Valid {
-		plan := planID.String
-		run.PlanID = &plan
+	if backupID.Valid {
+		backup := backupID.String
+		run.BackupID = &backup
 	}
 	if exitCode.Valid {
 		code := int(exitCode.Int64)

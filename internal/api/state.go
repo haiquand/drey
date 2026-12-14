@@ -8,24 +8,24 @@ import (
 const stateRecentRunsLimit = 20
 
 type stateCountsResponse struct {
-	Repos         int `json:"repos"`
-	Plans         int `json:"plans"`
-	Runs          int `json:"runs"`
-	Running       int `json:"running"`
-	Interrupted   int `json:"interrupted"`
-	Failed        int `json:"failed"`
-	Procedures    int `json:"procedures"`
-	ProcedureRuns int `json:"procedure_runs"`
+	Repos       int `json:"repos"`
+	Backups     int `json:"backups"`
+	Runs        int `json:"runs"`
+	Running     int `json:"running"`
+	Interrupted int `json:"interrupted"`
+	Failed      int `json:"failed"`
+	Jobs        int `json:"jobs"`
+	JobRuns     int `json:"job_runs"`
 }
 
 type stateResponse struct {
-	Version             versionResponse        `json:"version"`
-	DefaultRepoDir      string                 `json:"default_repo_dir,omitempty"`
-	Repositories        []repositoryResponse   `json:"repositories"`
-	Plans               []planResponse         `json:"plans"`
-	RecentRuns          []runResponse          `json:"recent_runs"`
-	ActiveProcedureRuns []procedureRunResponse `json:"active_procedure_runs"`
-	Counts              stateCountsResponse    `json:"counts"`
+	Version        versionResponse      `json:"version"`
+	DefaultRepoDir string               `json:"default_repo_dir,omitempty"`
+	Repositories   []repositoryResponse `json:"repositories"`
+	Backups        []backupResponse     `json:"backups"`
+	RecentRuns     []runResponse        `json:"recent_runs"`
+	ActiveJobRuns  []jobRunResponse     `json:"active_job_runs"`
+	Counts         stateCountsResponse  `json:"counts"`
 }
 
 type stateOutput struct{ Body stateResponse }
@@ -35,7 +35,7 @@ func (s *Server) getState(ctx context.Context, _ *struct{}) (*stateOutput, error
 	if err != nil {
 		return nil, apiError(err)
 	}
-	plans, err := s.store.ListPlans(ctx)
+	backups, err := s.store.ListBackups(ctx)
 	if err != nil {
 		return nil, apiError(err)
 	}
@@ -47,11 +47,11 @@ func (s *Server) getState(ctx context.Context, _ *struct{}) (*stateOutput, error
 	if err != nil {
 		return nil, apiError(err)
 	}
-	procedures, err := s.store.ListProcedures(ctx)
+	jobs, err := s.store.ListJobs(ctx)
 	if err != nil {
 		return nil, apiError(err)
 	}
-	activeProcedureRuns, err := s.store.ListActiveProcedureRuns(ctx)
+	activeJobRuns, err := s.store.ListActiveJobRuns(ctx)
 	if err != nil {
 		return nil, apiError(err)
 	}
@@ -60,17 +60,17 @@ func (s *Server) getState(ctx context.Context, _ *struct{}) (*stateOutput, error
 	for i := range repositories {
 		repoOut = append(repoOut, toRepositoryResponse(&repositories[i]))
 	}
-	planOut := make([]planResponse, 0, len(plans))
-	for i := range plans {
-		planOut = append(planOut, toPlanResponse(&plans[i]))
+	backupOut := make([]backupResponse, 0, len(backups))
+	for i := range backups {
+		backupOut = append(backupOut, toBackupResponse(&backups[i]))
 	}
 	runOut := make([]runResponse, 0, len(recentRuns))
 	for i := range recentRuns {
 		runOut = append(runOut, toRunResponse(&recentRuns[i], s.isCancelable(recentRuns[i].ID)))
 	}
-	procedureRunOut := make([]procedureRunResponse, 0, len(activeProcedureRuns))
-	for i := range activeProcedureRuns {
-		procedureRunOut = append(procedureRunOut, toProcedureRunResponse(&activeProcedureRuns[i], nil))
+	jobRunOut := make([]jobRunResponse, 0, len(activeJobRuns))
+	for i := range activeJobRuns {
+		jobRunOut = append(jobRunOut, toJobRunResponse(&activeJobRuns[i], nil))
 	}
 
 	return &stateOutput{Body: stateResponse{
@@ -79,20 +79,20 @@ func (s *Server) getState(ctx context.Context, _ *struct{}) (*stateOutput, error
 			Version:   s.version,
 			GoVersion: runtime.Version(),
 		},
-		DefaultRepoDir:      s.repoDir,
-		Repositories:        repoOut,
-		Plans:               planOut,
-		RecentRuns:          runOut,
-		ActiveProcedureRuns: procedureRunOut,
+		DefaultRepoDir: s.repoDir,
+		Repositories:   repoOut,
+		Backups:        backupOut,
+		RecentRuns:     runOut,
+		ActiveJobRuns:  jobRunOut,
 		Counts: stateCountsResponse{
-			Repos:         len(repoOut),
-			Plans:         len(planOut),
-			Runs:          runCounts.Total,
-			Running:       runCounts.Running,
-			Interrupted:   runCounts.Interrupted,
-			Failed:        runCounts.Failed,
-			Procedures:    len(procedures),
-			ProcedureRuns: len(procedureRunOut),
+			Repos:       len(repoOut),
+			Backups:     len(backupOut),
+			Runs:        runCounts.Total,
+			Running:     runCounts.Running,
+			Interrupted: runCounts.Interrupted,
+			Failed:      runCounts.Failed,
+			Jobs:        len(jobs),
+			JobRuns:     len(jobRunOut),
 		},
 	}}, nil
 }

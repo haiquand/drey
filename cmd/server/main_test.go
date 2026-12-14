@@ -213,7 +213,7 @@ func TestNewMuxMountsRESTAPIAndSPASeparately(t *testing.T) {
 	}
 }
 
-func TestNewHandlerServesControlPlaneAndREST(t *testing.T) {
+func TestNewHandlerServesControlBackupeAndREST(t *testing.T) {
 	ctx := context.Background()
 	key, err := secret.NewKey([]byte(strings.Repeat("k", secret.KeySize)))
 	if err != nil {
@@ -435,18 +435,18 @@ func TestRunStartupRecoveryExposedInState(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateRepository() error = %v", err)
 	}
-	plan, err := st.CreatePlan(ctx, store.CreatePlanParams{
-		Name:    "boot-plan",
+	backup, err := st.CreateBackup(ctx, store.CreateBackupParams{
+		Name:    "boot-backup",
 		RepoID:  repo.ID,
 		Sources: []string{"/data"},
 	})
 	if err != nil {
-		t.Fatalf("CreatePlan() error = %v", err)
+		t.Fatalf("CreateBackup() error = %v", err)
 	}
 
 	base := time.Date(2026, 8, 1, 12, 0, 0, 0, time.UTC)
 	stale1, err := st.CreateRun(ctx, store.CreateRunParams{
-		RepoID: repo.ID, PlanID: &plan.ID, Operation: "backup", StartedAt: base,
+		RepoID: repo.ID, BackupID: &backup.ID, Operation: "backup", StartedAt: base,
 	})
 	if err != nil {
 		t.Fatalf("CreateRun(stale1) error = %v", err)
@@ -458,7 +458,7 @@ func TestRunStartupRecoveryExposedInState(t *testing.T) {
 		t.Fatalf("CreateRun(stale2) error = %v", err)
 	}
 	completed, err := st.CreateRun(ctx, store.CreateRunParams{
-		RepoID: repo.ID, PlanID: &plan.ID, Operation: "backup", StartedAt: base.Add(2 * time.Minute),
+		RepoID: repo.ID, BackupID: &backup.ID, Operation: "backup", StartedAt: base.Add(2 * time.Minute),
 	})
 	if err != nil {
 		t.Fatalf("CreateRun(completed) error = %v", err)
@@ -548,9 +548,9 @@ func TestRunStartupRecoveryExposedInState(t *testing.T) {
 			ID       string `json:"id"`
 			Password string `json:"password"`
 		} `json:"repositories"`
-		Plans []struct {
+		Backups []struct {
 			ID string `json:"id"`
-		} `json:"plans"`
+		} `json:"backups"`
 		RecentRuns []struct {
 			ID         string     `json:"id"`
 			Status     string     `json:"status"`
@@ -560,7 +560,7 @@ func TestRunStartupRecoveryExposedInState(t *testing.T) {
 		} `json:"recent_runs"`
 		Counts struct {
 			Repos       int `json:"repos"`
-			Plans       int `json:"plans"`
+			Backups     int `json:"backups"`
 			Runs        int `json:"runs"`
 			Running     int `json:"running"`
 			Interrupted int `json:"interrupted"`
@@ -577,10 +577,10 @@ func TestRunStartupRecoveryExposedInState(t *testing.T) {
 	if len(state.Repositories) != 1 || state.Repositories[0].Password != "***" {
 		t.Fatalf("repositories = %+v, want 1 repo with masked password", state.Repositories)
 	}
-	if len(state.Plans) != 1 || state.Plans[0].ID != plan.ID {
-		t.Fatalf("plans = %+v, want plan %q", state.Plans, plan.ID)
+	if len(state.Backups) != 1 || state.Backups[0].ID != backup.ID {
+		t.Fatalf("backups = %+v, want backup %q", state.Backups, backup.ID)
 	}
-	if state.Counts.Repos != 1 || state.Counts.Plans != 1 || state.Counts.Runs != 4 ||
+	if state.Counts.Repos != 1 || state.Counts.Backups != 1 || state.Counts.Runs != 4 ||
 		state.Counts.Running != 0 || state.Counts.Interrupted != 2 || state.Counts.Failed != 1 {
 		t.Fatalf("counts = %+v", state.Counts)
 	}

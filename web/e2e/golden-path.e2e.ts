@@ -6,8 +6,8 @@ import { apiRequest, expect, login, test, type DreyServer } from './fixtures';
 
 interface StateResponse {
 	repositories: { id: string; name: string }[];
-	plans: { id: string; name: string }[];
-	counts: { repos: number; plans: number; runs: number };
+	backups: { id: string; name: string }[];
+	counts: { repos: number; backups: number; runs: number };
 	default_repo_dir?: string;
 }
 
@@ -17,7 +17,7 @@ interface RepositoryResponse {
 	location: string;
 }
 
-interface PlanResponse {
+interface BackupResponse {
 	id: string;
 	name: string;
 	schedule?: { enabled: boolean; cron_expr: string };
@@ -35,20 +35,20 @@ interface SnapshotResponse {
 	is_latest: boolean;
 }
 
-interface ProcedureResponse {
+interface JobResponse {
 	id: string;
 	name: string;
 }
 
-interface ProcedureRunResponse {
+interface JobRunResponse {
 	id: string;
 	status: string;
 	warnings: { message: string }[] | null;
 }
 
 const repoName = 'e2e-repo';
-const planName = 'e2e-plan';
-const procedureName = 'e2e-procedure';
+const backupName = 'e2e-backup';
+const jobName = 'e2e-job';
 let sourceDir = '';
 let sourceSegments: string[] = [];
 
@@ -64,17 +64,17 @@ async function waitForRun(server: DreyServer, runID: string, timeout = 60_000): 
 	throw new Error(`timed out waiting for run ${runID}`);
 }
 
-async function waitForProcedureRun(
+async function waitForJobRun(
 	server: DreyServer,
-	procedureID: string,
+	jobID: string,
 	timeout = 60_000
-): Promise<ProcedureRunResponse> {
+): Promise<JobRunResponse> {
 	const deadline = Date.now() + timeout;
 	while (Date.now() < deadline) {
-		const { status, data } = await apiRequest<{ runs: ProcedureRunResponse[] }>(
+		const { status, data } = await apiRequest<{ runs: JobRunResponse[] }>(
 			server,
 			'GET',
-			`/api/v1/procedure-runs?procedure_id=${encodeURIComponent(procedureID)}`
+			`/api/v1/job-runs?job_id=${encodeURIComponent(jobID)}`
 		);
 		if (status === 200) {
 			const run = (data.runs ?? []).find((candidate) =>
@@ -84,7 +84,7 @@ async function waitForProcedureRun(
 		}
 		await new Promise((resolve) => setTimeout(resolve, 250));
 	}
-	throw new Error(`timed out waiting for procedure ${procedureID} to finish`);
+	throw new Error(`timed out waiting for job ${jobID} to finish`);
 }
 
 function treeRow(page: import('@playwright/test').Page, name: string) {
@@ -103,7 +103,7 @@ test.describe.serial('Drey golden paths', () => {
 		const { data: state } = await apiRequest<StateResponse>(server, 'GET', '/api/v1/state');
 		const expected = [
 			['Repositories', state.counts.repos],
-			['Plans', state.counts.plans],
+			['Backups', state.counts.backups],
 			['Runs', state.counts.runs],
 			['Snapshots', 0]
 		] as const;
@@ -116,7 +116,7 @@ test.describe.serial('Drey golden paths', () => {
 		await expect(page.getByRole('heading', { name: 'Warnings & errors', level: 2 })).toBeVisible();
 	});
 
-	test('Path 2: default repo path, strong password, plan with cron and manual backup', async ({ page, server }) => {
+	test('Path 2: default repo path, strong password, backup with cron and manual backup', async ({ page, server }) => {
 		await login(page, server);
 		const { data: state } = await apiRequest<StateResponse>(server, 'GET', '/api/v1/state');
 		const defaultRepoDir = state.default_repo_dir ?? path.join(server.dataDir, 'restic-repos');
@@ -153,29 +153,29 @@ test.describe.serial('Drey golden paths', () => {
 		await fs.writeFile(path.join(sourceDir, 'nested', 'beta.txt'), 'beta from playwright\n');
 		sourceSegments = sourceDir.split('/').filter(Boolean);
 
-		await page.goto(`${server.baseURL}/plans`);
-		await page.getByRole('button', { name: 'Create plan' }).first().click();
-		const planDialog = page.getByRole('dialog');
-		await expect(planDialog).toBeVisible();
-		await planDialog.locator('#plan-name').fill(planName);
-		await planDialog.locator('#plan-repo').selectOption({ label: repoName });
-		await planDialog.locator('#plan-sources').fill(sourceDir);
-		const cronFieldset = planDialog.locator('fieldset').filter({ hasText: 'Cron schedule' });
+		await page.goto(`${server.baseURL}/backups`);
+		await page.getByRole('button', { name: 'Create backup' }).first().click();
+		const backupDialog = page.getByRole('dialog');
+		await expect(backupDialog).toBeVisible();
+		await backupDialog.locator('#backup-name').fill(backupName);
+		await backupDialog.locator('#backup-repo').selectOption({ label: repoName });
+		await backupDialog.locator('#backup-sources').fill(sourceDir);
+		const cronFieldset = backupDialog.locator('fieldset').filter({ hasText: 'Cron schedule' });
 		await cronFieldset.getByRole('checkbox').check();
-		await planDialog.locator('#plan-schedule-cron').fill('0 2 * * *');
-		await planDialog.locator('#plan-schedule-timezone').fill('UTC');
+		await backupDialog.locator('#backup-schedule-cron').fill('0 2 * * *');
+		await backupDialog.locator('#backup-schedule-timezone').fill('UTC');
 
-		const createdPlan = page.waitForResponse(
-			(response) => response.request().method() === 'POST' && response.url().endsWith('/api/v1/plans')
+		const createdBackup = page.waitForResponse(
+			(response) => response.request().method() === 'POST' && response.url().endsWith('/api/v1/backups')
 		);
-		await planDialog.getByRole('button', { name: 'Create plan' }).click();
-		expect((await createdPlan).status()).toBe(201);
-		await expect(planDialog).toBeHidden();
-		await expect(page.getByRole('heading', { name: planName, level: 2 })).toBeVisible();
+		await backupDialog.getByRole('button', { name: 'Create backup' }).click();
+		expect((await createdBackup).status()).toBe(201);
+		await expect(backupDialog).toBeHidden();
+		await expect(page.getByRole('heading', { name: backupName, level: 2 })).toBeVisible();
 		await expect(page.getByText('0 2 * * * · UTC · skip')).toBeVisible();
 
 		const backupResponse = page.waitForResponse(
-			(response) => response.request().method() === 'POST' && response.url().includes('/api/v1/plans/') && response.url().endsWith('/backup')
+			(response) => response.request().method() === 'POST' && response.url().includes('/api/v1/backups/') && response.url().endsWith('/backup')
 		);
 		await page.getByRole('button', { name: 'Run backup', exact: true }).first().click();
 		const backup = await backupResponse;
@@ -192,15 +192,15 @@ test.describe.serial('Drey golden paths', () => {
 		server
 	}) => {
 		await login(page, server);
-		const { data: plans } = await apiRequest<{ plans: PlanResponse[] }>(server, 'GET', '/api/v1/plans');
-		const plan = plans.plans.find((candidate) => candidate.name === planName);
-		if (!plan) throw new Error('plan from Path 2 was not found');
+		const { data: backups } = await apiRequest<{ backups: BackupResponse[] }>(server, 'GET', '/api/v1/backups');
+		const backup = backups.backups.find((candidate) => candidate.name === backupName);
+		if (!backup) throw new Error('backup from Path 2 was not found');
 		await fs.writeFile(path.join(sourceDir, 'newer.txt'), 'second snapshot payload\n');
 		await new Promise((resolve) => setTimeout(resolve, 1100));
 		const { status, data: secondRun } = await apiRequest<RunResponse>(
 			server,
 			'POST',
-			`/api/v1/plans/${plan.id}/backup`
+			`/api/v1/backups/${backup.id}/backup`
 		);
 		expect(status).toBe(202);
 		const secondCompleted = await waitForRun(server, secondRun.id);
@@ -250,7 +250,7 @@ test.describe.serial('Drey golden paths', () => {
 		await expect(breadcrumb.getByRole('button', { name: 'source', exact: true })).toHaveCount(0);
 	});
 
-	test('Path 4: hook defaults, adjacent test button, procedure run warnings', async ({ page, server }) => {
+	test('Path 4: hook defaults, adjacent test button, job run warnings', async ({ page, server }) => {
 		const webhook = http.createServer((request, response) => {
 			if ((request.url ?? '').startsWith('/ok')) {
 				response.writeHead(204).end();
@@ -290,43 +290,43 @@ test.describe.serial('Drey golden paths', () => {
 			await hookRow.getByRole('button', { name: 'Test', exact: true }).click();
 			await expect(page.getByText('Hook operation failed')).toBeVisible();
 
-			await page.goto(`${server.baseURL}/procedures`);
-			await page.getByRole('button', { name: 'Create procedure' }).first().click();
-			const procedureDialog = page.getByRole('dialog');
-			await expect(procedureDialog).toBeVisible();
-			await procedureDialog.locator('#procedure-name').fill(procedureName);
-			await procedureDialog.locator('#procedure-definition').fill(
+			await page.goto(`${server.baseURL}/jobs`);
+			await page.getByRole('button', { name: 'Create job' }).first().click();
+			const jobDialog = page.getByRole('dialog');
+			await expect(jobDialog).toBeVisible();
+			await jobDialog.locator('#job-name').fill(jobName);
+			await jobDialog.locator('#job-definition').fill(
 				JSON.stringify({ steps: [{ id: 'plan', action: 'plan' }] }, null, 2)
 			);
-			const successHooks = procedureDialog.locator('fieldset').filter({ hasText: 'on_success' });
+			const successHooks = jobDialog.locator('fieldset').filter({ hasText: 'on_success' });
 			await expect(successHooks.getByText(hookName)).toBeVisible();
 			await successHooks.getByRole('checkbox').check();
-			await procedureDialog.getByRole('button', { name: 'Create procedure' }).click();
-			await expect(procedureDialog).toBeHidden();
+			await jobDialog.getByRole('button', { name: 'Create job' }).click();
+			await expect(jobDialog).toBeHidden();
 
-			const { data: procedures } = await apiRequest<{ procedures: ProcedureResponse[] }>(
+			const { data: jobs } = await apiRequest<{ jobs: JobResponse[] }>(
 				server,
 				'GET',
-				'/api/v1/procedures'
+				'/api/v1/jobs'
 			);
-			const procedure = procedures.procedures.find((candidate) => candidate.name === procedureName);
-			if (!procedure) throw new Error('procedure was not created');
-			const row = page.getByRole('row').filter({ hasText: procedureName }).first();
+			const job = jobs.jobs.find((candidate) => candidate.name === jobName);
+			if (!job) throw new Error('job was not created');
+			const row = page.getByRole('row').filter({ hasText: jobName }).first();
 			await row.getByRole('button', { name: 'Run', exact: true }).click();
-			const run = await waitForProcedureRun(server, procedure.id);
+			const run = await waitForJobRun(server, job.id);
 			expect(run.status).not.toBe('failed');
 			await expect.poll(async () => {
-				const { data } = await apiRequest<{ runs: ProcedureRunResponse[] }>(
+				const { data } = await apiRequest<{ runs: JobRunResponse[] }>(
 					server,
 					'GET',
-					`/api/v1/procedure-runs?procedure_id=${encodeURIComponent(procedure.id)}`
+					`/api/v1/job-runs?job_id=${encodeURIComponent(job.id)}`
 				);
 				return data.runs?.[0]?.warnings?.length ?? 0;
 			}, { timeout: 30_000 }).toBeGreaterThan(0);
 
 			await page.reload();
 			await expect(page.getByText(/warning/i).first()).toBeVisible({ timeout: 15_000 });
-			await page.goto(`${server.baseURL}/procedures/runs/${run.id}`);
+			await page.goto(`${server.baseURL}/jobs/runs/${run.id}`);
 			await expect(page.getByText('Hook warnings (1)', { exact: true })).toBeVisible();
 			await expect(page.getByText(/HTTP 500|non-2xx|hook returned/i).first()).toBeVisible();
 		} finally {

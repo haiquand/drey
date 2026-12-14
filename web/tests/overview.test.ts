@@ -27,7 +27,7 @@ function state(overrides: Partial<StateResponse> = {}): StateResponse {
 				updated_at: CREATED_AT
 			}
 		],
-		plans: [],
+		backups: [],
 		recent_runs: [
 			{
 				id: 'run-failed',
@@ -49,10 +49,10 @@ function state(overrides: Partial<StateResponse> = {}): StateResponse {
 				cancelable: false
 			}
 		],
-		active_procedure_runs: [
+		active_job_runs: [
 			{
 				id: 'proc-run-1',
-				procedure_id: 'proc-1',
+				job_id: 'proc-1',
 				trigger: 'schedule',
 				status: 'waiting_approval',
 				started_at: CREATED_AT,
@@ -71,13 +71,13 @@ function state(overrides: Partial<StateResponse> = {}): StateResponse {
 		],
 		counts: {
 			repos: 1,
-			plans: 2,
+			backups: 2,
 			runs: 7,
 			running: 0,
 			interrupted: 0,
 			failed: 1,
-			procedures: 1,
-			procedure_runs: 1
+			jobs: 1,
+			job_runs: 1
 		},
 		...overrides
 	};
@@ -107,7 +107,7 @@ describe('overview state', () => {
 		expect(overview.error).toBeNull();
 		expect(overview.stats.counts).toEqual({
 			repositories: 1,
-			plans: 2,
+			backups: 2,
 			runs: 7,
 			snapshots: 3
 		});

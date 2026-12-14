@@ -111,9 +111,9 @@ func validateRESTLocation(location string) (string, error) {
 	return "rest:" + raw, nil
 }
 
-// validatePlanSources requires every backup source to be an absolute path
+// validateBackupSources requires every backup source to be an absolute path
 // without traversal and returns the cleaned list.
-func validatePlanSources(sources []string) ([]string, error) {
+func validateBackupSources(sources []string) ([]string, error) {
 	cleaned := make([]string, 0, len(sources))
 	for i, source := range sources {
 		field := fmt.Sprintf("sources[%d]", i)
@@ -136,10 +136,10 @@ func validatePlanSources(sources []string) ([]string, error) {
 	return cleaned, nil
 }
 
-// validatePlanExcludes rejects control characters and empty patterns. Exclude
+// validateBackupExcludes rejects control characters and empty patterns. Exclude
 // patterns are restic globs, so they are not required to be absolute paths and
 // are returned trimmed but otherwise untouched.
-func validatePlanExcludes(excludes []string) ([]string, error) {
+func validateBackupExcludes(excludes []string) ([]string, error) {
 	cleaned := make([]string, 0, len(excludes))
 	for i, exclude := range excludes {
 		field := fmt.Sprintf("excludes[%d]", i)

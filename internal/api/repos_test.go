@@ -389,7 +389,7 @@ func TestUpdateRepositoryValidation(t *testing.T) {
 func TestDeleteRepositoryInvalidatesCache(t *testing.T) {
 	env := newTestEnv(t)
 	repository := env.createRepositoryViaStore("doomed", "/srv/restic/doomed", "password")
-	plan := env.createPlanViaStore("doomed-plan", repository)
+	backup := env.createBackupViaStore("doomed-backup", repository)
 
 	rec := env.request(http.MethodDelete, "/api/v1/repos/"+repository.ID, nil)
 	if rec.Code != http.StatusNoContent {
@@ -401,8 +401,8 @@ func TestDeleteRepositoryInvalidatesCache(t *testing.T) {
 	if _, err := env.store.GetRepository(t.Context(), repository.ID); err == nil {
 		t.Fatal("repository still exists after delete")
 	}
-	if _, err := env.store.GetPlan(t.Context(), plan.ID); err == nil {
-		t.Fatal("plan still exists after repository delete (cascade failed)")
+	if _, err := env.store.GetBackup(t.Context(), backup.ID); err == nil {
+		t.Fatal("backup still exists after repository delete (cascade failed)")
 	}
 	if got := env.request(http.MethodDelete, "/api/v1/repos/"+repository.ID, nil).Code; got != http.StatusNotFound {
 		t.Fatalf("second delete status = %d, want 404", got)

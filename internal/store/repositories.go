@@ -173,7 +173,7 @@ func (s *Store) UpdateRepository(ctx context.Context, id string, params UpdateRe
 	return updated, nil
 }
 
-// DeleteRepository removes a repository; tokens, plans and runs cascade.
+// DeleteRepository removes a repository; tokens, backups and runs cascade.
 func (s *Store) DeleteRepository(ctx context.Context, id string) error {
 	result, err := s.db.ExecContext(ctx, `DELETE FROM repositories WHERE id = ?`, id)
 	if err != nil {

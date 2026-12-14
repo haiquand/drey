@@ -35,7 +35,7 @@ func TestMigrationV4EmbeddsSchedulesAndKeepsRuns(t *testing.T) {
 		(id, name, mode, definition_json, hooks_json, managed_by, created_at, updated_at)
 		VALUES ('proc-v3', 'legacy-procedure', 'graph', '{"steps":[]}', '{}', 'ui', 1, 1)`); err != nil {
 		_ = raw.Close()
-		t.Fatalf("insert legacy procedure error = %v", err)
+		t.Fatalf("insert legacy job error = %v", err)
 	}
 
 	lastRun := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
@@ -51,13 +51,13 @@ func TestMigrationV4EmbeddsSchedulesAndKeepsRuns(t *testing.T) {
 		(id, procedure_id, schedule_id, trigger, status, error_msg, started_at, finished_at)
 		VALUES ('prun-v3', 'proc-v3', 'sched-v3', 'schedule', 'completed', '', 10, 20)`); err != nil {
 		_ = raw.Close()
-		t.Fatalf("insert legacy procedure run error = %v", err)
+		t.Fatalf("insert legacy job run error = %v", err)
 	}
 	if _, err := raw.ExecContext(ctx, `INSERT INTO procedure_step_runs
 		(id, procedure_run_id, step_id, action, status, attempt, output_json)
 		VALUES ('pstep-v3', 'prun-v3', 'backup', 'backup', 'completed', 1, '{}')`); err != nil {
 		_ = raw.Close()
-		t.Fatalf("insert legacy procedure step run error = %v", err)
+		t.Fatalf("insert legacy job step run error = %v", err)
 	}
 	if err := raw.Close(); err != nil {
 		t.Fatalf("close legacy database error = %v", err)
@@ -69,14 +69,14 @@ func TestMigrationV4EmbeddsSchedulesAndKeepsRuns(t *testing.T) {
 	}
 	defer s.Close()
 
-	if version, err := s.SchemaVersion(ctx); err != nil || version != 4 {
-		t.Fatalf("SchemaVersion() = %d, %v, want 4", version, err)
+	if version, err := s.SchemaVersion(ctx); err != nil || version != 5 {
+		t.Fatalf("SchemaVersion() = %d, %v, want 5", version, err)
 	}
-	procedure, err := s.GetProcedure(ctx, "proc-v3")
+	job, err := s.GetJob(ctx, "proc-v3")
 	if err != nil {
-		t.Fatalf("GetProcedure() error = %v", err)
+		t.Fatalf("GetJob() error = %v", err)
 	}
-	schedule := procedure.Schedule
+	schedule := job.Schedule
 	if !schedule.Enabled || schedule.CronExpr != "0 3 * * *" || schedule.Timezone != "Europe/Berlin" ||
 		schedule.OverlapPolicy != ScheduleOverlapQueue {
 		t.Fatalf("migrated schedule = %+v", schedule)
@@ -94,12 +94,12 @@ func TestMigrationV4EmbeddsSchedulesAndKeepsRuns(t *testing.T) {
 		t.Fatalf("count schedules table error = %v", err)
 	}
 	if schedulesTable != 0 {
-		t.Fatal("schedules table still exists after migration v4")
+		t.Fatal("schedules table still exists after migration v5")
 	}
 
-	run, err := s.GetProcedureRun(ctx, "prun-v3")
+	run, err := s.GetJobRun(ctx, "prun-v3")
 	if err != nil {
-		t.Fatalf("GetProcedureRun() error = %v", err)
+		t.Fatalf("GetJobRun() error = %v", err)
 	}
 	if run.ScheduleID == nil || *run.ScheduleID != "sched-v3" {
 		t.Fatalf("historical schedule id = %v, want sched-v3", run.ScheduleID)
@@ -107,18 +107,18 @@ func TestMigrationV4EmbeddsSchedulesAndKeepsRuns(t *testing.T) {
 	if run.Warnings == nil || len(run.Warnings) != 0 {
 		t.Fatalf("migrated warnings = %v, want empty list", run.Warnings)
 	}
-	step, err := s.GetProcedureStepRun(ctx, "pstep-v3")
+	step, err := s.GetJobStepRun(ctx, "pstep-v3")
 	if err != nil {
-		t.Fatalf("GetProcedureStepRun() error = %v", err)
+		t.Fatalf("GetJobStepRun() error = %v", err)
 	}
-	if step.ProcedureRunID != "prun-v3" || step.Status != ProcedureStepCompleted {
+	if step.JobRunID != "prun-v3" || step.Status != JobStepCompleted {
 		t.Fatalf("migrated step = %+v", step)
 	}
 
-	// The legacy procedure is still schedulable through the embedded schedule.
-	enabled, err := s.ListEnabledProcedureSchedules(ctx)
+	// The legacy job is still schedulable through the embedded schedule.
+	enabled, err := s.ListEnabledJobSchedules(ctx)
 	if err != nil || len(enabled) != 1 || enabled[0].ID != "proc-v3" {
-		t.Fatalf("ListEnabledProcedureSchedules() = %+v, %v", enabled, err)
+		t.Fatalf("ListEnabledJobSchedules() = %+v, %v", enabled, err)
 	}
 }
 
@@ -144,7 +144,7 @@ func TestMigrationV4PreservesOverflowSchedulesInLegacyTable(t *testing.T) {
 		(id, name, mode, definition_json, hooks_json, managed_by, created_at, updated_at)
 		VALUES ('proc-overflow', 'legacy-overflow', 'graph', '{"steps":[]}', '{}', 'ui', 1, 1)`); err != nil {
 		_ = raw.Close()
-		t.Fatalf("insert legacy procedure error = %v", err)
+		t.Fatalf("insert legacy job error = %v", err)
 	}
 
 	type legacySchedule struct {
@@ -192,7 +192,7 @@ func TestMigrationV4PreservesOverflowSchedulesInLegacyTable(t *testing.T) {
 		(id, procedure_id, schedule_id, trigger, status, error_msg, started_at, finished_at)
 		VALUES ('prun-overflow', 'proc-overflow', 'sched-extra', 'schedule', 'completed', '', 40, 50)`); err != nil {
 		_ = raw.Close()
-		t.Fatalf("insert legacy procedure run error = %v", err)
+		t.Fatalf("insert legacy job run error = %v", err)
 	}
 	if err := raw.Close(); err != nil {
 		t.Fatalf("close legacy database error = %v", err)
@@ -204,23 +204,23 @@ func TestMigrationV4PreservesOverflowSchedulesInLegacyTable(t *testing.T) {
 	}
 	defer s.Close()
 
-	if version, err := s.SchemaVersion(ctx); err != nil || version != 4 {
-		t.Fatalf("SchemaVersion() = %d, %v, want 4", version, err)
+	if version, err := s.SchemaVersion(ctx); err != nil || version != 5 {
+		t.Fatalf("SchemaVersion() = %d, %v, want 5", version, err)
 	}
 
-	procedure, err := s.GetProcedure(ctx, "proc-overflow")
+	job, err := s.GetJob(ctx, "proc-overflow")
 	if err != nil {
-		t.Fatalf("GetProcedure() error = %v", err)
+		t.Fatalf("GetJob() error = %v", err)
 	}
-	if !procedure.Schedule.Enabled || procedure.Schedule.CronExpr != "0 1 * * *" ||
-		procedure.Schedule.Timezone != "UTC" || procedure.Schedule.OverlapPolicy != ScheduleOverlapSkip {
-		t.Fatalf("primary migrated schedule = %+v", procedure.Schedule)
+	if !job.Schedule.Enabled || job.Schedule.CronExpr != "0 1 * * *" ||
+		job.Schedule.Timezone != "UTC" || job.Schedule.OverlapPolicy != ScheduleOverlapSkip {
+		t.Fatalf("primary migrated schedule = %+v", job.Schedule)
 	}
-	if procedure.Schedule.LastRunAt == nil || !procedure.Schedule.LastRunAt.Equal(time.UnixMilli(1000).UTC()) {
-		t.Fatalf("primary last_run_at = %v", procedure.Schedule.LastRunAt)
+	if job.Schedule.LastRunAt == nil || !job.Schedule.LastRunAt.Equal(time.UnixMilli(1000).UTC()) {
+		t.Fatalf("primary last_run_at = %v", job.Schedule.LastRunAt)
 	}
-	if procedure.Schedule.NextRunAt == nil || !procedure.Schedule.NextRunAt.Equal(time.UnixMilli(2000).UTC()) {
-		t.Fatalf("primary next_run_at = %v", procedure.Schedule.NextRunAt)
+	if job.Schedule.NextRunAt == nil || !job.Schedule.NextRunAt.Equal(time.UnixMilli(2000).UTC()) {
+		t.Fatalf("primary next_run_at = %v", job.Schedule.NextRunAt)
 	}
 
 	var schedulesTable int
@@ -229,11 +229,11 @@ func TestMigrationV4PreservesOverflowSchedulesInLegacyTable(t *testing.T) {
 		t.Fatalf("count schedules table error = %v", err)
 	}
 	if schedulesTable != 0 {
-		t.Fatal("schedules table still exists after migration v4")
+		t.Fatal("schedules table still exists after migration v5")
 	}
 
 	rows, err := s.db.QueryContext(ctx, `SELECT
-		id, name, procedure_id, cron_expr, timezone, overlap_policy, enabled,
+		id, name, job_id, cron_expr, timezone, overlap_policy, enabled,
 		last_run_at, next_run_at, created_at, updated_at
 		FROM legacy_schedules ORDER BY name`)
 	if err != nil {
@@ -243,16 +243,16 @@ func TestMigrationV4PreservesOverflowSchedulesInLegacyTable(t *testing.T) {
 	overflow := make([]legacySchedule, 0, 2)
 	for rows.Next() {
 		var (
-			schedule    legacySchedule
-			procedureID string
+			schedule legacySchedule
+			jobID    string
 		)
-		if err := rows.Scan(&schedule.id, &schedule.name, &procedureID, &schedule.cronExpr,
+		if err := rows.Scan(&schedule.id, &schedule.name, &jobID, &schedule.cronExpr,
 			&schedule.timezone, &schedule.overlapPolicy, &schedule.enabled,
 			&schedule.lastRunAt, &schedule.nextRunAt, &schedule.createdAt, &schedule.updatedAt); err != nil {
 			t.Fatalf("scan legacy_schedules error = %v", err)
 		}
-		if procedureID != "proc-overflow" {
-			t.Fatalf("legacy schedule procedure_id = %q, want proc-overflow", procedureID)
+		if jobID != "proc-overflow" {
+			t.Fatalf("legacy schedule job_id = %q, want proc-overflow", jobID)
 		}
 		overflow = append(overflow, schedule)
 	}
@@ -269,11 +269,11 @@ func TestMigrationV4PreservesOverflowSchedulesInLegacyTable(t *testing.T) {
 		}
 	}
 
-	run, err := s.GetProcedureRun(ctx, "prun-overflow")
+	run, err := s.GetJobRun(ctx, "prun-overflow")
 	if err != nil {
-		t.Fatalf("GetProcedureRun() error = %v", err)
+		t.Fatalf("GetJobRun() error = %v", err)
 	}
-	if run.ScheduleID == nil || *run.ScheduleID != "sched-extra" || run.Status != ProcedureRunCompleted {
-		t.Fatalf("preserved procedure run = %+v", run)
+	if run.ScheduleID == nil || *run.ScheduleID != "sched-extra" || run.Status != JobRunCompleted {
+		t.Fatalf("preserved job run = %+v", run)
 	}
 }
