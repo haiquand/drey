@@ -19,8 +19,8 @@ import (
 var errSnapshotListingFailed = errors.New("snapshot listing failed")
 
 type snapshotFlightKey struct {
-	repoID     string
-	generation uint64
+	repoID  string
+	version core.SnapshotCacheVersion
 }
 
 type snapshotFlight struct {
@@ -44,23 +44,23 @@ func newSnapshotFlightGroup() *snapshotFlightGroup {
 // repository generation are coalesced so concurrent requests trigger only one
 // restic subprocess, and stale loads cannot overwrite an invalidation.
 func (s *Server) cachedSnapshots(ctx context.Context, repository *store.Repository) (core.SnapshotCacheEntry, error) {
-	entry, generation, ok := s.snapshotCache.GetWithGeneration(repository.ID)
+	entry, version, ok := s.snapshotCache.GetWithGeneration(repository.ID)
 	if ok {
 		return entry, nil
 	}
-	return s.loadSnapshotsCoalesced(ctx, repository, generation)
+	return s.loadSnapshotsCoalesced(ctx, repository, version)
 }
 
-func (s *Server) loadSnapshotsCoalesced(ctx context.Context, repository *store.Repository, generation uint64) (core.SnapshotCacheEntry, error) {
+func (s *Server) loadSnapshotsCoalesced(ctx context.Context, repository *store.Repository, version core.SnapshotCacheVersion) (core.SnapshotCacheEntry, error) {
 	group := s.snapshotLoads
 	if group == nil {
 		entry, err := s.loadSnapshotsFromRestic(ctx, repository)
 		if err == nil {
-			s.snapshotCache.SetIfUnchanged(repository.ID, generation, entry)
+			s.snapshotCache.SetIfUnchanged(repository.ID, version, entry)
 		}
 		return entry, err
 	}
-	key := snapshotFlightKey{repoID: repository.ID, generation: generation}
+	key := snapshotFlightKey{repoID: repository.ID, version: version}
 	group.mu.Lock()
 	if flight, ok := group.flights[key]; ok {
 		group.mu.Unlock()
@@ -97,9 +97,9 @@ func (s *Server) loadSnapshotsCoalesced(ctx context.Context, repository *store.R
 
 	entry, err := s.loadSnapshotsFromRestic(ctx, repository)
 	if err == nil {
-		// Only publish the result if no invalidation happened while the restic
-		// call was in flight.
-		s.snapshotCache.SetIfUnchanged(repository.ID, generation, entry)
+		// Only publish the result if no invalidation/Clear happened while the
+		// restic call was in flight.
+		s.snapshotCache.SetIfUnchanged(repository.ID, version, entry)
 	}
 	flight.entry, flight.err = entry, err
 	return entry, err

@@ -195,8 +195,9 @@ func TestDreySmoke(t *testing.T) {
 			if !info.IsDir() {
 				t.Fatalf("%s is not a directory", path)
 			}
-			if got := info.Mode().Perm(); got != os.FileMode(0o750) {
-				t.Fatalf("%s mode = %04o, want 0750", path, got)
+			perm := info.Mode().Perm()
+			if perm&^os.FileMode(0o750) != 0 || perm&0o700 != 0o700 {
+				t.Fatalf("%s mode = %04o, want 0750 within umask", path, perm)
 			}
 		}
 	})

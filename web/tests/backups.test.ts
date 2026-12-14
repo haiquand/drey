@@ -177,19 +177,32 @@ describe('backup validation and payload mapping', () => {
 		expect(api.createBackup).not.toHaveBeenCalled();
 	});
 
-	it('requires the backup cron schedule to be enabled', () => {
-		expect(
-			buildBackupPayload(
-				form({
-					schedule: {
-						enabled: false,
-						cronExpr: '0 2 * * *',
-						timezone: 'UTC',
-						overlapPolicy: 'skip'
-					}
-				})
-			)
-		).toEqual({ ok: false, error: 'Cron schedule must be enabled.' });
+	it('always forces the backup cron schedule enabled on submit', () => {
+		const result = buildBackupPayload(
+			form({
+				schedule: {
+					enabled: false,
+					cronExpr: '0 2 * * *',
+					timezone: 'UTC',
+					overlapPolicy: 'skip'
+				}
+			})
+		);
+		expect(result.ok).toBe(true);
+		if (!result.ok) return;
+		expect(result.payload.schedule.enabled).toBe(true);
+
+		const mapped = backupToForm(
+			backup({
+				schedule: {
+					enabled: false,
+					cron_expr: '0 2 * * *',
+					timezone: 'UTC',
+					overlap_policy: 'skip'
+				}
+			})
+		);
+		expect(mapped.schedule.enabled).toBe(true);
 	});
 
 	it('rejects unsafe sources, excludes and invalid retention values', () => {
@@ -265,13 +278,27 @@ describe('backup form UX source contracts', () => {
 		expect(backupFormSource).toContain('disabled={saving || repositories.length === 0 || !repoId.trim()}');
 	});
 
-	it('requires an enabled cron schedule and marks required labels', () => {
+	it('hides the schedule Enabled checkbox and marks required labels', () => {
 		expect(backupFormSource).toContain('defaultTimezone');
-		expect(backupFormSource).toContain('lockEnabled={mode === \'create\'}');
+		expect(backupFormSource).toContain('showEnabled={false}');
+		expect(backupFormSource).not.toContain('lockEnabled');
+		expect(backupFormSource).toContain('enabled: true');
 		expect(backupFormSource).toContain('text-rose-500');
+		expect(scheduleFieldsSource).toContain('showEnabled = true');
+		expect(scheduleFieldsSource).toContain('{#if showEnabled}');
 		expect(scheduleFieldsSource).toContain('Cron expression');
 		expect(scheduleFieldsSource).toContain('text-rose-500');
 		expect(scheduleFieldsSource).toContain('required={required}');
+	});
+
+	it('guards async defaultTimezone/repository updates from resetting edits', () => {
+		expect(backupFormSource).toContain('lastLoadedKey');
+		expect(backupFormSource).toContain('untrack');
+		expect(backupFormSource).toContain('timezoneManuallyEdited');
+		expect(backupFormSource).toContain('onTimezoneInput');
+		expect(backupFormSource).toContain('const firstRepoId = repositories[0]?.id');
+		expect(backupFormSource).toContain("untrack(() => repoId) === ''");
+		expect(backupFormSource).toContain('schedule = { ...untrack(() => schedule), timezone: resolved }');
 	});
 
 	it('loads default_timezone from /api/v1/state', () => {

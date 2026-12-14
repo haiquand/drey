@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import Alert from '$lib/components/Alert.svelte';
 	import Button from '$lib/components/Button.svelte';
 	import Dialog from '$lib/components/Dialog.svelte';
@@ -13,7 +14,7 @@
 		type RetentionFieldValue,
 		type RetentionFields
 	} from '$lib/backups/flow';
-	import type { ScheduleFormValues } from '$lib/schedule';
+	import { resolveDefaultTimezone, type ScheduleFormValues } from '$lib/schedule';
 
 	type RetentionInputFields = { [Key in keyof RetentionFields]: string };
 
@@ -62,12 +63,24 @@
 		timezone: 'UTC',
 		overlapPolicy: 'skip'
 	});
+	let lastLoadedKey = '';
+	let timezoneManuallyEdited = $state(false);
 
+	// Full resets happen only when the dialog opens or the edited target/mode
+	// changes. Async repository/defaultTimezone updates must never wipe edits.
 	$effect(() => {
-		if (!open) return;
-		const values = backup
-			? backupToForm(backup, defaultTimezone)
-			: emptyBackupForm(repositories[0]?.id ?? '', defaultTimezone);
+		const key = open ? `${mode}:${backup?.id ?? 'new'}` : '';
+		if (!open) {
+			lastLoadedKey = '';
+			return;
+		}
+		if (key === lastLoadedKey) return;
+		lastLoadedKey = key;
+		const values = untrack(() =>
+			backup
+				? backupToForm(backup, defaultTimezone)
+				: emptyBackupForm(repositories[0]?.id ?? '', defaultTimezone)
+		);
 		name = values.name;
 		repoId = values.repoId;
 		sources = values.sources;
@@ -80,7 +93,26 @@
 			keepMonthly: inputText(values.retention.keepMonthly),
 			keepYearly: inputText(values.retention.keepYearly)
 		};
-		schedule = { ...values.schedule, enabled: mode === 'create' ? true : values.schedule.enabled };
+		schedule = { ...values.schedule, enabled: true };
+		timezoneManuallyEdited = false;
+	});
+
+	// Backfill only the timezone if the async default arrives while the create
+	// form is open and the user has not edited the timezone field.
+	$effect(() => {
+		const resolved = resolveDefaultTimezone(defaultTimezone);
+		if (!open || mode !== 'create' || timezoneManuallyEdited) return;
+		if (untrack(() => schedule.timezone) === resolved) return;
+		schedule = { ...untrack(() => schedule), timezone: resolved };
+	});
+
+	// Backfill only repoId if repositories arrive after the dialog was opened.
+	$effect(() => {
+		const firstRepoId = repositories[0]?.id ?? '';
+		if (!open || mode !== 'create' || !firstRepoId) return;
+		if (untrack(() => repoId) === '') {
+			repoId = firstRepoId;
+		}
 	});
 
 	async function submit(event: SubmitEvent): Promise<void> {
@@ -92,7 +124,7 @@
 			excludes,
 			tags,
 			retention: { ...retention },
-			schedule: { ...schedule }
+			schedule: { ...schedule, enabled: true }
 		});
 		if (saved) open = false;
 	}
@@ -244,7 +276,8 @@
 			idPrefix="backup-schedule"
 			bind:schedule
 			required
-			lockEnabled={mode === 'create'}
+			showEnabled={false}
+			onTimezoneInput={() => (timezoneManuallyEdited = true)}
 		/>
 
 		{#if error}<Alert variant="error" title="Backup not saved">{error}</Alert>{/if}

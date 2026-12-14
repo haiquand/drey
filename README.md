@@ -4,7 +4,7 @@ A cross-platform, GitOps-native [restic](https://restic.net/) backup management 
 
 ## Architecture
 
-- **`cmd/server`**: Central control plane with Web UI, GitOps Sync (including SOPS + age decryption), DAG procedure orchestration, scheduling, Agent WebSocket hub, and a restic REST backend.
+- **`cmd/server`**: Central control plane with Web UI, GitOps Sync (including SOPS + age decryption), DAG job orchestration, scheduling, Agent WebSocket hub, and a restic REST backend.
 - **`cmd/agent`**: Lightweight daemon running on remote machines, connecting to the server over WebSocket to execute local restic backups.
 - **`cmd/desktop`**: Local desktop GUI (Wails v3 + SvelteKit SPA) for managing restic backups on the current machine.
 

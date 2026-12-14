@@ -10,7 +10,8 @@
 		hookToForm,
 		type Hook,
 		type HookFormValues,
-		type HookMethod
+		type HookMethod,
+		type HookTestState
 	} from '$lib/hooks/flow';
 
 	interface Props {
@@ -20,6 +21,7 @@
 		saving?: boolean;
 		testing?: boolean;
 		error?: string | null;
+		testResult?: HookTestState | null;
 		onSubmit: (values: HookFormValues) => Promise<boolean>;
 		onTest?: (values: HookFormValues) => Promise<boolean>;
 	}
@@ -31,6 +33,7 @@
 		saving = false,
 		testing = false,
 		error = null,
+		testResult = null,
 		onSubmit,
 		onTest
 	}: Props = $props();
@@ -229,6 +232,11 @@
 			Enabled — dispatch this hook at lifecycle boundaries.
 		</label>
 
+		{#if testResult}
+			<Alert variant="success" title="Hook test succeeded">
+				{testResult.label ?? hook?.name ?? testResult.hookId} returned HTTP {testResult.statusCode} in {testResult.durationMs} ms.
+			</Alert>
+		{/if}
 		{#if error}<Alert variant="error" title="Hook not saved">{error}</Alert>{/if}
 
 		<div class="flex flex-wrap justify-end gap-2">

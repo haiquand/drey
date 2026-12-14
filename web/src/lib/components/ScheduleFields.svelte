@@ -7,14 +7,16 @@
 		idPrefix?: string;
 		/** Backup schedules are mandatory: enabled by default and cron required. */
 		required?: boolean;
-		/** Prevent unchecking Enabled (used in Create Backup). */
-		lockEnabled?: boolean;
+		/** Job forms keep the optional Enabled checkbox; backups hide it. */
+		showEnabled?: boolean;
+		onTimezoneInput?: () => void;
 	}
 	let {
 		schedule = $bindable(),
 		idPrefix = 'schedule',
 		required = false,
-		lockEnabled = false
+		showEnabled = true,
+		onTimezoneInput
 	}: Props = $props();
 </script>
 
@@ -29,15 +31,16 @@
 			IANA timezone.
 		{/if}
 	</p>
-	<label class="mt-3 flex items-center gap-2 text-sm">
-		<input
-			type="checkbox"
-			bind:checked={schedule.enabled}
-			disabled={lockEnabled}
-			class="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 disabled:cursor-not-allowed disabled:opacity-70"
-		/>
-		Enabled{#if required}<span class="text-xs text-slate-500 dark:text-slate-400"> (required)</span>{/if}
-	</label>
+	{#if showEnabled}
+		<label class="mt-3 flex items-center gap-2 text-sm">
+			<input
+				type="checkbox"
+				bind:checked={schedule.enabled}
+				class="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+			/>
+			Enabled{#if required}<span class="text-xs text-slate-500 dark:text-slate-400"> (required)</span>{/if}
+		</label>
+	{/if}
 	<div class="mt-3 grid gap-3 sm:grid-cols-2">
 		<div class="space-y-1">
 			<label class="text-xs font-medium" for={`${idPrefix}-cron`}>
@@ -63,6 +66,7 @@
 				autocomplete="off"
 				spellcheck={false}
 				required={required}
+				oninput={() => onTimezoneInput?.()}
 			/>
 		</div>
 		<div class="space-y-1 sm:col-span-2">

@@ -37,6 +37,8 @@
 
 	function openCreate(): void {
 		hooksState.error = null;
+		hooksState.notice = null;
+		hooksState.testResult = null;
 		formTarget = null;
 		formMode = 'create';
 		formOpen = true;
@@ -44,6 +46,8 @@
 
 	function openEdit(hook: Hook): void {
 		hooksState.error = null;
+		hooksState.notice = null;
+		hooksState.testResult = null;
 		formTarget = hook;
 		formMode = 'edit';
 		formOpen = true;
@@ -204,6 +208,7 @@
 	saving={hooksState.mutating}
 	testing={hooksState.testingId !== null}
 	error={hooksState.error}
+	testResult={hooksState.testResult}
 	onSubmit={submitHook}
 	onTest={testFromDialog}
 />

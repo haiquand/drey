@@ -109,6 +109,14 @@ describe('hook form UX source contracts', () => {
 		expect(hookFormSource).toContain('text-rose-500');
 		expect(hookFormSource).not.toContain('localStorage');
 	});
+
+	it('renders inline test success feedback inside the dialog', () => {
+		expect(hooksPageSource).toContain('testResult={hooksState.testResult}');
+		expect(hookFormSource).toContain('testResult');
+		expect(hookFormSource).toContain('Hook test succeeded');
+		expect(hookFormSource).toContain('testResult.statusCode');
+		expect(hookFormSource).toContain('testResult.durationMs');
+	});
 });
 
 describe('hook form defaults', () => {

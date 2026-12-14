@@ -202,8 +202,7 @@ test.describe.serial('Drey golden paths', () => {
 		await expect(backupDialog.locator('#backup-repo')).toHaveValue(createdRepo.id);
 		await expect(backupDialog.locator('#backup-repo')).not.toContainText('Select a repository');
 		const cronFieldset = backupDialog.locator('fieldset').filter({ hasText: 'Cron schedule' });
-		await expect(cronFieldset.getByRole('checkbox')).toBeChecked();
-		await expect(cronFieldset.getByRole('checkbox')).toBeDisabled();
+		await expect(cronFieldset.getByRole('checkbox')).toHaveCount(0);
 		const browserTimezone = await page.evaluate(
 			() => Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
 		);
@@ -350,7 +349,9 @@ test.describe.serial('Drey golden paths', () => {
 			const testResult = await statelessResponse;
 			expect(testResult.status()).toBe(200);
 			expect(await testResult.text()).not.toContain(transientSecret);
-			await expect(page.getByText('Hook test succeeded', { exact: true })).toBeVisible();
+			await expect(dialog).toBeVisible();
+			await expect(dialog.getByText('Hook test succeeded', { exact: true })).toBeVisible();
+			await expect(dialog.getByText(/HTTP 204/)).toBeVisible();
 			expect(statelessRequests).toBe(1);
 			expect(statelessAuthorization).toBe(`Bearer ${transientSecret}`);
 			const { data: beforeSave } = await apiRequest<{ hooks: unknown[] }>(server, 'GET', '/api/v1/hooks');

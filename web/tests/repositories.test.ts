@@ -174,6 +174,16 @@ describe('repository UX source contracts', () => {
 		expect(repositoryFormSource).toContain('!name.trim()');
 	});
 
+	it('resets pending path validation when Type or Origin changes', () => {
+		expect(repositoryFormSource).toContain('function resetPathValidation');
+		expect(repositoryFormSource).toContain('onchange={handleTypeChange}');
+		expect(repositoryFormSource).toContain('onchange={handleOriginChange}');
+		expect(repositoryFormSource).toContain('clearValidationTimer();\n\t\tinvalidatePendingValidation();');
+		expect(repositoryFormSource).toContain('validation = null');
+		expect(repositoryFormSource).toContain('validationError = null');
+		expect(repositoryFormSource).toContain('validating = false');
+	});
+
 	it('marks required fields with a red asterisk', () => {
 		expect(repositoryFormSource).toContain('text-rose-500');
 		expect(repositoryFormSource).toContain('aria-hidden="true">*</span>');

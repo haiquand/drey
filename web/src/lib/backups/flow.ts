@@ -191,10 +191,7 @@ export function buildBackupPayload(form: BackupFormValues): BackupValidation {
 		if (parsed.value !== undefined) retention[field.key] = parsed.value;
 	}
 
-	if (!form.schedule.enabled) {
-		return { ok: false, error: 'Cron schedule must be enabled.' };
-	}
-	const schedule = buildScheduleRequest(form.schedule);
+	const schedule = buildScheduleRequest({ ...form.schedule, enabled: true });
 	if (!schedule.ok) return { ok: false, error: schedule.error };
 
 	return {
@@ -242,7 +239,7 @@ export function backupToForm(backup: Backup, defaultTimezone = 'UTC'): BackupFor
 		excludes: (backup.excludes ?? []).join('\n'),
 		tags: (backup.tags ?? []).join('\n'),
 		retention: fields,
-		schedule
+		schedule: { ...schedule, enabled: true }
 	};
 }
 
