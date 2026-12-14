@@ -1161,7 +1161,39 @@
         ],
         "type": "object"
       },
-      "Snapshot": {
+      "SnapshotListResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/SnapshotListResponse.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "snapshots": {
+            "items": {
+              "$ref": "#/components/schemas/SnapshotResponse"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "snapshots",
+          "count"
+        ],
+        "type": "object"
+      },
+      "SnapshotResponse": {
         "additionalProperties": false,
         "properties": {
           "excludes": {
@@ -1182,6 +1214,9 @@
           },
           "id": {
             "type": "string"
+          },
+          "is_latest": {
+            "type": "boolean"
           },
           "parent": {
             "type": "string"
@@ -1229,40 +1264,9 @@
           }
         },
         "required": [
+          "is_latest",
           "time",
           "id"
-        ],
-        "type": "object"
-      },
-      "SnapshotListResponse": {
-        "additionalProperties": false,
-        "properties": {
-          "$schema": {
-            "description": "A URL to the JSON Schema for this object.",
-            "examples": [
-              "https://example.com/SnapshotListResponse.json"
-            ],
-            "format": "uri",
-            "readOnly": true,
-            "type": "string"
-          },
-          "count": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "snapshots": {
-            "items": {
-              "$ref": "#/components/schemas/Snapshot"
-            },
-            "type": [
-              "array",
-              "null"
-            ]
-          }
-        },
-        "required": [
-          "snapshots",
-          "count"
         ],
         "type": "object"
       },
@@ -1371,6 +1375,9 @@
           },
           "counts": {
             "$ref": "#/components/schemas/StateCountsResponse"
+          },
+          "default_repo_dir": {
+            "type": "string"
           },
           "plans": {
             "items": {
@@ -1723,6 +1730,107 @@
             "type": "string"
           }
         },
+        "type": "object"
+      },
+      "ValidateRepositoryPathRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/ValidateRepositoryPathRequest.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "location": {
+            "description": "Alias for path",
+            "type": "string"
+          },
+          "origin": {
+            "description": "Preflight for init or attach",
+            "type": "string"
+          },
+          "path": {
+            "description": "Local path to inspect",
+            "type": "string"
+          },
+          "type": {
+            "description": "Repository type (only local is supported)",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ValidateRepositoryPathResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/ValidateRepositoryPathResponse.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "exists": {
+            "type": "boolean"
+          },
+          "is_directory": {
+            "type": "boolean"
+          },
+          "is_empty": {
+            "type": "boolean"
+          },
+          "is_restic_repository": {
+            "type": "boolean"
+          },
+          "message": {
+            "type": "string"
+          },
+          "origin": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "suggested_name": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "valid": {
+            "type": "boolean"
+          },
+          "valid_for_attach": {
+            "type": "boolean"
+          },
+          "valid_for_init": {
+            "type": "boolean"
+          },
+          "warning": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "type",
+          "state",
+          "exists",
+          "is_directory",
+          "is_empty",
+          "is_restic_repository",
+          "valid",
+          "valid_for_init",
+          "valid_for_attach",
+          "message"
+        ],
         "type": "object"
       },
       "VersionResponse": {
@@ -2844,6 +2952,47 @@
           }
         },
         "summary": "Create (init) or adopt (attach) a repository",
+        "tags": [
+          "repositories"
+        ]
+      }
+    },
+    "/api/v1/repos/validate-path": {
+      "post": {
+        "operationId": "validateRepositoryPath",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ValidateRepositoryPathRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidateRepositoryPathResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Validate a local repository path for init or attach",
         "tags": [
           "repositories"
         ]

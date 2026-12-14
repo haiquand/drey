@@ -543,7 +543,8 @@ func TestRunStartupRecoveryExposedInState(t *testing.T) {
 	}
 
 	var state struct {
-		Repositories []struct {
+		DefaultRepoDir string `json:"default_repo_dir"`
+		Repositories   []struct {
 			ID       string `json:"id"`
 			Password string `json:"password"`
 		} `json:"repositories"`
@@ -570,6 +571,9 @@ func TestRunStartupRecoveryExposedInState(t *testing.T) {
 		t.Fatalf("Unmarshal(state) error = %v", err)
 	}
 
+	if state.DefaultRepoDir != filepath.Join(defaultDataDir, "restic-repos") {
+		t.Fatalf("default_repo_dir = %q, want %q", state.DefaultRepoDir, filepath.Join(defaultDataDir, "restic-repos"))
+	}
 	if len(state.Repositories) != 1 || state.Repositories[0].Password != "***" {
 		t.Fatalf("repositories = %+v, want 1 repo with masked password", state.Repositories)
 	}

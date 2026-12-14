@@ -267,7 +267,7 @@ func runServer(ctx context.Context, args []string, getenv func(string) string, o
 	if err != nil {
 		return err
 	}
-	deps, err := newM3Dependencies(st, runner, bus, restHandler, adminToken, logger)
+	deps, err := newM3DependenciesWithRepoDir(st, runner, bus, restHandler, adminToken, cfg.repoDir, logger)
 	if err != nil {
 		return err
 	}

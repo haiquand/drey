@@ -1,8 +1,10 @@
 package core
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -159,6 +161,39 @@ func TestResticIntegrationLifecycle(t *testing.T) {
 	}
 	if dumped.String() != content {
 		t.Fatalf("Dump() = %q, want %q", dumped.String(), content)
+	}
+
+	var zipped bytes.Buffer
+	if err := runner.Dump(ctx, repo, DumpOptions{
+		RunID:      "integration-dump-zip",
+		SnapshotID: backupResult.SnapshotID,
+		FilePath:   filepath.ToSlash(sourcePath),
+		Archive:    "zip",
+	}, &zipped); err != nil {
+		t.Fatalf("Dump(directory zip) error = %v", err)
+	}
+	archive, err := zip.NewReader(bytes.NewReader(zipped.Bytes()), int64(zipped.Len()))
+	if err != nil {
+		t.Fatalf("zip.NewReader() error = %v (body %q)", err, zipped.String())
+	}
+	var zippedHello string
+	for _, file := range archive.File {
+		if filepath.Base(file.Name) != "hello.txt" {
+			continue
+		}
+		reader, err := file.Open()
+		if err != nil {
+			t.Fatalf("zip file Open() error = %v", err)
+		}
+		data, err := io.ReadAll(reader)
+		_ = reader.Close()
+		if err != nil {
+			t.Fatalf("zip file ReadAll() error = %v", err)
+		}
+		zippedHello = string(data)
+	}
+	if zippedHello != content {
+		t.Fatalf("directory zip hello.txt = %q, want %q (entries %d)", zippedHello, content, len(archive.File))
 	}
 
 	verifyResult, err := runner.VerifyExisting(ctx, repo, VerifyOptions{RunID: "integration-verify"})

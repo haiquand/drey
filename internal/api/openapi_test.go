@@ -56,6 +56,7 @@ func TestOpenAPISpec(t *testing.T) {
 		"/api/v1/state":                                       {"get"},
 		"/api/v1/repos":                                       {"get", "post"},
 		"/api/v1/repos/{repoID}":                              {"get", "patch", "delete"},
+		"/api/v1/repos/validate-path":                         {"post"},
 		"/api/v1/repos/{repoID}/tokens":                       {"get", "post"},
 		"/api/v1/repos/{repoID}/tokens/{tokenID}":             {"delete"},
 		"/api/v1/repos/{repoID}/snapshots":                    {"get"},

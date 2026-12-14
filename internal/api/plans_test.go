@@ -4,6 +4,9 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/haiquand/drey/internal/core"
 )
 
 func TestPlanCRUD(t *testing.T) {
@@ -141,6 +144,38 @@ func TestSnapshotsEndpoint(t *testing.T) {
 
 	if got := env.request(http.MethodGet, "/api/v1/repos/missing/snapshots", nil).Code; got != http.StatusNotFound {
 		t.Fatalf("unknown repository status = %d, want 404", got)
+	}
+}
+
+func TestSnapshotsEndpointSortsNewestFirstAndMarksLatest(t *testing.T) {
+	env := newTestEnv(t)
+	repository := env.createRepositoryViaStore("snapshots-sorted", "/srv/restic/sorted", "p")
+	env.restic.snapshotsOut = &core.SnapshotsResult{
+		CommandResult: core.CommandResult{Operation: core.OperationSnapshots, Status: core.StatusCompleted},
+		Snapshots: []core.Snapshot{
+			{ID: "old", Time: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)},
+			{ID: "newest", Time: time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)},
+			{ID: "middle", Time: time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)},
+		},
+	}
+
+	rec := env.request(http.MethodGet, "/api/v1/repos/"+repository.ID+"/snapshots", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var body snapshotListResponse
+	decodeBody(t, rec, &body)
+	if body.Count != 3 {
+		t.Fatalf("count = %d, want 3", body.Count)
+	}
+	want := []string{"newest", "middle", "old"}
+	for i, id := range want {
+		if body.Snapshots[i].ID != id {
+			t.Fatalf("snapshots[%d].ID = %q, want %q", i, body.Snapshots[i].ID, id)
+		}
+		if got := body.Snapshots[i].IsLatest; got != (i == 0) {
+			t.Fatalf("snapshots[%d].IsLatest = %v, want %v", i, got, i == 0)
+		}
 	}
 }
 
