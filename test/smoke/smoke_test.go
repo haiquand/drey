@@ -1,0 +1,810 @@
+//go:build smoke
+
+// Package smoke drives a real drey-server binary as a black box: every
+// assertion goes through HTTP, and repository contents are cross-checked with
+// the real restic CLI. Build with `make smoke-test` (which also builds the web
+// assets and bin/drey-server); a plain `go test ./...` never runs this package.
+package smoke
+
+import (
+	"archive/zip"
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// The response shapes below mirror the public /api/v1 JSON contract. The smoke
+// test deliberately re-declares them instead of importing internal packages so
+// it remains a genuine black-box test.
+type versionInfo struct {
+	Component string `json:"component"`
+	Version   string `json:"version"`
+	GoVersion string `json:"go_version"`
+}
+
+type stateCounts struct {
+	Repos         int `json:"repos"`
+	Plans         int `json:"plans"`
+	Runs          int `json:"runs"`
+	Running       int `json:"running"`
+	Interrupted   int `json:"interrupted"`
+	Failed        int `json:"failed"`
+	Procedures    int `json:"procedures"`
+	ProcedureRuns int `json:"procedure_runs"`
+}
+
+type stateResponse struct {
+	Version        versionInfo  `json:"version"`
+	DefaultRepoDir string       `json:"default_repo_dir"`
+	Repositories   []repository `json:"repositories"`
+	Plans          []plan       `json:"plans"`
+	Counts         stateCounts  `json:"counts"`
+}
+
+type repository struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Type      string `json:"type"`
+	Location  string `json:"location"`
+	ManagedBy string `json:"managed_by"`
+	Origin    string `json:"origin"`
+	Password  string `json:"password"`
+}
+
+type repositoryList struct {
+	Repositories []repository `json:"repositories"`
+}
+
+type schedule struct {
+	Enabled       bool       `json:"enabled"`
+	CronExpr      string     `json:"cron_expr"`
+	Timezone      string     `json:"timezone"`
+	OverlapPolicy string     `json:"overlap_policy"`
+	LastRunAt     *time.Time `json:"last_run_at,omitempty"`
+	NextRunAt     *time.Time `json:"next_run_at,omitempty"`
+}
+
+type plan struct {
+	ID       string    `json:"id"`
+	Name     string    `json:"name"`
+	RepoID   string    `json:"repo_id"`
+	Sources  []string  `json:"sources"`
+	Excludes []string  `json:"excludes"`
+	Tags     []string  `json:"tags"`
+	Schedule *schedule `json:"schedule,omitempty"`
+}
+
+type run struct {
+	ID         string          `json:"id"`
+	PlanID     *string         `json:"plan_id,omitempty"`
+	RepoID     string          `json:"repo_id"`
+	Operation  string          `json:"operation"`
+	Status     string          `json:"status"`
+	ExitCode   *int            `json:"exit_code,omitempty"`
+	SnapshotID string          `json:"snapshot_id,omitempty"`
+	Summary    json.RawMessage `json:"summary"`
+	Error      string          `json:"error,omitempty"`
+	Cancelable bool            `json:"cancelable"`
+}
+
+type snapshot struct {
+	ID       string `json:"id"`
+	IsLatest bool   `json:"is_latest"`
+}
+
+type snapshotList struct {
+	Snapshots []snapshot `json:"snapshots"`
+	Count     int        `json:"count"`
+}
+
+type procedure struct {
+	ID         string         `json:"id"`
+	Name       string         `json:"name"`
+	Mode       string         `json:"mode"`
+	Definition map[string]any `json:"definition"`
+	Hooks      map[string]any `json:"hooks"`
+	Schedule   *schedule      `json:"schedule,omitempty"`
+}
+
+type procedureRunWarning struct {
+	HookID     string    `json:"hook_id,omitempty"`
+	HookName   string    `json:"hook_name,omitempty"`
+	Trigger    string    `json:"trigger,omitempty"`
+	StatusCode int       `json:"status_code,omitempty"`
+	Message    string    `json:"message"`
+	At         time.Time `json:"at"`
+}
+
+type procedureStepRun struct {
+	StepID   string `json:"step_id"`
+	Action   string `json:"action"`
+	Status   string `json:"status"`
+	ErrorMsg string `json:"error_msg,omitempty"`
+}
+
+type procedureRun struct {
+	ID       string                `json:"id"`
+	Trigger  string                `json:"trigger"`
+	Status   string                `json:"status"`
+	ErrorMsg string                `json:"error_msg,omitempty"`
+	Warnings []procedureRunWarning `json:"warnings"`
+	Steps    []procedureStepRun    `json:"steps"`
+	Finished *time.Time            `json:"finished_at,omitempty"`
+}
+
+type procedureRunTrigger struct {
+	ProcedureRunID string `json:"procedure_run_id"`
+}
+
+type hook struct {
+	ID        string         `json:"id"`
+	Name      string         `json:"name"`
+	Type      string         `json:"type"`
+	Config    map[string]any `json:"config"`
+	HasSecret bool           `json:"has_secret"`
+	Enabled   bool           `json:"enabled"`
+}
+
+// TestDreySmoke is the M3.5.4 black-box smoke suite. Subtests run sequentially
+// and share one real server process plus one real restic repository.
+func TestDreySmoke(t *testing.T) {
+	resticBin := requireRestic(t)
+	server := startDreyServer(t, resticBin)
+
+	var (
+		repo       repository
+		backupPlan plan
+		sourceDir  string
+		firstRun   run
+		secondRun  run
+	)
+
+	t.Run("health docs and admin auth", func(t *testing.T) {
+		health := server.request(t, http.MethodGet, "/healthz", nil, false)
+		requireStatus(t, health, http.StatusOK)
+		var healthBody struct {
+			Status string `json:"status"`
+		}
+		health.decode(t, &healthBody)
+		if healthBody.Status != "ok" {
+			t.Fatalf("/healthz status = %q, want ok", healthBody.Status)
+		}
+
+		docs := server.request(t, http.MethodGet, "/docs", nil, false)
+		requireStatus(t, docs, http.StatusOK)
+		if got := docs.Header.Get("Content-Type"); !strings.HasPrefix(strings.ToLower(got), "text/html") {
+			t.Fatalf("/docs Content-Type = %q, want text/html", got)
+		}
+		lowerDocs := strings.ToLower(string(docs.Body))
+		if !strings.Contains(lowerDocs, "<html") && !strings.Contains(lowerDocs, "<!doctype html") {
+			t.Fatalf("/docs body does not look like HTML: %s", truncateBody(docs.Body))
+		}
+
+		unauthenticated := server.request(t, http.MethodGet, "/api/v1/state", nil, false)
+		requireStatus(t, unauthenticated, http.StatusUnauthorized)
+		if got := unauthenticated.Header.Get("WWW-Authenticate"); got != `Bearer realm="drey"` {
+			t.Fatalf("unauthenticated /api/v1/state WWW-Authenticate = %q", got)
+		}
+
+		authenticated := server.request(t, http.MethodGet, "/api/v1/state", nil, true)
+		requireStatus(t, authenticated, http.StatusOK)
+		var state stateResponse
+		authenticated.decode(t, &state)
+		if state.Version.Component != "drey-server" {
+			t.Fatalf("state version component = %q, want drey-server", state.Version.Component)
+		}
+		if want := filepath.Join(server.dataDir, "restic-repos"); state.DefaultRepoDir != want {
+			t.Fatalf("default_repo_dir = %q, want %q", state.DefaultRepoDir, want)
+		}
+	})
+
+	t.Run("repository init safety checks", func(t *testing.T) {
+		occupied := filepath.Join(t.TempDir(), "occupied")
+		writeFile(t, filepath.Join(occupied, "keep.txt"), "existing content must not be clobbered\n")
+
+		unsafeInit := server.api(t, http.MethodPost, "/api/v1/repos", map[string]any{
+			"name":     "smoke-unsafe-init",
+			"type":     "local",
+			"location": occupied,
+			"origin":   "init",
+			"password": smokeRepoPassword,
+		})
+		requireStatus(t, unsafeInit, http.StatusConflict)
+		requireBodyContains(t, unsafeInit, "already contains other files")
+
+		// A rejected init must not leave a half-configured repository row behind.
+		list := server.api(t, http.MethodGet, "/api/v1/repos", nil)
+		requireStatus(t, list, http.StatusOK)
+		var repos repositoryList
+		list.decode(t, &repos)
+		for _, existing := range repos.Repositories {
+			if existing.Name == "smoke-unsafe-init" {
+				t.Fatalf("rejected init persisted a repository row: %+v", existing)
+			}
+		}
+
+		location := filepath.Join(server.dataDir, "restic-repos", "smoke-repo")
+		created := server.api(t, http.MethodPost, "/api/v1/repos", map[string]any{
+			"name":     "smoke-repo",
+			"type":     "local",
+			"location": location,
+			"origin":   "init",
+			"password": smokeRepoPassword,
+		})
+		requireStatus(t, created, http.StatusCreated)
+		created.decode(t, &repo)
+		if repo.ID == "" {
+			t.Fatal("created repository has no id")
+		}
+		if repo.Name != "smoke-repo" || repo.Location != location || repo.Origin != "init" {
+			t.Fatalf("created repository = %+v", repo)
+		}
+		if repo.Password != "***" {
+			t.Fatalf("repository password = %q, want the masked value", repo.Password)
+		}
+		if strings.Contains(string(created.Body), smokeRepoPassword) {
+			t.Fatal("repository response leaked the plaintext password")
+		}
+		if _, err := os.Stat(filepath.Join(location, "config")); err != nil {
+			t.Fatalf("restic init did not create a repository config: %v", err)
+		}
+
+		// Initialising the existing repository again (under another name) must
+		// be rejected by the init safety rule instead of re-initialising it.
+		reinit := server.api(t, http.MethodPost, "/api/v1/repos", map[string]any{
+			"name":     "smoke-repo-reinit",
+			"type":     "local",
+			"location": location,
+			"origin":   "init",
+			"password": smokeRepoPassword,
+		})
+		requireStatus(t, reinit, http.StatusConflict)
+		requireBodyContains(t, reinit, "already a restic repository")
+	})
+
+	t.Run("plan with embedded cron schedule", func(t *testing.T) {
+		requireID(t, "repository", repo.ID)
+		sourceDir = filepath.Join(t.TempDir(), "source")
+
+		created := server.api(t, http.MethodPost, "/api/v1/plans", map[string]any{
+			"name":    "smoke-plan",
+			"repo_id": repo.ID,
+			"sources": []string{sourceDir},
+			"tags":    []string{"smoke"},
+			"schedule": map[string]any{
+				"enabled":        true,
+				"cron_expr":      "0 0 1 1 *",
+				"timezone":       "UTC",
+				"overlap_policy": "skip",
+			},
+		})
+		requireStatus(t, created, http.StatusCreated)
+		created.decode(t, &backupPlan)
+		requireID(t, "plan", backupPlan.ID)
+		if backupPlan.RepoID != repo.ID || len(backupPlan.Sources) != 1 || backupPlan.Sources[0] != sourceDir {
+			t.Fatalf("created plan = %+v", backupPlan)
+		}
+		if backupPlan.Schedule == nil {
+			t.Fatal("created plan has no embedded schedule")
+		}
+		if !backupPlan.Schedule.Enabled || backupPlan.Schedule.CronExpr != "0 0 1 1 *" ||
+			backupPlan.Schedule.Timezone != "UTC" || backupPlan.Schedule.OverlapPolicy != "skip" {
+			t.Fatalf("created plan schedule = %+v", backupPlan.Schedule)
+		}
+
+		fetched := server.api(t, http.MethodGet, "/api/v1/plans/"+backupPlan.ID, nil)
+		requireStatus(t, fetched, http.StatusOK)
+		var persisted plan
+		fetched.decode(t, &persisted)
+		if persisted.Schedule == nil || !persisted.Schedule.Enabled || persisted.Schedule.CronExpr != "0 0 1 1 *" {
+			t.Fatalf("persisted plan schedule = %+v", persisted.Schedule)
+		}
+	})
+
+	t.Run("first backup streams to completion", func(t *testing.T) {
+		requireID(t, "plan", backupPlan.ID)
+		writeFile(t, filepath.Join(sourceDir, "alpha.txt"), "alpha v1\n")
+		writeFile(t, filepath.Join(sourceDir, "nested", "beta.txt"), "beta v1\n")
+
+		firstRun = startBackup(t, server, backupPlan.ID)
+		requireTerminalEvent(t, server.streamRunEvents(t, firstRun.ID), firstRun.ID, "run.completed")
+
+		firstRun = getRun(t, server, firstRun.ID)
+		requireCompletedRun(t, firstRun)
+		if firstRun.SnapshotID == "" {
+			t.Fatal("first backup run has no snapshot id")
+		}
+		if firstRun.PlanID == nil || *firstRun.PlanID != backupPlan.ID {
+			t.Fatalf("first run plan_id = %v, want %q", firstRun.PlanID, backupPlan.ID)
+		}
+
+		snapshots := listSnapshots(t, server, repo.ID)
+		if snapshots.Count != 1 || len(snapshots.Snapshots) != 1 {
+			t.Fatalf("API snapshots after first backup = %+v, want exactly one", snapshots)
+		}
+		if snapshots.Snapshots[0].ID != firstRun.SnapshotID {
+			t.Fatalf("snapshot id = %q, want run snapshot %q", snapshots.Snapshots[0].ID, firstRun.SnapshotID)
+		}
+		if !snapshots.Snapshots[0].IsLatest {
+			t.Fatal("the only snapshot is not marked is_latest")
+		}
+	})
+
+	t.Run("second backup cross-verified with restic CLI", func(t *testing.T) {
+		requireID(t, "first snapshot", firstRun.SnapshotID)
+		writeFile(t, filepath.Join(sourceDir, "alpha.txt"), "alpha v2\n")
+		writeFile(t, filepath.Join(sourceDir, "nested", "new.txt"), "new payload\n")
+
+		secondRun = startBackup(t, server, backupPlan.ID)
+		requireTerminalEvent(t, server.streamRunEvents(t, secondRun.ID), secondRun.ID, "run.completed")
+
+		secondRun = getRun(t, server, secondRun.ID)
+		requireCompletedRun(t, secondRun)
+		if secondRun.SnapshotID == "" {
+			t.Fatal("second backup run has no snapshot id")
+		}
+		if secondRun.SnapshotID == firstRun.SnapshotID {
+			t.Fatalf("second backup reused snapshot %q; restic should have created a new one", secondRun.SnapshotID)
+		}
+
+		snapshots := listSnapshots(t, server, repo.ID)
+		if snapshots.Count != 2 || len(snapshots.Snapshots) != 2 {
+			t.Fatalf("API snapshots after second backup = %+v, want two", snapshots)
+		}
+		apiIDs := map[string]bool{}
+		for _, snapshot := range snapshots.Snapshots {
+			apiIDs[snapshot.ID] = true
+		}
+		if !apiIDs[firstRun.SnapshotID] || !apiIDs[secondRun.SnapshotID] {
+			t.Fatalf("API snapshots %v do not contain both run snapshots", apiIDs)
+		}
+
+		cliEnv := resticCLIEnv(t)
+		cliSnapshots := runRestic(t, server.resticBin, repo.Location, cliEnv, "snapshots", "--json")
+		var parsed []struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal([]byte(cliSnapshots), &parsed); err != nil {
+			t.Fatalf("parse restic snapshots JSON: %v\n%s", err, cliSnapshots)
+		}
+		if len(parsed) != 2 {
+			t.Fatalf("restic CLI sees %d snapshots, want 2", len(parsed))
+		}
+		cliIDs := map[string]bool{}
+		for _, snapshot := range parsed {
+			cliIDs[snapshot.ID] = true
+		}
+		if !cliIDs[firstRun.SnapshotID] || !cliIDs[secondRun.SnapshotID] {
+			t.Fatalf("restic CLI snapshots %v do not contain both run snapshots", cliIDs)
+		}
+
+		diff := runRestic(t, server.resticBin, repo.Location, cliEnv,
+			"diff", firstRun.SnapshotID, secondRun.SnapshotID)
+		for _, want := range []struct{ marker, path string }{
+			{"M", "alpha.txt"},
+			{"+", "new.txt"},
+		} {
+			if !diffHasMarker(diff, want.marker, want.path) {
+				t.Fatalf("restic diff has no %q line for %s:\n%s", want.marker, want.path, diff)
+			}
+		}
+		if !strings.Contains(diff, "1 new") || !strings.Contains(diff, "1 changed") {
+			t.Fatalf("restic diff does not report exactly one new and one changed file:\n%s", diff)
+		}
+
+		check := runRestic(t, server.resticBin, repo.Location, cliEnv, "check")
+		if !strings.Contains(check, "no errors were found") {
+			t.Fatalf("restic check did not report a healthy repository:\n%s", check)
+		}
+	})
+
+	t.Run("directory zip streaming download", func(t *testing.T) {
+		requireID(t, "second snapshot", secondRun.SnapshotID)
+		query := url.Values{}
+		// A trailing slash marks the target as a directory, so the handler
+		// switches from a single-file dump to a streaming zip archive.
+		query.Set("path", sourceDir+"/")
+		path := "/api/v1/repos/" + url.PathEscape(repo.ID) + "/snapshots/" +
+			url.PathEscape(secondRun.SnapshotID) + "/file?" + query.Encode()
+
+		res := server.api(t, http.MethodGet, path, nil)
+		requireStatus(t, res, http.StatusOK)
+		if got := res.Header.Get("Content-Type"); got != "application/zip" {
+			t.Fatalf("zip download Content-Type = %q, want application/zip", got)
+		}
+		if disposition := strings.ToLower(res.Header.Get("Content-Disposition")); !strings.Contains(disposition, ".zip") {
+			t.Fatalf("zip download Content-Disposition = %q, want a .zip attachment", disposition)
+		}
+
+		reader, err := zip.NewReader(bytes.NewReader(res.Body), int64(len(res.Body)))
+		if err != nil {
+			t.Fatalf("streamed body is not a readable zip archive: %v", err)
+		}
+		requireZipEntry(t, reader, "source/alpha.txt", "alpha v2\n")
+		requireZipEntry(t, reader, "source/nested/beta.txt", "beta v1\n")
+		requireZipEntry(t, reader, "source/nested/new.txt", "new payload\n")
+	})
+
+	t.Run("procedure webhooks and non-fatal hook warnings", func(t *testing.T) {
+		requireID(t, "plan", backupPlan.ID)
+
+		recorder := &webhookRecorder{}
+		hookServer := httptest.NewServer(recorder)
+		t.Cleanup(hookServer.Close)
+
+		startHook := createWebhook(t, server, "smoke-on-start", hookServer.URL+"/hooks/on-start", "on_start")
+		successHook := createWebhook(t, server, "smoke-on-success", hookServer.URL+"/hooks/on-success", "on_success")
+		failureHook := createWebhook(t, server, "smoke-on-failure", hookServer.URL+"/hooks/on-failure", "on_failure")
+		failingHook := createWebhook(t, server, "smoke-on-success-failing", hookServer.URL+"/hooks/on-success-failing", "on_success")
+
+		// A procedure that succeeds while one of its on_success webhooks fails:
+		// the delivery failure must become a warning, never a failed run.
+		successProcedure := createProcedure(t, server, map[string]any{
+			"name": "smoke-procedure-success",
+			"mode": "graph",
+			"definition": map[string]any{"steps": []any{
+				map[string]any{
+					"id": "plan", "action": "plan",
+					"params": map[string]any{"plan_id": backupPlan.ID},
+				},
+			}},
+			"hooks": map[string]any{
+				"on_start":   []string{startHook.ID},
+				"on_success": []string{successHook.ID, failingHook.ID},
+			},
+		})
+		successRunID := runProcedure(t, server, successProcedure.ID)
+
+		requireHookPayload(t, recorder.waitFor(t, "/hooks/on-start", successRunID),
+			"on_start", "running", successProcedure.Name)
+		requireHookPayload(t, recorder.waitFor(t, "/hooks/on-success", successRunID),
+			"on_success", "completed", successProcedure.Name)
+		requireHookPayload(t, recorder.waitFor(t, "/hooks/on-success-failing", successRunID),
+			"on_success", "completed", successProcedure.Name)
+
+		successDetail := waitForProcedureRun(t, server, successRunID, func(run procedureRun) bool {
+			return procedureRunTerminal(run.Status) && len(run.Warnings) > 0
+		})
+		if successDetail.Status != "completed" {
+			t.Fatalf("procedure terminal status = %q, want completed even though a hook failed; warnings=%+v",
+				successDetail.Status, successDetail.Warnings)
+		}
+		var failingWarning *procedureRunWarning
+		for i := range successDetail.Warnings {
+			warning := &successDetail.Warnings[i]
+			if warning.HookID == successHook.ID {
+				t.Fatalf("successful hook delivery produced a warning: %+v", *warning)
+			}
+			if warning.HookID == failingHook.ID {
+				failingWarning = warning
+			}
+		}
+		if failingWarning == nil {
+			t.Fatalf("procedure_runs.warnings does not record the failing hook %q: %+v",
+				failingHook.ID, successDetail.Warnings)
+		}
+		if failingWarning.HookName != failingHook.Name || failingWarning.Trigger != "on_success" ||
+			failingWarning.StatusCode != http.StatusInternalServerError ||
+			!strings.Contains(failingWarning.Message, "HTTP 500") {
+			t.Fatalf("hook failure warning = %+v", *failingWarning)
+		}
+		if len(successDetail.Steps) != 1 || successDetail.Steps[0].Action != "plan" ||
+			successDetail.Steps[0].Status != "completed" {
+			t.Fatalf("success procedure steps = %+v", successDetail.Steps)
+		}
+
+		// A procedure whose step fails must still fire on_start and on_failure.
+		failureProcedure := createProcedure(t, server, map[string]any{
+			"name": "smoke-procedure-failure",
+			"mode": "graph",
+			"definition": map[string]any{"steps": []any{
+				map[string]any{
+					"id": "backup", "action": "backup",
+					"params": map[string]any{"repo_id": "missing-repository-id"},
+				},
+			}},
+			"hooks": map[string]any{
+				"on_start":   []string{startHook.ID},
+				"on_failure": []string{failureHook.ID},
+			},
+		})
+		failureRunID := runProcedure(t, server, failureProcedure.ID)
+
+		requireHookPayload(t, recorder.waitFor(t, "/hooks/on-start", failureRunID),
+			"on_start", "running", failureProcedure.Name)
+		requireHookPayload(t, recorder.waitFor(t, "/hooks/on-failure", failureRunID),
+			"on_failure", "failed", failureProcedure.Name)
+
+		failureDetail := waitForProcedureRun(t, server, failureRunID, func(run procedureRun) bool {
+			return procedureRunTerminal(run.Status)
+		})
+		if failureDetail.Status != "failed" {
+			t.Fatalf("failing procedure terminal status = %q, want failed", failureDetail.Status)
+		}
+		if len(failureDetail.Warnings) != 0 {
+			t.Fatalf("successful lifecycle hook deliveries must not add warnings: %+v", failureDetail.Warnings)
+		}
+		if len(failureDetail.Steps) != 1 || failureDetail.Steps[0].Status != "failed" {
+			t.Fatalf("failure procedure steps = %+v", failureDetail.Steps)
+		}
+	})
+}
+
+func requireID(t *testing.T, kind, id string) {
+	t.Helper()
+	if strings.TrimSpace(id) == "" {
+		t.Fatalf("%s is empty; an earlier smoke step failed", kind)
+	}
+}
+
+func startBackup(t *testing.T, server *serverProcess, planID string) run {
+	t.Helper()
+	res := server.api(t, http.MethodPost, "/api/v1/plans/"+url.PathEscape(planID)+"/backup", nil)
+	requireStatus(t, res, http.StatusAccepted)
+	var accepted run
+	res.decode(t, &accepted)
+	requireID(t, "run", accepted.ID)
+	if accepted.Status != "running" {
+		t.Fatalf("accepted backup status = %q, want running", accepted.Status)
+	}
+	return accepted
+}
+
+func getRun(t *testing.T, server *serverProcess, runID string) run {
+	t.Helper()
+	res := server.api(t, http.MethodGet, "/api/v1/runs/"+url.PathEscape(runID), nil)
+	requireStatus(t, res, http.StatusOK)
+	var result run
+	res.decode(t, &result)
+	return result
+}
+
+func requireCompletedRun(t *testing.T, result run) {
+	t.Helper()
+	if result.Status != "completed" {
+		t.Fatalf("run %s status = %q, want completed (error: %s)", result.ID, result.Status, result.Error)
+	}
+	if result.ExitCode == nil || *result.ExitCode != 0 {
+		t.Fatalf("run %s exit code = %v, want 0", result.ID, result.ExitCode)
+	}
+	if result.Error != "" {
+		t.Fatalf("completed run %s has error %q", result.ID, result.Error)
+	}
+}
+
+func requireTerminalEvent(t *testing.T, frames []sseFrame, runID, wantEvent string) {
+	t.Helper()
+	if len(frames) == 0 {
+		t.Fatal("SSE stream produced no frames")
+	}
+	last := frames[len(frames)-1]
+	if last.Event != wantEvent {
+		t.Fatalf("last SSE event = %q, want %q (all frames: %+v)", last.Event, wantEvent, frames)
+	}
+	if got, _ := last.Data["run_id"].(string); got != runID {
+		t.Fatalf("terminal SSE run_id = %v, want %q", last.Data["run_id"], runID)
+	}
+}
+
+func listSnapshots(t *testing.T, server *serverProcess, repoID string) snapshotList {
+	t.Helper()
+	res := server.api(t, http.MethodGet, "/api/v1/repos/"+url.PathEscape(repoID)+"/snapshots", nil)
+	requireStatus(t, res, http.StatusOK)
+	var snapshots snapshotList
+	res.decode(t, &snapshots)
+	return snapshots
+}
+
+func diffHasMarker(output, marker, path string) bool {
+	for _, line := range strings.Split(output, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, marker) && strings.Contains(trimmed, path) {
+			return true
+		}
+	}
+	return false
+}
+
+func requireZipEntry(t *testing.T, reader *zip.Reader, suffix, want string) {
+	t.Helper()
+	for _, entry := range reader.File {
+		name := strings.TrimSuffix(entry.Name, "/")
+		if !strings.HasSuffix(name, suffix) {
+			continue
+		}
+		file, err := entry.Open()
+		if err != nil {
+			t.Fatalf("open zip entry %q: %v", entry.Name, err)
+		}
+		content, err := io.ReadAll(file)
+		closeErr := file.Close()
+		if err != nil {
+			t.Fatalf("read zip entry %q: %v", entry.Name, err)
+		}
+		if closeErr != nil {
+			t.Fatalf("close zip entry %q: %v", entry.Name, closeErr)
+		}
+		if string(content) != want {
+			t.Fatalf("zip entry %q content = %q, want %q", entry.Name, string(content), want)
+		}
+		return
+	}
+	names := make([]string, 0, len(reader.File))
+	for _, entry := range reader.File {
+		names = append(names, entry.Name)
+	}
+	t.Fatalf("zip archive has no entry ending in %q; entries: %v", suffix, names)
+}
+
+// --- webhook fixture --------------------------------------------------------
+
+type webhookCall struct {
+	Path string
+	Body map[string]any
+}
+
+type webhookRecorder struct {
+	mu    sync.Mutex
+	calls []webhookCall
+}
+
+func (r *webhookRecorder) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	body, _ := io.ReadAll(io.LimitReader(req.Body, 1<<20))
+	var payload map[string]any
+	if len(bytes.TrimSpace(body)) > 0 {
+		if err := json.Unmarshal(body, &payload); err != nil {
+			payload = map[string]any{"_raw": string(body), "_decode_error": err.Error()}
+		}
+	}
+	r.mu.Lock()
+	r.calls = append(r.calls, webhookCall{Path: req.URL.Path, Body: payload})
+	r.mu.Unlock()
+
+	if req.URL.Path == "/hooks/on-success-failing" {
+		http.Error(w, "webhook deliberately failing", http.StatusInternalServerError)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (r *webhookRecorder) waitFor(t *testing.T, path, runID string) webhookCall {
+	t.Helper()
+	deadline := time.Now().Add(asyncTimeout)
+	for time.Now().Before(deadline) {
+		r.mu.Lock()
+		var (
+			matched webhookCall
+			found   bool
+		)
+		for _, call := range r.calls {
+			if call.Path != path {
+				continue
+			}
+			if got, _ := call.Body["run_id"].(string); got != runID {
+				continue
+			}
+			matched = call
+			found = true
+			break
+		}
+		r.mu.Unlock()
+		if found {
+			return matched
+		}
+		time.Sleep(pollInterval)
+	}
+	r.mu.Lock()
+	calls := append([]webhookCall(nil), r.calls...)
+	r.mu.Unlock()
+	t.Fatalf("webhook %s for run %s was not delivered within %s; calls: %+v",
+		path, runID, asyncTimeout, calls)
+	return webhookCall{}
+}
+
+func createWebhook(t *testing.T, server *serverProcess, name, hookURL, trigger string) hook {
+	t.Helper()
+	bodyTemplate := fmt.Sprintf(
+		`{"trigger":%q,"run_id":"{{run_id}}","status":"{{status}}","procedure_name":"{{procedure_name}}"}`,
+		trigger)
+	res := server.api(t, http.MethodPost, "/api/v1/hooks", map[string]any{
+		"name": name,
+		"type": "http",
+		"config": map[string]any{
+			"method":        "POST",
+			"url":           hookURL,
+			"headers":       map[string]string{"Content-Type": "application/json"},
+			"body_template": bodyTemplate,
+		},
+	})
+	requireStatus(t, res, http.StatusCreated)
+	var created hook
+	res.decode(t, &created)
+	requireID(t, "hook", created.ID)
+	if !created.Enabled {
+		t.Fatalf("hook %q is not enabled", created.Name)
+	}
+	if got, _ := created.Config["url"].(string); got != hookURL {
+		t.Fatalf("hook %q config url = %q, want %q", created.Name, got, hookURL)
+	}
+	return created
+}
+
+func requireHookPayload(t *testing.T, call webhookCall, trigger, status, procedureName string) {
+	t.Helper()
+	if got, _ := call.Body["trigger"].(string); got != trigger {
+		t.Fatalf("webhook %s trigger = %q, want %q (body: %+v)", call.Path, got, trigger, call.Body)
+	}
+	if got, _ := call.Body["status"].(string); got != status {
+		t.Fatalf("webhook %s status = %q, want %q (body: %+v)", call.Path, got, status, call.Body)
+	}
+	if got, _ := call.Body["procedure_name"].(string); got != procedureName {
+		t.Fatalf("webhook %s procedure_name = %q, want %q (body: %+v)", call.Path, got, procedureName, call.Body)
+	}
+	if got, _ := call.Body["run_id"].(string); got == "" {
+		t.Fatalf("webhook %s has no run_id (body: %+v)", call.Path, call.Body)
+	}
+}
+
+func createProcedure(t *testing.T, server *serverProcess, payload map[string]any) procedure {
+	t.Helper()
+	res := server.api(t, http.MethodPost, "/api/v1/procedures", payload)
+	requireStatus(t, res, http.StatusCreated)
+	var created procedure
+	res.decode(t, &created)
+	requireID(t, "procedure", created.ID)
+	return created
+}
+
+func runProcedure(t *testing.T, server *serverProcess, procedureID string) string {
+	t.Helper()
+	res := server.api(t, http.MethodPost, "/api/v1/procedures/"+url.PathEscape(procedureID)+"/run", nil)
+	requireStatus(t, res, http.StatusAccepted)
+	var trigger procedureRunTrigger
+	res.decode(t, &trigger)
+	requireID(t, "procedure run", trigger.ProcedureRunID)
+	return trigger.ProcedureRunID
+}
+
+func getProcedureRun(t *testing.T, server *serverProcess, runID string) procedureRun {
+	t.Helper()
+	res := server.api(t, http.MethodGet, "/api/v1/procedure-runs/"+url.PathEscape(runID), nil)
+	requireStatus(t, res, http.StatusOK)
+	var result procedureRun
+	res.decode(t, &result)
+	return result
+}
+
+func waitForProcedureRun(t *testing.T, server *serverProcess, runID string, ready func(procedureRun) bool) procedureRun {
+	t.Helper()
+	deadline := time.Now().Add(asyncTimeout)
+	var last procedureRun
+	for time.Now().Before(deadline) {
+		last = getProcedureRun(t, server, runID)
+		if ready(last) {
+			return last
+		}
+		time.Sleep(pollInterval)
+	}
+	t.Fatalf("procedure run %s did not reach the expected state within %s; last: %+v",
+		runID, asyncTimeout, last)
+	return last
+}
+
+func procedureRunTerminal(status string) bool {
+	switch status {
+	case "completed", "completed_with_warnings", "failed", "canceled", "interrupted":
+		return true
+	default:
+		return false
+	}
+}
