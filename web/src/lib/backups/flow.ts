@@ -1,7 +1,9 @@
 import type { components } from '$lib/api/schema';
 import {
 	buildScheduleRequest,
-	emptyScheduleForm,
+	isValidTimezone,
+	requiredScheduleForm,
+	resolveDefaultTimezone,
 	scheduleToForm,
 	type ScheduleFormValues,
 	type ScheduleRequest
@@ -16,8 +18,8 @@ export type UpdateBackupRequest = components['schemas']['UpdateBackupRequest'];
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
 
 /**
- * Runtime values can arrive as numbers or null when a component binds to an
- * <input type="number">. Keep the type wide so validation never throws on them.
+ * Runtime values can arrive as numbers or null from numeric text inputs. Keep
+ * the type wide so validation never throws on them.
  */
 export type RetentionFieldValue = string | number | null | undefined;
 
@@ -82,7 +84,7 @@ export function createBackupsState(): BackupsState {
 	};
 }
 
-export function emptyBackupForm(repoId = ''): BackupFormValues {
+export function emptyBackupForm(repoId = '', defaultTimezone = 'UTC'): BackupFormValues {
 	return {
 		name: '',
 		repoId,
@@ -96,7 +98,7 @@ export function emptyBackupForm(repoId = ''): BackupFormValues {
 			keepMonthly: '',
 			keepYearly: ''
 		},
-		schedule: emptyScheduleForm()
+		schedule: requiredScheduleForm(defaultTimezone)
 	};
 }
 
@@ -189,6 +191,9 @@ export function buildBackupPayload(form: BackupFormValues): BackupValidation {
 		if (parsed.value !== undefined) retention[field.key] = parsed.value;
 	}
 
+	if (!form.schedule.enabled) {
+		return { ok: false, error: 'Cron schedule must be enabled.' };
+	}
 	const schedule = buildScheduleRequest(form.schedule);
 	if (!schedule.ok) return { ok: false, error: schedule.error };
 
@@ -212,7 +217,7 @@ function retentionFieldValue(value: unknown): string {
 	return '';
 }
 
-export function backupToForm(backup: Backup): BackupFormValues {
+export function backupToForm(backup: Backup, defaultTimezone = 'UTC'): BackupFormValues {
 	const retention = (backup.retention ?? {}) as Record<string, unknown>;
 	const fields: RetentionFields = {
 		keepLast: '',
@@ -224,6 +229,12 @@ export function backupToForm(backup: Backup): BackupFormValues {
 	for (const field of RETENTION_FIELDS) {
 		fields[field.field] = retentionFieldValue(retention[field.key]);
 	}
+	let schedule = backup.schedule
+		? scheduleToForm(backup.schedule)
+		: requiredScheduleForm(resolveDefaultTimezone(defaultTimezone));
+	if (backup.schedule && !isValidTimezone(schedule.timezone)) {
+		schedule = { ...schedule, timezone: resolveDefaultTimezone(defaultTimezone) };
+	}
 	return {
 		name: backup.name,
 		repoId: backup.repo_id ?? '',
@@ -231,7 +242,7 @@ export function backupToForm(backup: Backup): BackupFormValues {
 		excludes: (backup.excludes ?? []).join('\n'),
 		tags: (backup.tags ?? []).join('\n'),
 		retention: fields,
-		schedule: scheduleToForm(backup.schedule)
+		schedule
 	};
 }
 

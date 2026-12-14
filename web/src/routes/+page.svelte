@@ -20,9 +20,19 @@
 		{ label: 'Snapshots', value: overview.stats.counts.snapshots, href: '/snapshots' }
 	]);
 
+	const issueTimeFormatter = new Intl.DateTimeFormat(undefined, {
+		dateStyle: 'medium',
+		timeStyle: 'short'
+	});
+
 	onMount(() => {
 		void loadOverview(overview, api);
 	});
+
+	function formatIssueTime(value: string): string {
+		const date = new Date(value);
+		return Number.isNaN(date.getTime()) ? value : issueTimeFormatter.format(date);
+	}
 </script>
 
 <div class="space-y-6">
@@ -86,21 +96,45 @@
 		<Card class="p-6">
 			<div class="flex items-center justify-between gap-3">
 				<h2 class="text-lg font-semibold">Warnings & errors</h2>
-				<Badge variant={overview.stats.errors.length > 0 ? 'danger' : overview.stats.warnings.length > 0 ? 'warning' : 'success'}>
-					{overview.stats.warnings.length + overview.stats.errors.length}
+				<Badge
+					variant={overview.stats.issues.some((issue) => issue.tone === 'danger')
+						? 'danger'
+						: overview.stats.issues.length > 0
+							? 'warning'
+							: 'success'}
+				>
+					{overview.stats.issues.length}
 				</Badge>
 			</div>
-			{#if overview.stats.warnings.length === 0 && overview.stats.errors.length === 0}
-				<p class="mt-3 text-sm text-slate-500 dark:text-slate-400">No warnings or failed runs in the recent history.</p>
+			{#if overview.stats.issues.length === 0}
+				<p class="mt-3 text-sm text-slate-500 dark:text-slate-400">
+					No warnings or failed runs in the recent history.
+				</p>
 			{:else}
-				<div class="mt-3 space-y-2 text-sm">
-					{#each overview.stats.errors as message, index (index)}
-						<Alert variant="error">{message}</Alert>
+				<ul class="mt-3 space-y-2 text-sm">
+					{#each overview.stats.issues as issue (issue.id)}
+						<li>
+							<a
+								href={issue.href}
+								class="block rounded-lg border p-3 transition {issue.tone === 'danger'
+									? 'border-rose-200 hover:bg-rose-50 dark:border-rose-500/30 dark:hover:bg-rose-500/10'
+									: 'border-amber-200 hover:bg-amber-50 dark:border-amber-500/30 dark:hover:bg-amber-500/10'}"
+							>
+								<div class="flex flex-wrap items-center justify-between gap-2">
+									<span class="flex flex-wrap items-center gap-2">
+										<Badge variant={issue.tone}>{issue.kind === 'job' ? 'Job' : 'Backup'}</Badge>
+										<span class="font-medium">{issue.name}</span>
+									</span>
+									<span class="font-mono text-xs text-slate-500 dark:text-slate-400">{issue.status}</span>
+								</div>
+								<p class="mt-1 break-words text-xs text-slate-600 dark:text-slate-300">{issue.message}</p>
+								<p class="mt-1 text-xs text-slate-500 dark:text-slate-400">
+									{formatIssueTime(issue.timestamp)} · Open run →
+								</p>
+							</a>
+						</li>
 					{/each}
-					{#each overview.stats.warnings as message, index (index)}
-						<Alert variant="warning">{message}</Alert>
-					{/each}
-				</div>
+				</ul>
 			{/if}
 		</Card>
 	</div>

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { onDestroy } from 'svelte';
 	import Alert from '$lib/components/Alert.svelte';
 	import Badge from '$lib/components/Badge.svelte';
 	import Button from '$lib/components/Button.svelte';
@@ -36,6 +37,8 @@
 		onValidatePath
 	}: Props = $props();
 
+	const VALIDATION_DEBOUNCE_MS = 400;
+
 	let name = $state('');
 	let type = $state<RepositoryType>('local');
 	let location = $state('');
@@ -47,10 +50,22 @@
 	let validation = $state<ValidateRepositoryPathResponse | null>(null);
 	let validating = $state(false);
 	let validationError = $state<string | null>(null);
+	let validationTimer: ReturnType<typeof setTimeout> | null = null;
+	let validationRequestSeq = 0;
+
+	const lockedInitPath = $derived(
+		mode === 'create' && type === 'local' && origin === 'init' && !customPath
+	);
 
 	$effect(() => {
-		if (!open) return;
+		if (!open) {
+			clearValidationTimer();
+			validationRequestSeq += 1;
+			return;
+		}
 		const current = repository;
+		validationRequestSeq += 1;
+		clearValidationTimer();
 		name = current?.name ?? '';
 		type = (current?.type as RepositoryType | undefined) ?? 'local';
 		location = current?.location ?? '';
@@ -69,6 +84,11 @@
 		location = defaultInitLocation(defaultRepoDir, name);
 	});
 
+	onDestroy(() => {
+		clearValidationTimer();
+		validationRequestSeq += 1;
+	});
+
 	const validationVariant = $derived(
 		validation && validation.warning
 			? 'warning'
@@ -77,9 +97,49 @@
 				: 'info'
 	);
 
+	function clearValidationTimer(): void {
+		if (validationTimer !== null) {
+			clearTimeout(validationTimer);
+			validationTimer = null;
+		}
+	}
+
+	function invalidatePendingValidation(): void {
+		validationRequestSeq += 1;
+		validation = null;
+		validationError = null;
+		validating = false;
+	}
+
+	function scheduleAttachValidation(): void {
+		if (!open || type !== 'local' || origin !== 'attach') return;
+		clearValidationTimer();
+		invalidatePendingValidation();
+		validationTimer = setTimeout(() => {
+			validationTimer = null;
+			if (open && type === 'local' && origin === 'attach') void validatePath();
+		}, VALIDATION_DEBOUNCE_MS);
+	}
+
+	function handleLocationInput(): void {
+		if (type === 'local' && origin === 'attach') {
+			scheduleAttachValidation();
+		} else {
+			clearValidationTimer();
+			invalidatePendingValidation();
+		}
+	}
+
+	function handleLocationBlur(): void {
+		clearValidationTimer();
+		if (type === 'local') void validatePath();
+	}
+
 	function toggleCustomPath(checked: boolean): void {
 		customPath = checked;
 		if (!checked) location = defaultInitLocation(defaultRepoDir, name);
+		clearValidationTimer();
+		invalidatePendingValidation();
 	}
 
 	function useGeneratedPassword(): void {
@@ -88,19 +148,32 @@
 	}
 
 	async function validatePath(): Promise<void> {
-		if (type !== 'local' || !location.trim()) return;
+		if (type !== 'local') return;
+		const trimmed = location.trim();
+		if (!trimmed) {
+			clearValidationTimer();
+			validationRequestSeq += 1;
+			validation = null;
+			validationError = null;
+			validating = false;
+			return;
+		}
+		const requestSeq = ++validationRequestSeq;
 		validating = true;
 		validationError = null;
 		try {
-			validation = await onValidatePath(location.trim(), origin);
-			if (origin === 'attach' && !name.trim() && validation.suggested_name) {
-				name = validation.suggested_name;
+			const result = await onValidatePath(trimmed, origin);
+			if (requestSeq !== validationRequestSeq) return;
+			validation = result;
+			if (origin === 'attach' && !name.trim() && result.suggested_name) {
+				name = result.suggested_name;
 			}
 		} catch (error) {
+			if (requestSeq !== validationRequestSeq) return;
 			validation = null;
 			validationError = error instanceof Error ? error.message : 'Path validation failed.';
 		} finally {
-			validating = false;
+			if (requestSeq === validationRequestSeq) validating = false;
 		}
 	}
 
@@ -109,6 +182,8 @@
 		const saved = await onSubmit({ name, type, location, origin, password, managedBy });
 		if (saved) {
 			password = '';
+			clearValidationTimer();
+			validationRequestSeq += 1;
 			open = false;
 		}
 	}
@@ -116,6 +191,7 @@
 
 <Dialog
 	bind:open
+	maxWidth="max-w-2xl"
 	title={mode === 'create' ? 'Add repository' : 'Edit repository'}
 	description={mode === 'create'
 		? 'Initialize a new local restic repository or attach an existing one.'
@@ -123,7 +199,9 @@
 >
 	<form class="space-y-4" onsubmit={submit}>
 		<div class="space-y-2">
-			<label class="text-sm font-medium" for="repository-name">Name</label>
+			<label class="text-sm font-medium" for="repository-name">
+				Name<span class="ml-0.5 text-rose-500" aria-hidden="true">*</span>
+			</label>
 			<Input
 				id="repository-name"
 				name="repository-name"
@@ -137,11 +215,14 @@
 		{#if mode === 'create'}
 			<div class="grid gap-4 sm:grid-cols-2">
 				<div class="space-y-2">
-					<label class="text-sm font-medium" for="repository-type">Type</label>
+					<label class="text-sm font-medium" for="repository-type">
+						Type<span class="ml-0.5 text-rose-500" aria-hidden="true">*</span>
+					</label>
 					<select
 						id="repository-type"
 						name="repository-type"
 						bind:value={type}
+						required
 						class="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 shadow-sm outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
 					>
 						<option value="local">local (filesystem path)</option>
@@ -149,11 +230,14 @@
 					</select>
 				</div>
 				<div class="space-y-2">
-					<label class="text-sm font-medium" for="repository-origin">Origin</label>
+					<label class="text-sm font-medium" for="repository-origin">
+						Origin<span class="ml-0.5 text-rose-500" aria-hidden="true">*</span>
+					</label>
 					<select
 						id="repository-origin"
 						name="repository-origin"
 						bind:value={origin}
+						required
 						class="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 shadow-sm outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
 					>
 						<option value="init">init — create a new repository</option>
@@ -175,7 +259,10 @@
 
 		<div class="space-y-2">
 			<label class="text-sm font-medium" for="repository-location">
-				{type === 'rest' ? 'REST URL' : 'Filesystem path'}
+				{type === 'rest' ? 'REST URL' : 'Filesystem path'}<span
+					class="ml-0.5 text-rose-500"
+					aria-hidden="true">*</span
+				>
 			</label>
 			<Input
 				id="repository-location"
@@ -184,8 +271,12 @@
 				placeholder={type === 'rest' ? 'rest:https://backup.example.com/prod' : '/srv/restic/prod'}
 				autocomplete="off"
 				spellcheck={false}
-				disabled={mode === 'create' && type === 'local' && origin === 'init' && !customPath}
-				onblur={() => (type === 'local' ? validatePath() : undefined)}
+				class={lockedInitPath
+					? 'bg-slate-100 dark:bg-slate-800/60 text-slate-500 cursor-not-allowed select-none'
+					: ''}
+				disabled={lockedInitPath}
+				oninput={handleLocationInput}
+				onblur={handleLocationBlur}
 				required
 			/>
 			{#if mode === 'create' && type === 'local' && origin === 'init'}
@@ -203,15 +294,13 @@
 				</p>
 			{/if}
 			{#if type === 'local'}
-				<div class="flex flex-wrap items-center gap-2">
-					<Button variant="outline" size="sm" onclick={validatePath} disabled={validating || !location.trim()}>
-						{validating ? 'Validating…' : 'Validate path'}
-					</Button>
-					<span class="text-xs text-slate-500 dark:text-slate-400">
+				<div class="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+					<span>
 						{origin === 'init'
 							? 'init requires a missing or empty directory.'
-							: 'attach requires an existing restic repository.'}
+							: 'attach requires an existing restic repository. Validation runs automatically.'}
 					</span>
+					{#if validating}<span class="font-medium text-indigo-600 dark:text-indigo-300">Validating path…</span>{/if}
 				</div>
 			{/if}
 			{#if validationError}
@@ -228,7 +317,11 @@
 		</div>
 
 		<div class="space-y-2">
-			<label class="text-sm font-medium" for="repository-password">Repository password</label>
+			<label class="text-sm font-medium" for="repository-password">
+				Repository password{#if mode === 'create'}<span class="ml-0.5 text-rose-500" aria-hidden="true"
+						>*</span
+					>{/if}
+			</label>
 			<div class="flex flex-wrap items-center gap-2">
 				<Input
 					id="repository-password"

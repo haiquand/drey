@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import backupFormSource from '../src/routes/backups/BackupFormDialog.svelte?raw';
+import backupsPageSource from '../src/routes/backups/+page.svelte?raw';
+import scheduleFieldsSource from '../src/lib/components/ScheduleFields.svelte?raw';
 import {
 	buildBackupPayload,
 	createBackup,
@@ -18,7 +20,7 @@ import {
 	type Repository,
 	type Run
 } from '../src/lib/backups/flow';
-import { emptyScheduleForm, scheduleToForm } from '../src/lib/schedule';
+import { resolveDefaultTimezone, scheduleToForm } from '../src/lib/schedule';
 
 const CREATED_AT = '2026-01-02T03:04:05Z';
 
@@ -80,7 +82,12 @@ function form(overrides: Partial<BackupFormValues> = {}): BackupFormValues {
 			keepMonthly: '6',
 			keepYearly: ''
 		},
-		schedule: emptyScheduleForm(),
+		schedule: {
+			enabled: true,
+			cronExpr: '0 2 * * *',
+			timezone: 'UTC',
+			overlapPolicy: 'skip'
+		},
 		...overrides
 	};
 }
@@ -138,7 +145,12 @@ describe('backup validation and payload mapping', () => {
 				excludes: ['*.tmp', '/home/drey/.cache'],
 				tags: ['nightly', 'home', 'prod'],
 				retention: { keep_last: 7, keep_daily: 14, keep_monthly: 6 },
-				schedule: { enabled: false, timezone: 'UTC', overlap_policy: 'skip' }
+				schedule: {
+					enabled: true,
+					cron_expr: '0 2 * * *',
+					timezone: 'UTC',
+					overlap_policy: 'skip'
+				}
 			}
 		});
 	});
@@ -163,6 +175,21 @@ describe('backup validation and payload mapping', () => {
 		expect(created).toBeNull();
 		expect(state.error).toBe('Backup name is required.');
 		expect(api.createBackup).not.toHaveBeenCalled();
+	});
+
+	it('requires the backup cron schedule to be enabled', () => {
+		expect(
+			buildBackupPayload(
+				form({
+					schedule: {
+						enabled: false,
+						cronExpr: '0 2 * * *',
+						timezone: 'UTC',
+						overlapPolicy: 'skip'
+					}
+				})
+			)
+		).toEqual({ ok: false, error: 'Cron schedule must be enabled.' });
 	});
 
 	it('rejects unsafe sources, excludes and invalid retention values', () => {
@@ -229,6 +256,50 @@ describe('backup form UX source contracts', () => {
 		expect(backupFormSource).toContain('ScheduleFields');
 		expect(backupFormSource).toContain('{repository.name}</option>');
 		expect(backupFormSource).not.toContain('{repository.name} · {repository.type}');
+	});
+
+	it('defaults to the first repository and removes the placeholder option', () => {
+		expect(backupFormSource).not.toContain('Select a repository');
+		expect(backupFormSource).toContain('repositories[0]?.id');
+		expect(backupFormSource).toContain('No repositories available');
+		expect(backupFormSource).toContain('disabled={saving || repositories.length === 0 || !repoId.trim()}');
+	});
+
+	it('requires an enabled cron schedule and marks required labels', () => {
+		expect(backupFormSource).toContain('defaultTimezone');
+		expect(backupFormSource).toContain('lockEnabled={mode === \'create\'}');
+		expect(backupFormSource).toContain('text-rose-500');
+		expect(scheduleFieldsSource).toContain('Cron expression');
+		expect(scheduleFieldsSource).toContain('text-rose-500');
+		expect(scheduleFieldsSource).toContain('required={required}');
+	});
+
+	it('loads default_timezone from /api/v1/state', () => {
+		expect(backupsPageSource).toContain('/api/v1/state');
+		expect(backupsPageSource).toContain('data.default_timezone');
+		expect(backupsPageSource).toContain('resolveDefaultTimezone');
+	});
+});
+
+describe('backup schedule defaults and timezone resolution', () => {
+	it('creates enabled-by-default schedules and prefills the resolved timezone', () => {
+		const values = emptyBackupForm('repo-1', 'Europe/Berlin');
+		expect(values.repoId).toBe('repo-1');
+		expect(values.schedule).toEqual({
+			enabled: true,
+			cronExpr: '',
+			timezone: 'Europe/Berlin',
+			overlapPolicy: 'skip'
+		});
+	});
+
+	it('resolves server timezone with Local, invalid, browser and UTC fallbacks', () => {
+		expect(resolveDefaultTimezone('America/New_York', 'Europe/Berlin')).toBe('America/New_York');
+		expect(resolveDefaultTimezone('Local', 'Europe/Berlin')).toBe('Europe/Berlin');
+		expect(resolveDefaultTimezone('', 'Europe/Berlin')).toBe('Europe/Berlin');
+		expect(resolveDefaultTimezone('Not/A_Zone', 'Europe/Berlin')).toBe('Europe/Berlin');
+		expect(resolveDefaultTimezone('Local', 'Local')).toBe('UTC');
+		expect(resolveDefaultTimezone('Not/A_Zone', 'Also/Invalid')).toBe('UTC');
 	});
 });
 

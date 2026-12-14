@@ -1,8 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import hookFormSource from '../src/routes/hooks/HookFormDialog.svelte?raw';
+import hooksPageSource from '../src/routes/hooks/+page.svelte?raw';
+import hooksClientSource from '../src/lib/hooks/client.ts?raw';
 import {
 	buildCreateHookPayload,
 	buildHookConfig,
+	buildTransientHookTestPayload,
 	buildUpdateHookPayload,
 	canTestHook,
 	createHook,
@@ -15,6 +18,7 @@ import {
 	loadHooks,
 	parseHeaderLines,
 	testHook,
+	testHookConfig,
 	updateHook,
 	type Hook,
 	type HookApi
@@ -76,7 +80,8 @@ function createFakeApi(initial: Hook[] = [hook()]): HookApi {
 			const index = hooks.findIndex((item) => item.id === id);
 			if (index >= 0) hooks.splice(index, 1);
 		}),
-		testHook: vi.fn(async () => ({ status_code: 204, duration_ms: 42 }))
+		testHook: vi.fn(async () => ({ status_code: 204, duration_ms: 42 })),
+		testHookConfig: vi.fn(async () => ({ status_code: 204, duration_ms: 42 }))
 	};
 }
 
@@ -88,6 +93,21 @@ describe('hook form UX source contracts', () => {
 		expect(hookFormSource).toContain('{{error_msg}}');
 		expect(hookFormSource).toContain('Test hook');
 		expect(hookFormSource).not.toContain('{{.Status}}');
+	});
+
+	it('enables the Test button in create mode with the transient form values', () => {
+		expect(hookFormSource).toContain("mode === 'create' ? url.trim() !== '' : Boolean(hook)");
+		expect(hookFormSource).toContain('onTest?.(formValues())');
+		expect(hookFormSource).not.toContain('disabled={saving || testing || !hook}');
+		expect(hookFormSource).toContain('not saved');
+		expect(hooksPageSource).toContain('testHookConfig');
+		expect(hooksClientSource).toContain('/api/v1/hooks/test');
+	});
+
+	it('clears transient secrets when closing or submitting and marks required labels', () => {
+		expect(hookFormSource).toContain("secret = ''");
+		expect(hookFormSource).toContain('text-rose-500');
+		expect(hookFormSource).not.toContain('localStorage');
 	});
 });
 
@@ -161,6 +181,93 @@ describe('hook config validation', () => {
 			buildHookConfig({ ...base, method: 'DELETE' as 'GET' }).ok
 		).toBe(false);
 		expect(buildHookConfig({ ...base, secretHeader: 'Bad Header' }).ok).toBe(false);
+	});
+});
+
+describe('transient hook test payloads and dispatch', () => {
+	it('builds flat stateless test payloads without requiring a hook name', () => {
+		const built = buildTransientHookTestPayload({
+			...emptyHookForm(),
+			name: '',
+			method: 'PUT',
+			url: ' https://hooks.example/notify ',
+			headers: 'X-Env: prod\nContent-Type: application/json',
+			bodyTemplate: '{"status":"{{status}}"}',
+			secret: 'transient-secret',
+			secretHeader: 'X-Signature',
+			secretPrefix: 'sha256='
+		});
+		expect(built.ok).toBe(true);
+		if (!built.ok) return;
+		expect(built.payload).toEqual({
+			url: 'https://hooks.example/notify',
+			method: 'PUT',
+			headers: { 'X-Env': 'prod', 'Content-Type': 'application/json' },
+			body_template: '{"status":"{{status}}"}',
+			secret: 'transient-secret',
+			secret_header: 'X-Signature',
+			secret_prefix: 'sha256='
+		});
+	});
+
+	it('omits a blank transient secret and validates URL/header fields', () => {
+		const base = { ...emptyHookForm(), name: '', url: 'https://hooks.example/notify' };
+		const blank = buildTransientHookTestPayload({ ...base, secret: '' });
+		expect(blank.ok).toBe(true);
+		if (!blank.ok) return;
+		expect(blank.payload).not.toHaveProperty('secret');
+		expect(buildTransientHookTestPayload({ ...base, url: 'ftp://hooks.example/x' }).ok).toBe(false);
+		expect(buildTransientHookTestPayload({ ...base, headers: 'Bad Header: value' }).ok).toBe(false);
+	});
+
+	it('dispatches transient tests through the stateless API without storing the secret', async () => {
+		const storage = {
+			getItem: vi.fn(),
+			setItem: vi.fn(),
+			removeItem: vi.fn(),
+			clear: vi.fn(),
+			key: vi.fn(),
+			length: 0
+		} as unknown as Storage;
+		vi.stubGlobal('localStorage', storage);
+		try {
+			const state = createHooksState();
+			const api = createFakeApi();
+			const ok = await testHookConfig(state, api, {
+				...emptyHookForm(),
+				name: 'draft-hook',
+				url: 'https://hooks.example/notify',
+				secret: 'do-not-persist-transient-secret'
+			});
+			expect(ok).toBe(true);
+			expect(api.testHookConfig).toHaveBeenCalledWith(
+				expect.objectContaining({
+					url: 'https://hooks.example/notify',
+					secret: 'do-not-persist-transient-secret'
+				})
+			);
+			expect(state.testResult).toEqual({
+				hookId: 'transient',
+				statusCode: 204,
+				durationMs: 42,
+				label: 'draft-hook'
+			});
+			expect(state.testingId).toBeNull();
+			expect(JSON.stringify(state)).not.toContain('do-not-persist-transient-secret');
+			expect(storage.setItem).not.toHaveBeenCalled();
+
+			vi.mocked(api.testHookConfig!).mockRejectedValueOnce(new Error('hook returned a non-2xx status'));
+			expect(
+				await testHookConfig(state, api, {
+					...emptyHookForm(),
+					url: 'https://hooks.example/notify'
+				})
+			).toBe(false);
+			expect(state.testingId).toBeNull();
+			expect(state.error).toBe('hook returned a non-2xx status');
+		} finally {
+			vi.unstubAllGlobals();
+		}
 	});
 });
 

@@ -5,6 +5,7 @@ import type {
 	Hook,
 	HookApi,
 	HookTestResult,
+	TransientHookTestRequest,
 	UpdateHookRequest
 } from './flow';
 
@@ -69,6 +70,10 @@ export function createHooksApi(): HookApi {
 					params: { path: { id } }
 				})
 			);
+		},
+
+		async testHookConfig(input: TransientHookTestRequest): Promise<HookTestResult> {
+			return unwrap(await api.POST('/api/v1/hooks/test', { body: input }));
 		}
 	};
 }

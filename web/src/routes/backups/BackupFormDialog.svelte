@@ -27,6 +27,7 @@
 		mode: 'create' | 'edit';
 		backup?: Backup | null;
 		repositories: Repository[];
+		defaultTimezone?: string;
 		saving?: boolean;
 		error?: string | null;
 		onSubmit: (values: BackupFormValues) => Promise<boolean>;
@@ -37,6 +38,7 @@
 		mode,
 		backup = null,
 		repositories,
+		defaultTimezone = 'UTC',
 		saving = false,
 		error = null,
 		onSubmit
@@ -55,7 +57,7 @@
 		keepYearly: ''
 	});
 	let schedule = $state<ScheduleFormValues>({
-		enabled: false,
+		enabled: true,
 		cronExpr: '',
 		timezone: 'UTC',
 		overlapPolicy: 'skip'
@@ -63,7 +65,9 @@
 
 	$effect(() => {
 		if (!open) return;
-		const values = backup ? backupToForm(backup) : emptyBackupForm(repositories[0]?.id ?? '');
+		const values = backup
+			? backupToForm(backup, defaultTimezone)
+			: emptyBackupForm(repositories[0]?.id ?? '', defaultTimezone);
 		name = values.name;
 		repoId = values.repoId;
 		sources = values.sources;
@@ -76,7 +80,7 @@
 			keepMonthly: inputText(values.retention.keepMonthly),
 			keepYearly: inputText(values.retention.keepYearly)
 		};
-		schedule = { ...values.schedule };
+		schedule = { ...values.schedule, enabled: mode === 'create' ? true : values.schedule.enabled };
 	});
 
 	async function submit(event: SubmitEvent): Promise<void> {
@@ -102,7 +106,9 @@
 	<form class="space-y-4" onsubmit={submit}>
 		<div class="grid gap-4 sm:grid-cols-2">
 			<div class="space-y-2">
-				<label class="text-sm font-medium" for="backup-name">Backup name</label>
+				<label class="text-sm font-medium" for="backup-name">
+					Backup name<span class="ml-0.5 text-rose-500" aria-hidden="true">*</span>
+				</label>
 				<Input
 					id="backup-name"
 					name="backup-name"
@@ -113,25 +119,34 @@
 				/>
 			</div>
 			<div class="space-y-2">
-				<label class="text-sm font-medium" for="backup-repo">Repository</label>
+				<label class="text-sm font-medium" for="backup-repo">
+					Repository<span class="ml-0.5 text-rose-500" aria-hidden="true">*</span>
+				</label>
 				<select
 					id="backup-repo"
 					name="backup-repo"
 					bind:value={repoId}
-					class="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 shadow-sm outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+					class="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 shadow-sm outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:disabled:bg-slate-800/60"
+					disabled={repositories.length === 0}
 					required
 				>
-					<option value="" disabled>Select a repository</option>
 					{#each repositories as repository (repository.id)}
 						<option value={repository.id}>{repository.name}</option>
 					{/each}
 				</select>
+				{#if repositories.length === 0}
+					<Alert variant="info" title="No repositories available">
+						Register a repository on the Repositories page before creating a backup.
+					</Alert>
+				{/if}
 			</div>
 		</div>
 
 		<div class="grid gap-4 sm:grid-cols-2">
 			<div class="space-y-2">
-				<label class="text-sm font-medium" for="backup-sources">Sources</label>
+				<label class="text-sm font-medium" for="backup-sources">
+					Sources<span class="ml-0.5 text-rose-500" aria-hidden="true">*</span>
+				</label>
 				<textarea
 					id="backup-sources"
 					bind:value={sources}
@@ -225,12 +240,17 @@
 			</div>
 		</fieldset>
 
-		<ScheduleFields idPrefix="backup-schedule" bind:schedule />
+		<ScheduleFields
+			idPrefix="backup-schedule"
+			bind:schedule
+			required
+			lockEnabled={mode === 'create'}
+		/>
 
 		{#if error}<Alert variant="error" title="Backup not saved">{error}</Alert>{/if}
 
 		<div class="flex justify-end">
-			<Button type="submit" disabled={saving || repositories.length === 0}>
+			<Button type="submit" disabled={saving || repositories.length === 0 || !repoId.trim()}>
 				{saving ? 'Saving…' : mode === 'create' ? 'Create backup' : 'Save changes'}
 			</Button>
 		</div>

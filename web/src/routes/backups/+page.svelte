@@ -6,6 +6,7 @@
 	import Button from '$lib/components/Button.svelte';
 	import Card from '$lib/components/Card.svelte';
 	import CopyButton from '$lib/components/CopyButton.svelte';
+	import { api as apiClient } from '$lib/api/client';
 	import { createBackupsApi } from '$lib/backups/client';
 	import {
 		createBackup,
@@ -20,7 +21,7 @@
 		type BackupFormValues,
 		type BackupsState
 	} from '$lib/backups/flow';
-	import { scheduleSummary } from '$lib/schedule';
+	import { resolveDefaultTimezone, scheduleSummary } from '$lib/schedule';
 	import ConfirmDialog from './ConfirmDialog.svelte';
 	import BackupFormDialog from './BackupFormDialog.svelte';
 
@@ -32,16 +33,23 @@
 	let formTarget = $state<Backup | null>(null);
 	let deleteOpen = $state(false);
 	let deleteTarget = $state<Backup | null>(null);
+	let defaultTimezone = $state(resolveDefaultTimezone(undefined));
 
 	onMount(() => {
-		void loadBackups(backupsState, api);
+		void Promise.all([loadBackups(backupsState, api), loadDefaultTimezone()]);
 	});
 
-	function openCreate(): void {
-		if (backupsState.repositories.length === 0) {
-			backupsState.error = 'Register a repository before creating a backup.';
-			return;
+	async function loadDefaultTimezone(): Promise<void> {
+		try {
+			const { data, error, response } = await apiClient.GET('/api/v1/state');
+			if (error || !response.ok || !data) return;
+			defaultTimezone = resolveDefaultTimezone(data.default_timezone);
+		} catch {
+			defaultTimezone = resolveDefaultTimezone(undefined);
 		}
+	}
+
+	function openCreate(): void {
 		backupsState.error = null;
 		formTarget = null;
 		formMode = 'create';
@@ -212,6 +220,7 @@
 	mode={formMode}
 	backup={formTarget}
 	repositories={backupsState.repositories}
+	defaultTimezone={defaultTimezone}
 	saving={backupsState.mutating}
 	error={backupsState.error}
 	onSubmit={submitBackup}

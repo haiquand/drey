@@ -6,16 +6,23 @@
 		open?: boolean;
 		title: string;
 		description?: string;
+		maxWidth?: string;
 		children?: Snippet;
 	}
-	let { open = $bindable(false), title, description, children }: Props = $props();
+	let {
+		open = $bindable(false),
+		title,
+		description,
+		maxWidth = 'max-w-lg',
+		children
+	}: Props = $props();
 </script>
 
 <DialogPrimitive.Root bind:open>
 	<DialogPrimitive.Portal>
 		<DialogPrimitive.Overlay class="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm" />
 		<DialogPrimitive.Content
-			class="fixed left-1/2 top-1/2 z-50 w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-slate-200 bg-white p-6 text-slate-900 shadow-xl outline-none dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100"
+			class="fixed left-1/2 top-1/2 z-50 w-[calc(100%-2rem)] {maxWidth} -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-slate-200 bg-white p-6 text-slate-900 shadow-xl outline-none dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100"
 		>
 			<DialogPrimitive.Title class="text-lg font-semibold">{title}</DialogPrimitive.Title>
 			{#if description}
