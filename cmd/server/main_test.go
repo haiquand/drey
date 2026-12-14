@@ -213,7 +213,7 @@ func TestNewMuxMountsRESTAPIAndSPASeparately(t *testing.T) {
 	}
 }
 
-func TestNewHandlerServesControlBackupeAndREST(t *testing.T) {
+func TestNewHandlerServesControlPlaneAndREST(t *testing.T) {
 	ctx := context.Background()
 	key, err := secret.NewKey([]byte(strings.Repeat("k", secret.KeySize)))
 	if err != nil {

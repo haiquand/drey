@@ -197,6 +197,11 @@ func (s *Store) applyNextMigration(ctx context.Context) (bool, error) {
 			return false, fmt.Errorf("store: migration %d (%s): %w", m.version, m.name, err)
 		}
 	}
+	if m.data != nil {
+		if err := m.data(ctx, tx); err != nil {
+			return false, fmt.Errorf("store: migration %d (%s) data: %w", m.version, m.name, err)
+		}
+	}
 	// PRAGMA does not accept placeholders; the version is an int from our own
 	// migration table, never user input.
 	if _, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", m.version)); err != nil {

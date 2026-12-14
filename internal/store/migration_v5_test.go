@@ -1,10 +1,12 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -114,6 +116,86 @@ func TestMigrationV5RenamesSchemaAndPreservesRows(t *testing.T) {
 	if !job.Schedule.Enabled || job.Schedule.CronExpr != "0 3 * * *" {
 		t.Fatalf("migrated job schedule = %+v", job.Schedule)
 	}
+	steps, ok := job.Definition["steps"].([]any)
+	if !ok || len(steps) != 3 {
+		t.Fatalf("migrated job steps = %#v, want 3 steps", job.Definition["steps"])
+	}
+	for _, tc := range []struct {
+		index int
+		step  string
+	}{
+		{0, "backup"},
+		{1, "forget"},
+	} {
+		step, ok := steps[tc.index].(map[string]any)
+		if !ok {
+			t.Fatalf("migrated job step %d = %#v", tc.index, steps[tc.index])
+		}
+		params, ok := step["params"].(map[string]any)
+		if !ok {
+			t.Fatalf("migrated job step %q params = %#v", tc.step, step["params"])
+		}
+		if params["backup_id"] != "plan-v4" {
+			t.Fatalf("migrated job step %q backup_id = %v, want plan-v4", tc.step, params["backup_id"])
+		}
+		if _, exists := params["plan_id"]; exists {
+			t.Fatalf("migrated job step %q still has plan_id: %#v", tc.step, params)
+		}
+		if _, err := s.GetBackup(ctx, params["backup_id"].(string)); err != nil {
+			t.Fatalf("migrated job step %q backup_id does not resolve: %v", tc.step, err)
+		}
+	}
+	backupStepParams := steps[0].(map[string]any)["params"].(map[string]any)
+	if backupStepParams["repo_id"] != "repo-v4" {
+		t.Fatalf("migrated backup step lost repo_id: %#v", backupStepParams)
+	}
+	forgetStepParams := steps[1].(map[string]any)["params"].(map[string]any)
+	if forgetStepParams["keep_last"] != float64(3) {
+		t.Fatalf("migrated forget step lost keep_last: %#v", forgetStepParams)
+	}
+	checkStep := steps[2].(map[string]any)
+	checkParams := checkStep["params"].(map[string]any)
+	if checkParams["repo_id"] != "repo-v4" {
+		t.Fatalf("migrated check step lost repo_id: %#v", checkParams)
+	}
+	if _, planKey := checkParams["plan_id"]; planKey {
+		t.Fatalf("migrated check step unexpectedly gained plan_id: %#v", checkParams)
+	}
+
+	// The v4 hook body_template placeholder must be rewritten and all other
+	// config/secret fields preserved.
+	hook, err := s.GetHook(ctx, "hook-v4")
+	if err != nil {
+		t.Fatalf("GetHook(legacy) error = %v", err)
+	}
+	bodyTemplate, ok := hook.Config["body_template"].(string)
+	if !ok {
+		t.Fatalf("migrated hook body_template = %#v", hook.Config["body_template"])
+	}
+	if want := "job={{job_name}} run={{run_id}} status={{status}}"; bodyTemplate != want {
+		t.Fatalf("migrated hook body_template = %q, want %q", bodyTemplate, want)
+	}
+	if strings.Contains(bodyTemplate, "procedure_name") {
+		t.Fatalf("migrated hook body_template still references procedure_name: %q", bodyTemplate)
+	}
+	if hook.Config["method"] != "POST" || hook.Config["url"] != "https://hooks.example/legacy" {
+		t.Fatalf("migrated hook config lost fields: %#v", hook.Config)
+	}
+	headers, ok := hook.Config["headers"].(map[string]any)
+	if !ok || headers["Content-Type"] != "application/json" {
+		t.Fatalf("migrated hook headers = %#v", hook.Config["headers"])
+	}
+	var secretCiphertext []byte
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT secret_ciphertext FROM hooks WHERE id = 'hook-v4'`).Scan(&secretCiphertext); err != nil {
+		t.Fatalf("read migrated hook secret_ciphertext error = %v", err)
+	}
+	if !bytes.Equal(secretCiphertext, []byte{0x01, 0x02}) {
+		t.Fatalf("migrated hook secret_ciphertext = %x, want 0102", secretCiphertext)
+	}
+	if _, err := s.GetBackup(ctx, "plan-v4-cascade"); err != nil {
+		t.Fatalf("GetBackup(cascade fixture) error = %v", err)
+	}
 
 	linkedRun, err := s.GetRun(ctx, "run-linked")
 	if err != nil {
@@ -176,6 +258,7 @@ func TestMigrationV5RenamesSchemaAndPreservesRows(t *testing.T) {
 	assertForeignKey(t, s, "job_runs", "job_id", "jobs", "SET NULL")
 	assertForeignKey(t, s, "job_step_runs", "job_run_id", "job_runs", "CASCADE")
 	assertForeignKey(t, s, "job_step_runs", "run_id", "runs", "SET NULL")
+	assertForeignKeyCheckClean(t, s)
 
 	// Deleting a backup keeps its historical run and clears backup_id.
 	if err := s.DeleteBackup(ctx, "plan-v4"); err != nil {
@@ -201,6 +284,13 @@ func TestMigrationV5RenamesSchemaAndPreservesRows(t *testing.T) {
 		t.Fatalf("job run job_id after job delete = %v, want nil", preservedJobRun.JobID)
 	}
 
+	// UNIQUE(job_run_id, step_id) still rejects duplicate steps.
+	if _, err := s.CreateJobStepRun(ctx, CreateJobStepRunParams{
+		JobRunID: "jobrun-v4", StepID: "backup", Action: JobStepBackup,
+	}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("CreateJobStepRun(duplicate) error = %v, want ErrConflict", err)
+	}
+
 	// Deleting a job run still cascades its step runs.
 	if err := s.DeleteJobRun(ctx, "jobrun-v4"); err != nil {
 		t.Fatalf("DeleteJobRun(legacy) error = %v", err)
@@ -208,6 +298,20 @@ func TestMigrationV5RenamesSchemaAndPreservesRows(t *testing.T) {
 	if _, err := s.GetJobStepRun(ctx, "step-v4"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("GetJobStepRun() after job run delete error = %v, want ErrNotFound", err)
 	}
+
+	// Deleting the repository cascades its migrated backups and runs.
+	if err := s.DeleteRepository(ctx, "repo-v4"); err != nil {
+		t.Fatalf("DeleteRepository(legacy) error = %v", err)
+	}
+	if _, err := s.GetBackup(ctx, "plan-v4-cascade"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetBackup() after repository delete error = %v, want ErrNotFound", err)
+	}
+	for _, runID := range []string{"run-linked", "run-adhoc"} {
+		if _, err := s.GetRun(ctx, runID); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("GetRun(%q) after repository delete error = %v, want ErrNotFound", runID, err)
+		}
+	}
+	assertForeignKeyCheckClean(t, s)
 }
 
 func seedV4Data(t *testing.T, raw *sql.DB) {
@@ -245,9 +349,17 @@ func seedV4Data(t *testing.T, raw *sql.DB) {
 			nil,
 		},
 		{
+			`INSERT INTO plans
+				(id, name, repo_id, sources, excludes, tags, retention, schedule_json, created_at, updated_at)
+				VALUES ('plan-v4-cascade', 'legacy-cascade', 'repo-v4', '["/srv/cascade"]', '[]', '[]', '{}', '{}', 11, 21)`,
+			nil,
+		},
+		{
 			`INSERT INTO procedures
 				(id, name, mode, definition_json, hooks_json, schedule_json, managed_by, created_at, updated_at)
-				VALUES ('proc-v4', 'legacy-job', 'graph', '{"steps":[]}', '{}',
+				VALUES ('proc-v4', 'legacy-job', 'graph',
+					'{"steps":[{"id":"backup","action":"backup","params":{"plan_id":"plan-v4","repo_id":"repo-v4"}},{"id":"forget","action":"forget","params":{"plan_id":"plan-v4","keep_last":3}},{"id":"check","action":"check","params":{"repo_id":"repo-v4"}}]}',
+					'{}',
 					'{"enabled":true,"cron_expr":"0 3 * * *","timezone":"UTC","overlap_policy":"skip"}',
 					'ui', 30, 40)`,
 			nil,
@@ -270,6 +382,14 @@ func seedV4Data(t *testing.T, raw *sql.DB) {
 			`INSERT INTO legacy_schedules
 				(id, name, procedure_id, cron_expr, timezone, overlap_policy, enabled, last_run_at, next_run_at, created_at, updated_at)
 				VALUES ('legacy-v4', 'overflow', 'proc-v4', '0 4 * * *', 'UTC', 'skip', 1, NULL, NULL, 70, 80)`,
+			nil,
+		},
+		{
+			`INSERT INTO hooks
+				(id, name, type, config_json, secret_ciphertext, enabled, created_at, updated_at)
+				VALUES ('hook-v4', 'legacy-hook', 'http',
+					'{"method":"POST","url":"https://hooks.example/legacy","headers":{"Content-Type":"application/json"},"body_template":"job={{ procedure_name }} run={{run_id}} status={{status}}"}',
+					x'0102', 1, 5, 6)`,
 			nil,
 		},
 	}
@@ -309,4 +429,29 @@ func assertForeignKey(t *testing.T, s *Store, table, column, wantTable, wantOnDe
 		t.Fatalf("iterate foreign_key_list(%s) error = %v", table, err)
 	}
 	t.Fatalf("foreign key %s.%s not found", table, column)
+}
+
+func assertForeignKeyCheckClean(t *testing.T, s *Store) {
+	t.Helper()
+	rows, err := s.db.QueryContext(context.Background(), `PRAGMA foreign_key_check`)
+	if err != nil {
+		t.Fatalf("PRAGMA foreign_key_check error = %v", err)
+	}
+	defer rows.Close()
+	if rows.Next() {
+		var (
+			table  string
+			rowid  int64
+			parent string
+			fkid   int
+		)
+		if err := rows.Scan(&table, &rowid, &parent, &fkid); err != nil {
+			t.Fatalf("scan foreign_key_check violation error = %v", err)
+		}
+		t.Fatalf("foreign_key_check violation: table=%s rowid=%d parent=%s fkid=%d",
+			table, rowid, parent, fkid)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate foreign_key_check error = %v", err)
+	}
 }
