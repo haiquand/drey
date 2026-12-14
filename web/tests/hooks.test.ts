@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import hookFormSource from '../src/routes/hooks/HookFormDialog.svelte?raw';
 import {
 	buildCreateHookPayload,
 	buildHookConfig,
@@ -30,7 +31,7 @@ function hook(overrides: Partial<Hook> = {}): Hook {
 			method: 'POST',
 			url: 'https://hooks.example/notify',
 			headers: { 'X-Env': 'prod' },
-			body_template: '{"status":"{{.Status}}"}',
+			body_template: '{"status":"{{status}}"}',
 			secret_header: 'Authorization',
 			secret_prefix: 'Bearer '
 		},
@@ -79,6 +80,24 @@ function createFakeApi(initial: Hook[] = [hook()]): HookApi {
 	};
 }
 
+describe('hook form UX source contracts', () => {
+	it('uses aligned placeholders and puts Test next to Save', () => {
+		expect(hookFormSource).toContain('{{procedure_name}}');
+		expect(hookFormSource).toContain('{{run_id}}');
+		expect(hookFormSource).toContain('{{status}}');
+		expect(hookFormSource).toContain('{{error_msg}}');
+		expect(hookFormSource).toContain('Test hook');
+		expect(hookFormSource).not.toContain('{{.Status}}');
+	});
+});
+
+describe('hook form defaults', () => {
+	it('prefills JSON Content-Type for new hooks', () => {
+		expect(emptyHookForm().headers).toBe('Content-Type: application/json');
+		expect(emptyHookForm().secret).toBe('');
+	});
+});
+
 describe('hook config validation', () => {
 	it('parses "Name: value" header lines and rejects malformed input', () => {
 		expect(parseHeaderLines('X-Env: prod\nAuthorization: Bearer abc')).toEqual({
@@ -115,7 +134,7 @@ describe('hook config validation', () => {
 			method: 'PUT',
 			url: ' https://hooks.example/notify ',
 			headers: 'X-Env: prod',
-			bodyTemplate: '{"status":"{{.Status}}"}',
+			bodyTemplate: '{"status":"{{status}}"}',
 			secretHeader: 'X-Signature',
 			secretPrefix: 'sha256='
 		});
@@ -125,7 +144,7 @@ describe('hook config validation', () => {
 			method: 'PUT',
 			url: 'https://hooks.example/notify',
 			headers: { 'X-Env': 'prod' },
-			body_template: '{"status":"{{.Status}}"}',
+			body_template: '{"status":"{{status}}"}',
 			secret_header: 'X-Signature',
 			secret_prefix: 'sha256='
 		});

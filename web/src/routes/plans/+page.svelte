@@ -5,6 +5,7 @@
 	import Badge from '$lib/components/Badge.svelte';
 	import Button from '$lib/components/Button.svelte';
 	import Card from '$lib/components/Card.svelte';
+	import CopyButton from '$lib/components/CopyButton.svelte';
 	import { createPlansApi } from '$lib/plans/client';
 	import {
 		createPlan,
@@ -19,6 +20,7 @@
 		type PlanFormValues,
 		type PlansState
 	} from '$lib/plans/flow';
+	import { scheduleSummary } from '$lib/schedule';
 	import ConfirmDialog from './ConfirmDialog.svelte';
 	import PlanFormDialog from './PlanFormDialog.svelte';
 
@@ -132,9 +134,15 @@
 								<Badge variant="muted">{repositoryName(plansState.repositories, plan.repo_id)}</Badge>
 								<Badge variant="default">{plan.sources?.length ?? 0} source{(plan.sources?.length ?? 0) === 1 ? '' : 's'}</Badge>
 							</div>
-							<p class="mt-2 text-xs text-slate-500 dark:text-slate-400">
-								Retention: {retentionSummary(plan.retention)}
-							</p>
+							<div class="mt-2 flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+								<span>Retention: {retentionSummary(plan.retention)}</span>
+								<span aria-hidden="true">·</span>
+								<span>Schedule: {scheduleSummary(plan.schedule)}</span>
+							</div>
+							<div class="mt-2 flex items-center gap-1">
+								<span class="font-mono text-xs text-slate-500 dark:text-slate-400">ID: {plan.id}</span>
+								<CopyButton value={plan.id} label="Copy ID" />
+							</div>
 						</div>
 						<div class="flex flex-wrap gap-2">
 							<Button

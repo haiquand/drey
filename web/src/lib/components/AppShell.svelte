@@ -13,7 +13,6 @@
 		{ href: '/repositories', label: 'Repositories' },
 		{ href: '/plans', label: 'Plans' },
 		{ href: '/procedures', label: 'Procedures' },
-		{ href: '/schedules', label: 'Schedules' },
 		{ href: '/hooks', label: 'Hooks' },
 		{ href: '/runs', label: 'Runs' },
 		{ href: '/snapshots', label: 'Snapshots' }

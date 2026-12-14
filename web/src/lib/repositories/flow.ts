@@ -5,6 +5,8 @@ export type RepoToken = components['schemas']['TokenResponse'];
 export type CreateRepositoryRequest = components['schemas']['CreateRepositoryRequest'];
 export type UpdateRepositoryRequest = components['schemas']['UpdateRepositoryRequest'];
 export type CreateTokenRequest = components['schemas']['CreateTokenRequest'];
+export type ValidateRepositoryPathRequest = components['schemas']['ValidateRepositoryPathRequest'];
+export type ValidateRepositoryPathResponse = components['schemas']['ValidateRepositoryPathResponse'];
 
 export type RepositoryType = 'local' | 'rest';
 export type RepositoryOrigin = 'init' | 'attach';
@@ -36,6 +38,7 @@ export interface RepositoryApi {
 	listTokens(repoId: string): Promise<RepoToken[]>;
 	createToken(repoId: string, input: CreateTokenRequest): Promise<TokenCreation>;
 	revokeToken(repoId: string, tokenId: string): Promise<void>;
+	validatePath(input: ValidateRepositoryPathRequest): Promise<ValidateRepositoryPathResponse>;
 }
 
 export interface RepositoriesState {
@@ -103,6 +106,39 @@ export function selectedRepository(state: RepositoriesState): Repository | undef
 
 function sortRepositories(repositories: Repository[]): Repository[] {
 	return [...repositories].sort((left, right) => left.name.localeCompare(right.name));
+}
+
+/** Builds the locked init path from the control plane default repo directory. */
+export function defaultInitLocation(defaultRepoDir: string, name: string): string {
+	const dir = defaultRepoDir.trim().replace(/\/+$/, '');
+	const folder = name.trim().replace(/^\/+/, '');
+	if (!dir) return '';
+	if (!folder) return '';
+	return `${dir}/${folder}`;
+}
+
+export function suggestRepositoryNameFromPath(path: string): string {
+	const cleaned = path.trim().replace(/[\\/]+$/, '');
+	const index = Math.max(cleaned.lastIndexOf('/'), cleaned.lastIndexOf('\\'));
+	const base = index >= 0 ? cleaned.slice(index + 1) : cleaned;
+	return base === '.' || base === '..' ? '' : base;
+}
+
+/** Generates a high-entropy password suitable for a restic repository. */
+export function generateStrongPassword(length = 28): string {
+	const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%*-_+=';
+	const size = Math.max(16, Math.min(96, Math.trunc(length)));
+	const random = new Uint32Array(size);
+	if (typeof globalThis.crypto?.getRandomValues === 'function') {
+		globalThis.crypto.getRandomValues(random);
+	} else {
+		for (let index = 0; index < size; index += 1) {
+			random[index] = Math.floor(Math.random() * 0xffffffff);
+		}
+	}
+	let password = '';
+	for (const value of random) password += alphabet[value % alphabet.length];
+	return password;
 }
 
 export function toCreateRepositoryRequest(form: RepositoryFormValues): CreateRepositoryRequest {

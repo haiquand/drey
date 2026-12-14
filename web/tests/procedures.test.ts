@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
+import procedureFormSource from '../src/routes/procedures/ProcedureFormDialog.svelte?raw';
+import procedureRunSource from '../src/routes/procedures/runs/[id]/+page.svelte?raw';
 import {
 	approveProcedureStep,
 	buildHooksMap,
@@ -33,6 +35,7 @@ import {
 	type ProcedureRun,
 	type ProcedureStepRun
 } from '../src/lib/procedures/flow';
+import { emptyScheduleForm } from '../src/lib/schedule';
 
 const CREATED_AT = '2026-01-02T03:04:05Z';
 
@@ -76,6 +79,7 @@ function run(overrides: Partial<ProcedureRun> = {}): ProcedureRun {
 		status: 'waiting_approval',
 		started_at: CREATED_AT,
 		steps: [step()],
+		warnings: [],
 		...overrides
 	};
 }
@@ -131,6 +135,18 @@ function createFakeApi(initial: Procedure[] = [procedure()]): ProcedureApi {
 		)
 	};
 }
+
+describe('procedure UX source contracts', () => {
+	it('embeds cron fields in the procedure form', () => {
+		expect(procedureFormSource).toContain('ScheduleFields');
+	});
+
+	it('renders hook warnings prominently on the run detail page', () => {
+		expect(procedureRunSource).toContain('Hook warnings');
+		expect(procedureRunSource).toContain('runState.selected.warnings');
+		expect(procedureRunSource).toContain('warning.message');
+	});
+});
 
 describe('procedure definition validation', () => {
 	it('accepts a graph definition and returns the parsed object', () => {
@@ -190,7 +206,8 @@ describe('procedure payloads and form mapping', () => {
 				on_start: [' hook-1 ', 'hook-1'],
 				on_success: ['hook-2'],
 				on_failure: []
-			}
+			},
+			schedule: emptyScheduleForm()
 		};
 		const built = buildProcedurePayload(values);
 		expect(built.ok).toBe(true);
@@ -201,6 +218,43 @@ describe('procedure payloads and form mapping', () => {
 			on_start: ['hook-1'],
 			on_success: ['hook-2'],
 			on_failure: []
+		});
+	});
+
+	it('builds and maps embedded cron schedules', () => {
+		const built = buildProcedurePayload({
+			...emptyProcedureForm(),
+			name: 'scheduled',
+			schedule: {
+				enabled: true,
+				cronExpr: '0 2 * * *',
+				timezone: 'Europe/Berlin',
+				overlapPolicy: 'queue'
+			}
+		});
+		expect(built.ok).toBe(true);
+		if (!built.ok) return;
+		expect(built.payload.schedule).toEqual({
+			enabled: true,
+			cron_expr: '0 2 * * *',
+			timezone: 'Europe/Berlin',
+			overlap_policy: 'queue'
+		});
+		const mapped = procedureToForm(
+			procedure({
+				schedule: {
+					enabled: true,
+					cron_expr: '0 2 * * *',
+					timezone: 'Europe/Berlin',
+					overlap_policy: 'queue'
+				}
+			})
+		);
+		expect(mapped.schedule).toEqual({
+			enabled: true,
+			cronExpr: '0 2 * * *',
+			timezone: 'Europe/Berlin',
+			overlapPolicy: 'queue'
 		});
 	});
 
@@ -266,7 +320,8 @@ describe('procedure list actions', () => {
 			name: 'new',
 			mode: 'graph',
 			definition: procedureTemplate('graph'),
-			hooks: emptyHookSelection()
+			hooks: emptyHookSelection(),
+			schedule: emptyScheduleForm()
 		});
 		expect(created).not.toBeNull();
 		expect(state.mutating).toBe(false);
@@ -276,7 +331,8 @@ describe('procedure list actions', () => {
 			name: 'renamed',
 			mode: 'graph',
 			definition: procedureTemplate('graph'),
-			hooks: emptyHookSelection()
+			hooks: emptyHookSelection(),
+			schedule: emptyScheduleForm()
 		});
 		expect(updated?.name).toBe('renamed');
 		expect(state.mutating).toBe(false);
@@ -300,7 +356,8 @@ describe('procedure list actions', () => {
 				name: 'x',
 				mode: 'graph',
 				definition: procedureTemplate('graph'),
-				hooks: emptyHookSelection()
+				hooks: emptyHookSelection(),
+				schedule: emptyScheduleForm()
 			})
 		).toBeNull();
 		expect(state.error).toBe('API down');

@@ -87,7 +87,7 @@ export function emptyHookForm(): HookFormValues {
 		type: 'http',
 		method: 'POST',
 		url: '',
-		headers: '',
+		headers: 'Content-Type: application/json',
 		bodyTemplate: '',
 		secret: '',
 		secretHeader: '',

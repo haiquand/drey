@@ -269,6 +269,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/repos/validate-path": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Validate a local repository path for init or attach */
+        post: operations["validateRepositoryPath"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/repos/{repoID}": {
         parameters: {
             query?: never;
@@ -442,43 +459,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/schedules": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** List schedules */
-        get: operations["listSchedules"];
-        put?: never;
-        /** Create a schedule */
-        post: operations["createSchedule"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/schedules/{id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Get one schedule */
-        get: operations["getSchedule"];
-        /** Update a schedule */
-        put: operations["updateSchedule"];
-        post?: never;
-        /** Delete a schedule */
-        delete: operations["deleteSchedule"];
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v1/state": {
         parameters: {
             query?: never;
@@ -588,6 +568,7 @@ export interface components {
             retention?: {
                 [key: string]: unknown;
             };
+            schedule?: components["schemas"]["ScheduleRequest"];
             sources?: string[] | null;
             tags?: string[] | null;
         };
@@ -607,6 +588,7 @@ export interface components {
             managed_by?: string;
             mode: string;
             name: string;
+            schedule?: components["schemas"]["ScheduleRequest"];
         };
         CreateRepositoryRequest: {
             /**
@@ -621,20 +603,6 @@ export interface components {
             origin: string;
             password: string;
             type: string;
-        };
-        CreateScheduleRequest: {
-            /**
-             * Format: uri
-             * @description A URL to the JSON Schema for this object.
-             * @example https://example.com/CreateScheduleRequest.json
-             */
-            readonly $schema?: string;
-            cron_expr: string;
-            enabled?: boolean;
-            name: string;
-            overlap_policy?: string;
-            procedure_id: string;
-            timezone?: string;
         };
         CreateTokenRequest: {
             /**
@@ -759,6 +727,7 @@ export interface components {
             retention: {
                 [key: string]: unknown;
             };
+            schedule?: components["schemas"]["ScheduleResponse"];
             sources: string[] | null;
             tags: string[] | null;
             /** Format: date-time */
@@ -792,6 +761,7 @@ export interface components {
             managed_by: string;
             mode: string;
             name: string;
+            schedule?: components["schemas"]["ScheduleResponse"];
             /** Format: date-time */
             updated_at: string;
         };
@@ -822,6 +792,7 @@ export interface components {
             status: string;
             steps: components["schemas"]["ProcedureStepRunResponse"][] | null;
             trigger: string;
+            warnings: components["schemas"]["ProcedureRunWarning"][] | null;
         };
         ProcedureRunTriggerResponse: {
             /**
@@ -831,6 +802,19 @@ export interface components {
              */
             readonly $schema?: string;
             procedure_run_id: string;
+        };
+        ProcedureRunWarning: {
+            /** Format: date-time */
+            at: string;
+            details?: {
+                [key: string]: unknown;
+            };
+            hook_id?: string;
+            hook_name?: string;
+            message: string;
+            /** Format: int64 */
+            status_code?: number;
+            trigger?: string;
         };
         ProcedureStepRunResponse: {
             /**
@@ -940,44 +924,44 @@ export interface components {
             status: string;
             summary: unknown;
         };
-        ScheduleListResponse: {
-            /**
-             * Format: uri
-             * @description A URL to the JSON Schema for this object.
-             * @example https://example.com/ScheduleListResponse.json
-             */
-            readonly $schema?: string;
-            schedules: components["schemas"]["ScheduleResponse"][] | null;
-        };
-        ScheduleResponse: {
-            /**
-             * Format: uri
-             * @description A URL to the JSON Schema for this object.
-             * @example https://example.com/ScheduleResponse.json
-             */
-            readonly $schema?: string;
-            /** Format: date-time */
-            created_at: string;
-            cron_expr: string;
-            enabled: boolean;
-            id: string;
+        ScheduleRequest: {
+            cron_expr?: string;
+            enabled?: boolean;
             /** Format: date-time */
             last_run_at?: string;
-            name: string;
+            /** Format: date-time */
+            next_run_at?: string;
+            overlap_policy?: string;
+            timezone?: string;
+        };
+        ScheduleResponse: {
+            cron_expr: string;
+            enabled: boolean;
+            /** Format: date-time */
+            last_run_at?: string;
             /** Format: date-time */
             next_run_at?: string;
             overlap_policy: string;
-            procedure_id: string;
             timezone: string;
-            /** Format: date-time */
-            updated_at: string;
         };
-        Snapshot: {
+        SnapshotListResponse: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/SnapshotListResponse.json
+             */
+            readonly $schema?: string;
+            /** Format: int64 */
+            count: number;
+            snapshots: components["schemas"]["SnapshotResponse"][] | null;
+        };
+        SnapshotResponse: {
             excludes?: string[] | null;
             /** Format: int64 */
             gid?: number;
             hostname?: string;
             id: string;
+            is_latest: boolean;
             parent?: string;
             paths?: string[] | null;
             program_version?: string;
@@ -990,17 +974,6 @@ export interface components {
             /** Format: int64 */
             uid?: number;
             username?: string;
-        };
-        SnapshotListResponse: {
-            /**
-             * Format: uri
-             * @description A URL to the JSON Schema for this object.
-             * @example https://example.com/SnapshotListResponse.json
-             */
-            readonly $schema?: string;
-            /** Format: int64 */
-            count: number;
-            snapshots: components["schemas"]["Snapshot"][] | null;
         };
         SnapshotTreeResponse: {
             /**
@@ -1030,8 +1003,6 @@ export interface components {
             running: number;
             /** Format: int64 */
             runs: number;
-            /** Format: int64 */
-            schedules: number;
         };
         StateResponse: {
             /**
@@ -1042,10 +1013,10 @@ export interface components {
             readonly $schema?: string;
             active_procedure_runs: components["schemas"]["ProcedureRunResponse"][] | null;
             counts: components["schemas"]["StateCountsResponse"];
+            default_repo_dir?: string;
             plans: components["schemas"]["PlanResponse"][] | null;
             recent_runs: components["schemas"]["RunResponse"][] | null;
             repositories: components["schemas"]["RepositoryResponse"][] | null;
-            schedules: components["schemas"]["ScheduleResponse"][] | null;
             version: components["schemas"]["VersionResponse"];
         };
         TokenListResponse: {
@@ -1142,6 +1113,7 @@ export interface components {
             retention?: {
                 [key: string]: unknown;
             };
+            schedule?: components["schemas"]["ScheduleRequest"];
             sources?: string[];
             tags?: string[];
         };
@@ -1161,6 +1133,7 @@ export interface components {
             managed_by?: string;
             mode?: string;
             name?: string;
+            schedule?: components["schemas"]["ScheduleRequest"];
         };
         UpdateRepositoryRequest: {
             /**
@@ -1174,19 +1147,43 @@ export interface components {
             name?: string;
             password?: string;
         };
-        UpdateScheduleRequest: {
+        ValidateRepositoryPathRequest: {
             /**
              * Format: uri
              * @description A URL to the JSON Schema for this object.
-             * @example https://example.com/UpdateScheduleRequest.json
+             * @example https://example.com/ValidateRepositoryPathRequest.json
              */
             readonly $schema?: string;
-            cron_expr?: string;
-            enabled?: boolean;
-            name?: string;
-            overlap_policy?: string;
-            procedure_id?: string;
-            timezone?: string;
+            /** @description Alias for path */
+            location?: string;
+            /** @description Preflight for init or attach */
+            origin?: string;
+            /** @description Local path to inspect */
+            path?: string;
+            /** @description Repository type (only local is supported) */
+            type?: string;
+        };
+        ValidateRepositoryPathResponse: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/ValidateRepositoryPathResponse.json
+             */
+            readonly $schema?: string;
+            exists: boolean;
+            is_directory: boolean;
+            is_empty: boolean;
+            is_restic_repository: boolean;
+            message: string;
+            origin?: string;
+            path: string;
+            state: string;
+            suggested_name?: string;
+            type: string;
+            valid: boolean;
+            valid_for_attach: boolean;
+            valid_for_init: boolean;
+            warning?: string;
         };
         VersionResponse: {
             /**
@@ -2024,6 +2021,39 @@ export interface operations {
             };
         };
     };
+    validateRepositoryPath: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ValidateRepositoryPathRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidateRepositoryPathResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     getRepository: {
         parameters: {
             query?: never;
@@ -2453,166 +2483,6 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["RunResponse"];
                 };
-            };
-            /** @description Error */
-            default: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ErrorModel"];
-                };
-            };
-        };
-    };
-    listSchedules: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ScheduleListResponse"];
-                };
-            };
-            /** @description Error */
-            default: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ErrorModel"];
-                };
-            };
-        };
-    };
-    createSchedule: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["CreateScheduleRequest"];
-            };
-        };
-        responses: {
-            /** @description Created */
-            201: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ScheduleResponse"];
-                };
-            };
-            /** @description Error */
-            default: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ErrorModel"];
-                };
-            };
-        };
-    };
-    getSchedule: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                /** @description Schedule id */
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ScheduleResponse"];
-                };
-            };
-            /** @description Error */
-            default: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ErrorModel"];
-                };
-            };
-        };
-    };
-    updateSchedule: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                /** @description Schedule id */
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["UpdateScheduleRequest"];
-            };
-        };
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ScheduleResponse"];
-                };
-            };
-            /** @description Error */
-            default: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ErrorModel"];
-                };
-            };
-        };
-    };
-    deleteSchedule: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                /** @description Schedule id */
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description No Content */
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
             };
             /** @description Error */
             default: {
