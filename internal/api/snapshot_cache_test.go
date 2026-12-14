@@ -374,3 +374,84 @@ func TestSnapshotCacheCoalescesConcurrentColdMisses(t *testing.T) {
 		}
 	}
 }
+
+func TestSnapshotCacheSingleflightLeaderPanicDoesNotWedgeLaterRequests(t *testing.T) {
+	env := newTestEnv(t)
+	repository := env.createRepositoryViaStore("panic-load", "/srv/restic/panic-load", "pw")
+
+	const panicSecret = "panic-secret-that-must-not-leak"
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var calls atomic.Int32
+	env.restic.snapshotsFn = func(context.Context, core.Repository, core.SnapshotsOptions) (*core.SnapshotsResult, error) {
+		n := calls.Add(1)
+		if n == 1 {
+			close(started)
+			<-release
+			panic("snapshot panic with " + panicSecret)
+		}
+		return &core.SnapshotsResult{Snapshots: []core.Snapshot{{
+			ID: "recovered-snapshot", ShortID: "recovered",
+			Time: time.Date(2026, 4, 1, 0, 0, 0, 0, time.UTC),
+		}}}, nil
+	}
+
+	type result struct {
+		rec  *httptest.ResponseRecorder
+		done chan struct{}
+	}
+	issue := func() *result {
+		res := &result{done: make(chan struct{})}
+		go func() {
+			defer close(res.done)
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/repos/"+repository.ID+"/snapshots", nil)
+			env.server.Router().ServeHTTP(rec, req)
+			res.rec = rec
+		}()
+		return res
+	}
+
+	leader := issue()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("leader snapshot load did not start")
+	}
+	waiter := issue()
+	// Give the waiter time to join the in-flight (repoID, generation) flight.
+	time.Sleep(100 * time.Millisecond)
+	close(release)
+
+	for name, res := range map[string]*result{"leader": leader, "waiter": waiter} {
+		select {
+		case <-res.done:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s request hung after leader panic", name)
+		}
+		if res.rec == nil || res.rec.Code < 400 {
+			t.Fatalf("%s status = %v, want an error response", name, res.rec)
+		}
+		if strings.Contains(res.rec.Body.String(), panicSecret) {
+			t.Fatalf("%s response leaked panic value: %s", name, res.rec.Body.String())
+		}
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("snapshot calls during panic = %d, want 1", got)
+	}
+
+	// After the panic is cleared, a later request must not hang on a leaked
+	// flight; a short deadline makes a wedge fail fast instead of timing out the
+	// whole test binary.
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/repos/"+repository.ID+"/snapshots", nil).WithContext(ctx)
+	env.server.Router().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("post-panic request status = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "recovered-snapshot") {
+		t.Fatalf("post-panic body missing fresh snapshot: %s", rec.Body.String())
+	}
+}

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"sort"
 	"sync"
@@ -11,6 +12,11 @@ import (
 	"github.com/haiquand/drey/internal/core"
 	"github.com/haiquand/drey/internal/store"
 )
+
+// errSnapshotListingFailed is deliberately generic: a panic in a restic call
+// may contain repository passwords or other secrets, so waiters must never see
+// the raw panic value.
+var errSnapshotListingFailed = errors.New("snapshot listing failed")
 
 type snapshotFlightKey struct {
 	repoID     string
@@ -69,6 +75,26 @@ func (s *Server) loadSnapshotsCoalesced(ctx context.Context, repository *store.R
 	group.flights[key] = flight
 	group.mu.Unlock()
 
+	cleanupFlight := func() {
+		group.mu.Lock()
+		if group.flights[key] == flight {
+			delete(group.flights, key)
+		}
+		group.mu.Unlock()
+		close(flight.done)
+	}
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			flight.entry = core.SnapshotCacheEntry{}
+			flight.err = errSnapshotListingFailed
+			cleanupFlight()
+			// Re-panic so recoverPanics at the HTTP router boundary still turns
+			// the leader request into a 500 response.
+			panic(recovered)
+		}
+		cleanupFlight()
+	}()
+
 	entry, err := s.loadSnapshotsFromRestic(ctx, repository)
 	if err == nil {
 		// Only publish the result if no invalidation happened while the restic
@@ -76,12 +102,6 @@ func (s *Server) loadSnapshotsCoalesced(ctx context.Context, repository *store.R
 		s.snapshotCache.SetIfUnchanged(repository.ID, generation, entry)
 	}
 	flight.entry, flight.err = entry, err
-	group.mu.Lock()
-	if group.flights[key] == flight {
-		delete(group.flights, key)
-	}
-	group.mu.Unlock()
-	close(flight.done)
 	return entry, err
 }
 
