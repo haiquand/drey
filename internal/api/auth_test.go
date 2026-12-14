@@ -76,11 +76,12 @@ func TestLoadAdminTokenFromEnv(t *testing.T) {
 func TestAdminTokenProtectsAPIPrefix(t *testing.T) {
 	env := newTestEnv(t, func(cfg *Config) { cfg.AdminToken = testAdminToken })
 
-	// Without credentials the whole /api/v1 surface is challenged.
+	// Without credentials the /api/v1 surface is challenged. The schema-only
+	// OpenAPI documents are intentionally public for the /docs UI and covered by
+	// TestDocsAndOpenAPIDocumentsStayPublicBehindAdminToken.
 	for _, path := range []string{
 		"/api/v1/repos",
 		"/api/v1/version",
-		"/api/v1/openapi.json",
 		"/api/v1/nope",
 	} {
 		rec := env.request(http.MethodGet, path, nil)

@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -162,6 +163,16 @@ func (s *Server) registerOperations(api huma.API) {
 		Tags:          []string{"repositories"},
 		DefaultStatus: http.StatusNoContent,
 	}, s.deleteRepository)
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "validateRepositoryPath",
+		Method:        http.MethodPost,
+		Path:          apiPrefix + "/repos/validate-path",
+		Summary:       "Validate a local repository path for init or attach",
+		Tags:          []string{"repositories"},
+		MaxBodyBytes:  MaxRequestBodyBytes,
+		DefaultStatus: http.StatusOK,
+	}, s.validateRepositoryPath)
 
 	huma.Register(api, huma.Operation{
 		OperationID: "listRepoTokens",
@@ -376,6 +387,11 @@ func (s *Server) createRepository(ctx context.Context, in *createRepositoryInput
 	resticRepo := core.Repository{Location: location, Password: req.Password}
 	switch origin {
 	case store.RepoOriginInit:
+		if repoType == store.RepoTypeLocal {
+			if err := validateInitDirectory(location); err != nil {
+				return nil, err
+			}
+		}
 		if _, err := s.restic.Init(ctx, resticRepo, core.InitOptions{}); err != nil {
 			return nil, apiResticError(err, []byte(req.Password))
 		}
@@ -515,11 +531,18 @@ func (s *Server) listSnapshots(ctx context.Context, in *snapshotsInput) (*snapsh
 	if err != nil {
 		return nil, apiResticStatusError(http.StatusBadGateway, err, password)
 	}
-	snapshots := result.Snapshots
-	if snapshots == nil {
-		snapshots = []core.Snapshot{}
+	snapshots := append([]core.Snapshot(nil), result.Snapshots...)
+	sort.SliceStable(snapshots, func(i, j int) bool {
+		if snapshots[i].Time.Equal(snapshots[j].Time) {
+			return snapshots[i].ID > snapshots[j].ID
+		}
+		return snapshots[i].Time.After(snapshots[j].Time)
+	})
+	out := make([]snapshotResponse, 0, len(snapshots))
+	for i := range snapshots {
+		out = append(out, snapshotResponse{Snapshot: snapshots[i], IsLatest: i == 0})
 	}
-	return &snapshotsOutput{Body: snapshotListResponse{Snapshots: snapshots, Count: len(snapshots)}}, nil
+	return &snapshotsOutput{Body: snapshotListResponse{Snapshots: out, Count: len(out)}}, nil
 }
 
 func (s *Server) listPlans(ctx context.Context, _ *struct{}) (*planListOutput, error) {
@@ -562,6 +585,10 @@ func (s *Server) createPlan(ctx context.Context, in *createPlanInput) (*planOutp
 	if err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
 	}
+	schedule, err := scheduleFromRequest("plan", in.Body.Schedule)
+	if err != nil {
+		return nil, huma.Error400BadRequest(err.Error())
+	}
 	plan, err := s.store.CreatePlan(ctx, store.CreatePlanParams{
 		Name:      name,
 		RepoID:    repoID,
@@ -569,10 +596,12 @@ func (s *Server) createPlan(ctx context.Context, in *createPlanInput) (*planOutp
 		Excludes:  excludes,
 		Tags:      in.Body.Tags,
 		Retention: in.Body.Retention,
+		Schedule:  schedule,
 	})
 	if err != nil {
 		return nil, apiError(err)
 	}
+	s.notifyScheduleReload(ctx)
 	return &planOutput{Body: toPlanResponse(plan)}, nil
 }
 
@@ -597,10 +626,22 @@ func (s *Server) updatePlan(ctx context.Context, in *updatePlanInput) (*planOutp
 		}
 		params.Excludes = &excludes
 	}
+	if in.Body.Schedule != nil {
+		current, err := s.store.GetPlan(ctx, in.PlanID)
+		if err != nil {
+			return nil, apiError(err)
+		}
+		schedule, err := scheduleFromRequest("plan", mergeScheduleRequest(current.Schedule, in.Body.Schedule))
+		if err != nil {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
+		params.Schedule = schedule
+	}
 	plan, err := s.store.UpdatePlan(ctx, in.PlanID, params)
 	if err != nil {
 		return nil, apiError(err)
 	}
+	s.notifyScheduleReload(ctx)
 	return &planOutput{Body: toPlanResponse(plan)}, nil
 }
 
@@ -608,12 +649,24 @@ func (s *Server) deletePlan(ctx context.Context, in *planIDInput) (*deleteOutput
 	if err := s.store.DeletePlan(ctx, in.PlanID); err != nil {
 		return nil, apiError(err)
 	}
+	s.notifyScheduleReload(ctx)
 	return &deleteOutput{}, nil
 }
 
 // startPlanBackup creates the running row and launches the background backup.
 func (s *Server) startPlanBackup(ctx context.Context, in *planIDInput) (*runOutput, error) {
-	plan, err := s.store.GetPlan(ctx, in.PlanID)
+	run, err := s.StartPlanBackup(ctx, in.PlanID)
+	if err != nil {
+		return nil, err
+	}
+	return &runOutput{Body: toRunResponse(run, true)}, nil
+}
+
+// StartPlanBackup validates a plan, creates its running row and launches the
+// background restic backup. It is exported so the in-process scheduler can
+// start plan runs through exactly the same path as the HTTP API.
+func (s *Server) StartPlanBackup(ctx context.Context, planID string) (*store.Run, error) {
+	plan, err := s.store.GetPlan(ctx, planID)
 	if err != nil {
 		return nil, apiError(err)
 	}
@@ -670,7 +723,7 @@ func (s *Server) startPlanBackup(ctx context.Context, in *planIDInput) (*runOutp
 	validatedPlan.Excludes = excludes
 	go s.runBackup(runCtx, cancel, run.ID, repository, password, &validatedPlan)
 
-	return &runOutput{Body: toRunResponse(run, true)}, nil
+	return run, nil
 }
 
 func (s *Server) listRuns(ctx context.Context, in *listRunsInput) (*runListOutput, error) {

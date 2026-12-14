@@ -26,10 +26,10 @@ type ProcedureRuntime interface {
 	RejectProcedureStep(ctx context.Context, runID, stepID, actor, reason string) error
 }
 
-// ScheduleNotifier receives hot schedule changes after persistence.
+// ScheduleNotifier receives hot schedule changes after persistence. The
+// scheduler rescans the embedded plan/procedure schedules on Reload.
 type ScheduleNotifier interface {
-	UpsertSchedule(ctx context.Context, schedule store.Schedule) error
-	DeleteSchedule(ctx context.Context, id string) error
+	Reload(ctx context.Context) error
 }
 
 // HookTester performs a synchronous hook test without exposing secrets.
@@ -43,14 +43,15 @@ var (
 )
 
 type procedureResponse struct {
-	ID         string         `json:"id"`
-	Name       string         `json:"name"`
-	Mode       string         `json:"mode"`
-	Definition map[string]any `json:"definition"`
-	Hooks      map[string]any `json:"hooks"`
-	ManagedBy  string         `json:"managed_by"`
-	CreatedAt  time.Time      `json:"created_at"`
-	UpdatedAt  time.Time      `json:"updated_at"`
+	ID         string            `json:"id"`
+	Name       string            `json:"name"`
+	Mode       string            `json:"mode"`
+	Definition map[string]any    `json:"definition"`
+	Hooks      map[string]any    `json:"hooks"`
+	Schedule   *scheduleResponse `json:"schedule,omitempty"`
+	ManagedBy  string            `json:"managed_by"`
+	CreatedAt  time.Time         `json:"created_at"`
+	UpdatedAt  time.Time         `json:"updated_at"`
 }
 
 type procedureListResponse struct {
@@ -58,19 +59,21 @@ type procedureListResponse struct {
 }
 
 type createProcedureRequest struct {
-	Name       string         `json:"name"`
-	Mode       string         `json:"mode"`
-	Definition map[string]any `json:"definition"`
-	Hooks      map[string]any `json:"hooks,omitempty"`
-	ManagedBy  string         `json:"managed_by,omitempty"`
+	Name       string           `json:"name"`
+	Mode       string           `json:"mode"`
+	Definition map[string]any   `json:"definition"`
+	Hooks      map[string]any   `json:"hooks,omitempty"`
+	Schedule   *scheduleRequest `json:"schedule,omitempty"`
+	ManagedBy  string           `json:"managed_by,omitempty"`
 }
 
 type updateProcedureRequest struct {
-	Name       *string         `json:"name,omitempty"`
-	Mode       *string         `json:"mode,omitempty"`
-	Definition *map[string]any `json:"definition,omitempty"`
-	Hooks      *map[string]any `json:"hooks,omitempty"`
-	ManagedBy  *string         `json:"managed_by,omitempty"`
+	Name       *string          `json:"name,omitempty"`
+	Mode       *string          `json:"mode,omitempty"`
+	Definition *map[string]any  `json:"definition,omitempty"`
+	Hooks      *map[string]any  `json:"hooks,omitempty"`
+	Schedule   *scheduleRequest `json:"schedule,omitempty"`
+	ManagedBy  *string          `json:"managed_by,omitempty"`
 }
 
 func toProcedureResponse(proc *store.Procedure) procedureResponse {
@@ -80,6 +83,7 @@ func toProcedureResponse(proc *store.Procedure) procedureResponse {
 		Mode:       string(proc.Mode),
 		Definition: proc.Definition,
 		Hooks:      proc.Hooks,
+		Schedule:   toScheduleResponse(&proc.Schedule),
 		ManagedBy:  proc.ManagedBy,
 		CreatedAt:  proc.CreatedAt,
 		UpdatedAt:  proc.UpdatedAt,
@@ -91,15 +95,16 @@ type procedureRunTriggerResponse struct {
 }
 
 type procedureRunResponse struct {
-	ID          string                     `json:"id"`
-	ProcedureID *string                    `json:"procedure_id,omitempty"`
-	ScheduleID  *string                    `json:"schedule_id,omitempty"`
-	Trigger     string                     `json:"trigger"`
-	Status      string                     `json:"status"`
-	ErrorMsg    string                     `json:"error_msg,omitempty"`
-	StartedAt   time.Time                  `json:"started_at"`
-	FinishedAt  *time.Time                 `json:"finished_at,omitempty"`
-	Steps       []procedureStepRunResponse `json:"steps"`
+	ID          string                      `json:"id"`
+	ProcedureID *string                     `json:"procedure_id,omitempty"`
+	ScheduleID  *string                     `json:"schedule_id,omitempty"`
+	Trigger     string                      `json:"trigger"`
+	Status      string                      `json:"status"`
+	ErrorMsg    string                      `json:"error_msg,omitempty"`
+	Warnings    []store.ProcedureRunWarning `json:"warnings"`
+	StartedAt   time.Time                   `json:"started_at"`
+	FinishedAt  *time.Time                  `json:"finished_at,omitempty"`
+	Steps       []procedureStepRunResponse  `json:"steps"`
 }
 
 type procedureRunListResponse struct {
@@ -123,55 +128,121 @@ type procedureStepRunResponse struct {
 }
 
 type scheduleResponse struct {
-	ID            string     `json:"id"`
-	Name          string     `json:"name"`
-	ProcedureID   string     `json:"procedure_id"`
+	Enabled       bool       `json:"enabled"`
 	CronExpr      string     `json:"cron_expr"`
 	Timezone      string     `json:"timezone"`
 	OverlapPolicy string     `json:"overlap_policy"`
-	Enabled       bool       `json:"enabled"`
 	LastRunAt     *time.Time `json:"last_run_at,omitempty"`
 	NextRunAt     *time.Time `json:"next_run_at,omitempty"`
-	CreatedAt     time.Time  `json:"created_at"`
-	UpdatedAt     time.Time  `json:"updated_at"`
 }
 
-type scheduleListResponse struct {
-	Schedules []scheduleResponse `json:"schedules"`
+type scheduleRequest struct {
+	Enabled       *bool      `json:"enabled,omitempty"`
+	CronExpr      string     `json:"cron_expr,omitempty"`
+	Timezone      string     `json:"timezone,omitempty"`
+	OverlapPolicy string     `json:"overlap_policy,omitempty"`
+	LastRunAt     *time.Time `json:"last_run_at,omitempty"`
+	NextRunAt     *time.Time `json:"next_run_at,omitempty"`
 }
 
-type createScheduleRequest struct {
-	Name          string `json:"name"`
-	ProcedureID   string `json:"procedure_id"`
-	CronExpr      string `json:"cron_expr"`
-	Timezone      string `json:"timezone,omitempty"`
-	OverlapPolicy string `json:"overlap_policy,omitempty"`
-	Enabled       *bool  `json:"enabled,omitempty"`
-}
-
-type updateScheduleRequest struct {
-	Name          *string `json:"name,omitempty"`
-	ProcedureID   *string `json:"procedure_id,omitempty"`
-	CronExpr      *string `json:"cron_expr,omitempty"`
-	Timezone      *string `json:"timezone,omitempty"`
-	OverlapPolicy *string `json:"overlap_policy,omitempty"`
-	Enabled       *bool   `json:"enabled,omitempty"`
-}
-
-func toScheduleResponse(schedule *store.Schedule) scheduleResponse {
-	return scheduleResponse{
-		ID:            schedule.ID,
-		Name:          schedule.Name,
-		ProcedureID:   schedule.ProcedureID,
+func toScheduleResponse(schedule *store.Schedule) *scheduleResponse {
+	if schedule == nil {
+		return nil
+	}
+	if !schedule.Enabled && strings.TrimSpace(schedule.CronExpr) == "" &&
+		schedule.LastRunAt == nil && schedule.NextRunAt == nil {
+		return nil
+	}
+	return &scheduleResponse{
+		Enabled:       schedule.Enabled,
 		CronExpr:      schedule.CronExpr,
 		Timezone:      schedule.Timezone,
 		OverlapPolicy: string(schedule.OverlapPolicy),
-		Enabled:       schedule.Enabled,
 		LastRunAt:     schedule.LastRunAt,
 		NextRunAt:     schedule.NextRunAt,
-		CreatedAt:     schedule.CreatedAt,
-		UpdatedAt:     schedule.UpdatedAt,
 	}
+}
+
+func scheduleFromRequest(kind string, request *scheduleRequest) (*store.Schedule, error) {
+	if request == nil {
+		return nil, nil
+	}
+	enabled := strings.TrimSpace(request.CronExpr) != ""
+	if request.Enabled != nil {
+		enabled = *request.Enabled
+	}
+	if !enabled && strings.TrimSpace(request.CronExpr) == "" {
+		return &store.Schedule{Enabled: false, LastRunAt: request.LastRunAt, NextRunAt: request.NextRunAt}, nil
+	}
+	cronExpr, timezone, err := validateScheduleTimes(request.CronExpr, request.Timezone)
+	if err != nil {
+		return nil, fmt.Errorf("%s schedule: %w", kind, err)
+	}
+	overlap := store.ScheduleOverlapPolicy(strings.TrimSpace(request.OverlapPolicy))
+	if overlap == "" {
+		overlap = store.ScheduleOverlapSkip
+	}
+	if overlap != store.ScheduleOverlapSkip && overlap != store.ScheduleOverlapQueue {
+		return nil, fmt.Errorf("%s schedule overlap_policy must be skip or queue", kind)
+	}
+	schedule := &store.Schedule{
+		Enabled:       enabled,
+		CronExpr:      cronExpr,
+		Timezone:      timezone,
+		OverlapPolicy: overlap,
+		LastRunAt:     request.LastRunAt,
+		NextRunAt:     request.NextRunAt,
+	}
+	return schedule, nil
+}
+
+func scheduleRequestEmpty(request *scheduleRequest) bool {
+	return request != nil && request.Enabled == nil &&
+		strings.TrimSpace(request.CronExpr) == "" &&
+		strings.TrimSpace(request.Timezone) == "" &&
+		strings.TrimSpace(request.OverlapPolicy) == "" &&
+		request.LastRunAt == nil && request.NextRunAt == nil
+}
+
+// mergeScheduleRequest overlays a partial schedule update on the stored
+// schedule. Omitted fields keep their current values; an explicitly empty
+// object clears the embedded schedule.
+func mergeScheduleRequest(existing store.Schedule, request *scheduleRequest) *scheduleRequest {
+	if request == nil || scheduleRequestEmpty(request) {
+		return request
+	}
+	merged := &scheduleRequest{
+		CronExpr:      existing.CronExpr,
+		Timezone:      existing.Timezone,
+		OverlapPolicy: string(existing.OverlapPolicy),
+		LastRunAt:     existing.LastRunAt,
+		NextRunAt:     existing.NextRunAt,
+	}
+	enabled := existing.Enabled
+	if !enabled && strings.TrimSpace(existing.CronExpr) == "" &&
+		strings.TrimSpace(request.CronExpr) != "" && request.Enabled == nil {
+		enabled = true
+	}
+	if request.Enabled != nil {
+		enabled = *request.Enabled
+	}
+	merged.Enabled = &enabled
+	if strings.TrimSpace(request.CronExpr) != "" {
+		merged.CronExpr = request.CronExpr
+	}
+	if strings.TrimSpace(request.Timezone) != "" {
+		merged.Timezone = request.Timezone
+	}
+	if strings.TrimSpace(request.OverlapPolicy) != "" {
+		merged.OverlapPolicy = request.OverlapPolicy
+	}
+	if request.LastRunAt != nil {
+		merged.LastRunAt = request.LastRunAt
+	}
+	if request.NextRunAt != nil {
+		merged.NextRunAt = request.NextRunAt
+	}
+	return merged
 }
 
 type hookResponse struct {
@@ -214,6 +285,15 @@ func toHookResponse(hook *store.Hook) hookResponse {
 	return hookResponse{
 		ID: hook.ID, Name: hook.Name, Type: string(hook.Type), Config: hook.Config,
 		HasSecret: hook.HasSecret, Enabled: hook.Enabled, CreatedAt: hook.CreatedAt, UpdatedAt: hook.UpdatedAt,
+	}
+}
+
+func (s *Server) notifyScheduleReload(ctx context.Context) {
+	if s.schedules == nil {
+		return
+	}
+	if err := s.schedules.Reload(ctx); err != nil && !errors.Is(err, scheduler.ErrNotStarted) {
+		s.logger.Error("scheduler: reload schedules failed", "error", err)
 	}
 }
 

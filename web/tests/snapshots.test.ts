@@ -28,6 +28,7 @@ import {
 	planRestore,
 	restoreTargetError,
 	restoreFeedback,
+	sortSnapshotsNewestFirst,
 	unlockFeedback
 } from '../src/lib/snapshots/actions';
 
@@ -150,6 +151,35 @@ describe('authenticated snapshot file download', () => {
 		expect(buildSnapshotFileUrl(TARGET)).toBe(
 			'/api/v1/repos/repo%201/snapshots/abc123/file?path=%2Fhome%2Fdrey%2Fdocs%2Fnotes.txt'
 		);
+	});
+
+	it('requests directory archives with archive=zip and a zip filename', async () => {
+		expect(buildSnapshotFileUrl({ ...TARGET, path: '/home/drey/docs', archive: true })).toBe(
+			'/api/v1/repos/repo%201/snapshots/abc123/file?path=%2Fhome%2Fdrey%2Fdocs&archive=zip'
+		);
+		const harness = downloadDeps(
+			new Response('zip-bytes', {
+				status: 200,
+				headers: { 'content-disposition': 'attachment; filename="docs.zip"' }
+			})
+		);
+		const result = await downloadSnapshotFile(
+			{ ...TARGET, path: '/home/drey/docs', archive: true },
+			'secret-token',
+			harness.deps
+		);
+		const [, init] = harness.fetchMock.mock.calls[0];
+		expect(init?.headers).toMatchObject({ Accept: 'application/zip' });
+		expect(result.filename).toBe('docs.zip');
+	});
+
+	it('sorts snapshots newest first and identifies the latest item', () => {
+		const sorted = sortSnapshotsNewestFirst([
+			{ id: 'old', time: '2026-01-01T00:00:00Z', is_latest: false } as never,
+			{ id: 'new', time: '2026-03-01T00:00:00Z', is_latest: true } as never,
+			{ id: 'middle', time: '2026-02-01T00:00:00Z', is_latest: false } as never
+		]);
+		expect(sorted.map((snapshot) => snapshot.id)).toEqual(['new', 'middle', 'old']);
 	});
 
 	it('fetches with the bearer token, streams a blob and revokes the object URL', async () => {
@@ -279,8 +309,10 @@ describe('restore dialog UX', () => {
 		expect(restoreDialogSource).toMatch(/no per-path\s+selection/i);
 	});
 
-	it('wires the tree explorer through the self-directory filter', () => {
+	it('wires the expandable tree explorer through the self-directory filter', () => {
 		expect(snapshotsPageSource).toContain('filterTreeNodes(tree.nodes');
+		expect(snapshotsPageSource).toContain('SnapshotTree');
+		expect(snapshotsPageSource).toContain('toggleDirectory');
 	});
 });
 

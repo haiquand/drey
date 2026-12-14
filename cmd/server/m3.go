@@ -28,7 +28,14 @@ type m3Dependencies struct {
 }
 
 func newM3Dependencies(st *store.Store, runner *core.Runner, bus *core.EventBus, restHandler interface{ InvalidateRepository(string) }, adminToken string, logger *slog.Logger) (*m3Dependencies, error) {
-	dispatcher := hooks.NewDispatcher(st, hooks.WithLogger(logger))
+	return newM3DependenciesWithRepoDir(st, runner, bus, restHandler, adminToken, "", logger)
+}
+
+func newM3DependenciesWithRepoDir(st *store.Store, runner *core.Runner, bus *core.EventBus, restHandler interface{ InvalidateRepository(string) }, adminToken, repoDir string, logger *slog.Logger) (*m3Dependencies, error) {
+	dispatcher := hooks.NewDispatcher(st,
+		hooks.WithLogger(logger),
+		hooks.WithAuditSink(recordHookFailure(st, bus, logger)),
+	)
 	state := &procedureStateAdapter{st: st}
 	approvals := procedure.NewApprovalManager(procedure.ApprovalManagerConfig{Events: bus, State: &approvalStateAdapter{st: st}})
 	engine := procedure.NewEngine(procedure.EngineConfig{
@@ -51,6 +58,7 @@ func newM3Dependencies(st *store.Store, runner *core.Runner, bus *core.EventBus,
 		Procedures:           runtime,
 		Schedules:            sched,
 		Hooks:                dispatcher,
+		RepoDir:              repoDir,
 		Version:              versionString(),
 		AdminToken:           adminToken,
 		Logger:               logger,
@@ -59,10 +67,47 @@ func newM3Dependencies(st *store.Store, runner *core.Runner, bus *core.EventBus,
 		_ = dispatcher.Close()
 		return nil, err
 	}
+	runtime.planStarter = apiServer
 	return &m3Dependencies{
 		runtime: runtime, approvals: approvals,
 		hooks: dispatcher, scheduler: sched, apiServer: apiServer,
 	}, nil
+}
+
+// recordHookFailure persists failed lifecycle hook deliveries as non-fatal
+// warnings and republishes them on the event bus. Hook failures never change a
+// procedure run's terminal status.
+func recordHookFailure(st *store.Store, bus *core.EventBus, logger *slog.Logger) func(hooks.Event) {
+	return func(event hooks.Event) {
+		if !event.Failed() || strings.TrimSpace(event.RunID) == "" {
+			return
+		}
+		message := strings.TrimSpace(event.Err.Error())
+		warning := store.ProcedureRunWarning{
+			HookID:     event.HookID,
+			HookName:   event.HookName,
+			Trigger:    string(event.Trigger),
+			StatusCode: event.StatusCode,
+			Message:    message,
+			At:         event.Time,
+		}
+		if _, err := st.AppendProcedureRunWarnings(context.Background(), event.RunID, warning); err != nil {
+			logger.Warn("persist hook warning failed",
+				"run_id", event.RunID, "hook_id", event.HookID, "error", err)
+		}
+		if bus != nil {
+			bus.Publish(core.Event{
+				Type:    core.EventRunWarning,
+				RunID:   event.RunID,
+				Message: message,
+				Warnings: []core.Warning{{
+					Message: message,
+					Item:    event.HookID,
+					Source:  "hook",
+				}},
+			})
+		}
+	}
 }
 
 func versionString() string { return version.Version }
@@ -70,9 +115,10 @@ func versionString() string { return version.Version }
 // procedureRuntime adapts the pure procedure engine to API/scheduler calls and
 // owns the cancel registry for active procedure runs.
 type procedureRuntime struct {
-	st        *store.Store
-	engine    *procedure.Engine
-	approvals *procedure.ApprovalManager
+	st          *store.Store
+	engine      *procedure.Engine
+	approvals   *procedure.ApprovalManager
+	planStarter planRunStarter
 
 	baseCtx context.Context
 	cancel  context.CancelFunc
@@ -81,6 +127,11 @@ type procedureRuntime struct {
 	closed  bool
 	cancels map[string]context.CancelFunc
 	wg      sync.WaitGroup
+}
+
+// planRunStarter starts a plan backup through the same path as the HTTP API.
+type planRunStarter interface {
+	StartPlanBackup(ctx context.Context, planID string) (*store.Run, error)
 }
 
 func newProcedureRuntime(st *store.Store, engine *procedure.Engine, approvals *procedure.ApprovalManager) *procedureRuntime {
@@ -160,20 +211,26 @@ func (r *procedureRuntime) RejectProcedureStep(ctx context.Context, runID, stepI
 	return r.approvals.RejectContext(ctx, runID, stepID, actor, reason)
 }
 
-// TriggerSchedule implements scheduler.Trigger. The procedure run row is
-// persisted synchronously before the engine is launched.
-func (r *procedureRuntime) TriggerSchedule(ctx context.Context, schedule store.Schedule) error {
-	proc, err := r.st.GetProcedure(ctx, schedule.ProcedureID)
-	if err != nil {
-		return err
+// TriggerPlan implements scheduler.Trigger. The run row is persisted
+// synchronously before returning so the scheduler can observe it immediately.
+func (r *procedureRuntime) TriggerPlan(ctx context.Context, plan store.Plan) error {
+	if r.planStarter == nil {
+		return errors.New("plan run starter is not configured")
 	}
+	_, err := r.planStarter.StartPlanBackup(ctx, plan.ID)
+	return err
+}
+
+// TriggerProcedure implements scheduler.Trigger. The procedure run row is
+// persisted synchronously before the engine is launched.
+func (r *procedureRuntime) TriggerProcedure(ctx context.Context, proc store.Procedure) error {
 	run, err := r.st.CreateProcedureRun(ctx, store.CreateProcedureRunParams{
-		ProcedureID: &proc.ID, ScheduleID: &schedule.ID, Trigger: store.ProcedureTriggerSchedule,
+		ProcedureID: &proc.ID, Trigger: store.ProcedureTriggerSchedule,
 	})
 	if err != nil {
 		return err
 	}
-	return r.StartProcedureRun(ctx, run, proc)
+	return r.StartProcedureRun(ctx, run, &proc)
 }
 
 func (r *procedureRuntime) Close(ctx context.Context) error {

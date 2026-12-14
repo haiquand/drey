@@ -1,6 +1,9 @@
 package store
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 // ProcedureMode selects the representation of a procedure definition.
 type ProcedureMode string
@@ -17,13 +20,15 @@ func (m ProcedureMode) valid() bool {
 }
 
 // Procedure is a reusable workflow definition. Definition and Hooks are JSON
-// objects validated by the store before they are persisted.
+// objects validated by the store before they are persisted. Schedule is the
+// optional embedded cron trigger; it is stored in the schedule_json column.
 type Procedure struct {
 	ID         string
 	Name       string
 	Mode       ProcedureMode
 	Definition map[string]any
 	Hooks      map[string]any
+	Schedule   Schedule
 	ManagedBy  string
 	CreatedAt  time.Time
 	UpdatedAt  time.Time
@@ -35,6 +40,7 @@ type CreateProcedureParams struct {
 	Mode       ProcedureMode
 	Definition map[string]any
 	Hooks      map[string]any
+	Schedule   *Schedule
 	ManagedBy  string
 }
 
@@ -44,6 +50,7 @@ type UpdateProcedureParams struct {
 	Mode       *ProcedureMode
 	Definition *map[string]any
 	Hooks      *map[string]any
+	Schedule   *Schedule
 	ManagedBy  *string
 }
 
@@ -108,9 +115,24 @@ func (s ProcedureRunStatus) Terminal() bool {
 	return false
 }
 
+// ProcedureRunWarning records a non-fatal problem (for example a failed hook
+// delivery) attached to a procedure run. Warnings never make a run fail.
+type ProcedureRunWarning struct {
+	HookID     string         `json:"hook_id,omitempty"`
+	HookName   string         `json:"hook_name,omitempty"`
+	Trigger    string         `json:"trigger,omitempty"`
+	StatusCode int            `json:"status_code,omitempty"`
+	Message    string         `json:"message"`
+	Details    map[string]any `json:"details,omitempty"`
+	At         time.Time      `json:"at"`
+}
+
+// ProcedureWarning is an alias for ProcedureRunWarning.
+type ProcedureWarning = ProcedureRunWarning
+
 // ProcedureRun records one execution of a procedure. ProcedureID and
 // ScheduleID become NULL when their source row is deleted; the historical run
-// itself is kept.
+// itself is kept. Warnings is the decoded warnings_json document.
 type ProcedureRun struct {
 	ID          string
 	ProcedureID *string
@@ -118,6 +140,7 @@ type ProcedureRun struct {
 	Trigger     ProcedureRunTrigger
 	Status      ProcedureRunStatus
 	ErrorMsg    string
+	Warnings    []ProcedureRunWarning
 	StartedAt   time.Time
 	FinishedAt  *time.Time
 }
@@ -132,13 +155,15 @@ type CreateProcedureRunParams struct {
 }
 
 // UpdateProcedureRunParams applies the non-nil fields. An empty ProcedureID or
-// ScheduleID clears the corresponding association.
+// ScheduleID clears the corresponding association. Warnings replaces the whole
+// warning list when non-nil; use AppendProcedureRunWarnings to add entries.
 type UpdateProcedureRunParams struct {
 	ProcedureID *string
 	ScheduleID  *string
 	Trigger     *ProcedureRunTrigger
 	Status      *ProcedureRunStatus
 	ErrorMsg    *string
+	Warnings    *[]ProcedureRunWarning
 	FinishedAt  *time.Time
 }
 
@@ -295,43 +320,21 @@ func (p ScheduleOverlapPolicy) valid() bool {
 	return p == ScheduleOverlapSkip || p == ScheduleOverlapQueue
 }
 
-// Schedule is a cron-based trigger for a procedure.
+// Schedule is an embedded cron trigger. It is serialised as schedule_json on
+// plans and procedures; a schedule without cron_expr is inactive.
 type Schedule struct {
-	ID            string
-	Name          string
-	ProcedureID   string
-	CronExpr      string
-	Timezone      string
-	OverlapPolicy ScheduleOverlapPolicy
-	Enabled       bool
-	LastRunAt     *time.Time
-	NextRunAt     *time.Time
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
+	Enabled       bool                  `json:"enabled"`
+	CronExpr      string                `json:"cron_expr"`
+	Timezone      string                `json:"timezone"`
+	OverlapPolicy ScheduleOverlapPolicy `json:"overlap_policy"`
+	LastRunAt     *time.Time            `json:"last_run_at,omitempty"`
+	NextRunAt     *time.Time            `json:"next_run_at,omitempty"`
 }
 
-// CreateScheduleParams describes a new schedule.
-type CreateScheduleParams struct {
-	Name          string
-	ProcedureID   string
-	CronExpr      string
-	Timezone      string
-	OverlapPolicy ScheduleOverlapPolicy
-	Enabled       bool
-	LastRunAt     *time.Time
-	NextRunAt     *time.Time
-}
-
-// UpdateScheduleParams applies the non-nil fields.
-type UpdateScheduleParams struct {
-	Name          *string
-	ProcedureID   *string
-	CronExpr      *string
-	Timezone      *string
-	OverlapPolicy *ScheduleOverlapPolicy
-	Enabled       *bool
-	LastRunAt     *time.Time
-	NextRunAt     *time.Time
+// Active reports whether the schedule should be registered with the cron
+// engine: it must be enabled and carry a cron expression.
+func (s Schedule) Active() bool {
+	return s.Enabled && strings.TrimSpace(s.CronExpr) != ""
 }
 
 // HookType enumerates supported hook transports.

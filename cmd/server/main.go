@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -36,8 +37,17 @@ import (
 )
 
 const (
-	defaultListen     = ":8080"
-	defaultDBPath     = "drey.db"
+	defaultListen = ":8080"
+	// defaultDataDir is the root for Drey-owned state. It can be overridden with
+	// DREY_DATA_DIR / --data-dir.
+	defaultDataDir = "/var/lib/drey"
+	// defaultDBPath is <DATA_DIR>/data/drey.db, overridable with DREY_DB_PATH / --db.
+	defaultDBPath = defaultDataDir + "/data/drey.db"
+	// defaultRepoDir is where Drey initialises managed local restic repositories.
+	defaultRepoDir = defaultDataDir + "/restic-repos"
+	// defaultGitopsDir is reserved for the GitOps sync working tree.
+	defaultGitopsDir = defaultDataDir + "/gitops"
+
 	defaultResticPath = "restic"
 	defaultLogLevel   = "info"
 	// defaultShutdownTimeout bounds the graceful shutdown drain.
@@ -59,7 +69,10 @@ func main() {
 // defaults; command line flags override them.
 type config struct {
 	listen          string
+	dataDir         string
 	dbPath          string
+	repoDir         string
+	gitopsDir       string
 	resticPath      string
 	logLevel        slog.Level
 	shutdownTimeout time.Duration
@@ -71,16 +84,22 @@ func loadConfig(args []string, getenv func(string) string) (config, error) {
 	}
 	cfg := config{
 		listen:          defaultListen,
+		dataDir:         defaultDataDir,
 		dbPath:          defaultDBPath,
 		resticPath:      defaultResticPath,
 		logLevel:        slog.LevelInfo,
 		shutdownTimeout: defaultShutdownTimeout,
 	}
+	dataDirEnv := strings.TrimSpace(getenv("DREY_DATA_DIR"))
+	if dataDirEnv != "" {
+		cfg.dataDir = dataDirEnv
+	}
+	dbPathEnv := strings.TrimSpace(getenv("DREY_DB_PATH"))
+	if dbPathEnv != "" {
+		cfg.dbPath = dbPathEnv
+	}
 	if value := strings.TrimSpace(getenv("DREY_LISTEN")); value != "" {
 		cfg.listen = value
-	}
-	if value := strings.TrimSpace(getenv("DREY_DB_PATH")); value != "" {
-		cfg.dbPath = value
 	}
 	if value := strings.TrimSpace(getenv("DREY_RESTIC_PATH")); value != "" {
 		cfg.resticPath = value
@@ -93,12 +112,25 @@ func loadConfig(args []string, getenv func(string) string) (config, error) {
 	fs := flag.NewFlagSet("drey-server", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	fs.StringVar(&cfg.listen, "listen", cfg.listen, "address the HTTP server listens on")
-	fs.StringVar(&cfg.dbPath, "db", cfg.dbPath, "path of the SQLite database")
+	fs.StringVar(&cfg.dataDir, "data-dir", cfg.dataDir, "root directory for Drey state (default "+defaultDataDir+")")
+	fs.StringVar(&cfg.dbPath, "db", cfg.dbPath, "path of the SQLite database (default <data-dir>/data/drey.db)")
 	fs.StringVar(&cfg.resticPath, "restic", cfg.resticPath, "restic binary to execute")
 	fs.StringVar(&logLevel, "log-level", logLevel, "log level (debug, info, warn, error)")
 	if err := fs.Parse(args); err != nil {
 		return config{}, fmt.Errorf("parse flags: %w", err)
 	}
+
+	dbExplicit := dbPathEnv != ""
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "db" {
+			dbExplicit = true
+		}
+	})
+	if !dbExplicit {
+		cfg.dbPath = filepath.Join(cfg.dataDir, "data", "drey.db")
+	}
+	cfg.repoDir = filepath.Join(cfg.dataDir, "restic-repos")
+	cfg.gitopsDir = filepath.Join(cfg.dataDir, "gitops")
 
 	level, err := parseLogLevel(logLevel)
 	if err != nil {
@@ -109,12 +141,30 @@ func loadConfig(args []string, getenv func(string) string) (config, error) {
 	switch {
 	case strings.TrimSpace(cfg.listen) == "":
 		return config{}, errors.New("listen address must not be empty")
+	case strings.TrimSpace(cfg.dataDir) == "":
+		return config{}, errors.New("data directory must not be empty")
 	case strings.TrimSpace(cfg.dbPath) == "":
 		return config{}, errors.New("database path must not be empty")
 	case strings.TrimSpace(cfg.resticPath) == "":
 		return config{}, errors.New("restic path must not be empty")
 	}
 	return cfg, nil
+}
+
+// ensureDBDir creates the parent directory of an on-disk SQLite database. The
+// in-memory DSNs used by tests and embedders are left untouched.
+func ensureDBDir(path string) error {
+	if path == ":memory:" || strings.Contains(path, "mode=memory") {
+		return nil
+	}
+	dir := filepath.Dir(path)
+	if dir == "" || dir == "." {
+		return nil
+	}
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		return fmt.Errorf("create database directory %s: %w", dir, err)
+	}
+	return nil
 }
 
 func parseLogLevel(value string) (slog.Level, error) {
@@ -177,6 +227,9 @@ func runServer(ctx context.Context, args []string, getenv func(string) string, o
 		// The error names the missing variable, never key material.
 		return err
 	}
+	if err := ensureDBDir(cfg.dbPath); err != nil {
+		return err
+	}
 	st, err := store.Open(ctx, cfg.dbPath, store.WithSecretKey(key))
 	if err != nil {
 		return err
@@ -214,7 +267,7 @@ func runServer(ctx context.Context, args []string, getenv func(string) string, o
 	if err != nil {
 		return err
 	}
-	deps, err := newM3Dependencies(st, runner, bus, restHandler, adminToken, logger)
+	deps, err := newM3DependenciesWithRepoDir(st, runner, bus, restHandler, adminToken, cfg.repoDir, logger)
 	if err != nil {
 		return err
 	}
@@ -237,7 +290,10 @@ func runServer(ctx context.Context, args []string, getenv func(string) string, o
 		"component", "drey-server",
 		"version", version.Version,
 		"listen", cfg.listen,
+		"data_dir", cfg.dataDir,
 		"db", cfg.dbPath,
+		"repo_dir", cfg.repoDir,
+		"gitops_dir", cfg.gitopsDir,
 		"restic", cfg.resticPath,
 		"rest_prefix", restHandler.Prefix(),
 		"recovered_runs", recovered,

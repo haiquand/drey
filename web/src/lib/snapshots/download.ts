@@ -13,6 +13,8 @@ export interface SnapshotFileTarget {
 	repoID: string;
 	snapID: string;
 	path: string;
+	/** When true the backend streams a directory as a zip archive. */
+	archive?: boolean;
 }
 
 export interface DownloadDeps {
@@ -44,6 +46,7 @@ export function buildSnapshotFileUrl(target: SnapshotFileTarget, baseUrl = ''): 
 	const repo = encodeURIComponent(target.repoID);
 	const snapshot = encodeURIComponent(target.snapID);
 	const query = new URLSearchParams({ path: target.path });
+	if (target.archive) query.set('archive', 'zip');
 	return `${base}/api/v1/repos/${repo}/snapshots/${snapshot}/file?${query.toString()}`;
 }
 
@@ -93,7 +96,7 @@ export async function downloadSnapshotFile(
 		response = await deps.fetch(url, {
 			headers: {
 				Authorization: `Bearer ${token}`,
-				Accept: 'application/octet-stream'
+				Accept: target.archive ? 'application/zip' : 'application/octet-stream'
 			},
 			cache: 'no-store'
 		});
@@ -108,7 +111,8 @@ export async function downloadSnapshotFile(
 	}
 
 	const blob = await response.blob();
-	const filename = downloadFilename(target.path, response.headers.get('content-disposition'));
+	let filename = downloadFilename(target.path, response.headers.get('content-disposition'));
+	if (target.archive && !filename.toLowerCase().endsWith('.zip')) filename = `${filename}.zip`;
 	const objectUrl = deps.createObjectURL(blob);
 	try {
 		deps.triggerDownload(objectUrl, filename);

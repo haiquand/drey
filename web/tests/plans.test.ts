@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import planFormSource from '../src/routes/plans/PlanFormDialog.svelte?raw';
 import {
 	buildPlanPayload,
 	createPlan,
@@ -17,6 +18,7 @@ import {
 	type Repository,
 	type Run
 } from '../src/lib/plans/flow';
+import { emptyScheduleForm, scheduleToForm } from '../src/lib/schedule';
 
 const CREATED_AT = '2026-01-02T03:04:05Z';
 
@@ -78,6 +80,7 @@ function form(overrides: Partial<PlanFormValues> = {}): PlanFormValues {
 			keepMonthly: '6',
 			keepYearly: ''
 		},
+		schedule: emptyScheduleForm(),
 		...overrides
 	};
 }
@@ -134,7 +137,8 @@ describe('plan validation and payload mapping', () => {
 				sources: ['/home/drey/documents', '/srv/data', '/etc/config'],
 				excludes: ['*.tmp', '/home/drey/.cache'],
 				tags: ['nightly', 'home', 'prod'],
-				retention: { keep_last: 7, keep_daily: 14, keep_monthly: 6 }
+				retention: { keep_last: 7, keep_daily: 14, keep_monthly: 6 },
+				schedule: { enabled: false, timezone: 'UTC', overlap_policy: 'skip' }
 			}
 		});
 	});
@@ -217,6 +221,78 @@ describe('plan validation and payload mapping', () => {
 			'last 7 · daily 14 · monthly 6'
 		);
 		expect(retentionSummary({})).toBe('No retention policy');
+	});
+});
+
+describe('plan form UX source contracts', () => {
+	it('embeds cron fields and shows repository names only', () => {
+		expect(planFormSource).toContain('ScheduleFields');
+		expect(planFormSource).toContain('{repository.name}</option>');
+		expect(planFormSource).not.toContain('{repository.name} · {repository.type}');
+	});
+});
+
+describe('embedded plan schedule', () => {
+	it('maps and builds active cron schedules', () => {
+		const values = form({
+			schedule: {
+				enabled: true,
+				cronExpr: '0 2 * * *',
+				timezone: 'Europe/Berlin',
+				overlapPolicy: 'queue'
+			}
+		});
+		const result = buildPlanPayload(values);
+		expect(result.ok).toBe(true);
+		if (!result.ok) return;
+		expect(result.payload.schedule).toEqual({
+			enabled: true,
+			cron_expr: '0 2 * * *',
+			timezone: 'Europe/Berlin',
+			overlap_policy: 'queue'
+		});
+
+		const source = plan({
+			schedule: {
+				enabled: true,
+				cron_expr: '30 1 * * *',
+				timezone: 'UTC',
+				overlap_policy: 'skip'
+			}
+		});
+		expect(scheduleToForm(source.schedule)).toEqual({
+			enabled: true,
+			cronExpr: '30 1 * * *',
+			timezone: 'UTC',
+			overlapPolicy: 'skip'
+		});
+	});
+
+	it('rejects invalid cron and timezone values', () => {
+		expect(
+			buildPlanPayload(
+				form({
+					schedule: {
+						enabled: true,
+						cronExpr: '@daily',
+						timezone: 'UTC',
+						overlapPolicy: 'skip'
+					}
+				})
+			)
+		).toEqual({ ok: false, error: expect.stringContaining('@daily') });
+		expect(
+			buildPlanPayload(
+				form({
+					schedule: {
+						enabled: true,
+						cronExpr: '* * * * *',
+						timezone: 'Nowhere/City',
+						overlapPolicy: 'skip'
+					}
+				})
+			)
+		).toEqual({ ok: false, error: expect.stringContaining('Unknown timezone') });
 	});
 });
 

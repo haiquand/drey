@@ -138,6 +138,23 @@
 			{#if runState.selected.error_msg}
 				<Alert variant="error" class="mt-4" title="Run error">{runState.selected.error_msg}</Alert>
 			{/if}
+			{#if runState.selected.warnings && runState.selected.warnings.length > 0}
+				<Alert variant="warning" class="mt-4" title={`Hook warnings (${runState.selected.warnings.length})`}>
+					<ul class="space-y-2">
+						{#each runState.selected.warnings as warning, index (index)}
+							<li class="rounded-lg border border-amber-200 p-2 dark:border-amber-500/30">
+								<p class="font-medium">
+									{warning.hook_name || warning.hook_id || 'Hook'}
+									{#if warning.trigger}<span class="font-normal"> · {warning.trigger}</span>{/if}
+									{#if warning.status_code}<span class="font-normal"> · HTTP {warning.status_code}</span>{/if}
+								</p>
+								<p class="mt-1 whitespace-pre-wrap break-words text-xs">{warning.message}</p>
+								<p class="mt-1 text-xs opacity-75">{formatTimestamp(warning.at)}</p>
+							</li>
+						{/each}
+					</ul>
+				</Alert>
+			{/if}
 		</Card>
 
 		<Card class="p-6">

@@ -161,6 +161,9 @@
             "additionalProperties": {},
             "type": "object"
           },
+          "schedule": {
+            "$ref": "#/components/schemas/ScheduleRequest"
+          },
           "sources": {
             "items": {
               "type": "string"
@@ -213,6 +216,9 @@
           },
           "name": {
             "type": "string"
+          },
+          "schedule": {
+            "$ref": "#/components/schemas/ScheduleRequest"
           }
         },
         "required": [
@@ -259,44 +265,6 @@
           "location",
           "origin",
           "password"
-        ],
-        "type": "object"
-      },
-      "CreateScheduleRequest": {
-        "additionalProperties": false,
-        "properties": {
-          "$schema": {
-            "description": "A URL to the JSON Schema for this object.",
-            "examples": [
-              "https://example.com/CreateScheduleRequest.json"
-            ],
-            "format": "uri",
-            "readOnly": true,
-            "type": "string"
-          },
-          "cron_expr": {
-            "type": "string"
-          },
-          "enabled": {
-            "type": "boolean"
-          },
-          "name": {
-            "type": "string"
-          },
-          "overlap_policy": {
-            "type": "string"
-          },
-          "procedure_id": {
-            "type": "string"
-          },
-          "timezone": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "name",
-          "procedure_id",
-          "cron_expr"
         ],
         "type": "object"
       },
@@ -576,6 +544,9 @@
             "additionalProperties": {},
             "type": "object"
           },
+          "schedule": {
+            "$ref": "#/components/schemas/ScheduleResponse"
+          },
           "sources": {
             "items": {
               "type": "string"
@@ -674,6 +645,9 @@
           "name": {
             "type": "string"
           },
+          "schedule": {
+            "$ref": "#/components/schemas/ScheduleResponse"
+          },
           "updated_at": {
             "format": "date-time",
             "type": "string"
@@ -764,12 +738,22 @@
           },
           "trigger": {
             "type": "string"
+          },
+          "warnings": {
+            "items": {
+              "$ref": "#/components/schemas/ProcedureRunWarning"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           }
         },
         "required": [
           "id",
           "trigger",
           "status",
+          "warnings",
           "started_at",
           "steps"
         ],
@@ -793,6 +777,40 @@
         },
         "required": [
           "procedure_run_id"
+        ],
+        "type": "object"
+      },
+      "ProcedureRunWarning": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "details": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "hook_id": {
+            "type": "string"
+          },
+          "hook_name": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "status_code": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "trigger": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "message",
+          "at"
         ],
         "type": "object"
       },
@@ -1085,63 +1103,17 @@
         ],
         "type": "object"
       },
-      "ScheduleListResponse": {
+      "ScheduleRequest": {
         "additionalProperties": false,
         "properties": {
-          "$schema": {
-            "description": "A URL to the JSON Schema for this object.",
-            "examples": [
-              "https://example.com/ScheduleListResponse.json"
-            ],
-            "format": "uri",
-            "readOnly": true,
-            "type": "string"
-          },
-          "schedules": {
-            "items": {
-              "$ref": "#/components/schemas/ScheduleResponse"
-            },
-            "type": [
-              "array",
-              "null"
-            ]
-          }
-        },
-        "required": [
-          "schedules"
-        ],
-        "type": "object"
-      },
-      "ScheduleResponse": {
-        "additionalProperties": false,
-        "properties": {
-          "$schema": {
-            "description": "A URL to the JSON Schema for this object.",
-            "examples": [
-              "https://example.com/ScheduleResponse.json"
-            ],
-            "format": "uri",
-            "readOnly": true,
-            "type": "string"
-          },
-          "created_at": {
-            "format": "date-time",
-            "type": "string"
-          },
           "cron_expr": {
             "type": "string"
           },
           "enabled": {
             "type": "boolean"
           },
-          "id": {
-            "type": "string"
-          },
           "last_run_at": {
             "format": "date-time",
-            "type": "string"
-          },
-          "name": {
             "type": "string"
           },
           "next_run_at": {
@@ -1151,31 +1123,77 @@
           "overlap_policy": {
             "type": "string"
           },
-          "procedure_id": {
+          "timezone": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ScheduleResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "cron_expr": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "last_run_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "next_run_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "overlap_policy": {
             "type": "string"
           },
           "timezone": {
             "type": "string"
-          },
-          "updated_at": {
-            "format": "date-time",
-            "type": "string"
           }
         },
         "required": [
-          "id",
-          "name",
-          "procedure_id",
+          "enabled",
           "cron_expr",
           "timezone",
-          "overlap_policy",
-          "enabled",
-          "created_at",
-          "updated_at"
+          "overlap_policy"
         ],
         "type": "object"
       },
-      "Snapshot": {
+      "SnapshotListResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/SnapshotListResponse.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "snapshots": {
+            "items": {
+              "$ref": "#/components/schemas/SnapshotResponse"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "snapshots",
+          "count"
+        ],
+        "type": "object"
+      },
+      "SnapshotResponse": {
         "additionalProperties": false,
         "properties": {
           "excludes": {
@@ -1196,6 +1214,9 @@
           },
           "id": {
             "type": "string"
+          },
+          "is_latest": {
+            "type": "boolean"
           },
           "parent": {
             "type": "string"
@@ -1243,40 +1264,9 @@
           }
         },
         "required": [
+          "is_latest",
           "time",
           "id"
-        ],
-        "type": "object"
-      },
-      "SnapshotListResponse": {
-        "additionalProperties": false,
-        "properties": {
-          "$schema": {
-            "description": "A URL to the JSON Schema for this object.",
-            "examples": [
-              "https://example.com/SnapshotListResponse.json"
-            ],
-            "format": "uri",
-            "readOnly": true,
-            "type": "string"
-          },
-          "count": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "snapshots": {
-            "items": {
-              "$ref": "#/components/schemas/Snapshot"
-            },
-            "type": [
-              "array",
-              "null"
-            ]
-          }
-        },
-        "required": [
-          "snapshots",
-          "count"
         ],
         "type": "object"
       },
@@ -1348,10 +1338,6 @@
           "runs": {
             "format": "int64",
             "type": "integer"
-          },
-          "schedules": {
-            "format": "int64",
-            "type": "integer"
           }
         },
         "required": [
@@ -1362,8 +1348,7 @@
           "interrupted",
           "failed",
           "procedures",
-          "procedure_runs",
-          "schedules"
+          "procedure_runs"
         ],
         "type": "object"
       },
@@ -1390,6 +1375,9 @@
           },
           "counts": {
             "$ref": "#/components/schemas/StateCountsResponse"
+          },
+          "default_repo_dir": {
+            "type": "string"
           },
           "plans": {
             "items": {
@@ -1418,15 +1406,6 @@
               "null"
             ]
           },
-          "schedules": {
-            "items": {
-              "$ref": "#/components/schemas/ScheduleResponse"
-            },
-            "type": [
-              "array",
-              "null"
-            ]
-          },
           "version": {
             "$ref": "#/components/schemas/VersionResponse"
           }
@@ -1437,7 +1416,6 @@
           "plans",
           "recent_runs",
           "active_procedure_runs",
-          "schedules",
           "counts"
         ],
         "type": "object"
@@ -1674,6 +1652,9 @@
             "additionalProperties": {},
             "type": "object"
           },
+          "schedule": {
+            "$ref": "#/components/schemas/ScheduleRequest"
+          },
           "sources": {
             "items": {
               "type": "string"
@@ -1717,6 +1698,9 @@
           },
           "name": {
             "type": "string"
+          },
+          "schedule": {
+            "$ref": "#/components/schemas/ScheduleRequest"
           }
         },
         "type": "object"
@@ -1748,37 +1732,105 @@
         },
         "type": "object"
       },
-      "UpdateScheduleRequest": {
+      "ValidateRepositoryPathRequest": {
         "additionalProperties": false,
         "properties": {
           "$schema": {
             "description": "A URL to the JSON Schema for this object.",
             "examples": [
-              "https://example.com/UpdateScheduleRequest.json"
+              "https://example.com/ValidateRepositoryPathRequest.json"
             ],
             "format": "uri",
             "readOnly": true,
             "type": "string"
           },
-          "cron_expr": {
+          "location": {
+            "description": "Alias for path",
             "type": "string"
           },
-          "enabled": {
-            "type": "boolean"
-          },
-          "name": {
+          "origin": {
+            "description": "Preflight for init or attach",
             "type": "string"
           },
-          "overlap_policy": {
+          "path": {
+            "description": "Local path to inspect",
             "type": "string"
           },
-          "procedure_id": {
-            "type": "string"
-          },
-          "timezone": {
+          "type": {
+            "description": "Repository type (only local is supported)",
             "type": "string"
           }
         },
+        "type": "object"
+      },
+      "ValidateRepositoryPathResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/ValidateRepositoryPathResponse.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "exists": {
+            "type": "boolean"
+          },
+          "is_directory": {
+            "type": "boolean"
+          },
+          "is_empty": {
+            "type": "boolean"
+          },
+          "is_restic_repository": {
+            "type": "boolean"
+          },
+          "message": {
+            "type": "string"
+          },
+          "origin": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "suggested_name": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "valid": {
+            "type": "boolean"
+          },
+          "valid_for_attach": {
+            "type": "boolean"
+          },
+          "valid_for_init": {
+            "type": "boolean"
+          },
+          "warning": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "type",
+          "state",
+          "exists",
+          "is_directory",
+          "is_empty",
+          "is_restic_repository",
+          "valid",
+          "valid_for_init",
+          "valid_for_attach",
+          "message"
+        ],
         "type": "object"
       },
       "VersionResponse": {
@@ -2905,6 +2957,47 @@
         ]
       }
     },
+    "/api/v1/repos/validate-path": {
+      "post": {
+        "operationId": "validateRepositoryPath",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ValidateRepositoryPathRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidateRepositoryPathResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Validate a local repository path for init or attach",
+        "tags": [
+          "repositories"
+        ]
+      }
+    },
     "/api/v1/repos/{repoID}": {
       "delete": {
         "operationId": "deleteRepository",
@@ -3541,204 +3634,6 @@
         "summary": "Cancel a running run",
         "tags": [
           "runs"
-        ]
-      }
-    },
-    "/api/v1/schedules": {
-      "get": {
-        "operationId": "listSchedules",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ScheduleListResponse"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "default": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorModel"
-                }
-              }
-            },
-            "description": "Error"
-          }
-        },
-        "summary": "List schedules",
-        "tags": [
-          "schedules"
-        ]
-      },
-      "post": {
-        "operationId": "createSchedule",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/CreateScheduleRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "201": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ScheduleResponse"
-                }
-              }
-            },
-            "description": "Created"
-          },
-          "default": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorModel"
-                }
-              }
-            },
-            "description": "Error"
-          }
-        },
-        "summary": "Create a schedule",
-        "tags": [
-          "schedules"
-        ]
-      }
-    },
-    "/api/v1/schedules/{id}": {
-      "delete": {
-        "operationId": "deleteSchedule",
-        "parameters": [
-          {
-            "description": "Schedule id",
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "description": "Schedule id",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "204": {
-            "description": "No Content"
-          },
-          "default": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorModel"
-                }
-              }
-            },
-            "description": "Error"
-          }
-        },
-        "summary": "Delete a schedule",
-        "tags": [
-          "schedules"
-        ]
-      },
-      "get": {
-        "operationId": "getSchedule",
-        "parameters": [
-          {
-            "description": "Schedule id",
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "description": "Schedule id",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ScheduleResponse"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "default": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorModel"
-                }
-              }
-            },
-            "description": "Error"
-          }
-        },
-        "summary": "Get one schedule",
-        "tags": [
-          "schedules"
-        ]
-      },
-      "put": {
-        "operationId": "updateSchedule",
-        "parameters": [
-          {
-            "description": "Schedule id",
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "description": "Schedule id",
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/UpdateScheduleRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ScheduleResponse"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "default": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorModel"
-                }
-              }
-            },
-            "description": "Error"
-          }
-        },
-        "summary": "Update a schedule",
-        "tags": [
-          "schedules"
         ]
       }
     },

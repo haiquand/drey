@@ -221,3 +221,45 @@ func TestDumpStderrCaptureIsBounded(t *testing.T) {
 		t.Fatalf("boundedBuffer.String() = %q, want %q", got, want)
 	}
 }
+
+func TestDumpDirectoryUsesZipArchive(t *testing.T) {
+	runner := newFakeRunner(t)
+	var dst bytes.Buffer
+	err := runner.Dump(testContext(t), fakeRepo("fake://dump-zip"), DumpOptions{
+		RunID:      "run-dump-zip",
+		SnapshotID: "snap-1",
+		FilePath:   "/data",
+		Archive:    "zip",
+	}, &dst)
+	if err != nil {
+		t.Fatalf("Dump(archive zip) error = %v", err)
+	}
+	if dst.String() != "zip-content" {
+		t.Fatalf("Dump(archive zip) output = %q", dst.String())
+	}
+
+	dst.Reset()
+	if err := runner.DumpDirectory(testContext(t), fakeRepo("fake://dump-zip"), DumpOptions{
+		RunID:      "run-dump-dir",
+		SnapshotID: "snap-1",
+		FilePath:   "/",
+	}, &dst); err != nil {
+		t.Fatalf("DumpDirectory() error = %v", err)
+	}
+	if dst.String() != "zip-content" {
+		t.Fatalf("DumpDirectory() output = %q", dst.String())
+	}
+}
+
+func TestDumpRejectsUnsupportedArchive(t *testing.T) {
+	runner := newFakeRunner(t)
+	var dst bytes.Buffer
+	err := runner.Dump(testContext(t), fakeRepo("fake://dump-zip"), DumpOptions{
+		SnapshotID: "snap-1",
+		FilePath:   "/data",
+		Archive:    "tar",
+	}, &dst)
+	if err == nil || !strings.Contains(err.Error(), "unsupported archive") {
+		t.Fatalf("Dump(archive tar) error = %v, want unsupported archive", err)
+	}
+}

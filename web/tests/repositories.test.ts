@@ -1,13 +1,18 @@
 import { describe, expect, it, vi } from 'vitest';
+import repositoryFormSource from '../src/routes/repositories/RepositoryFormDialog.svelte?raw';
+import appShellSource from '../src/lib/components/AppShell.svelte?raw';
 import {
 	createRepositoriesState,
 	createRepository,
 	createToken,
+	defaultInitLocation,
 	deleteRepository,
+	generateStrongPassword,
 	loadRepositories,
 	revokeToken,
 	selectedRepository,
 	selectRepository,
+	suggestRepositoryNameFromPath,
 	toCreateRepositoryRequest,
 	updateRepository,
 	type RepoToken,
@@ -96,7 +101,22 @@ function createFakeApi(
 			});
 			return { token: created, plaintext: created.token ?? '' };
 		}),
-		revokeToken: vi.fn(async () => undefined)
+		revokeToken: vi.fn(async () => undefined),
+		validatePath: vi.fn(async (input) => ({
+			path: input.path ?? input.location ?? '',
+			type: 'local',
+			origin: input.origin,
+			state: 'restic_repository',
+			exists: true,
+			is_directory: true,
+			is_empty: false,
+			is_restic_repository: true,
+			valid: input.origin !== 'init',
+			valid_for_init: false,
+			valid_for_attach: true,
+			suggested_name: 'existing',
+			message: 'existing restic repository'
+		}))
 	};
 	return api;
 }
@@ -128,6 +148,46 @@ function installStorage(name: 'localStorage' | 'sessionStorage'): MemoryStorage 
 	Object.defineProperty(globalThis, name, { value: storage, configurable: true });
 	return storage;
 }
+
+describe('repository UX source contracts', () => {
+	it('locks the init path behind a custom-path toggle and validates attach paths', () => {
+		expect(repositoryFormSource).toContain('defaultInitLocation');
+		expect(repositoryFormSource).toContain('Custom path');
+		expect(repositoryFormSource).toContain('Validate path');
+		expect(repositoryFormSource).toContain('onValidatePath');
+		expect(repositoryFormSource).toContain('disabled={mode ===');
+	});
+
+	it('offers password visibility and strong generation without type=number', () => {
+		expect(repositoryFormSource).toContain('Generate strong password');
+		expect(repositoryFormSource).toContain('showPassword');
+		expect(repositoryFormSource).toContain("showPassword ? 'text' : 'password'");
+		expect(repositoryFormSource).not.toContain('type="number"');
+	});
+
+	it('removes standalone schedules from navigation', () => {
+		expect(appShellSource).not.toContain('/schedules');
+	});
+});
+
+describe('repository init path and password helpers', () => {
+	it('builds the locked default init path and suggested attach name', () => {
+		expect(defaultInitLocation('/var/lib/drey/restic-repos/', ' prod ')).toBe(
+			'/var/lib/drey/restic-repos/prod'
+		);
+		expect(defaultInitLocation('', 'prod')).toBe('');
+		expect(suggestRepositoryNameFromPath('/mnt/backup/existing/')).toBe('existing');
+		expect(suggestRepositoryNameFromPath('C:\\backups\\prod')).toBe('prod');
+	});
+
+	it('generates a strong password without persisting it', () => {
+		const first = generateStrongPassword();
+		const second = generateStrongPassword();
+		expect(first.length).toBeGreaterThanOrEqual(16);
+		expect(first).not.toBe(second);
+		expect(first).toMatch(/[A-Za-z0-9]/);
+	});
+});
 
 describe('repository request mapping', () => {
 	it('trims fields and keeps init/attach distinct', () => {

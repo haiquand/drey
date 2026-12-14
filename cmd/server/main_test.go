@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -58,11 +59,68 @@ func TestLoadConfigDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadConfig() error = %v", err)
 	}
-	if cfg.listen != defaultListen || cfg.dbPath != defaultDBPath || cfg.resticPath != defaultResticPath {
+	if cfg.listen != defaultListen || cfg.resticPath != defaultResticPath {
 		t.Fatalf("defaults = %+v", cfg)
+	}
+	if cfg.dataDir != defaultDataDir || cfg.dbPath != defaultDBPath {
+		t.Fatalf("data defaults = dir %q db %q, want %q/%q", cfg.dataDir, cfg.dbPath, defaultDataDir, defaultDBPath)
+	}
+	if cfg.repoDir != filepath.Join(defaultDataDir, "restic-repos") ||
+		cfg.gitopsDir != filepath.Join(defaultDataDir, "gitops") {
+		t.Fatalf("reserved dirs = %q/%q", cfg.repoDir, cfg.gitopsDir)
 	}
 	if cfg.logLevel != slog.LevelInfo || cfg.shutdownTimeout <= 0 {
 		t.Fatalf("defaults = %+v", cfg)
+	}
+}
+
+func TestLoadConfigDataDirResolution(t *testing.T) {
+	dataDir := filepath.Join(t.TempDir(), "drey-data")
+	cfg, err := loadConfig([]string{"-data-dir", dataDir}, envMap(nil))
+	if err != nil {
+		t.Fatalf("loadConfig() error = %v", err)
+	}
+	if cfg.dataDir != dataDir {
+		t.Fatalf("dataDir = %q, want %q", cfg.dataDir, dataDir)
+	}
+	if want := filepath.Join(dataDir, "data", "drey.db"); cfg.dbPath != want {
+		t.Fatalf("dbPath = %q, want %q", cfg.dbPath, want)
+	}
+	if want := filepath.Join(dataDir, "restic-repos"); cfg.repoDir != want {
+		t.Fatalf("repoDir = %q, want %q", cfg.repoDir, want)
+	}
+	if want := filepath.Join(dataDir, "gitops"); cfg.gitopsDir != want {
+		t.Fatalf("gitopsDir = %q, want %q", cfg.gitopsDir, want)
+	}
+
+	envCfg, err := loadConfig(nil, envMap(map[string]string{"DREY_DATA_DIR": dataDir}))
+	if err != nil {
+		t.Fatalf("loadConfig(env data dir) error = %v", err)
+	}
+	if envCfg.dataDir != dataDir || envCfg.dbPath != filepath.Join(dataDir, "data", "drey.db") {
+		t.Fatalf("env data dir config = %+v", envCfg)
+	}
+
+	explicitDB := filepath.Join(t.TempDir(), "explicit.db")
+	explicit, err := loadConfig([]string{"-data-dir", dataDir, "-db", explicitDB}, envMap(nil))
+	if err != nil {
+		t.Fatalf("loadConfig(explicit db) error = %v", err)
+	}
+	if explicit.dbPath != explicitDB || explicit.dataDir != dataDir {
+		t.Fatalf("explicit db config = %+v", explicit)
+	}
+}
+
+func TestEnsureDBDirCreatesParent(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "nested", "data", "drey.db")
+	if err := ensureDBDir(path); err != nil {
+		t.Fatalf("ensureDBDir() error = %v", err)
+	}
+	if info, err := os.Stat(filepath.Dir(path)); err != nil || !info.IsDir() {
+		t.Fatalf("database parent was not created: %v", err)
+	}
+	if err := ensureDBDir(":memory:"); err != nil {
+		t.Fatalf("ensureDBDir(:memory:) error = %v", err)
 	}
 }
 
@@ -485,7 +543,8 @@ func TestRunStartupRecoveryExposedInState(t *testing.T) {
 	}
 
 	var state struct {
-		Repositories []struct {
+		DefaultRepoDir string `json:"default_repo_dir"`
+		Repositories   []struct {
 			ID       string `json:"id"`
 			Password string `json:"password"`
 		} `json:"repositories"`
@@ -512,6 +571,9 @@ func TestRunStartupRecoveryExposedInState(t *testing.T) {
 		t.Fatalf("Unmarshal(state) error = %v", err)
 	}
 
+	if state.DefaultRepoDir != filepath.Join(defaultDataDir, "restic-repos") {
+		t.Fatalf("default_repo_dir = %q, want %q", state.DefaultRepoDir, filepath.Join(defaultDataDir, "restic-repos"))
+	}
 	if len(state.Repositories) != 1 || state.Repositories[0].Password != "***" {
 		t.Fatalf("repositories = %+v, want 1 repo with masked password", state.Repositories)
 	}

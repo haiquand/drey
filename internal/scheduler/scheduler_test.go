@@ -15,132 +15,213 @@ import (
 
 // --- fakes ------------------------------------------------------------------
 
+type scheduleUpdate struct {
+	kind      targetKind
+	id        string
+	lastRunAt *time.Time
+	nextRunAt *time.Time
+}
+
 type fakeStore struct {
-	mu        sync.Mutex
-	schedules map[string]store.Schedule
-	runs      map[string][]store.ProcedureRun // newest first
-	updates   []store.UpdateScheduleParams
-	updateIDs []string
-	listErr   error
-	updateErr error
+	mu            sync.Mutex
+	plans         map[string]store.Plan
+	procedures    map[string]store.Procedure
+	planRuns      map[string][]store.Run
+	procedureRuns map[string][]store.ProcedureRun
+	updates       []scheduleUpdate
+	listErr       error
+	updateErr     error
 }
 
-func newFakeStore(schedules ...store.Schedule) *fakeStore {
-	f := &fakeStore{
-		schedules: make(map[string]store.Schedule),
-		runs:      make(map[string][]store.ProcedureRun),
+func newFakeStore() *fakeStore {
+	return &fakeStore{
+		plans:         make(map[string]store.Plan),
+		procedures:    make(map[string]store.Procedure),
+		planRuns:      make(map[string][]store.Run),
+		procedureRuns: make(map[string][]store.ProcedureRun),
 	}
-	for _, schedule := range schedules {
-		f.schedules[schedule.ID] = schedule
-	}
-	return f
 }
 
-func (f *fakeStore) ListEnabledSchedules(context.Context) ([]store.Schedule, error) {
+func (f *fakeStore) ListEnabledPlanSchedules(context.Context) ([]store.Plan, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.listErr != nil {
 		return nil, f.listErr
 	}
-	enabled := make([]store.Schedule, 0, len(f.schedules))
-	for _, schedule := range f.schedules {
-		if schedule.Enabled {
-			enabled = append(enabled, schedule)
+	out := make([]store.Plan, 0, len(f.plans))
+	for _, plan := range f.plans {
+		if plan.Schedule.Active() {
+			out = append(out, plan)
 		}
 	}
-	return enabled, nil
+	return out, nil
 }
 
-func (f *fakeStore) ListProcedureRunsBySchedule(_ context.Context, scheduleID string, limit ...int) ([]store.ProcedureRun, error) {
+func (f *fakeStore) ListEnabledProcedureSchedules(context.Context) ([]store.Procedure, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	runs := append([]store.ProcedureRun(nil), f.runs[scheduleID]...)
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
+	out := make([]store.Procedure, 0, len(f.procedures))
+	for _, procedure := range f.procedures {
+		if procedure.Schedule.Active() {
+			out = append(out, procedure)
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeStore) ListRunsByPlan(_ context.Context, planID string) ([]store.Run, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]store.Run(nil), f.planRuns[planID]...), nil
+}
+
+func (f *fakeStore) ListProcedureRunsByProcedure(_ context.Context, procedureID string, limit ...int) ([]store.ProcedureRun, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	runs := append([]store.ProcedureRun(nil), f.procedureRuns[procedureID]...)
 	if len(limit) > 0 && limit[0] > 0 && len(runs) > limit[0] {
 		runs = runs[:limit[0]]
 	}
 	return runs, nil
 }
 
-func (f *fakeStore) UpdateSchedule(_ context.Context, id string, params store.UpdateScheduleParams) (*store.Schedule, error) {
+func (f *fakeStore) UpdatePlanScheduleRunTimes(_ context.Context, id string, lastRunAt, nextRunAt *time.Time) (*store.Plan, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.updateErr != nil {
 		return nil, f.updateErr
 	}
-	schedule, ok := f.schedules[id]
+	plan, ok := f.plans[id]
 	if !ok {
 		return nil, store.ErrNotFound
 	}
-	if params.LastRunAt != nil {
-		value := *params.LastRunAt
-		schedule.LastRunAt = &value
+	if lastRunAt != nil {
+		value := *lastRunAt
+		plan.Schedule.LastRunAt = &value
 	}
-	if params.NextRunAt != nil {
-		value := *params.NextRunAt
-		schedule.NextRunAt = &value
+	if nextRunAt != nil {
+		value := *nextRunAt
+		plan.Schedule.NextRunAt = &value
 	}
-	f.schedules[id] = schedule
-	f.updates = append(f.updates, params)
-	f.updateIDs = append(f.updateIDs, id)
-	result := schedule
+	f.plans[id] = plan
+	f.updates = append(f.updates, scheduleUpdate{kind: targetPlan, id: id, lastRunAt: lastRunAt, nextRunAt: nextRunAt})
+	result := plan
 	return &result, nil
 }
 
-func (f *fakeStore) setSchedules(schedules ...store.Schedule) {
+func (f *fakeStore) UpdateProcedureScheduleRunTimes(_ context.Context, id string, lastRunAt, nextRunAt *time.Time) (*store.Procedure, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.schedules = make(map[string]store.Schedule, len(schedules))
-	for _, schedule := range schedules {
-		f.schedules[schedule.ID] = schedule
+	if f.updateErr != nil {
+		return nil, f.updateErr
+	}
+	procedure, ok := f.procedures[id]
+	if !ok {
+		return nil, store.ErrNotFound
+	}
+	if lastRunAt != nil {
+		value := *lastRunAt
+		procedure.Schedule.LastRunAt = &value
+	}
+	if nextRunAt != nil {
+		value := *nextRunAt
+		procedure.Schedule.NextRunAt = &value
+	}
+	f.procedures[id] = procedure
+	f.updates = append(f.updates, scheduleUpdate{kind: targetProcedure, id: id, lastRunAt: lastRunAt, nextRunAt: nextRunAt})
+	result := procedure
+	return &result, nil
+}
+
+func (f *fakeStore) setPlans(plans ...store.Plan) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.plans = make(map[string]store.Plan, len(plans))
+	for _, plan := range plans {
+		f.plans[plan.ID] = plan
 	}
 }
 
-func (f *fakeStore) setActiveRun(scheduleID string, status store.ProcedureRunStatus) {
+func (f *fakeStore) setProcedures(procedures ...store.Procedure) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	id := scheduleID
-	f.runs[scheduleID] = []store.ProcedureRun{{
-		ID:         "run-" + scheduleID,
-		ScheduleID: &id,
-		Status:     status,
-		StartedAt:  time.Now(),
+	f.procedures = make(map[string]store.Procedure, len(procedures))
+	for _, procedure := range procedures {
+		f.procedures[procedure.ID] = procedure
+	}
+}
+
+func (f *fakeStore) setActivePlanRun(planID string, status store.RunStatus) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.planRuns[planID] = []store.Run{{ID: "run-" + planID, Status: status, StartedAt: time.Now()}}
+}
+
+func (f *fakeStore) setActiveProcedureRun(procedureID string, status store.ProcedureRunStatus) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.procedureRuns[procedureID] = []store.ProcedureRun{{
+		ID: "prun-" + procedureID, Status: status, StartedAt: time.Now(),
 	}}
 }
 
-func (f *fakeStore) setRuns(id string, runs ...store.ProcedureRun) {
+func (f *fakeStore) setProcedureRuns(id string, runs ...store.ProcedureRun) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.runs[id] = runs
+	f.procedureRuns[id] = runs
 }
 
-func (f *fakeStore) schedule(id string) (store.Schedule, bool) {
+func (f *fakeStore) plan(id string) (store.Plan, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	schedule, ok := f.schedules[id]
-	return schedule, ok
+	plan, ok := f.plans[id]
+	return plan, ok
 }
 
-func (f *fakeStore) updateHistory() []store.UpdateScheduleParams {
+func (f *fakeStore) procedure(id string) (store.Procedure, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return append([]store.UpdateScheduleParams(nil), f.updates...)
+	procedure, ok := f.procedures[id]
+	return procedure, ok
+}
+
+func (f *fakeStore) updateHistory() []scheduleUpdate {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]scheduleUpdate(nil), f.updates...)
 }
 
 type fakeTrigger struct {
-	mu    sync.Mutex
-	calls []store.Schedule
-	err   error
-	hook  func(store.Schedule)
+	mu         sync.Mutex
+	plans      []store.Plan
+	procedures []store.Procedure
+	err        error
+	hook       func()
 }
 
-func (t *fakeTrigger) TriggerSchedule(_ context.Context, schedule store.Schedule) error {
+func (t *fakeTrigger) TriggerPlan(_ context.Context, plan store.Plan) error {
 	t.mu.Lock()
-	t.calls = append(t.calls, schedule)
+	t.plans = append(t.plans, plan)
 	hook := t.hook
 	err := t.err
 	t.mu.Unlock()
 	if hook != nil {
-		hook(schedule)
+		hook()
+	}
+	return err
+}
+
+func (t *fakeTrigger) TriggerProcedure(_ context.Context, procedure store.Procedure) error {
+	t.mu.Lock()
+	t.procedures = append(t.procedures, procedure)
+	hook := t.hook
+	err := t.err
+	t.mu.Unlock()
+	if hook != nil {
+		hook()
 	}
 	return err
 }
@@ -148,13 +229,19 @@ func (t *fakeTrigger) TriggerSchedule(_ context.Context, schedule store.Schedule
 func (t *fakeTrigger) count() int {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return len(t.calls)
+	return len(t.plans) + len(t.procedures)
 }
 
-func (t *fakeTrigger) called() []store.Schedule {
+func (t *fakeTrigger) calledPlans() []store.Plan {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return append([]store.Schedule(nil), t.calls...)
+	return append([]store.Plan(nil), t.plans...)
+}
+
+func (t *fakeTrigger) calledProcedures() []store.Procedure {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return append([]store.Procedure(nil), t.procedures...)
 }
 
 type syncBuffer struct {
@@ -179,17 +266,22 @@ func testLogger() (*slog.Logger, *syncBuffer) {
 	return slog.New(slog.NewTextHandler(buffer, &slog.HandlerOptions{Level: slog.LevelDebug})), buffer
 }
 
-func testSchedule(id, expr, tz string, policy store.ScheduleOverlapPolicy) store.Schedule {
+func testSchedule(expr, tz string, policy store.ScheduleOverlapPolicy) store.Schedule {
 	return store.Schedule{
-		ID:            id,
-		Name:          "schedule-" + id,
-		ProcedureID:   "proc-1",
-		CronExpr:      expr,
-		Timezone:      tz,
-		OverlapPolicy: policy,
-		Enabled:       true,
+		Enabled: true, CronExpr: expr, Timezone: tz, OverlapPolicy: policy,
 	}
 }
+
+func testPlan(id, expr, tz string, policy store.ScheduleOverlapPolicy) store.Plan {
+	return store.Plan{ID: id, Name: "plan-" + id, Schedule: testSchedule(expr, tz, policy)}
+}
+
+func testProcedure(id, expr, tz string, policy store.ScheduleOverlapPolicy) store.Procedure {
+	return store.Procedure{ID: id, Name: "procedure-" + id, Schedule: testSchedule(expr, tz, policy)}
+}
+
+func planKey(id string) string      { return targetPlan.String() + ":" + id }
+func procedureKey(id string) string { return targetProcedure.String() + ":" + id }
 
 func startScheduler(t *testing.T, st Store, trigger Trigger, opts ...Option) *Scheduler {
 	t.Helper()
@@ -211,13 +303,13 @@ func startScheduler(t *testing.T, st Store, trigger Trigger, opts ...Option) *Sc
 	return scheduler
 }
 
-func testEntry(t *testing.T, s *Scheduler, id string) *entry {
+func testEntry(t *testing.T, s *Scheduler, key string) *entry {
 	t.Helper()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	e, ok := s.entries[id]
+	e, ok := s.entries[key]
 	if !ok {
-		t.Fatalf("schedule %q is not registered", id)
+		t.Fatalf("entry %q is not registered", key)
 	}
 	return e
 }
@@ -249,8 +341,7 @@ func TestPrepareScheduleValidatesFiveFieldCron(t *testing.T) {
 	}
 	for _, tc := range valid {
 		t.Run(tc.name, func(t *testing.T) {
-			schedule := testSchedule("s1", tc.expr, tc.tz, store.ScheduleOverlapSkip)
-			normalized, spec, loc, err := prepareSchedule(schedule)
+			normalized, spec, loc, err := prepareSchedule(testSchedule(tc.expr, tc.tz, store.ScheduleOverlapSkip))
 			if err != nil {
 				t.Fatalf("prepareSchedule(%q) error = %v", tc.expr, err)
 			}
@@ -267,16 +358,14 @@ func TestPrepareScheduleValidatesFiveFieldCron(t *testing.T) {
 		name     string
 		schedule store.Schedule
 	}{
-		{name: "empty expression", schedule: testSchedule("s1", "", "UTC", store.ScheduleOverlapSkip)},
-		{name: "six fields", schedule: testSchedule("s1", "0 0 2 * * *", "UTC", store.ScheduleOverlapSkip)},
-		{name: "descriptor", schedule: testSchedule("s1", "@daily", "UTC", store.ScheduleOverlapSkip)},
-		{name: "interval descriptor", schedule: testSchedule("s1", "@every 1h", "UTC", store.ScheduleOverlapSkip)},
-		{name: "natural language", schedule: testSchedule("s1", "every day at 2am", "UTC", store.ScheduleOverlapSkip)},
-		{name: "CRON_TZ prefix", schedule: testSchedule("s1", "CRON_TZ=UTC 0 2 * * *", "UTC", store.ScheduleOverlapSkip)},
-		{name: "unknown timezone", schedule: testSchedule("s1", "0 2 * * *", "Mars/Olympus", store.ScheduleOverlapSkip)},
-		{name: "unknown policy", schedule: testSchedule("s1", "0 2 * * *", "UTC", "parallel")},
-		{name: "missing id", schedule: store.Schedule{ProcedureID: "proc-1", CronExpr: "0 2 * * *", Enabled: true}},
-		{name: "missing procedure", schedule: store.Schedule{ID: "s1", CronExpr: "0 2 * * *", Enabled: true}},
+		{name: "empty expression", schedule: testSchedule("", "UTC", store.ScheduleOverlapSkip)},
+		{name: "six fields", schedule: testSchedule("0 0 2 * * *", "UTC", store.ScheduleOverlapSkip)},
+		{name: "descriptor", schedule: testSchedule("@daily", "UTC", store.ScheduleOverlapSkip)},
+		{name: "interval descriptor", schedule: testSchedule("@every 1h", "UTC", store.ScheduleOverlapSkip)},
+		{name: "natural language", schedule: testSchedule("every day at 2am", "UTC", store.ScheduleOverlapSkip)},
+		{name: "CRON_TZ prefix", schedule: testSchedule("CRON_TZ=UTC 0 2 * * *", "UTC", store.ScheduleOverlapSkip)},
+		{name: "unknown timezone", schedule: testSchedule("0 2 * * *", "Mars/Olympus", store.ScheduleOverlapSkip)},
+		{name: "unknown policy", schedule: testSchedule("0 2 * * *", "UTC", "parallel")},
 	}
 	for _, tc := range invalid {
 		t.Run(tc.name, func(t *testing.T) {
@@ -290,7 +379,7 @@ func TestPrepareScheduleValidatesFiveFieldCron(t *testing.T) {
 func TestPrepareScheduleAppliesTimezone(t *testing.T) {
 	reference := time.Date(2026, time.January, 15, 7, 30, 0, 0, time.UTC)
 
-	utc, utcSpec, utcLoc, err := prepareSchedule(testSchedule("utc", "0 9 * * *", "UTC", store.ScheduleOverlapSkip))
+	utc, utcSpec, utcLoc, err := prepareSchedule(testSchedule("0 9 * * *", "UTC", store.ScheduleOverlapSkip))
 	if err != nil {
 		t.Fatalf("prepareSchedule(UTC) error = %v", err)
 	}
@@ -301,7 +390,7 @@ func TestPrepareScheduleAppliesTimezone(t *testing.T) {
 		t.Fatalf("normalized UTC timezone = %q", utc.Timezone)
 	}
 
-	berlin, berlinSpec, berlinLoc, err := prepareSchedule(testSchedule("berlin", "0 9 * * *", "Europe/Berlin", store.ScheduleOverlapSkip))
+	berlin, berlinSpec, berlinLoc, err := prepareSchedule(testSchedule("0 9 * * *", "Europe/Berlin", store.ScheduleOverlapSkip))
 	if err != nil {
 		t.Fatalf("prepareSchedule(Europe/Berlin) error = %v", err)
 	}
@@ -314,10 +403,7 @@ func TestPrepareScheduleAppliesTimezone(t *testing.T) {
 }
 
 func TestTimezoneSurvivesDSTTransition(t *testing.T) {
-	// US daylight saving starts on 2026-03-08: 09:00 New York is 14:00 UTC
-	// before the switch and 13:00 UTC afterwards.
-	schedule := testSchedule("nyc", "0 9 * * *", "America/New_York", store.ScheduleOverlapSkip)
-	_, spec, loc, err := prepareSchedule(schedule)
+	_, spec, loc, err := prepareSchedule(testSchedule("0 9 * * *", "America/New_York", store.ScheduleOverlapSkip))
 	if err != nil {
 		t.Fatalf("prepareSchedule() error = %v", err)
 	}
@@ -336,7 +422,7 @@ func TestTimezoneSurvivesDSTTransition(t *testing.T) {
 // --- lifecycle --------------------------------------------------------------
 
 func TestNewRequiresStoreAndTrigger(t *testing.T) {
-	if _, err := New(nil, TriggerFunc(func(context.Context, store.Schedule) error { return nil })); err == nil {
+	if _, err := New(nil, &fakeTrigger{}); err == nil {
 		t.Fatal("New(nil store) error = nil, want error")
 	}
 	if _, err := New(newFakeStore(), nil); err == nil {
@@ -344,44 +430,49 @@ func TestNewRequiresStoreAndTrigger(t *testing.T) {
 	}
 }
 
-func TestStartLoadsEnabledSchedulesAndPersistsNextRun(t *testing.T) {
+func TestStartLoadsPlansAndProceduresAndPersistsNextRun(t *testing.T) {
 	fixed := time.Date(2026, time.January, 15, 7, 30, 0, 0, time.UTC)
-	fake := newFakeStore(
-		testSchedule("a", "0 9 * * *", "UTC", store.ScheduleOverlapSkip),
-		testSchedule("b", "30 9 * * *", "Europe/Berlin", store.ScheduleOverlapQueue),
-		func() store.Schedule {
-			disabled := testSchedule("disabled", "0 9 * * *", "UTC", store.ScheduleOverlapSkip)
-			disabled.Enabled = false
+	fake := newFakeStore()
+	fake.setPlans(
+		testPlan("a", "0 9 * * *", "UTC", store.ScheduleOverlapSkip),
+		testPlan("b", "30 9 * * *", "Europe/Berlin", store.ScheduleOverlapQueue),
+		func() store.Plan {
+			disabled := testPlan("disabled", "0 9 * * *", "UTC", store.ScheduleOverlapSkip)
+			disabled.Schedule.Enabled = false
 			return disabled
 		}(),
 	)
+	fake.setProcedures(testProcedure("p", "15 8 * * *", "UTC", store.ScheduleOverlapSkip))
 	trigger := &fakeTrigger{}
 	scheduler := startScheduler(t, fake, trigger, WithClock(func() time.Time { return fixed }))
 
 	scheduler.mu.Lock()
 	registered := len(scheduler.entries)
+	_, planA := scheduler.entries[planKey("a")]
+	_, proc := scheduler.entries[procedureKey("p")]
 	scheduler.mu.Unlock()
-	if registered != 2 {
-		t.Fatalf("registered schedules = %d, want 2", registered)
+	if registered != 3 || !planA || !proc {
+		t.Fatalf("registered = %d (plan a=%v procedure p=%v), want 3", registered, planA, proc)
 	}
 
 	wantNext := map[string]time.Time{
-		"a": time.Date(2026, time.January, 15, 9, 0, 0, 0, time.UTC),
-		"b": time.Date(2026, time.January, 15, 8, 30, 0, 0, time.UTC),
+		planKey("a"):      time.Date(2026, time.January, 15, 9, 0, 0, 0, time.UTC),
+		planKey("b"):      time.Date(2026, time.January, 15, 8, 30, 0, 0, time.UTC),
+		procedureKey("p"): time.Date(2026, time.January, 15, 8, 15, 0, 0, time.UTC),
 	}
 	seen := make(map[string]bool)
-	for i, params := range fake.updateHistory() {
-		if params.NextRunAt == nil {
+	for _, update := range fake.updateHistory() {
+		if update.nextRunAt == nil {
 			continue
 		}
-		id := fake.updateIDs[i]
-		seen[id] = true
-		if !params.NextRunAt.Equal(wantNext[id]) {
-			t.Fatalf("schedule %q next_run_at = %v, want %v", id, params.NextRunAt, wantNext[id])
+		key := update.kind.String() + ":" + update.id
+		seen[key] = true
+		if !update.nextRunAt.Equal(wantNext[key]) {
+			t.Fatalf("schedule %q next_run_at = %v, want %v", key, update.nextRunAt, wantNext[key])
 		}
 	}
-	if len(seen) != 2 {
-		t.Fatalf("persisted next_run_at for %v, want a and b", seen)
+	if len(seen) != 3 {
+		t.Fatalf("persisted next_run_at for %v, want all three", seen)
 	}
 	if trigger.count() != 0 {
 		t.Fatalf("trigger calls = %d, want 0", trigger.count())
@@ -390,15 +481,14 @@ func TestStartLoadsEnabledSchedulesAndPersistsNextRun(t *testing.T) {
 
 func TestStartSkipsInvalidStoredSchedules(t *testing.T) {
 	logger, logs := testLogger()
-	fake := newFakeStore(
-		testSchedule("good", "0 9 * * *", "UTC", store.ScheduleOverlapSkip),
-		testSchedule("bad", "not a cron", "UTC", store.ScheduleOverlapSkip),
-	)
+	fake := newFakeStore()
+	fake.setPlans(testPlan("good", "0 9 * * *", "UTC", store.ScheduleOverlapSkip))
+	fake.setProcedures(testProcedure("bad", "not a cron", "UTC", store.ScheduleOverlapSkip))
 	scheduler := startScheduler(t, fake, &fakeTrigger{}, WithLogger(logger))
 
 	scheduler.mu.Lock()
-	_, good := scheduler.entries["good"]
-	_, bad := scheduler.entries["bad"]
+	_, good := scheduler.entries[planKey("good")]
+	_, bad := scheduler.entries[procedureKey("bad")]
 	scheduler.mu.Unlock()
 	if !good || bad {
 		t.Fatalf("entries good=%v bad=%v, want good only", good, bad)
@@ -430,159 +520,100 @@ func TestStartTwiceReturnsAlreadyStarted(t *testing.T) {
 	}
 }
 
-func TestUpsertHotAddUpdateDelete(t *testing.T) {
-	fixed := time.Date(2026, time.January, 15, 7, 30, 0, 0, time.UTC)
-	schedule := testSchedule("a", "0 9 * * *", "UTC", store.ScheduleOverlapSkip)
-	fake := newFakeStore(schedule)
-	scheduler := startScheduler(t, fake, &fakeTrigger{}, WithClock(func() time.Time { return fixed }))
-	ctx := context.Background()
-
-	if err := scheduler.UpsertSchedule(ctx, schedule); err != nil {
-		t.Fatalf("UpsertSchedule(add) error = %v", err)
-	}
-	first := testEntry(t, scheduler, "a")
-	firstCronID := first.cronID
-	if stored, ok := fake.schedule("a"); !ok || stored.NextRunAt == nil {
-		t.Fatal("expected next_run_at to be persisted for added schedule")
-	}
-
-	updated := testSchedule("a", "15 4 * * *", "Europe/Berlin", store.ScheduleOverlapQueue)
-	if err := scheduler.UpsertSchedule(ctx, updated); err != nil {
-		t.Fatalf("UpsertSchedule(update) error = %v", err)
-	}
-	second := testEntry(t, scheduler, "a")
-	if second == first || second.cronID == firstCronID {
-		t.Fatal("expected changed cron expression to re-register the entry")
-	}
-	if second.schedule.CronExpr != "15 4 * * *" || second.schedule.Timezone != "Europe/Berlin" ||
-		second.schedule.OverlapPolicy != store.ScheduleOverlapQueue {
-		t.Fatalf("updated entry = %+v", second.schedule)
-	}
-
-	invalid := testSchedule("a", "0 2 * * * *", "UTC", store.ScheduleOverlapSkip)
-	if err := scheduler.UpsertSchedule(ctx, invalid); !errors.Is(err, ErrInvalidSchedule) {
-		t.Fatalf("UpsertSchedule(invalid) error = %v, want ErrInvalidSchedule", err)
-	}
-	if kept := testEntry(t, scheduler, "a"); kept != second {
-		t.Fatal("invalid upsert replaced the registered entry")
-	}
-
-	disabled := testSchedule("a", "15 4 * * *", "Europe/Berlin", store.ScheduleOverlapQueue)
-	disabled.Enabled = false
-	if err := scheduler.UpsertSchedule(ctx, disabled); err != nil {
-		t.Fatalf("UpsertSchedule(disable) error = %v", err)
-	}
-	scheduler.mu.Lock()
-	_, exists := scheduler.entries["a"]
-	scheduler.mu.Unlock()
-	if exists {
-		t.Fatal("disabled schedule is still registered")
-	}
-
-	other := testSchedule("b", "0 9 * * *", "UTC", store.ScheduleOverlapSkip)
-	if err := scheduler.UpsertSchedule(ctx, other); err != nil {
-		t.Fatalf("UpsertSchedule(other) error = %v", err)
-	}
-	if err := scheduler.DeleteSchedule(ctx, "b"); err != nil {
-		t.Fatalf("DeleteSchedule() error = %v", err)
-	}
-	if err := scheduler.DeleteSchedule(ctx, "b"); err != nil {
-		t.Fatalf("DeleteSchedule() second call error = %v", err)
-	}
-	scheduler.mu.Lock()
-	remaining := len(scheduler.entries)
-	scheduler.mu.Unlock()
-	if remaining != 0 {
-		t.Fatalf("registered entries = %d, want 0", remaining)
-	}
-}
-
-func TestUpsertAndDeleteRequireStart(t *testing.T) {
+func TestReloadRequiresStart(t *testing.T) {
 	scheduler, err := New(newFakeStore(), &fakeTrigger{})
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
-	}
-	if err := scheduler.UpsertSchedule(context.Background(), testSchedule("a", "0 9 * * *", "UTC", "")); !errors.Is(err, ErrNotStarted) {
-		t.Fatalf("UpsertSchedule() error = %v, want ErrNotStarted", err)
-	}
-	if err := scheduler.DeleteSchedule(context.Background(), "a"); !errors.Is(err, ErrNotStarted) {
-		t.Fatalf("DeleteSchedule() error = %v, want ErrNotStarted", err)
 	}
 	if err := scheduler.Reload(context.Background()); !errors.Is(err, ErrNotStarted) {
 		t.Fatalf("Reload() error = %v, want ErrNotStarted", err)
 	}
 }
 
-func TestUpsertPersistsNextRun(t *testing.T) {
-	fixed := time.Date(2026, time.January, 15, 7, 30, 0, 0, time.UTC)
+func TestReloadReconcilesPlansAndProcedures(t *testing.T) {
 	fake := newFakeStore()
-	schedule := testSchedule("a", "0 9 * * *", "Europe/Berlin", store.ScheduleOverlapSkip)
-	fake.schedules["a"] = schedule
-	scheduler := startScheduler(t, fake, &fakeTrigger{}, WithClock(func() time.Time { return fixed }))
-
-	if err := scheduler.UpsertSchedule(context.Background(), schedule); err != nil {
-		t.Fatalf("UpsertSchedule() error = %v", err)
-	}
-	stored, ok := fake.schedule("a")
-	if !ok || stored.NextRunAt == nil {
-		t.Fatal("next_run_at was not persisted")
-	}
-	if want := time.Date(2026, time.January, 15, 8, 0, 0, 0, time.UTC); !stored.NextRunAt.Equal(want) {
-		t.Fatalf("next_run_at = %v, want %v", stored.NextRunAt, want)
-	}
-}
-
-func TestReloadReconcilesSchedules(t *testing.T) {
-	fake := newFakeStore(testSchedule("a", "0 9 * * *", "UTC", store.ScheduleOverlapSkip))
+	fake.setPlans(testPlan("a", "0 9 * * *", "UTC", store.ScheduleOverlapSkip))
+	fake.setProcedures(testProcedure("p", "0 8 * * *", "UTC", store.ScheduleOverlapSkip))
 	scheduler := startScheduler(t, fake, &fakeTrigger{})
-	original := testEntry(t, scheduler, "a")
+	original := testEntry(t, scheduler, planKey("a"))
 	originalCronID := original.cronID
 
-	fake.setSchedules(
-		testSchedule("a", "0 10 * * *", "UTC", store.ScheduleOverlapSkip),
-		testSchedule("b", "0 11 * * *", "Europe/Berlin", store.ScheduleOverlapSkip),
+	fake.setPlans(
+		testPlan("a", "0 10 * * *", "UTC", store.ScheduleOverlapSkip),
+		testPlan("b", "0 11 * * *", "Europe/Berlin", store.ScheduleOverlapSkip),
+	)
+	fake.setProcedures(
+		testProcedure("p", "0 8 * * *", "UTC", store.ScheduleOverlapSkip),
+		testProcedure("q", "0 12 * * *", "UTC", store.ScheduleOverlapQueue),
 	)
 	if err := scheduler.Reload(context.Background()); err != nil {
 		t.Fatalf("Reload() error = %v", err)
 	}
-	updated := testEntry(t, scheduler, "a")
+	updated := testEntry(t, scheduler, planKey("a"))
 	if updated.cronID == originalCronID {
 		t.Fatal("changed schedule was not re-registered on reload")
 	}
-	if updated.schedule.CronExpr != "0 10 * * *" {
-		t.Fatalf("schedule a cron = %q", updated.schedule.CronExpr)
+	if updated.target.schedule.CronExpr != "0 10 * * *" {
+		t.Fatalf("schedule a cron = %q", updated.target.schedule.CronExpr)
 	}
-	testEntry(t, scheduler, "b")
+	testEntry(t, scheduler, planKey("b"))
+	testEntry(t, scheduler, procedureKey("p"))
+	testEntry(t, scheduler, procedureKey("q"))
 
-	fake.setSchedules(testSchedule("c", "0 12 * * *", "UTC", store.ScheduleOverlapSkip))
+	fake.setPlans(testPlan("c", "0 12 * * *", "UTC", store.ScheduleOverlapSkip))
+	fake.setProcedures()
 	if err := scheduler.Reload(context.Background()); err != nil {
 		t.Fatalf("Reload(second) error = %v", err)
 	}
 	scheduler.mu.Lock()
-	_, hasA := scheduler.entries["a"]
-	_, hasB := scheduler.entries["b"]
-	_, hasC := scheduler.entries["c"]
+	_, hasA := scheduler.entries[planKey("a")]
+	_, hasB := scheduler.entries[planKey("b")]
+	_, hasC := scheduler.entries[planKey("c")]
+	_, hasP := scheduler.entries[procedureKey("p")]
 	scheduler.mu.Unlock()
-	if hasA || hasB || !hasC {
-		t.Fatalf("after reload a=%v b=%v c=%v, want only c", hasA, hasB, hasC)
+	if hasA || hasB || !hasC || hasP {
+		t.Fatalf("after reload a=%v b=%v c=%v p=%v, want only c", hasA, hasB, hasC, hasP)
 	}
 }
 
 // --- overlap policies -------------------------------------------------------
 
 func TestSkipPolicySkipsWhileRunActive(t *testing.T) {
+	t.Run("plan", func(t *testing.T) {
+		logger, logs := testLogger()
+		fake := newFakeStore()
+		fake.setPlans(testPlan("a", "0 9 * * *", "UTC", store.ScheduleOverlapSkip))
+		trigger := &fakeTrigger{}
+		scheduler := startScheduler(t, fake, trigger, WithLogger(logger))
+		fake.setActivePlanRun("a", store.RunStatusRunning)
+
+		scheduler.fire(testEntry(t, scheduler, planKey("a")))
+
+		if trigger.count() != 0 {
+			t.Fatalf("trigger calls = %d, want 0 for active run", trigger.count())
+		}
+		if !strings.Contains(logs.String(), "tick skipped") {
+			t.Fatalf("log = %q, want skip message", logs.String())
+		}
+		for _, update := range fake.updateHistory() {
+			if update.lastRunAt != nil {
+				t.Fatal("skipped tick must not persist last_run_at")
+			}
+		}
+	})
 	for _, status := range []store.ProcedureRunStatus{
 		store.ProcedureRunRunning,
 		store.ProcedureRunWaitingApproval,
 	} {
-		t.Run(string(status), func(t *testing.T) {
+		t.Run("procedure/"+string(status), func(t *testing.T) {
 			logger, logs := testLogger()
-			fake := newFakeStore(testSchedule("a", "0 9 * * *", "UTC", store.ScheduleOverlapSkip))
+			fake := newFakeStore()
+			fake.setProcedures(testProcedure("p", "0 9 * * *", "UTC", store.ScheduleOverlapSkip))
 			trigger := &fakeTrigger{}
 			scheduler := startScheduler(t, fake, trigger, WithLogger(logger))
-			fake.setActiveRun("a", status)
+			fake.setActiveProcedureRun("p", status)
 
-			scheduler.fire(testEntry(t, scheduler, "a"))
+			scheduler.fire(testEntry(t, scheduler, procedureKey("p")))
 
 			if trigger.count() != 0 {
 				t.Fatalf("trigger calls = %d, want 0 for active run", trigger.count())
@@ -590,48 +621,61 @@ func TestSkipPolicySkipsWhileRunActive(t *testing.T) {
 			if !strings.Contains(logs.String(), "tick skipped") {
 				t.Fatalf("log = %q, want skip message", logs.String())
 			}
-			for _, params := range fake.updateHistory() {
-				if params.LastRunAt != nil {
-					t.Fatal("skipped tick must not persist last_run_at")
-				}
-			}
 		})
 	}
 }
 
 func TestSkipPolicyFiresWhenIdleAndPersistsRunTimes(t *testing.T) {
 	fixed := time.Date(2026, time.January, 15, 7, 30, 0, 0, time.UTC)
-	fake := newFakeStore(testSchedule("a", "0 9 * * *", "UTC", store.ScheduleOverlapSkip))
+	fake := newFakeStore()
+	fake.setPlans(testPlan("a", "0 9 * * *", "UTC", store.ScheduleOverlapSkip))
 	trigger := &fakeTrigger{}
 	scheduler := startScheduler(t, fake, trigger, WithClock(func() time.Time { return fixed }))
 
-	scheduler.fire(testEntry(t, scheduler, "a"))
+	scheduler.fire(testEntry(t, scheduler, planKey("a")))
 
 	if trigger.count() != 1 {
 		t.Fatalf("trigger calls = %d, want 1", trigger.count())
 	}
-	if got := trigger.called()[0]; got.ID != "a" || got.ProcedureID != "proc-1" {
-		t.Fatalf("triggered schedule = %+v", got)
+	if got := trigger.calledPlans()[0]; got.ID != "a" {
+		t.Fatalf("triggered plan = %+v", got)
 	}
-	stored, _ := fake.schedule("a")
-	if stored.LastRunAt == nil || !stored.LastRunAt.Equal(fixed) {
-		t.Fatalf("last_run_at = %v, want %v", stored.LastRunAt, fixed)
+	stored, _ := fake.plan("a")
+	if stored.Schedule.LastRunAt == nil || !stored.Schedule.LastRunAt.Equal(fixed) {
+		t.Fatalf("last_run_at = %v, want %v", stored.Schedule.LastRunAt, fixed)
 	}
-	if stored.NextRunAt == nil || !stored.NextRunAt.Equal(fixed.Add(90*time.Minute)) {
-		t.Fatalf("next_run_at = %v, want %v", stored.NextRunAt, fixed.Add(90*time.Minute))
+	if stored.Schedule.NextRunAt == nil || !stored.Schedule.NextRunAt.Equal(fixed.Add(90*time.Minute)) {
+		t.Fatalf("next_run_at = %v, want %v", stored.Schedule.NextRunAt, fixed.Add(90*time.Minute))
+	}
+}
+
+func TestProcedureScheduleTriggersProcedureRun(t *testing.T) {
+	fake := newFakeStore()
+	fake.setProcedures(testProcedure("p", "0 9 * * *", "UTC", store.ScheduleOverlapSkip))
+	trigger := &fakeTrigger{}
+	scheduler := startScheduler(t, fake, trigger)
+
+	scheduler.fire(testEntry(t, scheduler, procedureKey("p")))
+
+	if trigger.count() != 1 {
+		t.Fatalf("trigger calls = %d, want 1", trigger.count())
+	}
+	if got := trigger.calledProcedures(); len(got) != 1 || got[0].ID != "p" {
+		t.Fatalf("triggered procedures = %+v", got)
 	}
 }
 
 func TestSkipPolicyTreatsTerminalNewestRunAsIdle(t *testing.T) {
-	fake := newFakeStore(testSchedule("a", "0 9 * * *", "UTC", store.ScheduleOverlapSkip))
+	fake := newFakeStore()
+	fake.setProcedures(testProcedure("p", "0 9 * * *", "UTC", store.ScheduleOverlapSkip))
 	trigger := &fakeTrigger{}
 	scheduler := startScheduler(t, fake, trigger)
-	fake.setRuns("a",
+	fake.setProcedureRuns("p",
 		store.ProcedureRun{ID: "newest", Status: store.ProcedureRunCompleted},
 		store.ProcedureRun{ID: "older", Status: store.ProcedureRunRunning},
 	)
 
-	scheduler.fire(testEntry(t, scheduler, "a"))
+	scheduler.fire(testEntry(t, scheduler, procedureKey("p")))
 
 	if trigger.count() != 1 {
 		t.Fatalf("trigger calls = %d, want 1 (only the newest run decides)", trigger.count())
@@ -640,13 +684,14 @@ func TestSkipPolicyTreatsTerminalNewestRunAsIdle(t *testing.T) {
 
 func TestQueuePolicyKeepsSinglePendingSlot(t *testing.T) {
 	logger, logs := testLogger()
-	fake := newFakeStore(testSchedule("a", "0 9 * * *", "UTC", store.ScheduleOverlapQueue))
+	fake := newFakeStore()
+	fake.setPlans(testPlan("a", "0 9 * * *", "UTC", store.ScheduleOverlapQueue))
 	trigger := &fakeTrigger{}
 	scheduler := startScheduler(t, fake, trigger,
 		WithLogger(logger), WithQueuePollInterval(time.Millisecond))
-	e := testEntry(t, scheduler, "a")
+	e := testEntry(t, scheduler, planKey("a"))
 
-	fake.setActiveRun("a", store.ProcedureRunRunning)
+	fake.setActivePlanRun("a", store.RunStatusRunning)
 	for i := 0; i < 5; i++ {
 		scheduler.fire(e)
 	}
@@ -663,7 +708,7 @@ func TestQueuePolicyKeepsSinglePendingSlot(t *testing.T) {
 		t.Fatalf("log = %q, want queue-full message", logs.String())
 	}
 
-	fake.setActiveRun("a", store.ProcedureRunCompleted)
+	fake.setActivePlanRun("a", store.RunStatusCompleted)
 	waitFor(t, 2*time.Second, "queued activation", func() bool { return trigger.count() == 1 })
 	waitFor(t, 2*time.Second, "pending slot release", func() bool {
 		e.fireMu.Lock()
@@ -671,26 +716,26 @@ func TestQueuePolicyKeepsSinglePendingSlot(t *testing.T) {
 		return !e.pendingQueued
 	})
 
-	fake.setActiveRun("a", store.ProcedureRunRunning)
+	fake.setActivePlanRun("a", store.RunStatusRunning)
 	scheduler.fire(e)
 	if trigger.count() != 1 {
 		t.Fatalf("trigger calls = %d, want 1 before the second run finishes", trigger.count())
 	}
-	fake.setActiveRun("a", store.ProcedureRunCompleted)
+	fake.setActivePlanRun("a", store.RunStatusCompleted)
 	waitFor(t, 2*time.Second, "second queued activation", func() bool { return trigger.count() == 2 })
 
-	// Each queued activation persisted its run times exactly once.
 	if len(fake.updateHistory()) < 2 {
 		t.Fatalf("update history = %d, want at least 2", len(fake.updateHistory()))
 	}
 }
 
 func TestQueuePolicyFiresImmediatelyWhenIdle(t *testing.T) {
-	fake := newFakeStore(testSchedule("a", "0 9 * * *", "UTC", store.ScheduleOverlapQueue))
+	fake := newFakeStore()
+	fake.setPlans(testPlan("a", "0 9 * * *", "UTC", store.ScheduleOverlapQueue))
 	trigger := &fakeTrigger{}
 	scheduler := startScheduler(t, fake, trigger)
 
-	scheduler.fire(testEntry(t, scheduler, "a"))
+	scheduler.fire(testEntry(t, scheduler, planKey("a")))
 
 	if trigger.count() != 1 {
 		t.Fatalf("trigger calls = %d, want 1", trigger.count())
@@ -699,17 +744,18 @@ func TestQueuePolicyFiresImmediatelyWhenIdle(t *testing.T) {
 
 func TestTriggerErrorIsLoggedAndDoesNotPersistLastRun(t *testing.T) {
 	logger, logs := testLogger()
-	fake := newFakeStore(testSchedule("a", "0 9 * * *", "UTC", store.ScheduleOverlapSkip))
+	fake := newFakeStore()
+	fake.setPlans(testPlan("a", "0 9 * * *", "UTC", store.ScheduleOverlapSkip))
 	trigger := &fakeTrigger{err: errors.New("engine unavailable")}
 	scheduler := startScheduler(t, fake, trigger, WithLogger(logger))
 
-	scheduler.fire(testEntry(t, scheduler, "a"))
+	scheduler.fire(testEntry(t, scheduler, planKey("a")))
 
 	if !strings.Contains(logs.String(), "trigger failed") {
 		t.Fatalf("log = %q, want trigger failure", logs.String())
 	}
-	for _, params := range fake.updateHistory() {
-		if params.LastRunAt != nil {
+	for _, update := range fake.updateHistory() {
+		if update.lastRunAt != nil {
 			t.Fatal("failed trigger must not persist last_run_at")
 		}
 	}
@@ -718,7 +764,8 @@ func TestTriggerErrorIsLoggedAndDoesNotPersistLastRun(t *testing.T) {
 // --- shutdown ---------------------------------------------------------------
 
 func TestStopCancelsPendingQueueAndIsIdempotent(t *testing.T) {
-	fake := newFakeStore(testSchedule("a", "0 9 * * *", "UTC", store.ScheduleOverlapQueue))
+	fake := newFakeStore()
+	fake.setPlans(testPlan("a", "0 9 * * *", "UTC", store.ScheduleOverlapQueue))
 	trigger := &fakeTrigger{}
 	scheduler, err := New(fake, trigger, WithQueuePollInterval(time.Millisecond))
 	if err != nil {
@@ -728,8 +775,8 @@ func TestStopCancelsPendingQueueAndIsIdempotent(t *testing.T) {
 		t.Fatalf("Start() error = %v", err)
 	}
 
-	fake.setActiveRun("a", store.ProcedureRunRunning)
-	e := testEntry(t, scheduler, "a")
+	fake.setActivePlanRun("a", store.RunStatusRunning)
+	e := testEntry(t, scheduler, planKey("a"))
 	scheduler.fire(e)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -741,14 +788,12 @@ func TestStopCancelsPendingQueueAndIsIdempotent(t *testing.T) {
 		t.Fatalf("trigger calls after Stop = %d, want 0", trigger.count())
 	}
 
-	// Even if the fake run completes, the canceled queue must not fire.
-	fake.setActiveRun("a", store.ProcedureRunCompleted)
+	fake.setActivePlanRun("a", store.RunStatusCompleted)
 	time.Sleep(20 * time.Millisecond)
 	if trigger.count() != 0 {
 		t.Fatalf("queued tick fired after Stop: %d calls", trigger.count())
 	}
 
-	// Firing a stale entry after Stop is a no-op.
 	scheduler.fire(e)
 	if trigger.count() != 0 {
 		t.Fatalf("stale entry fired after Stop: %d calls", trigger.count())
@@ -757,8 +802,6 @@ func TestStopCancelsPendingQueueAndIsIdempotent(t *testing.T) {
 	if err := scheduler.Stop(context.Background()); err != nil {
 		t.Fatalf("second Stop() error = %v", err)
 	}
-
-	// A stopped scheduler can be started again.
 	if err := scheduler.Start(context.Background()); err != nil {
 		t.Fatalf("restart Start() error = %v", err)
 	}
@@ -768,14 +811,12 @@ func TestStopCancelsPendingQueueAndIsIdempotent(t *testing.T) {
 }
 
 func TestStopHonoursContextDeadline(t *testing.T) {
-	fake := newFakeStore(testSchedule("a", "0 9 * * *", "UTC", store.ScheduleOverlapSkip))
+	fake := newFakeStore()
+	fake.setPlans(testPlan("a", "0 9 * * *", "UTC", store.ScheduleOverlapSkip))
 	scheduler := startScheduler(t, fake, &fakeTrigger{})
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	// The scheduler has no pending work, so an already-canceled context may win
-	// the race; either a nil error or ctx.Err() is acceptable, but it must not
-	// hang.
 	done := make(chan error, 1)
 	go func() { done <- scheduler.Stop(ctx) }()
 	select {
@@ -789,7 +830,9 @@ func TestStopHonoursContextDeadline(t *testing.T) {
 }
 
 func TestConcurrentLifecycle(t *testing.T) {
-	fake := newFakeStore(testSchedule("a", "0 9 * * *", "UTC", store.ScheduleOverlapSkip))
+	fake := newFakeStore()
+	fake.setPlans(testPlan("a", "0 9 * * *", "UTC", store.ScheduleOverlapSkip))
+	fake.setProcedures(testProcedure("p", "0 9 * * *", "UTC", store.ScheduleOverlapSkip))
 	trigger := &fakeTrigger{}
 	scheduler := startScheduler(t, fake, trigger, WithQueuePollInterval(time.Millisecond))
 
@@ -799,17 +842,19 @@ func TestConcurrentLifecycle(t *testing.T) {
 		go func(worker int) {
 			defer wg.Done()
 			for j := 0; j < 20; j++ {
-				schedule := testSchedule("a", "0 9 * * *", "UTC", store.ScheduleOverlapSkip)
-				switch worker % 4 {
+				switch worker % 3 {
 				case 0:
-					_ = scheduler.UpsertSchedule(context.Background(), schedule)
-				case 1:
 					_ = scheduler.Reload(context.Background())
-				case 2:
-					_ = scheduler.DeleteSchedule(context.Background(), "a")
-				case 3:
+				case 1:
 					scheduler.mu.Lock()
-					e := scheduler.entries["a"]
+					e := scheduler.entries[planKey("a")]
+					scheduler.mu.Unlock()
+					if e != nil {
+						scheduler.fire(e)
+					}
+				case 2:
+					scheduler.mu.Lock()
+					e := scheduler.entries[procedureKey("p")]
 					scheduler.mu.Unlock()
 					if e != nil {
 						scheduler.fire(e)
@@ -820,11 +865,10 @@ func TestConcurrentLifecycle(t *testing.T) {
 	}
 	wg.Wait()
 
-	// The registered state is still consistent and Stop drains everything.
 	scheduler.mu.Lock()
-	for id, e := range scheduler.entries {
-		if e.schedule.ID != id {
-			t.Fatalf("entry %q holds schedule %q", id, e.schedule.ID)
+	for key, e := range scheduler.entries {
+		if e.target.key() != key {
+			t.Fatalf("entry %q holds target %q", key, e.target.key())
 		}
 	}
 	scheduler.mu.Unlock()
@@ -833,5 +877,42 @@ func TestConcurrentLifecycle(t *testing.T) {
 	defer cancel()
 	if err := scheduler.Stop(ctx); err != nil {
 		t.Fatalf("Stop() error = %v", err)
+	}
+}
+
+func TestSchedulerWithRealStorePersistsNextRun(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatalf("store.Open() error = %v", err)
+	}
+	defer st.Close()
+
+	procedure, err := st.CreateProcedure(ctx, store.CreateProcedureParams{
+		Name: "real-store", Mode: store.ProcedureModeGraph,
+		Definition: map[string]any{"steps": []any{
+			map[string]any{"id": "plan", "action": "plan"},
+		}},
+		Schedule: &store.Schedule{Enabled: true, CronExpr: "0 4 * * *", Timezone: "Europe/Berlin"},
+	})
+	if err != nil {
+		t.Fatalf("CreateProcedure() error = %v", err)
+	}
+
+	fixed := time.Date(2026, time.January, 15, 7, 30, 0, 0, time.UTC)
+	scheduler := startScheduler(t, st, &fakeTrigger{}, WithClock(func() time.Time { return fixed }))
+	if scheduler == nil {
+		t.Fatal("scheduler is nil")
+	}
+
+	stored, err := st.GetProcedure(ctx, procedure.ID)
+	if err != nil {
+		t.Fatalf("GetProcedure() error = %v", err)
+	}
+	if stored.Schedule.NextRunAt == nil {
+		t.Fatal("next_run_at was not persisted through the real store")
+	}
+	if want := time.Date(2026, time.January, 16, 3, 0, 0, 0, time.UTC); !stored.Schedule.NextRunAt.Equal(want) {
+		t.Fatalf("next_run_at = %v, want %v", stored.Schedule.NextRunAt, want)
 	}
 }

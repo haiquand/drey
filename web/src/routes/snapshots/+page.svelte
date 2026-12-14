@@ -4,6 +4,7 @@
 	import Badge from '$lib/components/Badge.svelte';
 	import Button from '$lib/components/Button.svelte';
 	import Card from '$lib/components/Card.svelte';
+	import SnapshotTree from '$lib/components/SnapshotTree.svelte';
 	import { getStoredToken } from '$lib/api/token';
 	import { cn } from '$lib/utils';
 	import {
@@ -12,6 +13,7 @@
 		listSnapshotTree,
 		listSnapshots,
 		restoreFeedback,
+		sortSnapshotsNewestFirst,
 		unlockFeedback,
 		unlockRepository,
 		type Repository,
@@ -49,6 +51,9 @@
 	let nodes = $state<TreeNode[]>([]);
 	let treeLoading = $state(false);
 	let treeError = $state<string | null>(null);
+	let childrenByPath = $state<Record<string, TreeNode[]>>({});
+	let expandedPaths = $state<Set<string>>(new Set());
+	let expandingPath = $state<string | null>(null);
 
 	let downloading = $state<string | null>(null);
 	let unlockBusy = $state(false);
@@ -99,7 +104,7 @@
 		snapshotsError = null;
 		actionError = null;
 		try {
-			const loaded = await listSnapshots(current);
+			const loaded = sortSnapshotsNewestFirst(await listSnapshots(current));
 			if (repoID !== current) return;
 			snapshots = loaded;
 			if (selectedID && !loaded.some((snapshot) => snapshot.id === selectedID)) {
@@ -125,11 +130,18 @@
 		await loadSnapshots();
 	}
 
+	function resetExpansion(): void {
+		childrenByPath = {};
+		expandedPaths = new Set();
+		expandingPath = null;
+	}
+
 	function clearSelection(): void {
 		selectedID = null;
 		nodes = [];
 		treePath = '/';
 		treeError = null;
+		resetExpansion();
 	}
 
 	async function selectSnapshot(snapshot: Snapshot): Promise<void> {
@@ -137,6 +149,7 @@
 		selectedID = snapshot.id;
 		nodes = [];
 		treeError = null;
+		resetExpansion();
 		await loadTree(snapshot.id, '/');
 	}
 
@@ -149,6 +162,9 @@
 			if (selectedID !== snapID) return;
 			treePath = tree.path || path;
 			nodes = filterTreeNodes(tree.nodes, treePath);
+			childrenByPath = {};
+			expandedPaths = new Set();
+			expandingPath = null;
 		} catch (error) {
 			if (selectedID === snapID) {
 				treeError = actionErrorMessage(error);
@@ -169,14 +185,45 @@
 		await loadTree(selectedID, node.path || joinSnapshotPath(treePath, node.name));
 	}
 
-	async function downloadFile(node: TreeNode): Promise<void> {
+	async function toggleDirectory(node: TreeNode): Promise<void> {
 		if (!selectedID) return;
-		downloading = node.path;
+		const path = node.path || joinSnapshotPath(treePath, node.name);
+		if (expandedPaths.has(path)) {
+			const next = new Set(expandedPaths);
+			next.delete(path);
+			expandedPaths = next;
+			return;
+		}
+		const snapID = selectedID;
+		expandingPath = path;
+		treeError = null;
+		try {
+			if (!childrenByPath[path]) {
+				const tree = await listSnapshotTree(repoID, snapID, path);
+				if (selectedID !== snapID) return;
+				childrenByPath = {
+					...childrenByPath,
+					[path]: filterTreeNodes(tree.nodes, path)
+				};
+			}
+			expandedPaths = new Set([...expandedPaths, path]);
+		} catch (error) {
+			if (selectedID === snapID) treeError = actionErrorMessage(error);
+		} finally {
+			if (selectedID === snapID) expandingPath = null;
+		}
+	}
+
+	async function downloadNode(node: TreeNode): Promise<void> {
+		if (!selectedID) return;
+		const directory = isDirectoryNode(node);
+		const path = node.path || joinSnapshotPath(treePath, node.name);
+		downloading = path;
 		actionError = null;
 		notice = null;
 		try {
 			const file = await downloadSnapshotFile(
-				{ repoID, snapID: selectedID, path: node.path },
+				{ repoID, snapID: selectedID, path, archive: directory },
 				getStoredToken(),
 				downloadDeps
 			);
@@ -309,14 +356,17 @@
 								)}
 							>
 								<td class="py-3 pr-3">
-									<button
-										type="button"
-										class="font-mono text-xs font-medium text-indigo-600 underline-offset-2 hover:underline dark:text-indigo-300"
-										title={snapshot.id}
-										onclick={() => selectSnapshot(snapshot)}
-									>
-										{shortSnapshotId(snapshot)}
-									</button>
+									<div class="flex flex-wrap items-center gap-2">
+										<button
+											type="button"
+											class="font-mono text-xs font-medium text-indigo-600 underline-offset-2 hover:underline dark:text-indigo-300"
+											title={snapshot.id}
+											onclick={() => selectSnapshot(snapshot)}
+										>
+											{shortSnapshotId(snapshot)}
+										</button>
+										{#if snapshot.is_latest}<Badge variant="success">latest</Badge>{/if}
+									</div>
 								</td>
 								<td class="py-3 pr-3 whitespace-nowrap">{formatSnapshotTime(snapshot.time)}</td>
 								<td class="py-3 pr-3">{snapshot.hostname ?? '—'}</td>
@@ -418,61 +468,17 @@
 			{:else if nodes.length === 0}
 				<p class="mt-4 text-sm text-slate-500 dark:text-slate-400">This directory is empty.</p>
 			{:else}
-				<div class="mt-4 overflow-x-auto">
-					<table class="w-full min-w-[32rem] text-left text-sm">
-						<caption class="sr-only">Entries of {treePath} in the selected snapshot</caption>
-						<thead class="text-xs uppercase tracking-wide text-slate-500 dark:text-slate-400">
-							<tr class="border-b border-slate-200 dark:border-slate-800">
-								<th scope="col" class="py-2 pr-3 font-medium">Name</th>
-								<th scope="col" class="py-2 pr-3 font-medium">Type</th>
-								<th scope="col" class="py-2 pr-3 font-medium">Size</th>
-								<th scope="col" class="py-2 pr-3 font-medium">Modified</th>
-								<th scope="col" class="py-2 text-right font-medium">Actions</th>
-							</tr>
-						</thead>
-						<tbody>
-							{#each nodes as node (node.path || node.name)}
-								<tr class="border-b border-slate-100 last:border-0 dark:border-slate-800/60">
-									<td class="py-2 pr-3">
-										{#if isDirectoryNode(node)}
-											<button
-												type="button"
-												class="flex items-center gap-2 font-medium text-indigo-600 hover:underline dark:text-indigo-300"
-												onclick={() => openDirectory(node)}
-											>
-												<span aria-hidden="true">▸</span>{node.name}
-											</button>
-										{:else}
-											<span class="flex items-center gap-2 font-mono text-xs">
-												<span aria-hidden="true">·</span>{node.name}
-											</span>
-										{/if}
-									</td>
-									<td class="py-2 pr-3"><Badge variant="muted">{node.type}</Badge></td>
-									<td class="py-2 pr-3 text-slate-500 dark:text-slate-400">
-										{isDirectoryNode(node) ? '—' : formatBytes(node.size)}
-									</td>
-									<td class="py-2 pr-3 whitespace-nowrap text-slate-500 dark:text-slate-400">
-										{formatSnapshotTime(node.mtime)}
-									</td>
-									<td class="py-2 text-right">
-										{#if isDirectoryNode(node)}
-											<Button variant="ghost" size="sm" onclick={() => openDirectory(node)}>Open</Button>
-										{:else}
-											<Button
-												variant="outline"
-												size="sm"
-												onclick={() => downloadFile(node)}
-												disabled={downloading !== null}
-											>
-												{downloading === node.path ? 'Downloading…' : 'Download'}
-											</Button>
-										{/if}
-									</td>
-								</tr>
-							{/each}
-						</tbody>
-					</table>
+				<div class="mt-4">
+					<SnapshotTree
+						{nodes}
+						children={childrenByPath}
+						expanded={expandedPaths}
+						loadingPath={expandingPath}
+						{downloading}
+						onToggle={toggleDirectory}
+						onOpen={openDirectory}
+						onDownload={downloadNode}
+					/>
 				</div>
 			{/if}
 		</Card>

@@ -31,11 +31,14 @@ type LsOptions struct {
 	Path       string
 }
 
-// DumpOptions controls Runner.Dump.
+// DumpOptions controls Runner.Dump. Archive is set to "zip" (or IsDirectory is
+// true) to stream a directory as an archive instead of a single file.
 type DumpOptions struct {
-	RunID      string
-	SnapshotID string
-	FilePath   string
+	RunID       string
+	SnapshotID  string
+	FilePath    string
+	Archive     string
+	IsDirectory bool
 }
 
 const maxDumpStderrBytes = 64 << 10
@@ -99,7 +102,18 @@ func (r *Runner) Ls(ctx context.Context, repo Repository, opts LsOptions) ([]Tre
 	return nodes, runErr
 }
 
-// Dump streams a file from a snapshot directly into dst.
+// DumpDirectory streams a directory from a snapshot as a zip archive.
+func (r *Runner) DumpDirectory(ctx context.Context, repo Repository, opts DumpOptions, dst io.Writer) error {
+	opts.IsDirectory = true
+	if strings.TrimSpace(opts.Archive) == "" {
+		opts.Archive = "zip"
+	}
+	return r.Dump(ctx, repo, opts, dst)
+}
+
+// Dump streams a file, or an archived directory, from a snapshot directly into
+// dst. Archives use `restic dump --archive zip -- <snapshot> <path>`; the `--`
+// separator is kept so a path can never be interpreted as a restic flag.
 func (r *Runner) Dump(ctx context.Context, repo Repository, opts DumpOptions, dst io.Writer) error {
 	if err := validateRepository(repo); err != nil {
 		return err
@@ -112,6 +126,13 @@ func (r *Runner) Dump(ctx context.Context, repo Repository, opts DumpOptions, ds
 	if err != nil {
 		return err
 	}
+	archive := strings.TrimSpace(opts.Archive)
+	if opts.IsDirectory && archive == "" {
+		archive = "zip"
+	}
+	if archive != "" && archive != "zip" {
+		return fmt.Errorf("dump: unsupported archive format %q (only zip is supported)", archive)
+	}
 	if dst == nil {
 		return fmt.Errorf("dump: destination writer is required")
 	}
@@ -122,7 +143,12 @@ func (r *Runner) Dump(ctx context.Context, repo Repository, opts DumpOptions, ds
 	}
 	defer release()
 
-	cmd := r.newCommand(ctx, repo, []string{"dump", "--", snapshotID, filePath})
+	args := []string{"dump"}
+	if archive != "" {
+		args = append(args, "--archive", archive)
+	}
+	args = append(args, "--", snapshotID, filePath)
+	cmd := r.newCommand(ctx, repo, args)
 	cmd.Stdout = dst
 	stderr := &boundedBuffer{max: maxDumpStderrBytes}
 	cmd.Stderr = stderr

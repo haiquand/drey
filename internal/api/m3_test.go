@@ -57,28 +57,20 @@ func (f *fakeProcedureRuntime) snapshot() (starts, cancels, approves, rejects []
 
 type fakeScheduleNotifier struct {
 	mu      sync.Mutex
-	upserts []store.Schedule
-	deletes []string
+	reloads int
 }
 
-func (f *fakeScheduleNotifier) UpsertSchedule(_ context.Context, schedule store.Schedule) error {
+func (f *fakeScheduleNotifier) Reload(context.Context) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.upserts = append(f.upserts, schedule)
+	f.reloads++
 	return nil
 }
 
-func (f *fakeScheduleNotifier) DeleteSchedule(_ context.Context, id string) error {
+func (f *fakeScheduleNotifier) count() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.deletes = append(f.deletes, id)
-	return nil
-}
-
-func (f *fakeScheduleNotifier) snapshot() ([]store.Schedule, []string) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return append([]store.Schedule(nil), f.upserts...), append([]string(nil), f.deletes...)
+	return f.reloads
 }
 
 type fakeHookTester struct {
@@ -245,66 +237,136 @@ func TestProcedureRunTriggerApproveRejectCancel(t *testing.T) {
 	}
 }
 
-func TestScheduleCRUDAndValidation(t *testing.T) {
+func TestPlanAndProcedureEmbeddedScheduleAPI(t *testing.T) {
 	notifier := &fakeScheduleNotifier{}
 	env := newTestEnv(t, func(cfg *Config) { cfg.Schedules = notifier })
-	proc := createM3Procedure(t, env.store, "scheduled")
+	repo := env.createRepositoryViaStore("scheduled-repo", "/srv/restic/scheduled", "schedule-secret")
 
 	create := map[string]any{
-		"name": "nightly", "procedure_id": proc.ID, "cron_expr": "0 2 * * *",
-		"timezone": "Europe/Berlin", "overlap_policy": "queue", "enabled": false,
+		"name": "nightly", "repo_id": repo.ID, "sources": []string{"/data"},
+		"schedule": map[string]any{
+			"cron_expr": "0 2 * * *", "timezone": "Europe/Berlin",
+			"overlap_policy": "queue", "enabled": true,
+		},
 	}
-	rec := env.request(http.MethodPost, "/api/v1/schedules", create)
+	rec := env.request(http.MethodPost, "/api/v1/plans", create)
 	if rec.Code != http.StatusCreated {
-		t.Fatalf("create schedule status = %d: %s", rec.Code, rec.Body.String())
+		t.Fatalf("create plan status = %d: %s", rec.Code, rec.Body.String())
 	}
-	var created scheduleResponse
+	var created planResponse
 	decodeBody(t, rec, &created)
-	if created.Timezone != "Europe/Berlin" || created.OverlapPolicy != "queue" || created.Enabled {
-		t.Fatalf("created schedule = %+v", created)
+	if created.Schedule == nil || created.Schedule.Timezone != "Europe/Berlin" ||
+		created.Schedule.OverlapPolicy != "queue" || !created.Schedule.Enabled {
+		t.Fatalf("created plan schedule = %+v", created.Schedule)
 	}
-	upserts, _ := notifier.snapshot()
-	if len(upserts) != 1 || upserts[0].ID != created.ID {
-		t.Fatalf("notifier upserts = %+v", upserts)
+	if notifier.count() != 1 {
+		t.Fatalf("notifier reloads = %d, want 1 after create", notifier.count())
 	}
 
-	rec = env.request(http.MethodGet, "/api/v1/schedules", nil)
-	var list scheduleListResponse
-	decodeBody(t, rec, &list)
-	if len(list.Schedules) != 1 {
-		t.Fatalf("schedule list = %+v", list)
-	}
-	rec = env.request(http.MethodPut, "/api/v1/schedules/"+created.ID, map[string]any{
-		"cron_expr": "30 1 * * *", "timezone": "UTC", "enabled": true,
+	rec = env.request(http.MethodPatch, "/api/v1/plans/"+created.ID, map[string]any{
+		"schedule": map[string]any{"cron_expr": "30 1 * * *", "timezone": "UTC", "enabled": true},
 	})
 	if rec.Code != http.StatusOK {
-		t.Fatalf("update schedule status = %d: %s", rec.Code, rec.Body.String())
+		t.Fatalf("update plan schedule status = %d: %s", rec.Code, rec.Body.String())
 	}
-	var updated scheduleResponse
+	var updated planResponse
 	decodeBody(t, rec, &updated)
-	if updated.CronExpr != "30 1 * * *" || updated.Timezone != "UTC" || !updated.Enabled {
-		t.Fatalf("updated schedule = %+v", updated)
+	if updated.Schedule == nil || updated.Schedule.CronExpr != "30 1 * * *" ||
+		updated.Schedule.Timezone != "UTC" || !updated.Schedule.Enabled {
+		t.Fatalf("updated plan schedule = %+v", updated.Schedule)
+	}
+	if notifier.count() != 2 {
+		t.Fatalf("notifier reloads = %d, want 2 after update", notifier.count())
 	}
 
-	rec = env.request(http.MethodPost, "/api/v1/schedules", map[string]any{
-		"name": "bad-cron", "procedure_id": proc.ID, "cron_expr": "bad", "timezone": "UTC",
+	// A partial schedule update must preserve the omitted cron/timezone fields.
+	rec = env.request(http.MethodPatch, "/api/v1/plans/"+created.ID, map[string]any{
+		"schedule": map[string]any{"enabled": false},
 	})
-	if rec.Code != http.StatusBadRequest {
+	if rec.Code != http.StatusOK {
+		t.Fatalf("disable plan schedule status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var disabled planResponse
+	decodeBody(t, rec, &disabled)
+	if disabled.Schedule == nil || disabled.Schedule.Enabled ||
+		disabled.Schedule.CronExpr != "30 1 * * *" || disabled.Schedule.Timezone != "UTC" {
+		t.Fatalf("partial schedule update = %+v, want disabled with cron/timezone preserved", disabled.Schedule)
+	}
+	if notifier.count() != 3 {
+		t.Fatalf("notifier reloads = %d, want 3 after partial update", notifier.count())
+	}
+
+	if rec = env.request(http.MethodPost, "/api/v1/plans", map[string]any{
+		"name": "bad-cron", "repo_id": repo.ID, "sources": []string{"/data"},
+		"schedule": map[string]any{"cron_expr": "bad", "enabled": true},
+	}); rec.Code != http.StatusBadRequest {
 		t.Fatalf("bad cron status = %d: %s", rec.Code, rec.Body.String())
 	}
-	rec = env.request(http.MethodPost, "/api/v1/schedules", map[string]any{
-		"name": "bad-tz", "procedure_id": proc.ID, "cron_expr": "* * * * *", "timezone": "Mars/Olympus",
-	})
-	if rec.Code != http.StatusBadRequest {
+	if rec = env.request(http.MethodPost, "/api/v1/plans", map[string]any{
+		"name": "bad-tz", "repo_id": repo.ID, "sources": []string{"/data"},
+		"schedule": map[string]any{"cron_expr": "* * * * *", "timezone": "Mars/Olympus", "enabled": true},
+	}); rec.Code != http.StatusBadRequest {
 		t.Fatalf("bad timezone status = %d: %s", rec.Code, rec.Body.String())
 	}
 
-	if rec = env.request(http.MethodDelete, "/api/v1/schedules/"+created.ID, nil); rec.Code != http.StatusNoContent {
-		t.Fatalf("delete schedule status = %d", rec.Code)
+	procedureCreate := map[string]any{
+		"name": "scheduled-procedure", "mode": "graph",
+		"definition": map[string]any{"steps": []any{
+			map[string]any{"id": "backup", "action": "backup"},
+		}},
+		"schedule": map[string]any{"cron_expr": "0 3 * * *", "enabled": true},
 	}
-	_, deletes := notifier.snapshot()
-	if len(deletes) != 1 || deletes[0] != created.ID {
-		t.Fatalf("notifier deletes = %v", deletes)
+	rec = env.request(http.MethodPost, "/api/v1/procedures", procedureCreate)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create procedure status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var proc procedureResponse
+	decodeBody(t, rec, &proc)
+	if proc.Schedule == nil || proc.Schedule.CronExpr != "0 3 * * *" || !proc.Schedule.Enabled ||
+		proc.Schedule.Timezone != "UTC" {
+		t.Fatalf("created procedure schedule = %+v", proc.Schedule)
+	}
+	rec = env.request(http.MethodPut, "/api/v1/procedures/"+proc.ID, map[string]any{
+		"schedule": map[string]any{"enabled": false},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("disable procedure schedule status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var disabledProc procedureResponse
+	decodeBody(t, rec, &disabledProc)
+	if disabledProc.Schedule == nil || disabledProc.Schedule.Enabled ||
+		disabledProc.Schedule.CronExpr != "0 3 * * *" || disabledProc.Schedule.Timezone != "UTC" {
+		t.Fatalf("partial procedure schedule update = %+v", disabledProc.Schedule)
+	}
+
+	// The standalone schedule routes are gone.
+	for _, path := range []string{"/api/v1/schedules", "/api/v1/schedules/" + proc.ID} {
+		if rec = env.request(http.MethodGet, path, nil); rec.Code != http.StatusNotFound {
+			t.Fatalf("GET %s status = %d, want 404", path, rec.Code)
+		}
+	}
+}
+
+func TestProcedureRunExposesHookWarnings(t *testing.T) {
+	env := newTestEnv(t)
+	proc := createM3Procedure(t, env.store, "warning-procedure")
+	run := createProcedureRunViaStore(t, env.store, &proc.ID, nil, store.ProcedureRunRunning)
+	if _, err := env.store.AppendProcedureRunWarnings(t.Context(), run.ID, store.ProcedureRunWarning{
+		HookID: "hook-1", HookName: "notify", Trigger: "on_success",
+		Message: "hook returned 500", At: time.Date(2026, 6, 1, 2, 3, 4, 0, time.UTC),
+	}); err != nil {
+		t.Fatalf("AppendProcedureRunWarnings() error = %v", err)
+	}
+
+	rec := env.request(http.MethodGet, "/api/v1/procedure-runs/"+run.ID, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("get procedure run status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var detail procedureRunResponse
+	decodeBody(t, rec, &detail)
+	if len(detail.Warnings) != 1 || detail.Warnings[0].Message != "hook returned 500" ||
+		detail.Warnings[0].HookID != "hook-1" {
+		t.Fatalf("warnings = %+v", detail.Warnings)
 	}
 }
 
@@ -376,17 +438,11 @@ func TestHookCRUDAndTestNeverEchoesSecret(t *testing.T) {
 	}
 }
 
-func TestStateIncludesActiveProcedureRunsAndSchedules(t *testing.T) {
+func TestStateIncludesActiveProcedureRuns(t *testing.T) {
 	env := newTestEnv(t)
 	proc := createM3Procedure(t, env.store, "state-procedure")
-	schedule, err := env.store.CreateSchedule(t.Context(), store.CreateScheduleParams{
-		Name: "state-schedule", ProcedureID: proc.ID, CronExpr: "0 2 * * *", Enabled: true,
-	})
-	if err != nil {
-		t.Fatalf("CreateSchedule() error = %v", err)
-	}
 	running := createProcedureRunViaStore(t, env.store, &proc.ID, nil, store.ProcedureRunRunning)
-	waiting := createProcedureRunViaStore(t, env.store, &proc.ID, &schedule.ID, store.ProcedureRunWaitingApproval)
+	waiting := createProcedureRunViaStore(t, env.store, &proc.ID, &proc.ID, store.ProcedureRunWaitingApproval)
 	createProcedureRunViaStore(t, env.store, &proc.ID, nil, store.ProcedureRunCompleted)
 
 	rec := env.request(http.MethodGet, "/api/v1/state", nil)
@@ -410,10 +466,7 @@ func TestStateIncludesActiveProcedureRunsAndSchedules(t *testing.T) {
 			t.Fatalf("active run %s missing", id)
 		}
 	}
-	if len(state.Schedules) != 1 || state.Schedules[0].ID != schedule.ID {
-		t.Fatalf("schedules = %+v", state.Schedules)
-	}
-	if state.Counts.Procedures != 1 || state.Counts.ProcedureRuns != 2 || state.Counts.Schedules != 1 {
+	if state.Counts.Procedures != 1 || state.Counts.ProcedureRuns != 2 {
 		t.Fatalf("counts = %+v", state.Counts)
 	}
 }

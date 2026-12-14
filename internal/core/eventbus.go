@@ -25,6 +25,11 @@ const (
 	// EventRunFailed is emitted when a run failed.
 	EventRunFailed EventType = "run.failed"
 
+	// EventProcedureWarning aliases the generic warning type for procedure hook
+	// failures. It keeps existing SSE consumers working while giving procedure
+	// code a descriptive name.
+	EventProcedureWarning = EventRunWarning
+
 	// Approval workflow events. These are procedure-level events carried on the
 	// same bus as restic run events.
 	EventApprovalWaiting  EventType = "procedure.approval.waiting"

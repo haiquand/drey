@@ -94,6 +94,9 @@ type Config struct {
 	Schedules ScheduleNotifier
 	// Hooks performs synchronous hook tests. Optional.
 	Hooks HookTester
+	// RepoDir is the default directory for managed local repositories. It is
+	// exposed by GET /api/v1/state for the init preflight UI.
+	RepoDir string
 	// Version is reported by GET /api/v1/version.
 	Version string
 	// SpecVersion is the OpenAPI info.version. Defaults to "1.0.0" so the
@@ -118,6 +121,7 @@ type Server struct {
 	procedures      ProcedureRuntime
 	schedules       ScheduleNotifier
 	hooks           HookTester
+	repoDir         string
 	version         string
 	specVersion     string
 	adminTokenHash  [32]byte
@@ -168,6 +172,7 @@ func New(cfg Config) (*Server, error) {
 		procedures:      cfg.Procedures,
 		schedules:       cfg.Schedules,
 		hooks:           cfg.Hooks,
+		repoDir:         cfg.RepoDir,
 		version:         cfg.Version,
 		specVersion:     cfg.SpecVersion,
 		adminTokenHash:  adminHash,
@@ -204,9 +209,10 @@ func (s *Server) buildRouter() http.Handler {
 	// SSE is a streaming endpoint, not a JSON request/response operation, so it
 	// stays a plain chi handler outside the Huma contract.
 	r.Get(apiPrefix+"/runs/{runID}/events", s.handleRunEvents)
-	// File download streams a file body, so it is a plain chi handler too. It is
-	// still behind the admin token because it lives under /api/v1.
+	// File/archive download streams a body, so it is a plain chi handler too. It
+	// is still behind the admin token because it lives under /api/v1.
 	r.Get(apiPrefix+"/repos/{repoID}/snapshots/{snapId}/file", s.handleDownloadSnapshotFile)
+	r.Get(apiPrefix+"/repos/{repoID}/snapshots/{snapId}/archive", s.handleDownloadSnapshotFile)
 
 	config := huma.DefaultConfig("Drey control plane API", s.specVersion)
 	config.OpenAPI.Info.Description = "Drey control plane. Repository passwords are always masked as *** and " +
@@ -214,7 +220,7 @@ func (s *Server) buildRouter() http.Handler {
 		"configured, every /api/v1 request requires `Authorization: Bearer <token>` (including the SSE stream " +
 		"and this document)."
 	config.OpenAPIPath = apiPrefix + "/openapi"
-	config.DocsPath = ""    // no Swagger UI / Stoplight bundle
+	config.DocsPath = "/docs"
 	config.SchemasPath = "" // schemas are inlined into the document
 	jsonFormat := huma.Format{
 		Marshal: func(w io.Writer, v any) error {

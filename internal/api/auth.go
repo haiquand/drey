@@ -66,10 +66,11 @@ func LoadAdminTokenFromEnv(getenv func(string) string, openFile func(string) (io
 
 func validateAdminToken(token string) (string, error) {
 	if len(token) < minAdminTokenBytes {
-		return "", fmt.Errorf("admin token must be at least %d bytes", minAdminTokenBytes)
+		return "", fmt.Errorf("admin token must be at least %d bytes; generate one with `openssl rand -hex 32` and set %s or %s",
+			minAdminTokenBytes, EnvAdminToken, EnvAdminTokenFile)
 	}
 	if hasControlChars(token) {
-		return "", fmt.Errorf("admin token must not contain control characters")
+		return "", fmt.Errorf("admin token must not contain control characters; use a single line from `openssl rand -hex 32`")
 	}
 	return token, nil
 }
@@ -79,9 +80,12 @@ func hashAdminToken(token string) [sha256.Size]byte {
 }
 
 // requireAdmin enforces the single-admin bearer token on every /api/v1 request,
-// including the SSE stream and the OpenAPI document. /healthz and the REST
-// backend (/rest/, mounted by cmd/server with its own RepoToken Basic Auth) are
-// never touched by this middleware.
+// including the SSE stream. The schema-only OpenAPI document routes are the one
+// deliberate exception: /docs is public and Huma's UI fetches the spec without
+// Authorization, so those exact GET/HEAD document paths stay public. Every other
+// /api/v1 endpoint remains protected. /healthz and the REST backend (/rest/,
+// mounted by cmd/server with its own RepoToken Basic Auth) are never touched by
+// this middleware.
 //
 // Only the standard `Authorization: Bearer <token>` header is accepted. Tokens
 // in query parameters are deliberately not supported: they leak into access
@@ -89,7 +93,7 @@ func hashAdminToken(token string) [sha256.Size]byte {
 // stream that can set headers instead.
 func (s *Server) requireAdmin(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !s.authEnabled || !underAPIPrefix(r.URL.Path) {
+		if !s.authEnabled || !underAPIPrefix(r.URL.Path) || isPublicOpenAPIDocumentRequest(r) {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -109,6 +113,25 @@ func (s *Server) requireAdmin(next http.Handler) http.Handler {
 
 func underAPIPrefix(path string) bool {
 	return path == apiPrefix || strings.HasPrefix(path, apiPrefix+"/")
+}
+
+// isPublicOpenAPIDocumentRequest reports whether r targets one of Huma's
+// schema-only OpenAPI document routes. These documents contain no secrets and
+// must be readable by the public /docs UI, which cannot attach the admin Bearer
+// token. Exact path matching keeps every other /api/v1 route protected.
+func isPublicOpenAPIDocumentRequest(r *http.Request) bool {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		return false
+	}
+	switch r.URL.Path {
+	case apiPrefix + "/openapi.json",
+		apiPrefix + "/openapi.yaml",
+		apiPrefix + "/openapi-3.0.json",
+		apiPrefix + "/openapi-3.0.yaml":
+		return true
+	default:
+		return false
+	}
 }
 
 func bearerToken(r *http.Request) (string, bool) {

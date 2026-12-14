@@ -7,7 +7,7 @@ import { api } from '$lib/api/client';
 import type { components } from '$lib/api/schema';
 
 export type Repository = components['schemas']['RepositoryResponse'];
-export type Snapshot = components['schemas']['Snapshot'];
+export type Snapshot = components['schemas']['SnapshotResponse'];
 export type TreeNode = components['schemas']['TreeNode'];
 export type Run = components['schemas']['RunResponse'];
 export type RestoreRequest = components['schemas']['RestoreRequest'];
@@ -52,12 +52,23 @@ export async function listRepositories(): Promise<Repository[]> {
 	return data.repositories ?? [];
 }
 
+export function sortSnapshotsNewestFirst(snapshots: Snapshot[]): Snapshot[] {
+	return [...snapshots].sort((left, right) => {
+		const rightTime = Date.parse(right.time);
+		const leftTime = Date.parse(left.time);
+		if (Number.isNaN(leftTime) && Number.isNaN(rightTime)) return left.id.localeCompare(right.id);
+		if (Number.isNaN(leftTime)) return 1;
+		if (Number.isNaN(rightTime)) return -1;
+		return rightTime - leftTime || right.id.localeCompare(left.id);
+	});
+}
+
 export async function listSnapshots(repoID: string): Promise<Snapshot[]> {
 	const { data, error, response } = await api.GET('/api/v1/repos/{repoID}/snapshots', {
 		params: { path: { repoID } }
 	});
 	if (!data) fail(error, response.status);
-	return data.snapshots ?? [];
+	return sortSnapshotsNewestFirst(data.snapshots ?? []);
 }
 
 export interface SnapshotTree {

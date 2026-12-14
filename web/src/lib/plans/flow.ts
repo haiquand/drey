@@ -1,4 +1,11 @@
 import type { components } from '$lib/api/schema';
+import {
+	buildScheduleRequest,
+	emptyScheduleForm,
+	scheduleToForm,
+	type ScheduleFormValues,
+	type ScheduleRequest
+} from '$lib/schedule';
 
 export type Plan = components['schemas']['PlanResponse'];
 export type Repository = components['schemas']['RepositoryResponse'];
@@ -29,6 +36,7 @@ export interface PlanFormValues {
 	excludes: string;
 	tags: string;
 	retention: RetentionFields;
+	schedule: ScheduleFormValues;
 }
 
 export interface PlanPayload {
@@ -38,6 +46,7 @@ export interface PlanPayload {
 	excludes: string[];
 	tags: string[];
 	retention: Record<string, number>;
+	schedule: ScheduleRequest;
 }
 
 export type PlanValidation =
@@ -86,7 +95,8 @@ export function emptyPlanForm(repoId = ''): PlanFormValues {
 			keepWeekly: '',
 			keepMonthly: '',
 			keepYearly: ''
-		}
+		},
+		schedule: emptyScheduleForm()
 	};
 }
 
@@ -179,9 +189,20 @@ export function buildPlanPayload(form: PlanFormValues): PlanValidation {
 		if (parsed.value !== undefined) retention[field.key] = parsed.value;
 	}
 
+	const schedule = buildScheduleRequest(form.schedule);
+	if (!schedule.ok) return { ok: false, error: schedule.error };
+
 	return {
 		ok: true,
-		payload: { name, repo_id: repoId, sources, excludes, tags, retention }
+		payload: {
+			name,
+			repo_id: repoId,
+			sources,
+			excludes,
+			tags,
+			retention,
+			schedule: schedule.payload
+		}
 	};
 }
 
@@ -209,7 +230,8 @@ export function planToForm(plan: Plan): PlanFormValues {
 		sources: (plan.sources ?? []).join('\n'),
 		excludes: (plan.excludes ?? []).join('\n'),
 		tags: (plan.tags ?? []).join('\n'),
-		retention: fields
+		retention: fields,
+		schedule: scheduleToForm(plan.schedule)
 	};
 }
 

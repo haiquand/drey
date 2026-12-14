@@ -16,16 +16,15 @@ type stateCountsResponse struct {
 	Failed        int `json:"failed"`
 	Procedures    int `json:"procedures"`
 	ProcedureRuns int `json:"procedure_runs"`
-	Schedules     int `json:"schedules"`
 }
 
 type stateResponse struct {
 	Version             versionResponse        `json:"version"`
+	DefaultRepoDir      string                 `json:"default_repo_dir,omitempty"`
 	Repositories        []repositoryResponse   `json:"repositories"`
 	Plans               []planResponse         `json:"plans"`
 	RecentRuns          []runResponse          `json:"recent_runs"`
 	ActiveProcedureRuns []procedureRunResponse `json:"active_procedure_runs"`
-	Schedules           []scheduleResponse     `json:"schedules"`
 	Counts              stateCountsResponse    `json:"counts"`
 }
 
@@ -56,10 +55,6 @@ func (s *Server) getState(ctx context.Context, _ *struct{}) (*stateOutput, error
 	if err != nil {
 		return nil, apiError(err)
 	}
-	schedules, err := s.store.ListSchedules(ctx)
-	if err != nil {
-		return nil, apiError(err)
-	}
 
 	repoOut := make([]repositoryResponse, 0, len(repositories))
 	for i := range repositories {
@@ -77,10 +72,6 @@ func (s *Server) getState(ctx context.Context, _ *struct{}) (*stateOutput, error
 	for i := range activeProcedureRuns {
 		procedureRunOut = append(procedureRunOut, toProcedureRunResponse(&activeProcedureRuns[i], nil))
 	}
-	scheduleOut := make([]scheduleResponse, 0, len(schedules))
-	for i := range schedules {
-		scheduleOut = append(scheduleOut, toScheduleResponse(&schedules[i]))
-	}
 
 	return &stateOutput{Body: stateResponse{
 		Version: versionResponse{
@@ -88,11 +79,11 @@ func (s *Server) getState(ctx context.Context, _ *struct{}) (*stateOutput, error
 			Version:   s.version,
 			GoVersion: runtime.Version(),
 		},
+		DefaultRepoDir:      s.repoDir,
 		Repositories:        repoOut,
 		Plans:               planOut,
 		RecentRuns:          runOut,
 		ActiveProcedureRuns: procedureRunOut,
-		Schedules:           scheduleOut,
 		Counts: stateCountsResponse{
 			Repos:         len(repoOut),
 			Plans:         len(planOut),
@@ -102,7 +93,6 @@ func (s *Server) getState(ctx context.Context, _ *struct{}) (*stateOutput, error
 			Failed:        runCounts.Failed,
 			Procedures:    len(procedures),
 			ProcedureRuns: len(procedureRunOut),
-			Schedules:     len(scheduleOut),
 		},
 	}}, nil
 }
