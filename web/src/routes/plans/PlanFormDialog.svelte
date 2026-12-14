@@ -3,6 +3,7 @@
 	import Button from '$lib/components/Button.svelte';
 	import Dialog from '$lib/components/Dialog.svelte';
 	import Input from '$lib/components/Input.svelte';
+	import ScheduleFields from '$lib/components/ScheduleFields.svelte';
 	import {
 		emptyPlanForm,
 		planToForm,
@@ -12,6 +13,7 @@
 		type RetentionFieldValue,
 		type RetentionFields
 	} from '$lib/plans/flow';
+	import type { ScheduleFormValues } from '$lib/schedule';
 
 	type RetentionInputFields = { [Key in keyof RetentionFields]: string };
 
@@ -52,6 +54,12 @@
 		keepMonthly: '',
 		keepYearly: ''
 	});
+	let schedule = $state<ScheduleFormValues>({
+		enabled: false,
+		cronExpr: '',
+		timezone: 'UTC',
+		overlapPolicy: 'skip'
+	});
 
 	$effect(() => {
 		if (!open) return;
@@ -68,6 +76,7 @@
 			keepMonthly: inputText(values.retention.keepMonthly),
 			keepYearly: inputText(values.retention.keepYearly)
 		};
+		schedule = { ...values.schedule };
 	});
 
 	async function submit(event: SubmitEvent): Promise<void> {
@@ -78,7 +87,8 @@
 			sources,
 			excludes,
 			tags,
-			retention: { ...retention }
+			retention: { ...retention },
+			schedule: { ...schedule }
 		});
 		if (saved) open = false;
 	}
@@ -113,7 +123,7 @@
 				>
 					<option value="" disabled>Select a repository</option>
 					{#each repositories as repository (repository.id)}
-						<option value={repository.id}>{repository.name} · {repository.type}</option>
+						<option value={repository.id}>{repository.name}</option>
 					{/each}
 				</select>
 			</div>
@@ -214,6 +224,8 @@
 				</div>
 			</div>
 		</fieldset>
+
+		<ScheduleFields idPrefix="plan-schedule" bind:schedule />
 
 		{#if error}<Alert variant="error" title="Plan not saved">{error}</Alert>{/if}
 

@@ -193,8 +193,10 @@
 	mode={formMode}
 	hook={formTarget}
 	saving={hooksState.mutating}
+	testing={hooksState.testingId !== null}
 	error={hooksState.error}
 	onSubmit={submitHook}
+	onTest={async () => (formTarget ? testHook(hooksState, api, formTarget.id) : false)}
 />
 
 <ConfirmDialog

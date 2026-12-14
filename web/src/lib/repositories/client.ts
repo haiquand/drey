@@ -7,7 +7,9 @@ import type {
 	Repository,
 	RepositoryApi,
 	TokenCreation,
-	UpdateRepositoryRequest
+	UpdateRepositoryRequest,
+	ValidateRepositoryPathRequest,
+	ValidateRepositoryPathResponse
 } from './flow';
 
 type ErrorModel = components['schemas']['ErrorModel'];
@@ -92,6 +94,10 @@ export function createRepositoriesApi(): RepositoryApi {
 				params: { path: { repoID: repoId, tokenID: tokenId } }
 			});
 			ensureOk(result);
+		},
+
+		async validatePath(input: ValidateRepositoryPathRequest): Promise<ValidateRepositoryPathResponse> {
+			return unwrap(await api.POST('/api/v1/repos/validate-path', { body: input }));
 		}
 	};
 }

@@ -1,4 +1,11 @@
 import type { components } from '$lib/api/schema';
+import {
+	buildScheduleRequest,
+	emptyScheduleForm,
+	scheduleToForm,
+	type ScheduleFormValues,
+	type ScheduleRequest
+} from '$lib/schedule';
 
 export type Procedure = components['schemas']['ProcedureResponse'];
 export type ProcedureRun = components['schemas']['ProcedureRunResponse'];
@@ -32,6 +39,7 @@ export interface ProcedureFormValues {
 	/** Pretty-printed JSON definition (steps for graph, stages for stages). */
 	definition: string;
 	hooks: HookSelection;
+	schedule: ScheduleFormValues;
 }
 
 export type ProcedureApi = {
@@ -131,7 +139,8 @@ export function emptyProcedureForm(mode: ProcedureMode = 'graph'): ProcedureForm
 		name: '',
 		mode,
 		definition: procedureTemplate(mode),
-		hooks: emptyHookSelection()
+		hooks: emptyHookSelection(),
+		schedule: emptyScheduleForm()
 	};
 }
 
@@ -169,7 +178,8 @@ export function procedureToForm(procedure: Procedure): ProcedureFormValues {
 		name: procedure.name,
 		mode,
 		definition: JSON.stringify(procedure.definition ?? procedureTemplate(mode), null, 2),
-		hooks: hooksFromProcedure(procedure.hooks)
+		hooks: hooksFromProcedure(procedure.hooks),
+		schedule: scheduleToForm(procedure.schedule)
 	};
 }
 
@@ -290,13 +300,16 @@ export function buildProcedurePayload(values: ProcedureFormValues): ProcedurePay
 	}
 	const parsed = parseProcedureDefinition(values.definition, values.mode);
 	if (!parsed.ok) return parsed;
+	const schedule = buildScheduleRequest(values.schedule);
+	if (!schedule.ok) return { ok: false, error: schedule.error };
 	return {
 		ok: true,
 		payload: {
 			name,
 			mode: values.mode,
 			definition: parsed.definition,
-			hooks: buildHooksMap(values.hooks)
+			hooks: buildHooksMap(values.hooks),
+			schedule: schedule.payload
 		}
 	};
 }
@@ -307,7 +320,8 @@ export function toUpdateProcedureRequest(payload: CreateProcedureRequest): Updat
 		name: payload.name,
 		mode: payload.mode,
 		definition: payload.definition,
-		hooks: payload.hooks
+		hooks: payload.hooks,
+		schedule: payload.schedule
 	};
 }
 

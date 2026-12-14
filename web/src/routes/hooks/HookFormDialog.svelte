@@ -18,8 +18,10 @@
 		mode: 'create' | 'edit';
 		hook?: Hook | null;
 		saving?: boolean;
+		testing?: boolean;
 		error?: string | null;
 		onSubmit: (values: HookFormValues) => Promise<boolean>;
+		onTest?: () => Promise<boolean>;
 	}
 
 	let {
@@ -27,8 +29,10 @@
 		mode,
 		hook = null,
 		saving = false,
+		testing = false,
 		error = null,
-		onSubmit
+		onSubmit,
+		onTest
 	}: Props = $props();
 
 	let name = $state('');
@@ -145,12 +149,12 @@
 				bind:value={bodyTemplate}
 				rows="4"
 				spellcheck={false}
-				placeholder={'{"status":"{{.Status}}","run":"{{.RunID}}"}'}
+				placeholder={'{"status":"{{status}}","run":"{{run_id}}"}'}
 				class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs text-slate-900 shadow-sm outline-none transition placeholder:text-slate-400 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
 			></textarea>
 			<p class="text-xs text-slate-500 dark:text-slate-400">
-				Placeholders: <code>{'{{.ProcedureName}}'}</code>, <code>{'{{.RunID}}'}</code>,
-				<code>{'{{.Status}}'}</code>, <code>{'{{.ErrorMsg}}'}</code>.
+				Placeholders: <code>{'{{procedure_name}}'}</code>, <code>{'{{run_id}}'}</code>,
+				<code>{'{{status}}'}</code>, <code>{'{{error_msg}}'}</code>.
 			</p>
 		</div>
 
@@ -205,7 +209,17 @@
 
 		{#if error}<Alert variant="error" title="Hook not saved">{error}</Alert>{/if}
 
-		<div class="flex justify-end">
+		<div class="flex flex-wrap justify-end gap-2">
+			{#if onTest}
+				<Button
+					variant="secondary"
+					onclick={() => void onTest?.()}
+					disabled={saving || testing || !hook}
+					title={hook ? 'Send a test request with the stored config' : 'Save the hook before testing it'}
+				>
+					{testing ? 'Testing…' : 'Test hook'}
+				</Button>
+			{/if}
 			<Button type="submit" disabled={saving}>
 				{saving ? 'Saving…' : mode === 'create' ? 'Create hook' : 'Save changes'}
 			</Button>

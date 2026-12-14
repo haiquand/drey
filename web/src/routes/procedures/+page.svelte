@@ -223,9 +223,17 @@
 					<tbody>
 						{#each runsState.runs as run (run.id)}
 							{@const meta = runStatusMeta(run.status)}
+							{@const warningCount = run.warnings?.length ?? 0}
 							<tr class="border-b border-slate-100 last:border-0 dark:border-slate-800/60">
 								<td class="py-2.5 pr-3 font-mono text-xs" title={run.id}>{shortRunID(run.id)}</td>
-								<td class="py-2.5 pr-3"><Badge variant={meta.tone}>{meta.label}</Badge></td>
+								<td class="py-2.5 pr-3">
+									<div class="flex flex-wrap gap-1">
+										<Badge variant={meta.tone}>{meta.label}</Badge>
+										{#if warningCount > 0}
+											<Badge variant="warning">{warningCount} warning{warningCount === 1 ? '' : 's'}</Badge>
+										{/if}
+									</div>
+								</td>
 								<td class="py-2.5 pr-3 text-xs">{run.trigger}</td>
 								<td class="py-2.5 pr-3 whitespace-nowrap text-xs text-slate-500 dark:text-slate-400">
 									{formatTimestamp(run.started_at)}

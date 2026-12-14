@@ -4,6 +4,8 @@
 	import Badge from '$lib/components/Badge.svelte';
 	import Button from '$lib/components/Button.svelte';
 	import Card from '$lib/components/Card.svelte';
+	import CopyButton from '$lib/components/CopyButton.svelte';
+	import { api } from '$lib/api/client';
 	import { createRepositoriesApi } from '$lib/repositories/client';
 	import {
 		MASKED_PASSWORD,
@@ -19,7 +21,9 @@
 		type RepoToken,
 		type Repository,
 		type RepositoryFormValues,
-		type RepositoriesState
+		type RepositoriesState,
+		type RepositoryOrigin,
+		type ValidateRepositoryPathResponse
 	} from '$lib/repositories/flow';
 	import ConfirmDialog from './ConfirmDialog.svelte';
 	import RepositoryFormDialog from './RepositoryFormDialog.svelte';
@@ -42,15 +46,40 @@
 	let revealOpen = $state(false);
 	let revealPlaintext = $state<string | null>(null);
 	let revealTokenName = $state('Agent token');
+	let defaultRepoDir = $state('');
 
 	const dateFormatter = new Intl.DateTimeFormat(undefined, {
 		dateStyle: 'medium',
 		timeStyle: 'short'
 	});
 
-	onMount(() => {
-		void loadRepositories(repoState, client);
+	onMount(async () => {
+		await Promise.all([loadRepositories(repoState, client), loadDefaultRepoDir()]);
 	});
+
+	async function loadDefaultRepoDir(): Promise<void> {
+		try {
+			const { data, error, response } = await api.GET('/api/v1/state');
+			if (error || !response.ok || !data) return;
+			defaultRepoDir = data.default_repo_dir ?? '';
+		} catch {
+			defaultRepoDir = '';
+		}
+	}
+
+	async function validateRepositoryPath(
+		location: string,
+		origin: RepositoryOrigin
+	): Promise<ValidateRepositoryPathResponse> {
+		const { data, error, response } = await api.POST('/api/v1/repos/validate-path', {
+			body: { path: location, origin, type: 'local' }
+		});
+		if (error || !response.ok || !data) {
+			const problem = error as { detail?: string; title?: string } | undefined;
+			throw new Error(problem?.detail || problem?.title || `Path validation failed with HTTP ${response.status}.`);
+		}
+		return data;
+	}
 
 	$effect(() => {
 		if (!revealOpen && revealPlaintext !== null) {
@@ -184,14 +213,21 @@
 				<ul class="divide-y divide-slate-200 dark:divide-slate-800">
 					{#each repoState.repositories as repository (repository.id)}
 						<li>
-							<button
-								type="button"
-								class="w-full p-4 text-left transition hover:bg-slate-50 dark:hover:bg-slate-800/60 {repoState.selectedId ===
+							<div
+								role="button"
+								tabindex="0"
+								class="w-full cursor-pointer p-4 text-left transition hover:bg-slate-50 dark:hover:bg-slate-800/60 {repoState.selectedId ===
 								repository.id
 									? 'bg-indigo-50/70 dark:bg-indigo-500/10'
 									: ''}"
 								aria-current={repoState.selectedId === repository.id ? 'true' : undefined}
 								onclick={() => handleSelect(repository.id)}
+								onkeydown={(event) => {
+									if (event.key === 'Enter' || event.key === ' ') {
+										event.preventDefault();
+										void handleSelect(repository.id);
+									}
+								}}
 							>
 								<div class="flex flex-wrap items-center justify-between gap-2">
 									<span class="truncate text-sm font-semibold">{repository.name}</span>
@@ -202,13 +238,19 @@
 										<Badge variant={originVariant(repository.origin)}>{repository.origin}</Badge>
 									</span>
 								</div>
+								<div class="mt-1 flex items-center gap-1">
+									<span class="truncate font-mono text-xs text-slate-500 dark:text-slate-400">
+										{repository.id}
+									</span>
+									<CopyButton value={repository.id} label="Copy ID" />
+								</div>
 								<p class="mt-1 truncate font-mono text-xs text-slate-500 dark:text-slate-400">
 									{repository.location}
 								</p>
 								<p class="mt-1 truncate text-xs text-slate-500 dark:text-slate-400">
 									Managed by {repository.managed_by}
 								</p>
-							</button>
+							</div>
 						</li>
 					{/each}
 				</ul>
@@ -234,6 +276,15 @@
 					</div>
 
 					<dl class="mt-6 grid gap-4 sm:grid-cols-2">
+						<div class="sm:col-span-2">
+							<dt class="text-xs font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400">
+								Repository ID
+							</dt>
+							<dd class="mt-1 flex flex-wrap items-center gap-2">
+								<span class="break-all font-mono text-xs">{selected.id}</span>
+								<CopyButton value={selected.id} label="Copy ID" />
+							</dd>
+						</div>
 						<div>
 							<dt class="text-xs font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400">
 								Location
@@ -302,9 +353,11 @@
 	bind:open={formOpen}
 	mode={formMode}
 	repository={formTarget}
+	defaultRepoDir={defaultRepoDir}
 	saving={repoState.mutating}
 	error={repoState.error}
 	onSubmit={submitRepository}
+	onValidatePath={validateRepositoryPath}
 />
 
 <ConfirmDialog

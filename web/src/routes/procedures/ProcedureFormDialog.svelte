@@ -4,6 +4,7 @@
 	import Button from '$lib/components/Button.svelte';
 	import Dialog from '$lib/components/Dialog.svelte';
 	import Input from '$lib/components/Input.svelte';
+	import ScheduleFields from '$lib/components/ScheduleFields.svelte';
 	import type { Hook } from '$lib/hooks/flow';
 	import {
 		HOOK_TRIGGERS,
@@ -16,6 +17,7 @@
 		type ProcedureFormValues,
 		type ProcedureMode
 	} from '$lib/procedures/flow';
+	import type { ScheduleFormValues } from '$lib/schedule';
 
 	interface Props {
 		open?: boolean;
@@ -41,6 +43,7 @@
 	let formMode = $state<ProcedureMode>('graph');
 	let definition = $state('');
 	let hooks = $state<HookSelection>(emptyProcedureForm().hooks);
+	let schedule = $state<ScheduleFormValues>(emptyProcedureForm().schedule);
 	let lastKey = $state('');
 
 	$effect(() => {
@@ -53,6 +56,7 @@
 		formMode = values.mode;
 		definition = values.definition;
 		hooks = values.hooks;
+		schedule = { ...values.schedule };
 	});
 
 	function changeMode(event: Event): void {
@@ -76,7 +80,13 @@
 
 	async function submit(event: SubmitEvent): Promise<void> {
 		event.preventDefault();
-		const saved = await onSubmit({ name, mode: formMode, definition, hooks });
+		const saved = await onSubmit({
+			name,
+			mode: formMode,
+			definition,
+			hooks,
+			schedule: { ...schedule }
+		});
 		if (saved) open = false;
 	}
 </script>
@@ -165,6 +175,8 @@
 				{/each}
 			</div>
 		</div>
+
+		<ScheduleFields idPrefix="procedure-schedule" bind:schedule />
 
 		{#if error}<Alert variant="error" title="Procedure not saved">{error}</Alert>{/if}
 
