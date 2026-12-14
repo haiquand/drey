@@ -20,6 +20,7 @@ type stateCountsResponse struct {
 
 type stateResponse struct {
 	Version             versionResponse        `json:"version"`
+	DefaultRepoDir      string                 `json:"default_repo_dir,omitempty"`
 	Repositories        []repositoryResponse   `json:"repositories"`
 	Plans               []planResponse         `json:"plans"`
 	RecentRuns          []runResponse          `json:"recent_runs"`
@@ -78,6 +79,7 @@ func (s *Server) getState(ctx context.Context, _ *struct{}) (*stateOutput, error
 			Version:   s.version,
 			GoVersion: runtime.Version(),
 		},
+		DefaultRepoDir:      s.repoDir,
 		Repositories:        repoOut,
 		Plans:               planOut,
 		RecentRuns:          runOut,

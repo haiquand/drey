@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -251,6 +252,21 @@ func newTestStore(t *testing.T) *store.Store {
 		}
 	})
 	return st
+}
+
+func TestDocsEndpointServesHTML(t *testing.T) {
+	env := newTestEnv(t)
+	rec := env.request(http.MethodGet, "/docs", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	if contentType := rec.Header().Get("Content-Type"); !strings.Contains(contentType, "text/html") {
+		t.Fatalf("Content-Type = %q, want HTML", contentType)
+	}
+	body := strings.ToLower(rec.Body.String())
+	if !strings.Contains(body, "swagger") && !strings.Contains(body, "api") && !strings.Contains(body, "docs") {
+		t.Fatalf("docs body does not look like interactive documentation: %q", rec.Body.String())
+	}
 }
 
 func newTestEnv(t *testing.T, mutate ...func(*Config)) *testEnv {

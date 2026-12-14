@@ -133,6 +133,20 @@ func TestGetStatePopulatedMasksPasswordsAndCounts(t *testing.T) {
 	}
 }
 
+func TestGetStateIncludesDefaultRepoDir(t *testing.T) {
+	const repoDir = "/var/lib/drey/restic-repos"
+	env := newTestEnv(t, func(cfg *Config) { cfg.RepoDir = repoDir })
+	rec := env.request(http.MethodGet, "/api/v1/state", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var body stateResponse
+	decodeBody(t, rec, &body)
+	if body.DefaultRepoDir != repoDir {
+		t.Fatalf("default_repo_dir = %q, want %q", body.DefaultRepoDir, repoDir)
+	}
+}
+
 func TestGetStateRequiresAdminToken(t *testing.T) {
 	env := newTestEnv(t, func(cfg *Config) { cfg.AdminToken = testAdminToken })
 

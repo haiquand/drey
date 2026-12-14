@@ -115,6 +115,42 @@ func TestDownloadSnapshotFile(t *testing.T) {
 	}
 }
 
+func TestDownloadSnapshotDirectoryZip(t *testing.T) {
+	env := newTestEnv(t)
+	repository := env.createRepositoryViaStore("download-zip", "/srv/restic/dlzip", "p")
+	const snapshotID = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+	rec := env.request(http.MethodGet, "/api/v1/repos/"+repository.ID+"/snapshots/"+snapshotID+"/file?archive=zip&path=/home/drey/docs", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("Content-Type"); got != "application/zip" {
+		t.Fatalf("Content-Type = %q, want application/zip", got)
+	}
+	if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+		t.Fatalf("X-Content-Type-Options = %q", got)
+	}
+	if got := rec.Header().Get("Content-Disposition"); got != `attachment; filename="docs.zip"` {
+		t.Fatalf("Content-Disposition = %q", got)
+	}
+
+	env.restic.mu.Lock()
+	calls := append([]core.DumpOptions(nil), env.restic.dumpCalls...)
+	env.restic.mu.Unlock()
+	if len(calls) != 1 || calls[0].FilePath != "/home/drey/docs" ||
+		calls[0].Archive != "zip" || !calls[0].IsDirectory || calls[0].SnapshotID != snapshotID {
+		t.Fatalf("dump calls = %+v", calls)
+	}
+
+	root := env.request(http.MethodGet, "/api/v1/repos/"+repository.ID+"/snapshots/"+snapshotID+"/file?archive=zip", nil)
+	if root.Code != http.StatusOK {
+		t.Fatalf("root status = %d, want 200: %s", root.Code, root.Body.String())
+	}
+	if got := root.Header().Get("Content-Disposition"); got != `attachment; filename="snapshot-`+snapshotID+`.zip"` {
+		t.Fatalf("root Content-Disposition = %q", got)
+	}
+}
+
 func TestDownloadSnapshotFileSanitizesFilename(t *testing.T) {
 	env := newTestEnv(t)
 	repository := env.createRepositoryViaStore("download-name", "/srv/restic/dlname", "p")

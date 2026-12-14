@@ -139,17 +139,33 @@ func (s *Server) handleDownloadSnapshotFile(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	filePath, err := validateSnapshotPath("path", r.URL.Query().Get("path"), true)
+	archive := snapshotArchiveRequested(r)
+	rawPath := r.URL.Query().Get("path")
+	if archive && strings.TrimSpace(rawPath) == "" {
+		// The root directory is a valid archive target; an omitted path means
+		// "the whole snapshot" for directory downloads.
+		rawPath = "/"
+	}
+	filePath, err := validateSnapshotPath("path", rawPath, true)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
 
-	stream := &snapshotFileWriter{w: w, filename: sanitizedFilename(filePath)}
+	filename := sanitizedFilename(filePath)
+	contentType := "application/octet-stream"
+	opts := core.DumpOptions{SnapshotID: snapshotID, FilePath: filePath}
+	if archive {
+		filename = archiveFilename(filePath, snapshotID)
+		contentType = "application/zip"
+		opts.Archive = "zip"
+		opts.IsDirectory = true
+	}
+	stream := &snapshotFileWriter{w: w, filename: filename, contentType: contentType}
 	dumpErr := runner.Dump(r.Context(), core.Repository{
 		Location: repository.Location,
 		Password: string(password),
-	}, core.DumpOptions{SnapshotID: snapshotID, FilePath: filePath}, stream)
+	}, opts, stream)
 
 	if dumpErr != nil {
 		if !stream.started {
@@ -208,13 +224,18 @@ func errorCodeForStatus(status int) string {
 // a restic failure (missing snapshot/file) can still produce a clean error
 // status instead of a truncated 200.
 type snapshotFileWriter struct {
-	w        http.ResponseWriter
-	filename string
-	started  bool
+	w           http.ResponseWriter
+	filename    string
+	contentType string
+	started     bool
 }
 
 func (fw *snapshotFileWriter) start() {
-	fw.w.Header().Set("Content-Type", "application/octet-stream")
+	contentType := fw.contentType
+	if contentType == "" {
+		contentType = "application/octet-stream"
+	}
+	fw.w.Header().Set("Content-Type", contentType)
 	fw.w.Header().Set("X-Content-Type-Options", "nosniff")
 	fw.w.Header().Set("Cache-Control", "no-store")
 	fw.w.Header().Set("Content-Disposition", "attachment; filename=\""+fw.filename+"\"")
@@ -227,6 +248,46 @@ func (fw *snapshotFileWriter) Write(p []byte) (int, error) {
 		fw.start()
 	}
 	return fw.w.Write(p)
+}
+
+// snapshotArchiveRequested reports whether the caller asked for a directory
+// archive. Several query spellings are accepted so clients can use the most
+// natural one; single-file downloads keep their historical behaviour.
+func snapshotArchiveRequested(r *http.Request) bool {
+	if strings.HasSuffix(strings.TrimRight(r.URL.Path, "/"), "/archive") {
+		return true
+	}
+	query := r.URL.Query()
+	switch strings.ToLower(strings.TrimSpace(query.Get("archive"))) {
+	case "zip", "1", "true":
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(query.Get("format"))) {
+	case "zip":
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(query.Get("type"))) {
+	case "dir", "directory", "zip":
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(query.Get("dir"))) {
+	case "1", "true", "zip":
+		return true
+	}
+	if rawPath := query.Get("path"); rawPath != "" && rawPath != "/" && strings.HasSuffix(rawPath, "/") {
+		return true
+	}
+	return strings.Contains(strings.ToLower(r.Header.Get("Accept")), "application/zip")
+}
+
+// archiveFilename builds a sanitized `<directory>.zip` attachment name. The
+// root directory becomes snapshot-<id>.zip rather than a bare ".zip".
+func archiveFilename(filePath, snapshotID string) string {
+	base := sanitizedFilename(filePath)
+	if strings.TrimSpace(filePath) == "/" || base == "download" {
+		base = "snapshot-" + sanitizedFilename(snapshotID)
+	}
+	return base + ".zip"
 }
 
 // sanitizedFilename derives a safe attachment filename from a snapshot path:

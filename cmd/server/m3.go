@@ -28,7 +28,14 @@ type m3Dependencies struct {
 }
 
 func newM3Dependencies(st *store.Store, runner *core.Runner, bus *core.EventBus, restHandler interface{ InvalidateRepository(string) }, adminToken string, logger *slog.Logger) (*m3Dependencies, error) {
-	dispatcher := hooks.NewDispatcher(st, hooks.WithLogger(logger))
+	return newM3DependenciesWithRepoDir(st, runner, bus, restHandler, adminToken, "", logger)
+}
+
+func newM3DependenciesWithRepoDir(st *store.Store, runner *core.Runner, bus *core.EventBus, restHandler interface{ InvalidateRepository(string) }, adminToken, repoDir string, logger *slog.Logger) (*m3Dependencies, error) {
+	dispatcher := hooks.NewDispatcher(st,
+		hooks.WithLogger(logger),
+		hooks.WithAuditSink(recordHookFailure(st, bus, logger)),
+	)
 	state := &procedureStateAdapter{st: st}
 	approvals := procedure.NewApprovalManager(procedure.ApprovalManagerConfig{Events: bus, State: &approvalStateAdapter{st: st}})
 	engine := procedure.NewEngine(procedure.EngineConfig{
@@ -51,6 +58,7 @@ func newM3Dependencies(st *store.Store, runner *core.Runner, bus *core.EventBus,
 		Procedures:           runtime,
 		Schedules:            sched,
 		Hooks:                dispatcher,
+		RepoDir:              repoDir,
 		Version:              versionString(),
 		AdminToken:           adminToken,
 		Logger:               logger,
@@ -64,6 +72,42 @@ func newM3Dependencies(st *store.Store, runner *core.Runner, bus *core.EventBus,
 		runtime: runtime, approvals: approvals,
 		hooks: dispatcher, scheduler: sched, apiServer: apiServer,
 	}, nil
+}
+
+// recordHookFailure persists failed lifecycle hook deliveries as non-fatal
+// warnings and republishes them on the event bus. Hook failures never change a
+// procedure run's terminal status.
+func recordHookFailure(st *store.Store, bus *core.EventBus, logger *slog.Logger) func(hooks.Event) {
+	return func(event hooks.Event) {
+		if !event.Failed() || strings.TrimSpace(event.RunID) == "" {
+			return
+		}
+		message := strings.TrimSpace(event.Err.Error())
+		warning := store.ProcedureRunWarning{
+			HookID:     event.HookID,
+			HookName:   event.HookName,
+			Trigger:    string(event.Trigger),
+			StatusCode: event.StatusCode,
+			Message:    message,
+			At:         event.Time,
+		}
+		if _, err := st.AppendProcedureRunWarnings(context.Background(), event.RunID, warning); err != nil {
+			logger.Warn("persist hook warning failed",
+				"run_id", event.RunID, "hook_id", event.HookID, "error", err)
+		}
+		if bus != nil {
+			bus.Publish(core.Event{
+				Type:    core.EventRunWarning,
+				RunID:   event.RunID,
+				Message: message,
+				Warnings: []core.Warning{{
+					Message: message,
+					Item:    event.HookID,
+					Source:  "hook",
+				}},
+			})
+		}
+	}
 }
 
 func versionString() string { return version.Version }

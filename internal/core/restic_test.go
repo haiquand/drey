@@ -252,6 +252,22 @@ func fakeResticMain(args []string) int {
 		}
 		fmt.Print("dumped-content")
 		return 0
+	case "fake://dump-zip":
+		if op != "dump" {
+			return 44
+		}
+		hasArchive := false
+		for i := 0; i+1 < len(args); i++ {
+			if args[i] == "--archive" && args[i+1] == "zip" {
+				hasArchive = true
+			}
+		}
+		if !hasArchive {
+			fmt.Fprintln(os.Stderr, "fake restic: missing --archive zip")
+			return 44
+		}
+		fmt.Print("zip-content")
+		return 0
 	case "fake://dump-cancel":
 		if op != "dump" {
 			return 44

@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -162,6 +163,16 @@ func (s *Server) registerOperations(api huma.API) {
 		Tags:          []string{"repositories"},
 		DefaultStatus: http.StatusNoContent,
 	}, s.deleteRepository)
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "validateRepositoryPath",
+		Method:        http.MethodPost,
+		Path:          apiPrefix + "/repos/validate-path",
+		Summary:       "Validate a local repository path for init or attach",
+		Tags:          []string{"repositories"},
+		MaxBodyBytes:  MaxRequestBodyBytes,
+		DefaultStatus: http.StatusOK,
+	}, s.validateRepositoryPath)
 
 	huma.Register(api, huma.Operation{
 		OperationID: "listRepoTokens",
@@ -376,6 +387,11 @@ func (s *Server) createRepository(ctx context.Context, in *createRepositoryInput
 	resticRepo := core.Repository{Location: location, Password: req.Password}
 	switch origin {
 	case store.RepoOriginInit:
+		if repoType == store.RepoTypeLocal {
+			if err := validateInitDirectory(location); err != nil {
+				return nil, err
+			}
+		}
 		if _, err := s.restic.Init(ctx, resticRepo, core.InitOptions{}); err != nil {
 			return nil, apiResticError(err, []byte(req.Password))
 		}
@@ -515,11 +531,18 @@ func (s *Server) listSnapshots(ctx context.Context, in *snapshotsInput) (*snapsh
 	if err != nil {
 		return nil, apiResticStatusError(http.StatusBadGateway, err, password)
 	}
-	snapshots := result.Snapshots
-	if snapshots == nil {
-		snapshots = []core.Snapshot{}
+	snapshots := append([]core.Snapshot(nil), result.Snapshots...)
+	sort.SliceStable(snapshots, func(i, j int) bool {
+		if snapshots[i].Time.Equal(snapshots[j].Time) {
+			return snapshots[i].ID > snapshots[j].ID
+		}
+		return snapshots[i].Time.After(snapshots[j].Time)
+	})
+	out := make([]snapshotResponse, 0, len(snapshots))
+	for i := range snapshots {
+		out = append(out, snapshotResponse{Snapshot: snapshots[i], IsLatest: i == 0})
 	}
-	return &snapshotsOutput{Body: snapshotListResponse{Snapshots: snapshots, Count: len(snapshots)}}, nil
+	return &snapshotsOutput{Body: snapshotListResponse{Snapshots: out, Count: len(out)}}, nil
 }
 
 func (s *Server) listPlans(ctx context.Context, _ *struct{}) (*planListOutput, error) {

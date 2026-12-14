@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -52,6 +54,132 @@ func TestCreateRepositoryInit(t *testing.T) {
 	}
 	if strings.Contains(rec.Body.String(), "init-secret") {
 		t.Fatalf("response leaks the password: %s", rec.Body.String())
+	}
+}
+
+func TestCreateRepositoryInitDirectorySafety(t *testing.T) {
+	env := newTestEnv(t)
+	root := t.TempDir()
+
+	resticPath := filepath.Join(root, "existing-restic")
+	if err := os.Mkdir(resticPath, 0o755); err != nil {
+		t.Fatalf("Mkdir(restic) error = %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(resticPath, "config"), []byte(`{"version":2}`), 0o600); err != nil {
+		t.Fatalf("WriteFile(config) error = %v", err)
+	}
+	rec := env.request(http.MethodPost, "/api/v1/repos", map[string]any{
+		"name": "existing-restic", "type": "local", "location": resticPath,
+		"origin": "init", "password": "p",
+	})
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("existing restic status = %d, want 409: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(strings.ToLower(rec.Body.String()), "attach") {
+		t.Fatalf("existing restic error does not guide to attach: %s", rec.Body.String())
+	}
+
+	nonEmpty := filepath.Join(root, "non-empty")
+	if err := os.Mkdir(nonEmpty, 0o755); err != nil {
+		t.Fatalf("Mkdir(non-empty) error = %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(nonEmpty, "notes.txt"), []byte("keep"), 0o600); err != nil {
+		t.Fatalf("WriteFile(notes) error = %v", err)
+	}
+	rec = env.request(http.MethodPost, "/api/v1/repos", map[string]any{
+		"name": "non-empty", "type": "local", "location": nonEmpty,
+		"origin": "init", "password": "p",
+	})
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("non-empty status = %d, want 409: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(strings.ToLower(rec.Body.String()), "already contains other files") {
+		t.Fatalf("non-empty error lacks warning: %s", rec.Body.String())
+	}
+
+	initCalls, _, _, _ := env.restic.counts()
+	if initCalls != 0 {
+		t.Fatalf("init calls = %d, want 0 for refused paths", initCalls)
+	}
+
+	empty := filepath.Join(root, "empty")
+	if err := os.Mkdir(empty, 0o755); err != nil {
+		t.Fatalf("Mkdir(empty) error = %v", err)
+	}
+	rec = env.request(http.MethodPost, "/api/v1/repos", map[string]any{
+		"name": "empty", "type": "local", "location": empty,
+		"origin": "init", "password": "p",
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("empty directory status = %d, want 201: %s", rec.Code, rec.Body.String())
+	}
+	initCalls, _, _, _ = env.restic.counts()
+	if initCalls != 1 {
+		t.Fatalf("init calls = %d, want 1 for empty directory", initCalls)
+	}
+}
+
+func TestValidateRepositoryPath(t *testing.T) {
+	env := newTestEnv(t)
+	root := t.TempDir()
+
+	missing := filepath.Join(root, "missing", "prod")
+	rec := env.request(http.MethodPost, "/api/v1/repos/validate-path", map[string]any{
+		"path": missing, "origin": "init",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("missing status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var body validateRepositoryPathResponse
+	decodeBody(t, rec, &body)
+	if body.State != "missing" || !body.ValidForInit || body.ValidForAttach ||
+		body.SuggestedName != "prod" || body.Exists {
+		t.Fatalf("missing response = %+v", body)
+	}
+
+	empty := filepath.Join(root, "empty")
+	if err := os.Mkdir(empty, 0o755); err != nil {
+		t.Fatalf("Mkdir(empty) error = %v", err)
+	}
+	rec = env.request(http.MethodPost, "/api/v1/repos/validate-path", map[string]any{"path": empty})
+	decodeBody(t, rec, &body)
+	if body.State != "empty_directory" || !body.ValidForInit || !body.IsEmpty || !body.IsDirectory {
+		t.Fatalf("empty response = %+v", body)
+	}
+
+	resticPath := filepath.Join(root, "restic")
+	if err := os.Mkdir(resticPath, 0o755); err != nil {
+		t.Fatalf("Mkdir(restic) error = %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(resticPath, "config"), []byte(`{"version":2}`), 0o600); err != nil {
+		t.Fatalf("WriteFile(config) error = %v", err)
+	}
+	rec = env.request(http.MethodPost, "/api/v1/repos/validate-path", map[string]any{
+		"location": resticPath, "origin": "attach",
+	})
+	decodeBody(t, rec, &body)
+	if body.State != "restic_repository" || body.ValidForInit || !body.ValidForAttach ||
+		!body.IsResticRepository || body.SuggestedName != "restic" {
+		t.Fatalf("restic response = %+v", body)
+	}
+
+	nonEmpty := filepath.Join(root, "non-empty")
+	if err := os.Mkdir(nonEmpty, 0o755); err != nil {
+		t.Fatalf("Mkdir(non-empty) error = %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(nonEmpty, "notes.txt"), []byte("keep"), 0o600); err != nil {
+		t.Fatalf("WriteFile(notes) error = %v", err)
+	}
+	rec = env.request(http.MethodPost, "/api/v1/repos/validate-path", map[string]any{"path": nonEmpty})
+	decodeBody(t, rec, &body)
+	if body.State != "non_empty_directory" || body.ValidForInit || body.ValidForAttach ||
+		!strings.Contains(strings.ToLower(body.Warning), "already contains other files") {
+		t.Fatalf("non-empty response = %+v", body)
+	}
+
+	rec = env.request(http.MethodPost, "/api/v1/repos/validate-path", map[string]any{"path": "relative/path"})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("relative path status = %d, want 400", rec.Code)
 	}
 }
 
