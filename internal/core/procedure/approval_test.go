@@ -433,3 +433,108 @@ func TestEngineApprovalManagerApproveRejectAndTimeout(t *testing.T) {
 		}
 	})
 }
+
+type blockingApprovalState struct {
+	entered  chan struct{}
+	release  chan struct{}
+	waitErr  error
+	mu       sync.Mutex
+	waiting  []procedure.ApprovalRequest
+	outcomes []procedure.ApprovalOutcome
+}
+
+func (s *blockingApprovalState) MarkWaitingApproval(_ context.Context, request procedure.ApprovalRequest) error {
+	close(s.entered)
+	<-s.release
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.waitErr != nil {
+		return s.waitErr
+	}
+	s.waiting = append(s.waiting, request)
+	return nil
+}
+
+func (s *blockingApprovalState) MarkApprovalOutcome(_ context.Context, _ procedure.ApprovalRequest, outcome procedure.ApprovalOutcome) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.outcomes = append(s.outcomes, outcome)
+	return nil
+}
+
+func TestApprovalManagerEntryExistsBeforeWaitingIsPersisted(t *testing.T) {
+	bus := core.NewEventBus()
+	defer bus.Close()
+	sub := bus.SubscribeRun(context.Background(), "run-before-persist", 16)
+	defer sub.Close()
+	state := &blockingApprovalState{entered: make(chan struct{}), release: make(chan struct{})}
+	manager := procedure.NewApprovalManager(procedure.ApprovalManagerConfig{Events: bus, State: state})
+
+	await := make(chan struct {
+		decision procedure.ApprovalDecision
+		err      error
+	}, 1)
+	go func() {
+		decision, err := manager.AwaitApproval(context.Background(), procedure.ApprovalRequest{
+			RunID: "run-before-persist", StepID: "approve", Deadline: time.Now().Add(time.Hour),
+		})
+		await <- struct {
+			decision procedure.ApprovalDecision
+			err      error
+		}{decision, err}
+	}()
+
+	select {
+	case <-state.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("MarkWaitingApproval was not called")
+	}
+	// The entry must already be visible while the store write is still in
+	// flight, otherwise a caller polling waiting_approval can race Approve.
+	if !manager.Pending("run-before-persist", "approve") {
+		t.Fatal("entry was not registered before MarkWaitingApproval")
+	}
+	if err := manager.Approve("run-before-persist", "approve", "alice"); err != nil {
+		t.Fatalf("Approve() while MarkWaitingApproval is in flight error = %v", err)
+	}
+	close(state.release)
+
+	result := <-await
+	if result.err != nil || result.decision != procedure.ApprovalApproved {
+		t.Fatalf("AwaitApproval() = %q, %v, want approved", result.decision, result.err)
+	}
+	types := approvalEventTypes(drainApprovalEvents(t, sub))
+	if len(types) != 1 || types[0] != core.EventApprovalApproved {
+		t.Fatalf("events = %v, want only the approved outcome", types)
+	}
+}
+
+func TestApprovalManagerCleansUpWhenWaitingPersistenceFails(t *testing.T) {
+	waitErr := errors.New("store unavailable")
+	state := &blockingApprovalState{
+		entered: make(chan struct{}), release: make(chan struct{}), waitErr: waitErr,
+	}
+	manager := procedure.NewApprovalManager(procedure.ApprovalManagerConfig{State: state})
+	await := make(chan error, 1)
+	go func() {
+		_, err := manager.AwaitApproval(context.Background(), procedure.ApprovalRequest{
+			RunID: "run-wait-fail", StepID: "approve", Deadline: time.Now().Add(time.Hour),
+		})
+		await <- err
+	}()
+	select {
+	case <-state.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("MarkWaitingApproval was not called")
+	}
+	close(state.release)
+	if err := <-await; !errors.Is(err, waitErr) {
+		t.Fatalf("AwaitApproval() error = %v, want %v", err, waitErr)
+	}
+	if manager.Pending("run-wait-fail", "approve") {
+		t.Fatal("entry still registered after MarkWaitingApproval failed")
+	}
+	if err := manager.Approve("run-wait-fail", "approve", "alice"); !errors.Is(err, procedure.ErrApprovalNotPending) {
+		t.Fatalf("Approve() after persistence failure error = %v, want ErrApprovalNotPending", err)
+	}
+}

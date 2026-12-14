@@ -161,13 +161,10 @@ func (m *ApprovalManager) AwaitApproval(ctx context.Context, request ApprovalReq
 	}
 	entry := newApprovalEntry(request)
 
-	if m.state != nil {
-		if err := m.state.MarkWaitingApproval(ctx, request); err != nil {
-			entry.resolve(ApprovalOutcome{Canceled: true, Err: err})
-			return ApprovalRejected, err
-		}
-	}
-
+	// Register the in-memory gate before persisting waiting_approval. Callers
+	// poll the store for waiting_approval and may approve immediately after they
+	// observe it; publishing the row first left a window where Approve returned
+	// ErrApprovalNotPending because the entry did not exist yet.
 	m.mu.Lock()
 	if _, exists := m.entries[key]; exists {
 		m.mu.Unlock()
@@ -175,8 +172,28 @@ func (m *ApprovalManager) AwaitApproval(ctx context.Context, request ApprovalReq
 		return ApprovalRejected, ErrApprovalAlreadyDecided
 	}
 	m.entries[key] = entry
-	m.publishWaiting(request)
 	m.mu.Unlock()
+
+	if m.state != nil {
+		if err := m.state.MarkWaitingApproval(ctx, request); err != nil {
+			m.mu.Lock()
+			if m.entries[key] == entry {
+				delete(m.entries, key)
+			}
+			m.mu.Unlock()
+			entry.resolve(ApprovalOutcome{Canceled: true, Err: err})
+			return ApprovalRejected, err
+		}
+	}
+
+	// Approve/Reject may have resolved the gate while MarkWaitingApproval was
+	// in flight. Only publish the waiting event if the gate is still unresolved;
+	// the select below then returns the already-recorded outcome immediately.
+	entry.mu.Lock()
+	if !entry.resolved {
+		m.publishWaiting(request)
+	}
+	entry.mu.Unlock()
 
 	timer := time.NewTimer(time.Until(request.Deadline))
 	defer timer.Stop()
