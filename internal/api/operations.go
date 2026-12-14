@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"runtime"
-	"sort"
 	"strconv"
 	"strings"
 
@@ -413,6 +412,7 @@ func (s *Server) createRepository(ctx context.Context, in *createRepositoryInput
 		return nil, apiError(err)
 	}
 	s.invalidateRepo(created.Name)
+	s.invalidateSnapshots(created.ID)
 	return &repositoryOutput{Body: toRepositoryResponse(created)}, nil
 }
 
@@ -451,6 +451,7 @@ func (s *Server) updateRepository(ctx context.Context, in *updateRepositoryInput
 	if updated.Name != current.Name {
 		s.invalidateRepo(updated.Name)
 	}
+	s.invalidateSnapshots(updated.ID)
 	return &repositoryOutput{Body: toRepositoryResponse(updated)}, nil
 }
 
@@ -463,6 +464,7 @@ func (s *Server) deleteRepository(ctx context.Context, in *deleteRepositoryInput
 		return nil, apiError(err)
 	}
 	s.invalidateRepo(repository.Name)
+	s.invalidateSnapshots(repository.ID)
 	return &deleteOutput{}, nil
 }
 
@@ -520,27 +522,13 @@ func (s *Server) listSnapshots(ctx context.Context, in *snapshotsInput) (*snapsh
 	if err != nil {
 		return nil, apiError(err)
 	}
-	password, err := s.store.DecryptRepositoryPassword(repository)
+	entry, err := s.cachedSnapshots(ctx, repository)
 	if err != nil {
-		return nil, apiError(err)
+		return nil, err
 	}
-	result, err := s.restic.Snapshots(ctx, core.Repository{
-		Location: repository.Location,
-		Password: string(password),
-	}, core.SnapshotsOptions{})
-	if err != nil {
-		return nil, apiResticStatusError(http.StatusBadGateway, err, password)
-	}
-	snapshots := append([]core.Snapshot(nil), result.Snapshots...)
-	sort.SliceStable(snapshots, func(i, j int) bool {
-		if snapshots[i].Time.Equal(snapshots[j].Time) {
-			return snapshots[i].ID > snapshots[j].ID
-		}
-		return snapshots[i].Time.After(snapshots[j].Time)
-	})
-	out := make([]snapshotResponse, 0, len(snapshots))
-	for i := range snapshots {
-		out = append(out, snapshotResponse{Snapshot: snapshots[i], IsLatest: i == 0})
+	out := make([]snapshotResponse, 0, len(entry.Snapshots))
+	for i := range entry.Snapshots {
+		out = append(out, snapshotResponse{Snapshot: entry.Snapshots[i], IsLatest: i == 0})
 	}
 	return &snapshotsOutput{Body: snapshotListResponse{Snapshots: out, Count: len(out)}}, nil
 }

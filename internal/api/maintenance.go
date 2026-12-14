@@ -385,6 +385,7 @@ func (s *Server) runRestore(ctx context.Context, cancel context.CancelFunc, runI
 	if _, err := s.finishRun(context.Background(), runID, params); err != nil {
 		s.logger.Error("persist run result", "run_id", runID, "error", err)
 	}
+	s.invalidateSnapshots(repository.ID)
 }
 
 func (s *Server) executeRestore(ctx context.Context, runner Maintenance, runID string, repository *store.Repository, password []byte, opts core.RestoreOptions) (result *core.RestoreResult, err error) {
@@ -474,6 +475,7 @@ func (s *Server) unlockRepository(ctx context.Context, in *unlockInput) (*unlock
 		Location: repository.Location,
 		Password: string(password),
 	}, core.UnlockOptions{RemoveAll: in.Body.RemoveAll})
+	s.invalidateSnapshots(repository.ID)
 	if err != nil {
 		return nil, apiResticStatusError(http.StatusBadGateway, err, password)
 	}

@@ -74,16 +74,26 @@ func (f *fakeScheduleNotifier) count() int {
 }
 
 type fakeHookTester struct {
-	mu     sync.Mutex
-	tested []string
-	result hooks.Result
-	err    error
+	mu      sync.Mutex
+	tested  []string
+	configs []hooks.Config
+	secrets [][]byte
+	result  hooks.Result
+	err     error
 }
 
 func (f *fakeHookTester) TestHook(_ context.Context, hookID string) (hooks.Result, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.tested = append(f.tested, hookID)
+	return f.result, f.err
+}
+
+func (f *fakeHookTester) TestConfig(_ context.Context, cfg hooks.Config, secret []byte) (hooks.Result, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.configs = append(f.configs, cfg)
+	f.secrets = append(f.secrets, append([]byte(nil), secret...))
 	return f.result, f.err
 }
 

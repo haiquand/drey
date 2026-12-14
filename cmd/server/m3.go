@@ -32,6 +32,7 @@ func newM3Dependencies(st *store.Store, runner *core.Runner, bus *core.EventBus,
 }
 
 func newM3DependenciesWithRepoDir(st *store.Store, runner *core.Runner, bus *core.EventBus, restHandler interface{ InvalidateRepository(string) }, adminToken, repoDir string, logger *slog.Logger) (*m3Dependencies, error) {
+	snapshotCache := core.NewSnapshotCache(core.DefaultSnapshotCacheTTL, time.Now)
 	dispatcher := hooks.NewDispatcher(st,
 		hooks.WithLogger(logger),
 		hooks.WithAuditSink(recordHookFailure(st, bus, logger)),
@@ -39,7 +40,7 @@ func newM3DependenciesWithRepoDir(st *store.Store, runner *core.Runner, bus *cor
 	state := &jobStateAdapter{st: st}
 	approvals := job.NewApprovalManager(job.ApprovalManagerConfig{Events: bus, State: &approvalStateAdapter{st: st}})
 	engine := job.NewEngine(job.EngineConfig{
-		Runner:    &jobStepRunner{st: st, runner: runner},
+		Runner:    &jobStepRunner{st: st, runner: runner, snapshotCache: snapshotCache},
 		State:     state,
 		Approvals: approvals,
 		Hooks:     &jobHookAdapter{st: st, dispatcher: dispatcher, logger: logger},
@@ -58,6 +59,7 @@ func newM3DependenciesWithRepoDir(st *store.Store, runner *core.Runner, bus *cor
 		Jobs:                 runtime,
 		Schedules:            sched,
 		Hooks:                dispatcher,
+		SnapshotCache:        snapshotCache,
 		RepoDir:              repoDir,
 		Version:              versionString(),
 		AdminToken:           adminToken,
@@ -498,8 +500,9 @@ func hookIDs(hookMap map[string]any, trigger string) []string {
 }
 
 type jobStepRunner struct {
-	st     *store.Store
-	runner *core.Runner
+	st            *store.Store
+	runner        *core.Runner
+	snapshotCache *core.SnapshotCache
 }
 
 func (r *jobStepRunner) RunStep(ctx context.Context, invocation job.StepInvocation) (job.StepResult, error) {
@@ -549,7 +552,7 @@ func (r *jobStepRunner) RunStep(ctx context.Context, invocation job.StepInvocati
 			opts.Paths = paramStrings(params, "paths")
 		}
 		result, err := r.runner.Backup(ctx, core.Repository{Location: repo.Location, Password: string(password)}, opts)
-		r.finishLegacyRun(ctx, legacyRun.ID, result, err)
+		r.finishLegacyRun(ctx, legacyRun.ID, repo.ID, true, result, err)
 		if err != nil {
 			return job.StepResult{Status: job.StepFailed, Error: err.Error(), Err: err,
 				Output: map[string]any{"run_id": legacyRun.ID}}, err
@@ -578,7 +581,7 @@ func (r *jobStepRunner) RunStep(ctx context.Context, invocation job.StepInvocati
 			return job.StepResult{Status: job.StepFailed, Error: err.Error(), Err: err}, err
 		}
 		result, err := r.runner.Check(ctx, core.Repository{Location: repo.Location, Password: string(password)}, core.CheckOptions{RunID: legacyRun.ID})
-		r.finishLegacyRun(ctx, legacyRun.ID, result, err)
+		r.finishLegacyRun(ctx, legacyRun.ID, repo.ID, false, result, err)
 		if err != nil {
 			return job.StepResult{Status: job.StepFailed, Error: err.Error(), Err: err,
 				Output: map[string]any{"run_id": legacyRun.ID}}, err
@@ -630,7 +633,7 @@ func (r *jobStepRunner) RunStep(ctx context.Context, invocation job.StepInvocati
 			opts.Tags = tags
 		}
 		result, err := r.runner.Forget(ctx, core.Repository{Location: repo.Location, Password: string(password)}, opts)
-		r.finishLegacyRun(ctx, legacyRun.ID, result, err)
+		r.finishLegacyRun(ctx, legacyRun.ID, repo.ID, true, result, err)
 		if err != nil {
 			return job.StepResult{Status: job.StepFailed, Error: err.Error(), Err: err,
 				Output: map[string]any{"run_id": legacyRun.ID}}, err
@@ -645,7 +648,7 @@ func (r *jobStepRunner) RunStep(ctx context.Context, invocation job.StepInvocati
 	}
 }
 
-func (r *jobStepRunner) finishLegacyRun(ctx context.Context, runID string, result any, runErr error) {
+func (r *jobStepRunner) finishLegacyRun(ctx context.Context, runID, repoID string, invalidateSnapshots bool, result any, runErr error) {
 	params := store.FinishRunParams{Status: store.RunStatusFailed}
 	if runErr != nil {
 		if errors.Is(ctx.Err(), context.Canceled) {
@@ -675,6 +678,9 @@ func (r *jobStepRunner) finishLegacyRun(ctx context.Context, runID string, resul
 		}
 	}
 	_, _ = r.st.FinishRun(context.WithoutCancel(ctx), runID, params)
+	if invalidateSnapshots && r.snapshotCache != nil && repoID != "" {
+		r.snapshotCache.Delete(repoID)
+	}
 }
 
 func paramBool(params map[string]any, key string) bool {

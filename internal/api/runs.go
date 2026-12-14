@@ -62,6 +62,7 @@ func (s *Server) runBackup(ctx context.Context, cancel context.CancelFunc, runID
 		// The error carries no secret (store messages name columns only).
 		s.logger.Error("persist run result", "run_id", runID, "error", err)
 	}
+	s.invalidateSnapshots(repository.ID)
 }
 
 func (s *Server) executeBackup(ctx context.Context, runID string, repository *store.Repository, password []byte, backup *store.Backup) (result *core.BackupResult, err error) {
