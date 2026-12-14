@@ -108,12 +108,12 @@ test.describe.serial('Drey golden paths', () => {
 			['Snapshots', 0]
 		] as const;
 		for (const [label, count] of expected) {
-			const card = page.getByRole('link', { name: new RegExp(label) }).first();
+			const card = page.getByRole('main').getByRole('link', { name: new RegExp(label) }).first();
 			await expect(card).toBeVisible();
 			await expect(card).toContainText(String(count));
 		}
-		await expect(page.getByText('Pending approvals')).toBeVisible();
-		await expect(page.getByText('Warnings & errors')).toBeVisible();
+		await expect(page.getByRole('heading', { name: 'Pending approvals', level: 2 })).toBeVisible();
+		await expect(page.getByRole('heading', { name: 'Warnings & errors', level: 2 })).toBeVisible();
 	});
 
 	test('Path 2: default repo path, strong password, plan with cron and manual backup', async ({ page, server }) => {
@@ -145,7 +145,7 @@ test.describe.serial('Drey golden paths', () => {
 
 		await dialog.getByRole('button', { name: 'Create repository' }).click();
 		await expect(dialog).toBeHidden();
-		await expect(page.getByRole('heading', { name: repoName })).toBeVisible();
+		await expect(page.getByRole('heading', { name: repoName, level: 2 })).toBeVisible();
 
 		sourceDir = path.join(server.tempDir, 'source');
 		await fs.mkdir(path.join(sourceDir, 'nested'), { recursive: true });
@@ -171,7 +171,7 @@ test.describe.serial('Drey golden paths', () => {
 		await planDialog.getByRole('button', { name: 'Create plan' }).click();
 		expect((await createdPlan).status()).toBe(201);
 		await expect(planDialog).toBeHidden();
-		await expect(page.getByRole('heading', { name: planName })).toBeVisible();
+		await expect(page.getByRole('heading', { name: planName, level: 2 })).toBeVisible();
 		await expect(page.getByText('0 2 * * * · UTC · skip')).toBeVisible();
 
 		const backupResponse = page.waitForResponse(
@@ -227,7 +227,7 @@ test.describe.serial('Drey golden paths', () => {
 		}
 
 		await page.locator('table').first().locator('tbody tr').first().getByRole('button', { name: 'Browse' }).click();
-		await expect(page.getByRole('heading', { name: 'File tree' })).toBeVisible();
+		await expect(page.getByRole('heading', { name: 'File tree', level: 2 })).toBeVisible();
 		for (const segment of sourceSegments) {
 			await expandTreeFolder(page, segment);
 		}

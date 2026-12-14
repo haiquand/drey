@@ -117,7 +117,7 @@ export async function login(page: import('@playwright/test').Page, server: DreyS
 	await page.goto(server.baseURL);
 	await page.locator('#admin-token').fill(server.adminToken);
 	await page.getByRole('button', { name: 'Sign in', exact: true }).click();
-	await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible();
+	await expect(page.getByRole('heading', { name: 'Overview', level: 1 })).toBeVisible();
 }
 
 export async function apiRequest<T>(
