@@ -1,0 +1,293 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+)
+
+const backupColumns = `id, name, repo_id, sources, excludes, tags, retention, schedule_json, created_at, updated_at`
+
+// CreateBackup inserts a backup. Sources, excludes and tags must be non-empty
+// string lists; retention must be a JSON object. A missing repository surfaces
+// as ErrConflict through the foreign key.
+func (s *Store) CreateBackup(ctx context.Context, params CreateBackupParams) (*Backup, error) {
+	name, err := validateName("backup", params.Name)
+	if err != nil {
+		return nil, err
+	}
+	repoID, err := validateText("backup repository id", params.RepoID)
+	if err != nil {
+		return nil, err
+	}
+	backup := &Backup{Name: name, RepoID: repoID}
+	if backup.Sources, err = normalizeStringList("sources", params.Sources); err != nil {
+		return nil, err
+	}
+	if backup.Excludes, err = normalizeStringList("excludes", params.Excludes); err != nil {
+		return nil, err
+	}
+	if backup.Tags, err = normalizeStringList("tags", params.Tags); err != nil {
+		return nil, err
+	}
+	if backup.Retention, err = normalizeObject("retention", params.Retention); err != nil {
+		return nil, err
+	}
+	schedule := Schedule{}
+	if params.Schedule != nil {
+		schedule = *params.Schedule
+	}
+	if backup.Schedule, err = normalizeSchedule("backup", schedule); err != nil {
+		return nil, err
+	}
+	sources, err := marshalStringList("sources", backup.Sources)
+	if err != nil {
+		return nil, err
+	}
+	excludes, err := marshalStringList("excludes", backup.Excludes)
+	if err != nil {
+		return nil, err
+	}
+	tags, err := marshalStringList("tags", backup.Tags)
+	if err != nil {
+		return nil, err
+	}
+	retention, err := marshalObject("retention", backup.Retention)
+	if err != nil {
+		return nil, err
+	}
+	scheduleJSON, err := marshalSchedule("backup", backup.Schedule)
+	if err != nil {
+		return nil, err
+	}
+	id, err := newID()
+	if err != nil {
+		return nil, err
+	}
+	now := s.nowMillis()
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO backups (`+backupColumns+`)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		id, backup.Name, backup.RepoID, sources, excludes, tags, retention, scheduleJSON, now, now,
+	); err != nil {
+		return nil, fmt.Errorf("store: create backup %q: %w", backup.Name, classifyError(err))
+	}
+	return s.GetBackup(ctx, id)
+}
+
+// GetBackup loads a backup by id.
+func (s *Store) GetBackup(ctx context.Context, id string) (*Backup, error) {
+	row := s.db.QueryRowContext(ctx, `SELECT `+backupColumns+` FROM backups WHERE id = ?`, id)
+	return scanBackup(row, id)
+}
+
+// GetBackupByName loads a backup by its unique name.
+func (s *Store) GetBackupByName(ctx context.Context, name string) (*Backup, error) {
+	row := s.db.QueryRowContext(ctx, `SELECT `+backupColumns+` FROM backups WHERE name = ?`, strings.TrimSpace(name))
+	return scanBackup(row, strings.TrimSpace(name))
+}
+
+// ListBackups returns every backup ordered by name.
+func (s *Store) ListBackups(ctx context.Context) ([]Backup, error) {
+	return s.queryBackups(ctx, `SELECT `+backupColumns+` FROM backups ORDER BY name`)
+}
+
+// ListBackupsByRepo returns the backups of a repository ordered by name.
+func (s *Store) ListBackupsByRepo(ctx context.Context, repoID string) ([]Backup, error) {
+	return s.queryBackups(ctx, `SELECT `+backupColumns+` FROM backups WHERE repo_id = ? ORDER BY name`,
+		strings.TrimSpace(repoID))
+}
+
+// UpdateBackup applies the non-nil fields and returns the stored row.
+func (s *Store) UpdateBackup(ctx context.Context, id string, params UpdateBackupParams) (*Backup, error) {
+	var updated *Backup
+	err := s.inTx(ctx, func(tx *sql.Tx) error {
+		backup, err := scanBackup(tx.QueryRowContext(ctx,
+			`SELECT `+backupColumns+` FROM backups WHERE id = ?`, id), id)
+		if err != nil {
+			return err
+		}
+		if params.Name != nil {
+			if backup.Name, err = validateName("backup", *params.Name); err != nil {
+				return err
+			}
+		}
+		if params.RepoID != nil {
+			if backup.RepoID, err = validateText("backup repository id", *params.RepoID); err != nil {
+				return err
+			}
+		}
+		if params.Sources != nil {
+			if backup.Sources, err = normalizeStringList("sources", *params.Sources); err != nil {
+				return err
+			}
+		}
+		if params.Excludes != nil {
+			if backup.Excludes, err = normalizeStringList("excludes", *params.Excludes); err != nil {
+				return err
+			}
+		}
+		if params.Tags != nil {
+			if backup.Tags, err = normalizeStringList("tags", *params.Tags); err != nil {
+				return err
+			}
+		}
+		if params.Retention != nil {
+			if backup.Retention, err = normalizeObject("retention", *params.Retention); err != nil {
+				return err
+			}
+		}
+		if params.Schedule != nil {
+			if backup.Schedule, err = normalizeSchedule("backup", *params.Schedule); err != nil {
+				return err
+			}
+		}
+		sources, err := marshalStringList("sources", backup.Sources)
+		if err != nil {
+			return err
+		}
+		excludes, err := marshalStringList("excludes", backup.Excludes)
+		if err != nil {
+			return err
+		}
+		tags, err := marshalStringList("tags", backup.Tags)
+		if err != nil {
+			return err
+		}
+		retention, err := marshalObject("retention", backup.Retention)
+		if err != nil {
+			return err
+		}
+		scheduleJSON, err := marshalSchedule("backup", backup.Schedule)
+		if err != nil {
+			return err
+		}
+		backup.UpdatedAt = toTime(s.nowMillis())
+		if _, err := tx.ExecContext(ctx, `UPDATE backups
+			SET name = ?, repo_id = ?, sources = ?, excludes = ?, tags = ?, retention = ?, schedule_json = ?, updated_at = ?
+			WHERE id = ?`,
+			backup.Name, backup.RepoID, sources, excludes, tags, retention, scheduleJSON, toMillis(backup.UpdatedAt), id,
+		); err != nil {
+			return fmt.Errorf("store: update backup %q: %w", id, classifyError(err))
+		}
+		// Re-read so the returned value has the same canonical JSON shape as
+		// GetBackup (numbers in retention become float64, for example).
+		stored, err := scanBackup(tx.QueryRowContext(ctx,
+			`SELECT `+backupColumns+` FROM backups WHERE id = ?`, id), id)
+		if err != nil {
+			return err
+		}
+		updated = stored
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return updated, nil
+}
+
+// DeleteBackup removes a backup; its runs cascade.
+func (s *Store) DeleteBackup(ctx context.Context, id string) error {
+	result, err := s.db.ExecContext(ctx, `DELETE FROM backups WHERE id = ?`, id)
+	if err != nil {
+		return fmt.Errorf("store: delete backup %q: %w", id, classifyError(err))
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("store: delete backup %q: %w", id, err)
+	}
+	if affected == 0 {
+		return fmt.Errorf("store: backup %q: %w", id, ErrNotFound)
+	}
+	return nil
+}
+
+func (s *Store) queryBackups(ctx context.Context, query string, args ...any) ([]Backup, error) {
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("store: list backups: %w", err)
+	}
+	defer rows.Close()
+
+	backups := make([]Backup, 0, 8)
+	for rows.Next() {
+		backup, err := scanBackup(rows, "")
+		if err != nil {
+			return nil, err
+		}
+		backups = append(backups, *backup)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: list backups: %w", err)
+	}
+	return backups, nil
+}
+
+func scanBackup(row scanner, id string) (*Backup, error) {
+	var (
+		backup               Backup
+		sources, excludes    string
+		tags, retention      string
+		scheduleJSON         string
+		createdAt, updatedAt int64
+	)
+	if err := row.Scan(&backup.ID, &backup.Name, &backup.RepoID, &sources, &excludes,
+		&tags, &retention, &scheduleJSON, &createdAt, &updatedAt); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			if id == "" {
+				return nil, ErrNotFound
+			}
+			return nil, fmt.Errorf("store: backup %q: %w", id, ErrNotFound)
+		}
+		return nil, fmt.Errorf("store: scan backup: %w", err)
+	}
+	var err error
+	if backup.Sources, err = parseStringList("sources", sources); err != nil {
+		return nil, err
+	}
+	if backup.Excludes, err = parseStringList("excludes", excludes); err != nil {
+		return nil, err
+	}
+	if backup.Tags, err = parseStringList("tags", tags); err != nil {
+		return nil, err
+	}
+	if backup.Retention, err = parseObject("retention", retention); err != nil {
+		return nil, err
+	}
+	if backup.Schedule, err = parseSchedule("backup", scheduleJSON); err != nil {
+		return nil, err
+	}
+	backup.CreatedAt = toTime(createdAt)
+	backup.UpdatedAt = toTime(updatedAt)
+	return &backup, nil
+}
+
+// normalizeStringList copies a list, defaulting nil to empty and rejecting
+// entries that are blank.
+func normalizeStringList(kind string, values []string) ([]string, error) {
+	if values == nil {
+		return []string{}, nil
+	}
+	if _, err := marshalStringList(kind, values); err != nil {
+		return nil, err
+	}
+	out := make([]string, len(values))
+	copy(out, values)
+	return out, nil
+}
+
+// normalizeObject copies a JSON object, defaulting nil to an empty map.
+func normalizeObject(kind string, value map[string]any) (map[string]any, error) {
+	out := make(map[string]any, len(value))
+	for k, v := range value {
+		if strings.TrimSpace(k) == "" {
+			return nil, fmt.Errorf("%w: %s contains an empty key", ErrInvalid, kind)
+		}
+		out[k] = v
+	}
+	if _, err := marshalObject(kind, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}

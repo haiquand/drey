@@ -1,7 +1,7 @@
 // Package store is Drey's SQLite persistence layer.
 //
-// It owns schema migrations and CRUD for repositories, repository tokens, plans,
-// runs, procedures with embedded schedules, and hooks. The database is opened in WAL mode
+// It owns schema migrations and CRUD for repositories, repository tokens, backups,
+// runs, jobs with embedded schedules, and hooks. The database is opened in WAL mode
 // with a busy timeout and foreign keys enforced, so concurrent readers do not
 // block the single writer and referential integrity is checked by SQLite itself.
 //
@@ -197,6 +197,11 @@ func (s *Store) applyNextMigration(ctx context.Context) (bool, error) {
 			return false, fmt.Errorf("store: migration %d (%s): %w", m.version, m.name, err)
 		}
 	}
+	if m.data != nil {
+		if err := m.data(ctx, tx); err != nil {
+			return false, fmt.Errorf("store: migration %d (%s) data: %w", m.version, m.name, err)
+		}
+	}
 	// PRAGMA does not accept placeholders; the version is an int from our own
 	// migration table, never user input.
 	if _, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", m.version)); err != nil {
@@ -289,7 +294,7 @@ func dsn(path string) string {
 	// connection committed in between fails immediately with SQLITE_BUSY (or
 	// SQLITE_BUSY_SNAPSHOT, 517) and busy_timeout never gets a chance to wait.
 	// BEGIN IMMEDIATE makes busy_timeout do its job for read-then-write
-	// transactions such as UpdateRepository, UpdatePlan, RotateRepoToken and
+	// transactions such as UpdateRepository, UpdateBackup, RotateRepoToken and
 	// RevokeRepoToken.
 	params.Set("_txlock", "immediate")
 	if isMemory(path) {

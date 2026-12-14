@@ -1,6 +1,6 @@
 import { api } from '$lib/api/client';
 import type { components } from '$lib/api/schema';
-import type { Plan, Repository, Run, RunApi } from './flow';
+import type { Backup, Repository, Run, RunApi } from './flow';
 
 type ErrorModel = components['schemas']['ErrorModel'];
 
@@ -44,9 +44,9 @@ export function createRunsApi(): RunApi {
 			);
 		},
 
-		async listPlans(): Promise<Plan[]> {
-			const data = unwrap(await api.GET('/api/v1/plans'));
-			return data.plans ?? [];
+		async listBackups(): Promise<Backup[]> {
+			const data = unwrap(await api.GET('/api/v1/backups'));
+			return data.backups ?? [];
 		},
 
 		async listRepositories(): Promise<Repository[]> {

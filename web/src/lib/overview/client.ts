@@ -15,14 +15,6 @@ export function createOverviewApi(): OverviewApi {
 			const { data, error, response } = await api.GET('/api/v1/state');
 			if (error || !response.ok || !data) throw new Error(problemMessage(error, response.status));
 			return data;
-		},
-
-		async listSnapshots(repoID: string): Promise<components['schemas']['SnapshotResponse'][]> {
-			const { data, error, response } = await api.GET('/api/v1/repos/{repoID}/snapshots', {
-				params: { path: { repoID } }
-			});
-			if (error || !response.ok || !data) throw new Error(problemMessage(error, response.status));
-			return data.snapshots ?? [];
 		}
 	};
 }

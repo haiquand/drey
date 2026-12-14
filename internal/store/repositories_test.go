@@ -341,12 +341,12 @@ func TestRepositoryDeleteCascades(t *testing.T) {
 	ctx := context.Background()
 
 	repository := createTestRepo(t, s, "cascade")
-	plan := createTestPlan(t, s, repository, "cascade-plan")
+	backup := createTestBackup(t, s, repository, "cascade-backup")
 	token, _, err := s.CreateRepoToken(ctx, repository.ID, "agent", true)
 	if err != nil {
 		t.Fatalf("CreateRepoToken() error = %v", err)
 	}
-	run, err := s.CreateRun(ctx, CreateRunParams{RepoID: repository.ID, Operation: "backup", PlanID: &plan.ID})
+	run, err := s.CreateRun(ctx, CreateRunParams{RepoID: repository.ID, Operation: "backup", BackupID: &backup.ID})
 	if err != nil {
 		t.Fatalf("CreateRun() error = %v", err)
 	}
@@ -363,8 +363,8 @@ func TestRepositoryDeleteCascades(t *testing.T) {
 	if _, err := s.GetRepoToken(ctx, token.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("GetRepoToken() after cascade error = %v, want ErrNotFound", err)
 	}
-	if _, err := s.GetPlan(ctx, plan.ID); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("GetPlan() after cascade error = %v, want ErrNotFound", err)
+	if _, err := s.GetBackup(ctx, backup.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetBackup() after cascade error = %v, want ErrNotFound", err)
 	}
 	if _, err := s.GetRun(ctx, run.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("GetRun() after cascade error = %v, want ErrNotFound", err)

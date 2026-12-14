@@ -15,13 +15,13 @@ import (
 	"time"
 
 	"github.com/haiquand/drey/internal/core"
-	"github.com/haiquand/drey/internal/core/procedure"
+	"github.com/haiquand/drey/internal/core/job"
 	"github.com/haiquand/drey/internal/restserver"
 	"github.com/haiquand/drey/internal/secret"
 	"github.com/haiquand/drey/internal/store"
 )
 
-func TestM3WiringManualProcedureRunCompletes(t *testing.T) {
+func TestM3WiringManualJobRunCompletes(t *testing.T) {
 	ctx := context.Background()
 	key, err := secret.NewKey([]byte("0123456789abcdef0123456789abcdef"))
 	if err != nil {
@@ -72,7 +72,7 @@ func TestM3WiringManualProcedureRunCompletes(t *testing.T) {
 		return resp
 	}
 
-	resp := postJSON("/api/v1/procedures", map[string]any{
+	resp := postJSON("/api/v1/jobs", map[string]any{
 		"name": "server-wiring", "mode": "graph",
 		"definition": map[string]any{"steps": []any{
 			map[string]any{"id": "plan", "action": "plan"},
@@ -81,7 +81,7 @@ func TestM3WiringManualProcedureRunCompletes(t *testing.T) {
 	if resp.StatusCode != http.StatusCreated {
 		body, _ := httputil.DumpResponse(resp, true)
 		resp.Body.Close()
-		t.Fatalf("create procedure status = %d: %s", resp.StatusCode, body)
+		t.Fatalf("create job status = %d: %s", resp.StatusCode, body)
 	}
 	var created struct {
 		ID string `json:"id"`
@@ -89,48 +89,48 @@ func TestM3WiringManualProcedureRunCompletes(t *testing.T) {
 	_ = json.NewDecoder(resp.Body).Decode(&created)
 	resp.Body.Close()
 
-	resp = postJSON("/api/v1/procedures/"+created.ID+"/run", nil)
+	resp = postJSON("/api/v1/jobs/"+created.ID+"/run", nil)
 	if resp.StatusCode != http.StatusAccepted {
 		body, _ := httputil.DumpResponse(resp, true)
 		resp.Body.Close()
-		t.Fatalf("run procedure status = %d: %s", resp.StatusCode, body)
+		t.Fatalf("run job status = %d: %s", resp.StatusCode, body)
 	}
 	var trigger struct {
-		ProcedureRunID string `json:"procedure_run_id"`
+		JobRunID string `json:"job_run_id"`
 	}
 	_ = json.NewDecoder(resp.Body).Decode(&trigger)
 	resp.Body.Close()
-	if trigger.ProcedureRunID == "" {
-		t.Fatal("procedure_run_id is empty")
+	if trigger.JobRunID == "" {
+		t.Fatal("job_run_id is empty")
 	}
 
 	deadline := time.Now().Add(3 * time.Second)
-	var run *store.ProcedureRun
+	var run *store.JobRun
 	for time.Now().Before(deadline) {
-		run, err = st.GetProcedureRun(ctx, trigger.ProcedureRunID)
+		run, err = st.GetJobRun(ctx, trigger.JobRunID)
 		if err != nil {
-			t.Fatalf("GetProcedureRun() error = %v", err)
+			t.Fatalf("GetJobRun() error = %v", err)
 		}
-		if run.Status == store.ProcedureRunCompleted {
+		if run.Status == store.JobRunCompleted {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if run == nil || run.Status != store.ProcedureRunCompleted {
-		t.Fatalf("procedure run = %+v, want completed", run)
+	if run == nil || run.Status != store.JobRunCompleted {
+		t.Fatalf("job run = %+v, want completed", run)
 	}
-	steps, err := st.ListProcedureStepRuns(ctx, run.ID)
-	if err != nil || len(steps) != 1 || steps[0].Status != store.ProcedureStepCompleted {
-		t.Fatalf("procedure steps = %+v, %v", steps, err)
+	steps, err := st.ListJobStepRuns(ctx, run.ID)
+	if err != nil || len(steps) != 1 || steps[0].Status != store.JobStepCompleted {
+		t.Fatalf("job steps = %+v, %v", steps, err)
 	}
 
-	resp, err = http.Get(server.URL + "/api/v1/procedure-runs/" + run.ID)
+	resp, err = http.Get(server.URL + "/api/v1/job-runs/" + run.ID)
 	if err != nil {
-		t.Fatalf("GET procedure run error = %v", err)
+		t.Fatalf("GET job run error = %v", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("get procedure run status = %d", resp.StatusCode)
+		t.Fatalf("get job run status = %d", resp.StatusCode)
 	}
 	var detail struct {
 		Status string `json:"status"`
@@ -139,10 +139,10 @@ func TestM3WiringManualProcedureRunCompletes(t *testing.T) {
 		} `json:"steps"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&detail); err != nil {
-		t.Fatalf("decode procedure run detail: %v", err)
+		t.Fatalf("decode job run detail: %v", err)
 	}
 	if detail.Status != "completed" || len(detail.Steps) != 1 || detail.Steps[0].Status != "completed" {
-		t.Fatalf("procedure run detail = %+v", detail)
+		t.Fatalf("job run detail = %+v", detail)
 	}
 }
 
@@ -152,17 +152,17 @@ type blockingCheckRunner struct {
 	once    sync.Once
 }
 
-func (r *blockingCheckRunner) RunStep(ctx context.Context, invocation procedure.StepInvocation) (procedure.StepResult, error) {
-	if invocation.Action == procedure.ActionCheck {
+func (r *blockingCheckRunner) RunStep(ctx context.Context, invocation job.StepInvocation) (job.StepResult, error) {
+	if invocation.Action == job.ActionCheck {
 		r.once.Do(func() { close(r.started) })
 		select {
 		case <-r.release:
-			return procedure.StepResult{Status: procedure.StepCompleted}, nil
+			return job.StepResult{Status: job.StepCompleted}, nil
 		case <-ctx.Done():
-			return procedure.StepResult{Status: procedure.StepCanceled}, ctx.Err()
+			return job.StepResult{Status: job.StepCanceled}, ctx.Err()
 		}
 	}
-	return procedure.StepResult{Status: procedure.StepCompleted}, nil
+	return job.StepResult{Status: job.StepCompleted}, nil
 }
 
 func TestM3ApprovalTransitionsRunBackToRunningBeforeCompletion(t *testing.T) {
@@ -179,82 +179,82 @@ func TestM3ApprovalTransitionsRunBackToRunningBeforeCompletion(t *testing.T) {
 
 	bus := core.NewEventBus()
 	defer bus.Close()
-	proc, err := st.CreateProcedure(ctx, store.CreateProcedureParams{
-		Name: "approval-check", Mode: store.ProcedureModeGraph,
+	proc, err := st.CreateJob(ctx, store.CreateJobParams{
+		Name: "approval-check", Mode: store.JobModeGraph,
 		Definition: map[string]any{"steps": []any{
 			map[string]any{"id": "approve", "action": "approval"},
 			map[string]any{"id": "check", "action": "check", "depends": []any{"approve"}},
 		}},
 	})
 	if err != nil {
-		t.Fatalf("CreateProcedure() error = %v", err)
+		t.Fatalf("CreateJob() error = %v", err)
 	}
-	run, err := st.CreateProcedureRun(ctx, store.CreateProcedureRunParams{
-		ProcedureID: &proc.ID, Trigger: store.ProcedureTriggerManual,
+	run, err := st.CreateJobRun(ctx, store.CreateJobRunParams{
+		JobID: &proc.ID, Trigger: store.JobTriggerManual,
 	})
 	if err != nil {
-		t.Fatalf("CreateProcedureRun() error = %v", err)
+		t.Fatalf("CreateJobRun() error = %v", err)
 	}
 	runner := &blockingCheckRunner{started: make(chan struct{}), release: make(chan struct{})}
-	state := &procedureStateAdapter{st: st}
-	approvals := procedure.NewApprovalManager(procedure.ApprovalManagerConfig{
+	state := &jobStateAdapter{st: st}
+	approvals := job.NewApprovalManager(job.ApprovalManagerConfig{
 		Events: bus, State: &approvalStateAdapter{st: st},
 	})
-	engine := procedure.NewEngine(procedure.EngineConfig{Runner: runner, State: state, Approvals: approvals})
-	runtime := newProcedureRuntime(st, engine, approvals)
+	engine := job.NewEngine(job.EngineConfig{Runner: runner, State: state, Approvals: approvals})
+	runtime := newJobRuntime(st, engine, approvals)
 	defer func() { _ = runtime.Close(context.Background()) }()
-	if err := runtime.StartProcedureRun(ctx, run, proc); err != nil {
-		t.Fatalf("StartProcedureRun() error = %v", err)
+	if err := runtime.StartJobRun(ctx, run, proc); err != nil {
+		t.Fatalf("StartJobRun() error = %v", err)
 	}
 
-	waitForRunStatus(t, st, run.ID, store.ProcedureRunWaitingApproval, 2*time.Second)
-	if err := runtime.ApproveProcedureStep(ctx, run.ID, "approve", "alice"); err != nil {
-		t.Fatalf("ApproveProcedureStep() error = %v", err)
+	waitForRunStatus(t, st, run.ID, store.JobRunWaitingApproval, 2*time.Second)
+	if err := runtime.ApproveJobStep(ctx, run.ID, "approve", "alice"); err != nil {
+		t.Fatalf("ApproveJobStep() error = %v", err)
 	}
 	select {
 	case <-runner.started:
 	case <-time.After(2 * time.Second):
 		t.Fatal("step 2 did not start after approval")
 	}
-	during, err := st.GetProcedureRun(ctx, run.ID)
+	during, err := st.GetJobRun(ctx, run.ID)
 	if err != nil {
-		t.Fatalf("GetProcedureRun(during) error = %v", err)
+		t.Fatalf("GetJobRun(during) error = %v", err)
 	}
-	if during.Status != store.ProcedureRunRunning {
+	if during.Status != store.JobRunRunning {
 		t.Fatalf("run status while step 2 executes = %q, want running", during.Status)
 	}
 	if during.ErrorMsg != "" {
 		t.Fatalf("run error_msg during execution = %q, want empty", during.ErrorMsg)
 	}
-	steps, err := st.ListProcedureStepRuns(ctx, run.ID)
+	steps, err := st.ListJobStepRuns(ctx, run.ID)
 	if err != nil {
-		t.Fatalf("ListProcedureStepRuns() error = %v", err)
+		t.Fatalf("ListJobStepRuns() error = %v", err)
 	}
-	statusByStep := make(map[string]store.ProcedureStepStatus, len(steps))
+	statusByStep := make(map[string]store.JobStepStatus, len(steps))
 	for _, step := range steps {
 		statusByStep[step.StepID] = step.Status
 	}
-	if statusByStep["approve"] != store.ProcedureStepCompleted || statusByStep["check"] != store.ProcedureStepRunning {
+	if statusByStep["approve"] != store.JobStepCompleted || statusByStep["check"] != store.JobStepRunning {
 		t.Fatalf("step statuses during execution = %v", statusByStep)
 	}
 
 	close(runner.release)
-	waitForRunStatus(t, st, run.ID, store.ProcedureRunCompleted, 3*time.Second)
+	waitForRunStatus(t, st, run.ID, store.JobRunCompleted, 3*time.Second)
 }
 
-func waitForRunStatus(t *testing.T, st *store.Store, runID string, want store.ProcedureRunStatus, timeout time.Duration) {
+func waitForRunStatus(t *testing.T, st *store.Store, runID string, want store.JobRunStatus, timeout time.Duration) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
-		run, err := st.GetProcedureRun(context.Background(), runID)
+		run, err := st.GetJobRun(context.Background(), runID)
 		if err != nil {
-			t.Fatalf("GetProcedureRun() error = %v", err)
+			t.Fatalf("GetJobRun() error = %v", err)
 		}
 		if run.Status == want {
 			return
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	run, _ := st.GetProcedureRun(context.Background(), runID)
-	t.Fatalf("procedure run status = %q, want %q", run.Status, want)
+	run, _ := st.GetJobRun(context.Background(), runID)
+	t.Fatalf("job run status = %q, want %q", run.Status, want)
 }

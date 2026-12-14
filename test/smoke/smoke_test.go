@@ -33,22 +33,38 @@ type versionInfo struct {
 }
 
 type stateCounts struct {
-	Repos         int `json:"repos"`
-	Plans         int `json:"plans"`
-	Runs          int `json:"runs"`
-	Running       int `json:"running"`
-	Interrupted   int `json:"interrupted"`
-	Failed        int `json:"failed"`
-	Procedures    int `json:"procedures"`
-	ProcedureRuns int `json:"procedure_runs"`
+	Repos       int `json:"repos"`
+	Backups     int `json:"backups"`
+	Runs        int `json:"runs"`
+	Running     int `json:"running"`
+	Interrupted int `json:"interrupted"`
+	Failed      int `json:"failed"`
+	Jobs        int `json:"jobs"`
+	JobRuns     int `json:"job_runs"`
+	Snapshots   int `json:"snapshots"`
+}
+
+type stateIssue struct {
+	ID        string    `json:"id"`
+	Kind      string    `json:"kind"`
+	Name      string    `json:"name"`
+	Status    string    `json:"status"`
+	Operation string    `json:"operation,omitempty"`
+	Message   string    `json:"message"`
+	Warnings  []string  `json:"warnings,omitempty"`
+	Timestamp time.Time `json:"timestamp"`
 }
 
 type stateResponse struct {
-	Version        versionInfo  `json:"version"`
-	DefaultRepoDir string       `json:"default_repo_dir"`
-	Repositories   []repository `json:"repositories"`
-	Plans          []plan       `json:"plans"`
-	Counts         stateCounts  `json:"counts"`
+	Version            versionInfo    `json:"version"`
+	DefaultRepoDir     string         `json:"default_repo_dir"`
+	DefaultTimezone    string         `json:"default_timezone"`
+	Repositories       []repository   `json:"repositories"`
+	Backups            []backup       `json:"backups"`
+	Counts             stateCounts    `json:"counts"`
+	SnapshotsAvailable bool           `json:"snapshots_available"`
+	SnapshotCounts     map[string]int `json:"snapshot_counts"`
+	RecentIssues       []stateIssue   `json:"recent_issues"`
 }
 
 type repository struct {
@@ -74,7 +90,7 @@ type schedule struct {
 	NextRunAt     *time.Time `json:"next_run_at,omitempty"`
 }
 
-type plan struct {
+type backup struct {
 	ID       string    `json:"id"`
 	Name     string    `json:"name"`
 	RepoID   string    `json:"repo_id"`
@@ -86,7 +102,7 @@ type plan struct {
 
 type run struct {
 	ID         string          `json:"id"`
-	PlanID     *string         `json:"plan_id,omitempty"`
+	BackupID   *string         `json:"backup_id,omitempty"`
 	RepoID     string          `json:"repo_id"`
 	Operation  string          `json:"operation"`
 	Status     string          `json:"status"`
@@ -107,7 +123,7 @@ type snapshotList struct {
 	Count     int        `json:"count"`
 }
 
-type procedure struct {
+type job struct {
 	ID         string         `json:"id"`
 	Name       string         `json:"name"`
 	Mode       string         `json:"mode"`
@@ -116,7 +132,7 @@ type procedure struct {
 	Schedule   *schedule      `json:"schedule,omitempty"`
 }
 
-type procedureRunWarning struct {
+type jobRunWarning struct {
 	HookID     string    `json:"hook_id,omitempty"`
 	HookName   string    `json:"hook_name,omitempty"`
 	Trigger    string    `json:"trigger,omitempty"`
@@ -125,25 +141,25 @@ type procedureRunWarning struct {
 	At         time.Time `json:"at"`
 }
 
-type procedureStepRun struct {
+type jobStepRun struct {
 	StepID   string `json:"step_id"`
 	Action   string `json:"action"`
 	Status   string `json:"status"`
 	ErrorMsg string `json:"error_msg,omitempty"`
 }
 
-type procedureRun struct {
-	ID       string                `json:"id"`
-	Trigger  string                `json:"trigger"`
-	Status   string                `json:"status"`
-	ErrorMsg string                `json:"error_msg,omitempty"`
-	Warnings []procedureRunWarning `json:"warnings"`
-	Steps    []procedureStepRun    `json:"steps"`
-	Finished *time.Time            `json:"finished_at,omitempty"`
+type jobRun struct {
+	ID       string          `json:"id"`
+	Trigger  string          `json:"trigger"`
+	Status   string          `json:"status"`
+	ErrorMsg string          `json:"error_msg,omitempty"`
+	Warnings []jobRunWarning `json:"warnings"`
+	Steps    []jobStepRun    `json:"steps"`
+	Finished *time.Time      `json:"finished_at,omitempty"`
 }
 
-type procedureRunTrigger struct {
-	ProcedureRunID string `json:"procedure_run_id"`
+type jobRunTrigger struct {
+	JobRunID string `json:"job_run_id"`
 }
 
 type hook struct {
@@ -162,12 +178,29 @@ func TestDreySmoke(t *testing.T) {
 	server := startDreyServer(t, resticBin)
 
 	var (
-		repo       repository
-		backupPlan plan
-		sourceDir  string
-		firstRun   run
-		secondRun  run
+		repo         repository
+		backupRecord backup
+		sourceDir    string
+		firstRun     run
+		secondRun    run
 	)
+
+	t.Run("startup creates data directories", func(t *testing.T) {
+		for _, name := range []string{"restic-repos", "gitops"} {
+			path := filepath.Join(server.dataDir, name)
+			info, err := os.Stat(path)
+			if err != nil {
+				t.Fatalf("startup did not create %s: %v", path, err)
+			}
+			if !info.IsDir() {
+				t.Fatalf("%s is not a directory", path)
+			}
+			perm := info.Mode().Perm()
+			if perm&^os.FileMode(0o750) != 0 || perm&0o700 != 0o700 {
+				t.Fatalf("%s mode = %04o, want 0750 within umask", path, perm)
+			}
+		}
+	})
 
 	t.Run("health docs and admin auth", func(t *testing.T) {
 		health := server.request(t, http.MethodGet, "/healthz", nil, false)
@@ -231,6 +264,15 @@ func TestDreySmoke(t *testing.T) {
 		}
 		if want := filepath.Join(server.dataDir, "restic-repos"); state.DefaultRepoDir != want {
 			t.Fatalf("default_repo_dir = %q, want %q", state.DefaultRepoDir, want)
+		}
+		if state.DefaultTimezone == "" {
+			t.Fatal("state default_timezone is empty")
+		}
+		if !state.SnapshotsAvailable {
+			t.Fatal("state snapshots_available = false, want true")
+		}
+		if state.Counts.Snapshots != 0 {
+			t.Fatalf("initial state counts.snapshots = %d, want 0", state.Counts.Snapshots)
 		}
 	})
 
@@ -298,12 +340,12 @@ func TestDreySmoke(t *testing.T) {
 		requireBodyContains(t, reinit, "already a restic repository")
 	})
 
-	t.Run("plan with embedded cron schedule", func(t *testing.T) {
+	t.Run("backup with embedded cron schedule", func(t *testing.T) {
 		requireID(t, "repository", repo.ID)
 		sourceDir = filepath.Join(t.TempDir(), "source")
 
-		created := server.api(t, http.MethodPost, "/api/v1/plans", map[string]any{
-			"name":    "smoke-plan",
+		created := server.api(t, http.MethodPost, "/api/v1/backups", map[string]any{
+			"name":    "smoke-backup",
 			"repo_id": repo.ID,
 			"sources": []string{sourceDir},
 			"tags":    []string{"smoke"},
@@ -315,34 +357,34 @@ func TestDreySmoke(t *testing.T) {
 			},
 		})
 		requireStatus(t, created, http.StatusCreated)
-		created.decode(t, &backupPlan)
-		requireID(t, "plan", backupPlan.ID)
-		if backupPlan.RepoID != repo.ID || len(backupPlan.Sources) != 1 || backupPlan.Sources[0] != sourceDir {
-			t.Fatalf("created plan = %+v", backupPlan)
+		created.decode(t, &backupRecord)
+		requireID(t, "backup", backupRecord.ID)
+		if backupRecord.RepoID != repo.ID || len(backupRecord.Sources) != 1 || backupRecord.Sources[0] != sourceDir {
+			t.Fatalf("created backup = %+v", backupRecord)
 		}
-		if backupPlan.Schedule == nil {
-			t.Fatal("created plan has no embedded schedule")
+		if backupRecord.Schedule == nil {
+			t.Fatal("created backup has no embedded schedule")
 		}
-		if !backupPlan.Schedule.Enabled || backupPlan.Schedule.CronExpr != "0 0 1 1 *" ||
-			backupPlan.Schedule.Timezone != "UTC" || backupPlan.Schedule.OverlapPolicy != "skip" {
-			t.Fatalf("created plan schedule = %+v", backupPlan.Schedule)
+		if !backupRecord.Schedule.Enabled || backupRecord.Schedule.CronExpr != "0 0 1 1 *" ||
+			backupRecord.Schedule.Timezone != "UTC" || backupRecord.Schedule.OverlapPolicy != "skip" {
+			t.Fatalf("created backup schedule = %+v", backupRecord.Schedule)
 		}
 
-		fetched := server.api(t, http.MethodGet, "/api/v1/plans/"+backupPlan.ID, nil)
+		fetched := server.api(t, http.MethodGet, "/api/v1/backups/"+backupRecord.ID, nil)
 		requireStatus(t, fetched, http.StatusOK)
-		var persisted plan
+		var persisted backup
 		fetched.decode(t, &persisted)
 		if persisted.Schedule == nil || !persisted.Schedule.Enabled || persisted.Schedule.CronExpr != "0 0 1 1 *" {
-			t.Fatalf("persisted plan schedule = %+v", persisted.Schedule)
+			t.Fatalf("persisted backup schedule = %+v", persisted.Schedule)
 		}
 	})
 
 	t.Run("first backup streams to completion", func(t *testing.T) {
-		requireID(t, "plan", backupPlan.ID)
+		requireID(t, "backup", backupRecord.ID)
 		writeFile(t, filepath.Join(sourceDir, "alpha.txt"), "alpha v1\n")
 		writeFile(t, filepath.Join(sourceDir, "nested", "beta.txt"), "beta v1\n")
 
-		firstRun = startBackup(t, server, backupPlan.ID)
+		firstRun = startBackup(t, server, backupRecord.ID)
 		requireTerminalEvent(t, server.streamRunEvents(t, firstRun.ID), firstRun.ID, "run.completed")
 
 		firstRun = getRun(t, server, firstRun.ID)
@@ -350,8 +392,8 @@ func TestDreySmoke(t *testing.T) {
 		if firstRun.SnapshotID == "" {
 			t.Fatal("first backup run has no snapshot id")
 		}
-		if firstRun.PlanID == nil || *firstRun.PlanID != backupPlan.ID {
-			t.Fatalf("first run plan_id = %v, want %q", firstRun.PlanID, backupPlan.ID)
+		if firstRun.BackupID == nil || *firstRun.BackupID != backupRecord.ID {
+			t.Fatalf("first run backup_id = %v, want %q", firstRun.BackupID, backupRecord.ID)
 		}
 
 		snapshots := listSnapshots(t, server, repo.ID)
@@ -364,6 +406,16 @@ func TestDreySmoke(t *testing.T) {
 		if !snapshots.Snapshots[0].IsLatest {
 			t.Fatal("the only snapshot is not marked is_latest")
 		}
+		state := getState(t, server)
+		if !state.SnapshotsAvailable {
+			t.Fatal("state snapshots_available = false after first backup")
+		}
+		if state.Counts.Snapshots != 1 {
+			t.Fatalf("state counts.snapshots = %d after first backup, want 1", state.Counts.Snapshots)
+		}
+		if got := state.SnapshotCounts[repo.ID]; got != 1 {
+			t.Fatalf("state snapshot_counts[%s] = %d, want 1", repo.ID, got)
+		}
 	})
 
 	t.Run("second backup cross-verified with restic CLI", func(t *testing.T) {
@@ -371,7 +423,7 @@ func TestDreySmoke(t *testing.T) {
 		writeFile(t, filepath.Join(sourceDir, "alpha.txt"), "alpha v2\n")
 		writeFile(t, filepath.Join(sourceDir, "nested", "new.txt"), "new payload\n")
 
-		secondRun = startBackup(t, server, backupPlan.ID)
+		secondRun = startBackup(t, server, backupRecord.ID)
 		requireTerminalEvent(t, server.streamRunEvents(t, secondRun.ID), secondRun.ID, "run.completed")
 
 		secondRun = getRun(t, server, secondRun.ID)
@@ -461,8 +513,86 @@ func TestDreySmoke(t *testing.T) {
 		requireZipEntry(t, reader, "source/nested/new.txt", "new payload\n")
 	})
 
-	t.Run("procedure webhooks and non-fatal hook warnings", func(t *testing.T) {
-		requireID(t, "plan", backupPlan.ID)
+	t.Run("stateless hook test endpoint", func(t *testing.T) {
+		const (
+			secret     = "smoke-transient-hook-secret-0123456789"
+			customHead = "smoke-custom-value"
+		)
+		var (
+			mu        sync.Mutex
+			method    string
+			path      string
+			secretHdr string
+			customHdr string
+			body      string
+		)
+		target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			payload, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+			mu.Lock()
+			method = r.Method
+			path = r.URL.Path
+			secretHdr = r.Header.Get("X-Api-Key")
+			customHdr = r.Header.Get("X-Custom")
+			body = string(payload)
+			mu.Unlock()
+			w.WriteHeader(http.StatusNoContent)
+		}))
+		t.Cleanup(target.Close)
+
+		res := server.api(t, http.MethodPost, "/api/v1/hooks/test", map[string]any{
+			"url":           target.URL + "/stateless",
+			"method":        http.MethodPost,
+			"headers":       map[string]string{"Content-Type": "application/json", "X-Custom": customHead},
+			"body_template": `{"status":"{{status}}"}`,
+			"secret":        secret,
+			"secret_header": "X-Api-Key",
+			"secret_prefix": "Token ",
+		})
+		requireStatus(t, res, http.StatusOK)
+		if bytes.Contains(res.Body, []byte(secret)) {
+			t.Fatalf("stateless hook test response leaked the secret: %s", truncateBody(res.Body))
+		}
+		var result struct {
+			StatusCode int   `json:"status_code"`
+			DurationMS int64 `json:"duration_ms"`
+		}
+		res.decode(t, &result)
+		if result.StatusCode != http.StatusNoContent {
+			t.Fatalf("stateless hook test status_code = %d, want 204", result.StatusCode)
+		}
+
+		mu.Lock()
+		gotMethod, gotPath, gotSecret, gotCustom, gotBody := method, path, secretHdr, customHdr, body
+		mu.Unlock()
+		if gotMethod != http.MethodPost || gotPath != "/stateless" {
+			t.Fatalf("stateless hook request = %s %s, want POST /stateless", gotMethod, gotPath)
+		}
+		if gotSecret != "Token "+secret {
+			t.Fatalf("stateless hook secret header = %q, want %q", gotSecret, "Token "+secret)
+		}
+		if gotCustom != customHead {
+			t.Fatalf("stateless hook custom header = %q, want %q", gotCustom, customHead)
+		}
+		if gotBody != `{"status":"test"}` {
+			t.Fatalf("stateless hook request body = %q", gotBody)
+		}
+		if bytes.Contains([]byte(server.logs.String()), []byte(secret)) {
+			t.Fatal("stateless hook test leaked the secret into server logs")
+		}
+
+		list := server.api(t, http.MethodGet, "/api/v1/hooks", nil)
+		requireStatus(t, list, http.StatusOK)
+		var hooksList struct {
+			Hooks []hook `json:"hooks"`
+		}
+		list.decode(t, &hooksList)
+		if len(hooksList.Hooks) != 0 {
+			t.Fatalf("stateless hook test persisted hooks: %+v", hooksList.Hooks)
+		}
+	})
+
+	t.Run("job webhooks and non-fatal hook warnings", func(t *testing.T) {
+		requireID(t, "backup", backupRecord.ID)
 
 		recorder := &webhookRecorder{}
 		hookServer := httptest.NewServer(recorder)
@@ -473,15 +603,15 @@ func TestDreySmoke(t *testing.T) {
 		failureHook := createWebhook(t, server, "smoke-on-failure", hookServer.URL+"/hooks/on-failure", "on_failure")
 		failingHook := createWebhook(t, server, "smoke-on-success-failing", hookServer.URL+"/hooks/on-success-failing", "on_success")
 
-		// A procedure that succeeds while one of its on_success webhooks fails:
+		// A job that succeeds while one of its on_success webhooks fails:
 		// the delivery failure must become a warning, never a failed run.
-		successProcedure := createProcedure(t, server, map[string]any{
-			"name": "smoke-procedure-success",
+		successJob := createJob(t, server, map[string]any{
+			"name": "smoke-job-success",
 			"mode": "graph",
 			"definition": map[string]any{"steps": []any{
 				map[string]any{
 					"id": "plan", "action": "plan",
-					"params": map[string]any{"plan_id": backupPlan.ID},
+					"params": map[string]any{"backup_id": backupRecord.ID},
 				},
 			}},
 			"hooks": map[string]any{
@@ -489,23 +619,23 @@ func TestDreySmoke(t *testing.T) {
 				"on_success": []string{successHook.ID, failingHook.ID},
 			},
 		})
-		successRunID := runProcedure(t, server, successProcedure.ID)
+		successRunID := runJob(t, server, successJob.ID)
 
 		requireHookPayload(t, recorder.waitFor(t, "/hooks/on-start", successRunID),
-			"on_start", "running", successProcedure.Name)
+			"on_start", "running", successJob.Name)
 		requireHookPayload(t, recorder.waitFor(t, "/hooks/on-success", successRunID),
-			"on_success", "completed", successProcedure.Name)
+			"on_success", "completed", successJob.Name)
 		requireHookPayload(t, recorder.waitFor(t, "/hooks/on-success-failing", successRunID),
-			"on_success", "completed", successProcedure.Name)
+			"on_success", "completed", successJob.Name)
 
-		successDetail := waitForProcedureRun(t, server, successRunID, func(run procedureRun) bool {
-			return procedureRunTerminal(run.Status) && len(run.Warnings) > 0
+		successDetail := waitForJobRun(t, server, successRunID, func(run jobRun) bool {
+			return jobRunTerminal(run.Status) && len(run.Warnings) > 0
 		})
 		if successDetail.Status != "completed" {
-			t.Fatalf("procedure terminal status = %q, want completed even though a hook failed; warnings=%+v",
+			t.Fatalf("job terminal status = %q, want completed even though a hook failed; warnings=%+v",
 				successDetail.Status, successDetail.Warnings)
 		}
-		var failingWarning *procedureRunWarning
+		var failingWarning *jobRunWarning
 		for i := range successDetail.Warnings {
 			warning := &successDetail.Warnings[i]
 			if warning.HookID == successHook.ID {
@@ -516,7 +646,7 @@ func TestDreySmoke(t *testing.T) {
 			}
 		}
 		if failingWarning == nil {
-			t.Fatalf("procedure_runs.warnings does not record the failing hook %q: %+v",
+			t.Fatalf("job_runs.warnings does not record the failing hook %q: %+v",
 				failingHook.ID, successDetail.Warnings)
 		}
 		if failingWarning.HookName != failingHook.Name || failingWarning.Trigger != "on_success" ||
@@ -526,12 +656,12 @@ func TestDreySmoke(t *testing.T) {
 		}
 		if len(successDetail.Steps) != 1 || successDetail.Steps[0].Action != "plan" ||
 			successDetail.Steps[0].Status != "completed" {
-			t.Fatalf("success procedure steps = %+v", successDetail.Steps)
+			t.Fatalf("success job steps = %+v", successDetail.Steps)
 		}
 
-		// A procedure whose step fails must still fire on_start and on_failure.
-		failureProcedure := createProcedure(t, server, map[string]any{
-			"name": "smoke-procedure-failure",
+		// A job whose step fails must still fire on_start and on_failure.
+		failureJob := createJob(t, server, map[string]any{
+			"name": "smoke-job-failure",
 			"mode": "graph",
 			"definition": map[string]any{"steps": []any{
 				map[string]any{
@@ -544,24 +674,44 @@ func TestDreySmoke(t *testing.T) {
 				"on_failure": []string{failureHook.ID},
 			},
 		})
-		failureRunID := runProcedure(t, server, failureProcedure.ID)
+		failureRunID := runJob(t, server, failureJob.ID)
 
 		requireHookPayload(t, recorder.waitFor(t, "/hooks/on-start", failureRunID),
-			"on_start", "running", failureProcedure.Name)
+			"on_start", "running", failureJob.Name)
 		requireHookPayload(t, recorder.waitFor(t, "/hooks/on-failure", failureRunID),
-			"on_failure", "failed", failureProcedure.Name)
+			"on_failure", "failed", failureJob.Name)
 
-		failureDetail := waitForProcedureRun(t, server, failureRunID, func(run procedureRun) bool {
-			return procedureRunTerminal(run.Status)
+		failureDetail := waitForJobRun(t, server, failureRunID, func(run jobRun) bool {
+			return jobRunTerminal(run.Status)
 		})
 		if failureDetail.Status != "failed" {
-			t.Fatalf("failing procedure terminal status = %q, want failed", failureDetail.Status)
+			t.Fatalf("failing job terminal status = %q, want failed", failureDetail.Status)
 		}
 		if len(failureDetail.Warnings) != 0 {
 			t.Fatalf("successful lifecycle hook deliveries must not add warnings: %+v", failureDetail.Warnings)
 		}
 		if len(failureDetail.Steps) != 1 || failureDetail.Steps[0].Status != "failed" {
-			t.Fatalf("failure procedure steps = %+v", failureDetail.Steps)
+			t.Fatalf("failure job steps = %+v", failureDetail.Steps)
+		}
+
+		state := getState(t, server)
+		var warningIssue *stateIssue
+		for i := range state.RecentIssues {
+			issue := &state.RecentIssues[i]
+			if issue.ID == successRunID {
+				warningIssue = issue
+				break
+			}
+		}
+		if warningIssue == nil {
+			t.Fatalf("warning-bearing job run %s missing from recent_issues: %+v",
+				successRunID, state.RecentIssues)
+		}
+		if warningIssue.Kind != "job" || warningIssue.Name != successJob.Name {
+			t.Fatalf("recent issue = %+v, want job/%s", *warningIssue, successJob.Name)
+		}
+		if warningIssue.Status == "" || warningIssue.Message == "" || len(warningIssue.Warnings) == 0 {
+			t.Fatalf("recent issue missing warning details: %+v", *warningIssue)
 		}
 	})
 }
@@ -573,9 +723,18 @@ func requireID(t *testing.T, kind, id string) {
 	}
 }
 
-func startBackup(t *testing.T, server *serverProcess, planID string) run {
+func getState(t *testing.T, server *serverProcess) stateResponse {
 	t.Helper()
-	res := server.api(t, http.MethodPost, "/api/v1/plans/"+url.PathEscape(planID)+"/backup", nil)
+	res := server.api(t, http.MethodGet, "/api/v1/state", nil)
+	requireStatus(t, res, http.StatusOK)
+	var state stateResponse
+	res.decode(t, &state)
+	return state
+}
+
+func startBackup(t *testing.T, server *serverProcess, backupID string) run {
+	t.Helper()
+	res := server.api(t, http.MethodPost, "/api/v1/backups/"+url.PathEscape(backupID)+"/backup", nil)
 	requireStatus(t, res, http.StatusAccepted)
 	var accepted run
 	res.decode(t, &accepted)
@@ -740,7 +899,7 @@ func (r *webhookRecorder) waitFor(t *testing.T, path, runID string) webhookCall 
 func createWebhook(t *testing.T, server *serverProcess, name, hookURL, trigger string) hook {
 	t.Helper()
 	bodyTemplate := fmt.Sprintf(
-		`{"trigger":%q,"run_id":"{{run_id}}","status":"{{status}}","procedure_name":"{{procedure_name}}"}`,
+		`{"trigger":%q,"run_id":"{{run_id}}","status":"{{status}}","job_name":"{{job_name}}"}`,
 		trigger)
 	res := server.api(t, http.MethodPost, "/api/v1/hooks", map[string]any{
 		"name": name,
@@ -765,7 +924,7 @@ func createWebhook(t *testing.T, server *serverProcess, name, hookURL, trigger s
 	return created
 }
 
-func requireHookPayload(t *testing.T, call webhookCall, trigger, status, procedureName string) {
+func requireHookPayload(t *testing.T, call webhookCall, trigger, status, jobName string) {
 	t.Helper()
 	if got, _ := call.Body["trigger"].(string); got != trigger {
 		t.Fatalf("webhook %s trigger = %q, want %q (body: %+v)", call.Path, got, trigger, call.Body)
@@ -773,60 +932,60 @@ func requireHookPayload(t *testing.T, call webhookCall, trigger, status, procedu
 	if got, _ := call.Body["status"].(string); got != status {
 		t.Fatalf("webhook %s status = %q, want %q (body: %+v)", call.Path, got, status, call.Body)
 	}
-	if got, _ := call.Body["procedure_name"].(string); got != procedureName {
-		t.Fatalf("webhook %s procedure_name = %q, want %q (body: %+v)", call.Path, got, procedureName, call.Body)
+	if got, _ := call.Body["job_name"].(string); got != jobName {
+		t.Fatalf("webhook %s job_name = %q, want %q (body: %+v)", call.Path, got, jobName, call.Body)
 	}
 	if got, _ := call.Body["run_id"].(string); got == "" {
 		t.Fatalf("webhook %s has no run_id (body: %+v)", call.Path, call.Body)
 	}
 }
 
-func createProcedure(t *testing.T, server *serverProcess, payload map[string]any) procedure {
+func createJob(t *testing.T, server *serverProcess, payload map[string]any) job {
 	t.Helper()
-	res := server.api(t, http.MethodPost, "/api/v1/procedures", payload)
+	res := server.api(t, http.MethodPost, "/api/v1/jobs", payload)
 	requireStatus(t, res, http.StatusCreated)
-	var created procedure
+	var created job
 	res.decode(t, &created)
-	requireID(t, "procedure", created.ID)
+	requireID(t, "job", created.ID)
 	return created
 }
 
-func runProcedure(t *testing.T, server *serverProcess, procedureID string) string {
+func runJob(t *testing.T, server *serverProcess, jobID string) string {
 	t.Helper()
-	res := server.api(t, http.MethodPost, "/api/v1/procedures/"+url.PathEscape(procedureID)+"/run", nil)
+	res := server.api(t, http.MethodPost, "/api/v1/jobs/"+url.PathEscape(jobID)+"/run", nil)
 	requireStatus(t, res, http.StatusAccepted)
-	var trigger procedureRunTrigger
+	var trigger jobRunTrigger
 	res.decode(t, &trigger)
-	requireID(t, "procedure run", trigger.ProcedureRunID)
-	return trigger.ProcedureRunID
+	requireID(t, "job run", trigger.JobRunID)
+	return trigger.JobRunID
 }
 
-func getProcedureRun(t *testing.T, server *serverProcess, runID string) procedureRun {
+func getJobRun(t *testing.T, server *serverProcess, runID string) jobRun {
 	t.Helper()
-	res := server.api(t, http.MethodGet, "/api/v1/procedure-runs/"+url.PathEscape(runID), nil)
+	res := server.api(t, http.MethodGet, "/api/v1/job-runs/"+url.PathEscape(runID), nil)
 	requireStatus(t, res, http.StatusOK)
-	var result procedureRun
+	var result jobRun
 	res.decode(t, &result)
 	return result
 }
 
-func waitForProcedureRun(t *testing.T, server *serverProcess, runID string, ready func(procedureRun) bool) procedureRun {
+func waitForJobRun(t *testing.T, server *serverProcess, runID string, ready func(jobRun) bool) jobRun {
 	t.Helper()
 	deadline := time.Now().Add(asyncTimeout)
-	var last procedureRun
+	var last jobRun
 	for time.Now().Before(deadline) {
-		last = getProcedureRun(t, server, runID)
+		last = getJobRun(t, server, runID)
 		if ready(last) {
 			return last
 		}
 		time.Sleep(pollInterval)
 	}
-	t.Fatalf("procedure run %s did not reach the expected state within %s; last: %+v",
+	t.Fatalf("job run %s did not reach the expected state within %s; last: %+v",
 		runID, asyncTimeout, last)
 	return last
 }
 
-func procedureRunTerminal(status string) bool {
+func jobRunTerminal(status string) bool {
 	switch status {
 	case "completed", "completed_with_warnings", "failed", "canceled", "interrupted":
 		return true

@@ -12,7 +12,7 @@ import (
 
 	"github.com/haiquand/drey/internal/api"
 	"github.com/haiquand/drey/internal/core"
-	"github.com/haiquand/drey/internal/core/procedure"
+	"github.com/haiquand/drey/internal/core/job"
 	"github.com/haiquand/drey/internal/hooks"
 	"github.com/haiquand/drey/internal/scheduler"
 	"github.com/haiquand/drey/internal/store"
@@ -20,8 +20,8 @@ import (
 )
 
 type m3Dependencies struct {
-	runtime   *procedureRuntime
-	approvals *procedure.ApprovalManager
+	runtime   *jobRuntime
+	approvals *job.ApprovalManager
 	hooks     *hooks.Dispatcher
 	scheduler *scheduler.Scheduler
 	apiServer *api.Server
@@ -32,19 +32,20 @@ func newM3Dependencies(st *store.Store, runner *core.Runner, bus *core.EventBus,
 }
 
 func newM3DependenciesWithRepoDir(st *store.Store, runner *core.Runner, bus *core.EventBus, restHandler interface{ InvalidateRepository(string) }, adminToken, repoDir string, logger *slog.Logger) (*m3Dependencies, error) {
+	snapshotCache := core.NewSnapshotCache(core.DefaultSnapshotCacheTTL, time.Now)
 	dispatcher := hooks.NewDispatcher(st,
 		hooks.WithLogger(logger),
 		hooks.WithAuditSink(recordHookFailure(st, bus, logger)),
 	)
-	state := &procedureStateAdapter{st: st}
-	approvals := procedure.NewApprovalManager(procedure.ApprovalManagerConfig{Events: bus, State: &approvalStateAdapter{st: st}})
-	engine := procedure.NewEngine(procedure.EngineConfig{
-		Runner:    &procedureStepRunner{st: st, runner: runner},
+	state := &jobStateAdapter{st: st}
+	approvals := job.NewApprovalManager(job.ApprovalManagerConfig{Events: bus, State: &approvalStateAdapter{st: st}})
+	engine := job.NewEngine(job.EngineConfig{
+		Runner:    &jobStepRunner{st: st, runner: runner, snapshotCache: snapshotCache},
 		State:     state,
 		Approvals: approvals,
-		Hooks:     &procedureHookAdapter{st: st, dispatcher: dispatcher, logger: logger},
+		Hooks:     &jobHookAdapter{st: st, dispatcher: dispatcher, logger: logger},
 	})
-	runtime := newProcedureRuntime(st, engine, approvals)
+	runtime := newJobRuntime(st, engine, approvals)
 	sched, err := scheduler.New(st, runtime, scheduler.WithLogger(logger))
 	if err != nil {
 		_ = dispatcher.Close()
@@ -55,9 +56,10 @@ func newM3DependenciesWithRepoDir(st *store.Store, runner *core.Runner, bus *cor
 		Restic:               runner,
 		Events:               bus,
 		InvalidateRepository: restHandler.InvalidateRepository,
-		Procedures:           runtime,
+		Jobs:                 runtime,
 		Schedules:            sched,
 		Hooks:                dispatcher,
+		SnapshotCache:        snapshotCache,
 		RepoDir:              repoDir,
 		Version:              versionString(),
 		AdminToken:           adminToken,
@@ -67,7 +69,7 @@ func newM3DependenciesWithRepoDir(st *store.Store, runner *core.Runner, bus *cor
 		_ = dispatcher.Close()
 		return nil, err
 	}
-	runtime.planStarter = apiServer
+	runtime.backupStarter = apiServer
 	return &m3Dependencies{
 		runtime: runtime, approvals: approvals,
 		hooks: dispatcher, scheduler: sched, apiServer: apiServer,
@@ -76,14 +78,14 @@ func newM3DependenciesWithRepoDir(st *store.Store, runner *core.Runner, bus *cor
 
 // recordHookFailure persists failed lifecycle hook deliveries as non-fatal
 // warnings and republishes them on the event bus. Hook failures never change a
-// procedure run's terminal status.
+// job run's terminal status.
 func recordHookFailure(st *store.Store, bus *core.EventBus, logger *slog.Logger) func(hooks.Event) {
 	return func(event hooks.Event) {
 		if !event.Failed() || strings.TrimSpace(event.RunID) == "" {
 			return
 		}
 		message := strings.TrimSpace(event.Err.Error())
-		warning := store.ProcedureRunWarning{
+		warning := store.JobRunWarning{
 			HookID:     event.HookID,
 			HookName:   event.HookName,
 			Trigger:    string(event.Trigger),
@@ -91,7 +93,7 @@ func recordHookFailure(st *store.Store, bus *core.EventBus, logger *slog.Logger)
 			Message:    message,
 			At:         event.Time,
 		}
-		if _, err := st.AppendProcedureRunWarnings(context.Background(), event.RunID, warning); err != nil {
+		if _, err := st.AppendJobRunWarnings(context.Background(), event.RunID, warning); err != nil {
 			logger.Warn("persist hook warning failed",
 				"run_id", event.RunID, "hook_id", event.HookID, "error", err)
 		}
@@ -112,13 +114,13 @@ func recordHookFailure(st *store.Store, bus *core.EventBus, logger *slog.Logger)
 
 func versionString() string { return version.Version }
 
-// procedureRuntime adapts the pure procedure engine to API/scheduler calls and
-// owns the cancel registry for active procedure runs.
-type procedureRuntime struct {
-	st          *store.Store
-	engine      *procedure.Engine
-	approvals   *procedure.ApprovalManager
-	planStarter planRunStarter
+// jobRuntime adapts the pure job engine to API/scheduler calls and
+// owns the cancel registry for active job runs.
+type jobRuntime struct {
+	st            *store.Store
+	engine        *job.Engine
+	approvals     *job.ApprovalManager
+	backupStarter backupRunStarter
 
 	baseCtx context.Context
 	cancel  context.CancelFunc
@@ -129,27 +131,27 @@ type procedureRuntime struct {
 	wg      sync.WaitGroup
 }
 
-// planRunStarter starts a plan backup through the same path as the HTTP API.
-type planRunStarter interface {
-	StartPlanBackup(ctx context.Context, planID string) (*store.Run, error)
+// backupRunStarter starts a backup through the same path as the HTTP API.
+type backupRunStarter interface {
+	StartBackup(ctx context.Context, backupID string) (*store.Run, error)
 }
 
-func newProcedureRuntime(st *store.Store, engine *procedure.Engine, approvals *procedure.ApprovalManager) *procedureRuntime {
+func newJobRuntime(st *store.Store, engine *job.Engine, approvals *job.ApprovalManager) *jobRuntime {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &procedureRuntime{
+	return &jobRuntime{
 		st: st, engine: engine, approvals: approvals,
 		baseCtx: ctx, cancel: cancel, cancels: make(map[string]context.CancelFunc),
 	}
 }
 
-func (r *procedureRuntime) StartProcedureRun(ctx context.Context, run *store.ProcedureRun, proc *store.Procedure) error {
+func (r *jobRuntime) StartJobRun(ctx context.Context, run *store.JobRun, proc *store.Job) error {
 	if r == nil || r.engine == nil {
-		return errors.New("procedure runtime is not configured")
+		return errors.New("job runtime is not configured")
 	}
 	r.mu.Lock()
 	if r.closed {
 		r.mu.Unlock()
-		return errors.New("procedure runtime is shutting down")
+		return errors.New("job runtime is shutting down")
 	}
 	runCtx, cancel := context.WithCancel(r.baseCtx)
 	r.cancels[run.ID] = cancel
@@ -159,20 +161,20 @@ func (r *procedureRuntime) StartProcedureRun(ctx context.Context, run *store.Pro
 	go func() {
 		defer r.wg.Done()
 		defer r.unregister(run.ID)
-		_, err := r.engine.Run(runCtx, procedure.RunRequest{
-			RunID: run.ID, ProcedureName: proc.Name,
-			Mode: procedure.Mode(proc.Mode), Definition: proc.Definition,
+		_, err := r.engine.Run(runCtx, job.RunRequest{
+			RunID: run.ID, JobName: proc.Name,
+			Mode: job.Mode(proc.Mode), Definition: proc.Definition,
 		})
 		if err != nil {
-			status := store.ProcedureRunFailed
-			message := "procedure engine failed to start"
+			status := store.JobRunFailed
+			message := "job engine failed to start"
 			if errors.Is(err, context.Canceled) {
-				status = store.ProcedureRunCanceled
-				message = "procedure run canceled"
+				status = store.JobRunCanceled
+				message = "job run canceled"
 			} else if err != nil {
 				message = err.Error()
 			}
-			_, _ = r.st.FinishProcedureRun(context.Background(), run.ID, store.FinishProcedureRunParams{
+			_, _ = r.st.FinishJobRun(context.Background(), run.ID, store.FinishJobRunParams{
 				Status: status, ErrorMsg: message,
 			})
 		}
@@ -180,60 +182,60 @@ func (r *procedureRuntime) StartProcedureRun(ctx context.Context, run *store.Pro
 	return nil
 }
 
-func (r *procedureRuntime) unregister(runID string) {
+func (r *jobRuntime) unregister(runID string) {
 	r.mu.Lock()
 	delete(r.cancels, runID)
 	r.mu.Unlock()
 }
 
-func (r *procedureRuntime) CancelProcedureRun(ctx context.Context, runID string) error {
+func (r *jobRuntime) CancelJobRun(ctx context.Context, runID string) error {
 	r.mu.Lock()
 	cancel, ok := r.cancels[runID]
 	r.mu.Unlock()
 	if !ok {
-		return errors.New("procedure run is not managed by this server")
+		return errors.New("job run is not managed by this server")
 	}
 	cancel()
 	return nil
 }
 
-func (r *procedureRuntime) ApproveProcedureStep(ctx context.Context, runID, stepID, actor string) error {
+func (r *jobRuntime) ApproveJobStep(ctx context.Context, runID, stepID, actor string) error {
 	if r.approvals == nil {
-		return procedure.ErrApprovalUnavailable
+		return job.ErrApprovalUnavailable
 	}
 	return r.approvals.ApproveContext(ctx, runID, stepID, actor)
 }
 
-func (r *procedureRuntime) RejectProcedureStep(ctx context.Context, runID, stepID, actor, reason string) error {
+func (r *jobRuntime) RejectJobStep(ctx context.Context, runID, stepID, actor, reason string) error {
 	if r.approvals == nil {
-		return procedure.ErrApprovalUnavailable
+		return job.ErrApprovalUnavailable
 	}
 	return r.approvals.RejectContext(ctx, runID, stepID, actor, reason)
 }
 
-// TriggerPlan implements scheduler.Trigger. The run row is persisted
+// TriggerBackup implements scheduler.Trigger. The run row is persisted
 // synchronously before returning so the scheduler can observe it immediately.
-func (r *procedureRuntime) TriggerPlan(ctx context.Context, plan store.Plan) error {
-	if r.planStarter == nil {
-		return errors.New("plan run starter is not configured")
+func (r *jobRuntime) TriggerBackup(ctx context.Context, backup store.Backup) error {
+	if r.backupStarter == nil {
+		return errors.New("backup run starter is not configured")
 	}
-	_, err := r.planStarter.StartPlanBackup(ctx, plan.ID)
+	_, err := r.backupStarter.StartBackup(ctx, backup.ID)
 	return err
 }
 
-// TriggerProcedure implements scheduler.Trigger. The procedure run row is
+// TriggerJob implements scheduler.Trigger. The job run row is
 // persisted synchronously before the engine is launched.
-func (r *procedureRuntime) TriggerProcedure(ctx context.Context, proc store.Procedure) error {
-	run, err := r.st.CreateProcedureRun(ctx, store.CreateProcedureRunParams{
-		ProcedureID: &proc.ID, Trigger: store.ProcedureTriggerSchedule,
+func (r *jobRuntime) TriggerJob(ctx context.Context, proc store.Job) error {
+	run, err := r.st.CreateJobRun(ctx, store.CreateJobRunParams{
+		JobID: &proc.ID, Trigger: store.JobTriggerSchedule,
 	})
 	if err != nil {
 		return err
 	}
-	return r.StartProcedureRun(ctx, run, &proc)
+	return r.StartJobRun(ctx, run, &proc)
 }
 
-func (r *procedureRuntime) Close(ctx context.Context) error {
+func (r *jobRuntime) Close(ctx context.Context) error {
 	if r == nil {
 		return nil
 	}
@@ -265,25 +267,25 @@ func (r *procedureRuntime) Close(ctx context.Context) error {
 	}
 }
 
-type procedureStateAdapter struct{ st *store.Store }
+type jobStateAdapter struct{ st *store.Store }
 
-func (a *procedureStateAdapter) StartRun(ctx context.Context, request procedure.RunRequest) error {
-	status := store.ProcedureRunRunning
-	if _, err := a.st.UpdateProcedureRun(ctx, request.RunID, store.UpdateProcedureRunParams{Status: &status}); err != nil {
+func (a *jobStateAdapter) StartRun(ctx context.Context, request job.RunRequest) error {
+	status := store.JobRunRunning
+	if _, err := a.st.UpdateJobRun(ctx, request.RunID, store.UpdateJobRunParams{Status: &status}); err != nil {
 		return err
 	}
-	plan, err := procedure.Compile(request.Mode, request.Definition)
+	backup, err := job.Compile(request.Mode, request.Definition)
 	if err != nil {
 		return err
 	}
-	for _, stepID := range plan.Order {
-		node := plan.Node(stepID)
+	for _, stepID := range backup.Order {
+		node := backup.Node(stepID)
 		if node == nil {
 			continue
 		}
-		_, err := a.st.CreateProcedureStepRun(ctx, store.CreateProcedureStepRunParams{
-			ProcedureRunID: request.RunID, StepID: stepID,
-			Action: store.ProcedureStepAction(node.Step.Action), Status: store.ProcedureStepPending,
+		_, err := a.st.CreateJobStepRun(ctx, store.CreateJobStepRunParams{
+			JobRunID: request.RunID, StepID: stepID,
+			Action: store.JobStepAction(node.Step.Action), Status: store.JobStepPending,
 		})
 		if errors.Is(err, store.ErrConflict) {
 			continue
@@ -295,26 +297,26 @@ func (a *procedureStateAdapter) StartRun(ctx context.Context, request procedure.
 	return nil
 }
 
-func (a *procedureStateAdapter) StartStep(ctx context.Context, runID string, step procedure.Step) error {
-	status := store.ProcedureStepRunning
+func (a *jobStateAdapter) StartStep(ctx context.Context, runID string, step job.Step) error {
+	status := store.JobStepRunning
 	started := time.Now().UTC()
-	if existing, err := a.st.GetProcedureStepRunByStep(ctx, runID, step.ID); err == nil {
-		_, err = a.st.UpdateProcedureStepRun(ctx, existing.ID, store.UpdateProcedureStepRunParams{
+	if existing, err := a.st.GetJobStepRunByStep(ctx, runID, step.ID); err == nil {
+		_, err = a.st.UpdateJobStepRun(ctx, existing.ID, store.UpdateJobStepRunParams{
 			Status: &status, StartedAt: &started,
 		})
 		return err
 	} else if !errors.Is(err, store.ErrNotFound) {
 		return err
 	}
-	_, err := a.st.CreateProcedureStepRun(ctx, store.CreateProcedureStepRunParams{
-		ProcedureRunID: runID, StepID: step.ID, Action: store.ProcedureStepAction(step.Action),
+	_, err := a.st.CreateJobStepRun(ctx, store.CreateJobStepRunParams{
+		JobRunID: runID, StepID: step.ID, Action: store.JobStepAction(step.Action),
 		Status: status, StartedAt: &started,
 	})
 	return err
 }
 
-func (a *procedureStateAdapter) FinishStep(ctx context.Context, runID, stepID string, result procedure.StepResult) error {
-	status := mapProcedureStepStatus(result.Status)
+func (a *jobStateAdapter) FinishStep(ctx context.Context, runID, stepID string, result job.StepResult) error {
+	status := mapJobStepStatus(result.Status)
 	errorMessage := strings.TrimSpace(result.Error)
 	output := result.Output
 	if output == nil {
@@ -325,103 +327,103 @@ func (a *procedureStateAdapter) FinishStep(ctx context.Context, runID, stepID st
 		value := strings.TrimSpace(text)
 		linkedRunID = &value
 	}
-	if existing, err := a.st.GetProcedureStepRunByStep(ctx, runID, stepID); err == nil {
-		params := store.UpdateProcedureStepRunParams{
+	if existing, err := a.st.GetJobStepRunByStep(ctx, runID, stepID); err == nil {
+		params := store.UpdateJobStepRunParams{
 			Status: &status, Output: &output, ErrorMsg: &errorMessage,
 		}
 		if linkedRunID != nil {
 			params.RunID = linkedRunID
 		}
-		_, err = a.st.UpdateProcedureStepRun(ctx, existing.ID, params)
+		_, err = a.st.UpdateJobStepRun(ctx, existing.ID, params)
 		return err
 	} else if !errors.Is(err, store.ErrNotFound) {
 		return err
 	}
-	created, err := a.st.CreateProcedureStepRun(ctx, store.CreateProcedureStepRunParams{
-		ProcedureRunID: runID, StepID: stepID, Action: store.ProcedureStepBackup,
+	created, err := a.st.CreateJobStepRun(ctx, store.CreateJobStepRunParams{
+		JobRunID: runID, StepID: stepID, Action: store.JobStepBackup,
 		Status: status, Output: output, RunID: linkedRunID,
 	})
 	if err != nil {
 		return err
 	}
 	if errorMessage != "" {
-		_, err = a.st.UpdateProcedureStepRun(ctx, created.ID, store.UpdateProcedureStepRunParams{ErrorMsg: &errorMessage})
+		_, err = a.st.UpdateJobStepRun(ctx, created.ID, store.UpdateJobStepRunParams{ErrorMsg: &errorMessage})
 	}
 	return err
 }
 
-func (a *procedureStateAdapter) FinishRun(ctx context.Context, runID string, result procedure.RunResult) error {
-	status := mapProcedureRunStatus(result.Status)
+func (a *jobStateAdapter) FinishRun(ctx context.Context, runID string, result job.RunResult) error {
+	status := mapJobRunStatus(result.Status)
 	errorMessage := strings.TrimSpace(result.Error)
-	_, err := a.st.FinishProcedureRun(ctx, runID, store.FinishProcedureRunParams{Status: status, ErrorMsg: errorMessage})
+	_, err := a.st.FinishJobRun(ctx, runID, store.FinishJobRunParams{Status: status, ErrorMsg: errorMessage})
 	return err
 }
 
 type approvalStateAdapter struct{ st *store.Store }
 
-func (a *approvalStateAdapter) MarkWaitingApproval(ctx context.Context, request procedure.ApprovalRequest) error {
-	runStatus := store.ProcedureRunWaitingApproval
-	if _, err := a.st.UpdateProcedureRun(ctx, request.RunID, store.UpdateProcedureRunParams{Status: &runStatus}); err != nil {
+func (a *approvalStateAdapter) MarkWaitingApproval(ctx context.Context, request job.ApprovalRequest) error {
+	runStatus := store.JobRunWaitingApproval
+	if _, err := a.st.UpdateJobRun(ctx, request.RunID, store.UpdateJobRunParams{Status: &runStatus}); err != nil {
 		return err
 	}
-	stepStatus := store.ProcedureStepWaitingApproval
+	stepStatus := store.JobStepWaitingApproval
 	deadline := request.Deadline
-	if existing, err := a.st.GetProcedureStepRunByStep(ctx, request.RunID, request.StepID); err == nil {
-		_, err = a.st.UpdateProcedureStepRun(ctx, existing.ID, store.UpdateProcedureStepRunParams{
+	if existing, err := a.st.GetJobStepRunByStep(ctx, request.RunID, request.StepID); err == nil {
+		_, err = a.st.UpdateJobStepRun(ctx, existing.ID, store.UpdateJobStepRunParams{
 			Status: &stepStatus, ApprovalDeadline: &deadline,
 		})
 		return err
 	} else if !errors.Is(err, store.ErrNotFound) {
 		return err
 	}
-	_, err := a.st.CreateProcedureStepRun(ctx, store.CreateProcedureStepRunParams{
-		ProcedureRunID: request.RunID, StepID: request.StepID, Action: store.ProcedureStepApproval,
+	_, err := a.st.CreateJobStepRun(ctx, store.CreateJobStepRunParams{
+		JobRunID: request.RunID, StepID: request.StepID, Action: store.JobStepApproval,
 		Status: stepStatus, ApprovalDeadline: &deadline,
 	})
 	return err
 }
 
-func (a *approvalStateAdapter) MarkApprovalOutcome(ctx context.Context, request procedure.ApprovalRequest, outcome procedure.ApprovalOutcome) error {
-	stepStatus := store.ProcedureStepFailed
-	runStatus := store.ProcedureRunFailed
+func (a *approvalStateAdapter) MarkApprovalOutcome(ctx context.Context, request job.ApprovalRequest, outcome job.ApprovalOutcome) error {
+	stepStatus := store.JobStepFailed
+	runStatus := store.JobRunFailed
 	message := outcome.Reason
 	if message == "" && outcome.Err != nil {
 		message = outcome.Err.Error()
 	}
-	if outcome.Decision == procedure.ApprovalApproved && !outcome.TimedOut && !outcome.Canceled {
-		stepStatus = store.ProcedureStepCompleted
-		runStatus = store.ProcedureRunRunning
+	if outcome.Decision == job.ApprovalApproved && !outcome.TimedOut && !outcome.Canceled {
+		stepStatus = store.JobStepCompleted
+		runStatus = store.JobRunRunning
 	} else if outcome.TimedOut {
-		stepStatus = store.ProcedureStepTimedOut
+		stepStatus = store.JobStepTimedOut
 		message = "approval timed out"
 	} else if outcome.Canceled {
-		stepStatus = store.ProcedureStepCanceled
-		runStatus = store.ProcedureRunCanceled
+		stepStatus = store.JobStepCanceled
+		runStatus = store.JobRunCanceled
 		message = "approval canceled"
 	}
-	step := &store.ProcedureStepRun{}
-	if existing, err := a.st.GetProcedureStepRunByStep(ctx, request.RunID, request.StepID); err == nil {
+	step := &store.JobStepRun{}
+	if existing, err := a.st.GetJobStepRunByStep(ctx, request.RunID, request.StepID); err == nil {
 		step = existing
 	} else if !errors.Is(err, store.ErrNotFound) {
 		return err
 	}
 	if step.ID == "" {
-		created, err := a.st.CreateProcedureStepRun(ctx, store.CreateProcedureStepRunParams{
-			ProcedureRunID: request.RunID, StepID: request.StepID, Action: store.ProcedureStepApproval,
+		created, err := a.st.CreateJobStepRun(ctx, store.CreateJobStepRunParams{
+			JobRunID: request.RunID, StepID: request.StepID, Action: store.JobStepApproval,
 			Status: stepStatus, ApprovedBy: outcome.Actor,
 		})
 		if err != nil {
 			return err
 		}
 		if message != "" {
-			created, err = a.st.UpdateProcedureStepRun(ctx, created.ID, store.UpdateProcedureStepRunParams{ErrorMsg: &message})
+			created, err = a.st.UpdateJobStepRun(ctx, created.ID, store.UpdateJobStepRunParams{ErrorMsg: &message})
 			if err != nil {
 				return err
 			}
 		}
 		step = created
 	} else {
-		updated, err := a.st.UpdateProcedureStepRun(ctx, step.ID, store.UpdateProcedureStepRunParams{
+		updated, err := a.st.UpdateJobStepRun(ctx, step.ID, store.UpdateJobStepRunParams{
 			Status: &stepStatus, ApprovedBy: &outcome.Actor, ErrorMsg: &message,
 		})
 		if err != nil {
@@ -429,24 +431,24 @@ func (a *approvalStateAdapter) MarkApprovalOutcome(ctx context.Context, request 
 		}
 		step = updated
 	}
-	_, err := a.st.UpdateProcedureRun(ctx, request.RunID, store.UpdateProcedureRunParams{
+	_, err := a.st.UpdateJobRun(ctx, request.RunID, store.UpdateJobRunParams{
 		Status: &runStatus, ErrorMsg: &message,
 	})
 	return err
 }
 
-type procedureHookAdapter struct {
+type jobHookAdapter struct {
 	st         *store.Store
 	dispatcher *hooks.Dispatcher
 	logger     *slog.Logger
 }
 
-func (a *procedureHookAdapter) Dispatch(ctx context.Context, event procedure.HookEvent) error {
+func (a *jobHookAdapter) Dispatch(ctx context.Context, event job.HookEvent) error {
 	trigger, ok := hookTriggerFor(event.Trigger)
 	if !ok {
 		return nil
 	}
-	proc, err := a.st.GetProcedureByName(ctx, event.ProcedureName)
+	proc, err := a.st.GetJobByName(ctx, event.JobName)
 	if err != nil {
 		return nil
 	}
@@ -455,18 +457,18 @@ func (a *procedureHookAdapter) Dispatch(ctx context.Context, event procedure.Hoo
 		return nil
 	}
 	return a.dispatcher.Dispatch(ctx, trigger, ids, hooks.Payload{
-		ProcedureName: event.ProcedureName, RunID: event.RunID,
+		JobName: event.JobName, RunID: event.RunID,
 		Status: string(event.Status), ErrorMsg: event.Error,
 	})
 }
 
-func hookTriggerFor(trigger procedure.HookTrigger) (hooks.Trigger, bool) {
+func hookTriggerFor(trigger job.HookTrigger) (hooks.Trigger, bool) {
 	switch trigger {
-	case procedure.HookOnStart:
+	case job.HookOnStart:
 		return hooks.TriggerStart, true
-	case procedure.HookOnSuccess:
+	case job.HookOnSuccess:
 		return hooks.TriggerSuccess, true
-	case procedure.HookOnFailure:
+	case job.HookOnFailure:
 		return hooks.TriggerFailure, true
 	default:
 		return hooks.TriggerNone, false
@@ -497,122 +499,123 @@ func hookIDs(hookMap map[string]any, trigger string) []string {
 	return ids
 }
 
-type procedureStepRunner struct {
-	st     *store.Store
-	runner *core.Runner
+type jobStepRunner struct {
+	st            *store.Store
+	runner        *core.Runner
+	snapshotCache *core.SnapshotCache
 }
 
-func (r *procedureStepRunner) RunStep(ctx context.Context, invocation procedure.StepInvocation) (procedure.StepResult, error) {
+func (r *jobStepRunner) RunStep(ctx context.Context, invocation job.StepInvocation) (job.StepResult, error) {
 	params := invocation.Params
 	switch invocation.Action {
-	case procedure.ActionPlan:
-		return procedure.StepResult{Status: procedure.StepCompleted, Output: map[string]any{"plan": params}}, nil
-	case procedure.ActionApproval:
-		return procedure.StepResult{Status: procedure.StepCompleted}, nil
-	case procedure.ActionBackup:
+	case job.ActionPlan:
+		return job.StepResult{Status: job.StepCompleted, Output: map[string]any{"plan": params}}, nil
+	case job.ActionApproval:
+		return job.StepResult{Status: job.StepCompleted}, nil
+	case job.ActionBackup:
 		repoID := paramString(params, "repo_id")
-		planID := paramString(params, "plan_id")
+		backupID := paramString(params, "backup_id")
 		var repo *store.Repository
-		var plan *store.Plan
+		var backup *store.Backup
 		var err error
-		if planID != "" {
-			plan, err = r.st.GetPlan(ctx, planID)
+		if backupID != "" {
+			backup, err = r.st.GetBackup(ctx, backupID)
 			if err != nil {
-				return procedure.StepResult{Status: procedure.StepFailed, Error: err.Error()}, err
+				return job.StepResult{Status: job.StepFailed, Error: err.Error()}, err
 			}
-			repoID = plan.RepoID
+			repoID = backup.RepoID
 		}
 		repo, err = r.st.GetRepository(ctx, repoID)
 		if err != nil {
-			return procedure.StepResult{Status: procedure.StepFailed, Error: err.Error()}, err
+			return job.StepResult{Status: job.StepFailed, Error: err.Error()}, err
 		}
 		password, err := r.st.DecryptRepositoryPassword(repo)
 		if err != nil {
-			return procedure.StepResult{Status: procedure.StepFailed, Error: err.Error()}, err
+			return job.StepResult{Status: job.StepFailed, Error: err.Error()}, err
 		}
-		var legacyPlanID *string
-		if plan != nil {
-			legacyPlanID = &plan.ID
+		var legacyBackupID *string
+		if backup != nil {
+			legacyBackupID = &backup.ID
 		}
 		legacyRun, err := r.st.CreateRun(ctx, store.CreateRunParams{
-			PlanID: legacyPlanID, RepoID: repo.ID, Operation: string(core.OperationBackup),
+			BackupID: legacyBackupID, RepoID: repo.ID, Operation: string(core.OperationBackup),
 		})
 		if err != nil {
-			return procedure.StepResult{Status: procedure.StepFailed, Error: err.Error(), Err: err}, err
+			return job.StepResult{Status: job.StepFailed, Error: err.Error(), Err: err}, err
 		}
 		opts := core.BackupOptions{RunID: legacyRun.ID}
-		if plan != nil {
-			opts.Paths = plan.Sources
-			opts.Tags = plan.Tags
-			opts.Excludes = plan.Excludes
+		if backup != nil {
+			opts.Paths = backup.Sources
+			opts.Tags = backup.Tags
+			opts.Excludes = backup.Excludes
 		} else {
 			opts.Paths = paramStrings(params, "paths")
 		}
 		result, err := r.runner.Backup(ctx, core.Repository{Location: repo.Location, Password: string(password)}, opts)
-		r.finishLegacyRun(ctx, legacyRun.ID, result, err)
+		r.finishLegacyRun(ctx, legacyRun.ID, repo.ID, true, result, err)
 		if err != nil {
-			return procedure.StepResult{Status: procedure.StepFailed, Error: err.Error(), Err: err,
+			return job.StepResult{Status: job.StepFailed, Error: err.Error(), Err: err,
 				Output: map[string]any{"run_id": legacyRun.ID}}, err
 		}
-		status := procedure.StepCompleted
+		status := job.StepCompleted
 		if result.Status == core.StatusCompletedWithWarnings {
-			status = procedure.StepCompletedWithWarnings
+			status = job.StepCompletedWithWarnings
 		}
-		return procedure.StepResult{Status: status, Output: map[string]any{
+		return job.StepResult{Status: status, Output: map[string]any{
 			"run_id": legacyRun.ID, "snapshot_id": result.SnapshotID,
 		}}, nil
-	case procedure.ActionCheck:
+	case job.ActionCheck:
 		repoID := paramString(params, "repo_id")
 		repo, err := r.st.GetRepository(ctx, repoID)
 		if err != nil {
-			return procedure.StepResult{Status: procedure.StepFailed, Error: err.Error()}, err
+			return job.StepResult{Status: job.StepFailed, Error: err.Error()}, err
 		}
 		password, err := r.st.DecryptRepositoryPassword(repo)
 		if err != nil {
-			return procedure.StepResult{Status: procedure.StepFailed, Error: err.Error()}, err
+			return job.StepResult{Status: job.StepFailed, Error: err.Error()}, err
 		}
 		legacyRun, err := r.st.CreateRun(ctx, store.CreateRunParams{
 			RepoID: repo.ID, Operation: string(core.OperationCheck),
 		})
 		if err != nil {
-			return procedure.StepResult{Status: procedure.StepFailed, Error: err.Error(), Err: err}, err
+			return job.StepResult{Status: job.StepFailed, Error: err.Error(), Err: err}, err
 		}
 		result, err := r.runner.Check(ctx, core.Repository{Location: repo.Location, Password: string(password)}, core.CheckOptions{RunID: legacyRun.ID})
-		r.finishLegacyRun(ctx, legacyRun.ID, result, err)
+		r.finishLegacyRun(ctx, legacyRun.ID, repo.ID, false, result, err)
 		if err != nil {
-			return procedure.StepResult{Status: procedure.StepFailed, Error: err.Error(), Err: err,
+			return job.StepResult{Status: job.StepFailed, Error: err.Error(), Err: err,
 				Output: map[string]any{"run_id": legacyRun.ID}}, err
 		}
-		return procedure.StepResult{Status: procedure.StepCompleted, Output: map[string]any{"run_id": legacyRun.ID}}, nil
-	case procedure.ActionForget:
+		return job.StepResult{Status: job.StepCompleted, Output: map[string]any{"run_id": legacyRun.ID}}, nil
+	case job.ActionForget:
 		repoID := paramString(params, "repo_id")
-		planID := paramString(params, "plan_id")
-		var plan *store.Plan
-		if planID != "" {
+		backupID := paramString(params, "backup_id")
+		var backup *store.Backup
+		if backupID != "" {
 			var err error
-			plan, err = r.st.GetPlan(ctx, planID)
+			backup, err = r.st.GetBackup(ctx, backupID)
 			if err != nil {
-				return procedure.StepResult{Status: procedure.StepFailed, Error: err.Error(), Err: err}, err
+				return job.StepResult{Status: job.StepFailed, Error: err.Error(), Err: err}, err
 			}
-			repoID = plan.RepoID
+			repoID = backup.RepoID
 		}
 		repo, err := r.st.GetRepository(ctx, repoID)
 		if err != nil {
-			return procedure.StepResult{Status: procedure.StepFailed, Error: err.Error(), Err: err}, err
+			return job.StepResult{Status: job.StepFailed, Error: err.Error(), Err: err}, err
 		}
 		password, err := r.st.DecryptRepositoryPassword(repo)
 		if err != nil {
-			return procedure.StepResult{Status: procedure.StepFailed, Error: err.Error(), Err: err}, err
+			return job.StepResult{Status: job.StepFailed, Error: err.Error(), Err: err}, err
 		}
-		var legacyPlanID *string
-		if plan != nil {
-			legacyPlanID = &plan.ID
+		var legacyBackupID *string
+		if backup != nil {
+			legacyBackupID = &backup.ID
 		}
 		legacyRun, err := r.st.CreateRun(ctx, store.CreateRunParams{
-			PlanID: legacyPlanID, RepoID: repo.ID, Operation: string(core.OperationForget),
+			BackupID: legacyBackupID, RepoID: repo.ID, Operation: string(core.OperationForget),
 		})
 		if err != nil {
-			return procedure.StepResult{Status: procedure.StepFailed, Error: err.Error(), Err: err}, err
+			return job.StepResult{Status: job.StepFailed, Error: err.Error(), Err: err}, err
 		}
 		opts := core.ForgetOptions{
 			RunID:  legacyRun.ID,
@@ -620,9 +623,9 @@ func (r *procedureStepRunner) RunStep(ctx context.Context, invocation procedure.
 			Prune:  paramBool(params, "prune"),
 			DryRun: paramBool(params, "dry_run"),
 		}
-		if plan != nil {
-			applyForgetRetention(&opts, plan.Retention)
-			opts.Tags = plan.Tags
+		if backup != nil {
+			applyForgetRetention(&opts, backup.Retention)
+			opts.Tags = backup.Tags
 		}
 		applyForgetRetention(&opts, paramMap(params, "retention"))
 		applyForgetRetention(&opts, params)
@@ -630,22 +633,22 @@ func (r *procedureStepRunner) RunStep(ctx context.Context, invocation procedure.
 			opts.Tags = tags
 		}
 		result, err := r.runner.Forget(ctx, core.Repository{Location: repo.Location, Password: string(password)}, opts)
-		r.finishLegacyRun(ctx, legacyRun.ID, result, err)
+		r.finishLegacyRun(ctx, legacyRun.ID, repo.ID, true, result, err)
 		if err != nil {
-			return procedure.StepResult{Status: procedure.StepFailed, Error: err.Error(), Err: err,
+			return job.StepResult{Status: job.StepFailed, Error: err.Error(), Err: err,
 				Output: map[string]any{"run_id": legacyRun.ID}}, err
 		}
-		status := procedure.StepCompleted
+		status := job.StepCompleted
 		if result.Status == core.StatusCompletedWithWarnings {
-			status = procedure.StepCompletedWithWarnings
+			status = job.StepCompletedWithWarnings
 		}
-		return procedure.StepResult{Status: status, Output: map[string]any{"run_id": legacyRun.ID}}, nil
+		return job.StepResult{Status: status, Output: map[string]any{"run_id": legacyRun.ID}}, nil
 	default:
-		return procedure.StepResult{Status: procedure.StepFailed, Error: "unsupported procedure action"}, fmt.Errorf("unsupported procedure action %q", invocation.Action)
+		return job.StepResult{Status: job.StepFailed, Error: "unsupported job action"}, fmt.Errorf("unsupported job action %q", invocation.Action)
 	}
 }
 
-func (r *procedureStepRunner) finishLegacyRun(ctx context.Context, runID string, result any, runErr error) {
+func (r *jobStepRunner) finishLegacyRun(ctx context.Context, runID, repoID string, invalidateSnapshots bool, result any, runErr error) {
 	params := store.FinishRunParams{Status: store.RunStatusFailed}
 	if runErr != nil {
 		if errors.Is(ctx.Err(), context.Canceled) {
@@ -675,6 +678,9 @@ func (r *procedureStepRunner) finishLegacyRun(ctx context.Context, runID string,
 		}
 	}
 	_, _ = r.st.FinishRun(context.WithoutCancel(ctx), runID, params)
+	if invalidateSnapshots && r.snapshotCache != nil && repoID != "" {
+		r.snapshotCache.Delete(repoID)
+	}
 }
 
 func paramBool(params map[string]any, key string) bool {
@@ -775,42 +781,42 @@ func paramStrings(params map[string]any, key string) []string {
 	return nil
 }
 
-func mapProcedureStepStatus(status procedure.StepStatus) store.ProcedureStepStatus {
+func mapJobStepStatus(status job.StepStatus) store.JobStepStatus {
 	switch status {
-	case procedure.StepRunning:
-		return store.ProcedureStepRunning
-	case procedure.StepWaitingApproval:
-		return store.ProcedureStepWaitingApproval
-	case procedure.StepCompleted:
-		return store.ProcedureStepCompleted
-	case procedure.StepCompletedWithWarnings:
-		return store.ProcedureStepCompletedWithWarnings
-	case procedure.StepSkipped:
-		return store.ProcedureStepSkipped
-	case procedure.StepTimedOut:
-		return store.ProcedureStepTimedOut
-	case procedure.StepCanceled:
-		return store.ProcedureStepCanceled
-	case procedure.StepInterrupted:
-		return store.ProcedureStepInterrupted
+	case job.StepRunning:
+		return store.JobStepRunning
+	case job.StepWaitingApproval:
+		return store.JobStepWaitingApproval
+	case job.StepCompleted:
+		return store.JobStepCompleted
+	case job.StepCompletedWithWarnings:
+		return store.JobStepCompletedWithWarnings
+	case job.StepSkipped:
+		return store.JobStepSkipped
+	case job.StepTimedOut:
+		return store.JobStepTimedOut
+	case job.StepCanceled:
+		return store.JobStepCanceled
+	case job.StepInterrupted:
+		return store.JobStepInterrupted
 	default:
-		return store.ProcedureStepFailed
+		return store.JobStepFailed
 	}
 }
 
-func mapProcedureRunStatus(status procedure.RunStatus) store.ProcedureRunStatus {
+func mapJobRunStatus(status job.RunStatus) store.JobRunStatus {
 	switch status {
-	case procedure.RunCompleted:
-		return store.ProcedureRunCompleted
-	case procedure.RunCompletedWithWarnings:
-		return store.ProcedureRunCompletedWithWarnings
-	case procedure.RunFailed:
-		return store.ProcedureRunFailed
-	case procedure.RunCanceled:
-		return store.ProcedureRunCanceled
-	case procedure.RunInterrupted:
-		return store.ProcedureRunInterrupted
+	case job.RunCompleted:
+		return store.JobRunCompleted
+	case job.RunCompletedWithWarnings:
+		return store.JobRunCompletedWithWarnings
+	case job.RunFailed:
+		return store.JobRunFailed
+	case job.RunCanceled:
+		return store.JobRunCanceled
+	case job.RunInterrupted:
+		return store.JobRunInterrupted
 	default:
-		return store.ProcedureRunFailed
+		return store.JobRunFailed
 	}
 }

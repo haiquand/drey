@@ -331,7 +331,7 @@
 			<p class="mt-6 text-sm text-slate-500 dark:text-slate-400">Loading snapshots…</p>
 		{:else if snapshots.length === 0}
 			<p class="mt-6 text-sm text-slate-500 dark:text-slate-400">
-				No snapshots found for this repository. Run a backup plan or refresh.
+				No snapshots found for this repository. Run a backup or refresh.
 			</p>
 		{:else}
 			<div class="mt-4 overflow-x-auto">

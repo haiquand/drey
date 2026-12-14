@@ -14,7 +14,7 @@
 		formatDuration,
 		formatRunTime,
 		loadRuns,
-		planName,
+		backupName,
 		repositoryName,
 		runStatusMeta,
 		selectRun,
@@ -222,7 +222,7 @@
 				<div class="m-5 rounded-xl border border-dashed border-slate-300 p-6 text-center dark:border-slate-700">
 					<p class="text-sm font-medium">No runs yet</p>
 					<p class="mt-1 text-sm text-slate-500 dark:text-slate-400">
-						Start a backup from the Plans page to see it here.
+						Start a backup from the Backups page to see it here.
 					</p>
 				</div>
 			{:else}
@@ -246,7 +246,7 @@
 									<Badge variant={meta.variant}>{meta.label}</Badge>
 								</div>
 								<p class="mt-1 text-sm font-medium">
-									{run.operation} · {planName(runsState.plans, run.plan_id)}
+									{run.operation} · {backupName(runsState.backups, run.backup_id)}
 								</p>
 								<p class="mt-1 truncate text-xs text-slate-500 dark:text-slate-400">
 									{repositoryName(runsState.repositories, run.repo_id)} · {formatRunTime(run.started_at)}
@@ -287,9 +287,9 @@
 					<dl class="mt-6 grid gap-4 sm:grid-cols-2">
 						<div>
 							<dt class="text-xs font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400">
-								Plan
+								Backup
 							</dt>
-							<dd class="mt-1 text-sm">{planName(runsState.plans, selected.plan_id)}</dd>
+							<dd class="mt-1 text-sm">{backupName(runsState.backups, selected.backup_id)}</dd>
 						</div>
 						<div>
 							<dt class="text-xs font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400">

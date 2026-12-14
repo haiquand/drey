@@ -21,8 +21,8 @@ func TestRunCreateAdHoc(t *testing.T) {
 	if run.Status != RunStatusRunning {
 		t.Fatalf("Status = %q, want running", run.Status)
 	}
-	if run.PlanID != nil {
-		t.Fatalf("PlanID = %v, want nil for an ad-hoc run", *run.PlanID)
+	if run.BackupID != nil {
+		t.Fatalf("BackupID = %v, want nil for an ad-hoc run", *run.BackupID)
 	}
 	if run.RepoID != repository.ID || run.Operation != "backup" {
 		t.Fatalf("run = %+v, want repo %q operation backup", run, repository.ID)
@@ -38,31 +38,31 @@ func TestRunCreateAdHoc(t *testing.T) {
 	}
 }
 
-func TestRunCreateWithPlan(t *testing.T) {
+func TestRunCreateWithBackup(t *testing.T) {
 	s := openTestStore(t)
 	ctx := context.Background()
-	repository := createTestRepo(t, s, "run-plan")
-	other := createTestRepo(t, s, "run-plan-other")
-	plan := createTestPlan(t, s, repository, "run-plan-plan")
+	repository := createTestRepo(t, s, "run-backup")
+	other := createTestRepo(t, s, "run-backup-other")
+	backup := createTestBackup(t, s, repository, "run-backup-backup")
 
-	run, err := s.CreateRun(ctx, CreateRunParams{RepoID: repository.ID, PlanID: &plan.ID, Operation: "backup"})
+	run, err := s.CreateRun(ctx, CreateRunParams{RepoID: repository.ID, BackupID: &backup.ID, Operation: "backup"})
 	if err != nil {
 		t.Fatalf("CreateRun() error = %v", err)
 	}
-	if run.PlanID == nil || *run.PlanID != plan.ID {
-		t.Fatalf("PlanID = %v, want %q", run.PlanID, plan.ID)
+	if run.BackupID == nil || *run.BackupID != backup.ID {
+		t.Fatalf("BackupID = %v, want %q", run.BackupID, backup.ID)
 	}
 
-	if _, err := s.CreateRun(ctx, CreateRunParams{RepoID: other.ID, PlanID: &plan.ID, Operation: "backup"}); !errors.Is(err, ErrInvalid) {
-		t.Fatalf("CreateRun(plan of other repo) error = %v, want ErrInvalid", err)
+	if _, err := s.CreateRun(ctx, CreateRunParams{RepoID: other.ID, BackupID: &backup.ID, Operation: "backup"}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("CreateRun(backup of other repo) error = %v, want ErrInvalid", err)
 	}
-	missingPlan := "missing"
-	if _, err := s.CreateRun(ctx, CreateRunParams{RepoID: repository.ID, PlanID: &missingPlan, Operation: "backup"}); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("CreateRun(missing plan) error = %v, want ErrNotFound", err)
+	missingBackup := "missing"
+	if _, err := s.CreateRun(ctx, CreateRunParams{RepoID: repository.ID, BackupID: &missingBackup, Operation: "backup"}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("CreateRun(missing backup) error = %v, want ErrNotFound", err)
 	}
-	blankPlan := " "
-	if _, err := s.CreateRun(ctx, CreateRunParams{RepoID: repository.ID, PlanID: &blankPlan, Operation: "backup"}); !errors.Is(err, ErrInvalid) {
-		t.Fatalf("CreateRun(blank plan) error = %v, want ErrInvalid", err)
+	blankBackup := " "
+	if _, err := s.CreateRun(ctx, CreateRunParams{RepoID: repository.ID, BackupID: &blankBackup, Operation: "backup"}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("CreateRun(blank backup) error = %v, want ErrInvalid", err)
 	}
 }
 
@@ -260,13 +260,13 @@ func TestRunListOrdering(t *testing.T) {
 	s := openTestStore(t)
 	ctx := context.Background()
 	repository := createTestRepo(t, s, "run-list")
-	plan := createTestPlan(t, s, repository, "run-list-plan")
+	backup := createTestBackup(t, s, repository, "run-list-backup")
 	other := createTestRepo(t, s, "run-list-other")
 
 	for i, op := range []string{"oldest", "middle", "newest"} {
 		if _, err := s.CreateRun(ctx, CreateRunParams{
 			RepoID:    repository.ID,
-			PlanID:    &plan.ID,
+			BackupID:  &backup.ID,
 			Operation: op,
 			StartedAt: base.Add(time.Duration(i) * time.Hour),
 		}); err != nil {
@@ -277,15 +277,15 @@ func TestRunListOrdering(t *testing.T) {
 		t.Fatalf("CreateRun(unrelated) error = %v", err)
 	}
 
-	byPlan, err := s.ListRunsByPlan(ctx, plan.ID)
+	byBackup, err := s.ListRunsByBackup(ctx, backup.ID)
 	if err != nil {
-		t.Fatalf("ListRunsByPlan() error = %v", err)
+		t.Fatalf("ListRunsByBackup() error = %v", err)
 	}
-	if len(byPlan) != 3 {
-		t.Fatalf("ListRunsByPlan() len = %d, want 3", len(byPlan))
+	if len(byBackup) != 3 {
+		t.Fatalf("ListRunsByBackup() len = %d, want 3", len(byBackup))
 	}
-	if byPlan[0].Operation != "newest" || byPlan[2].Operation != "oldest" {
-		t.Fatalf("ListRunsByPlan() order = %q..%q, want newest..oldest", byPlan[0].Operation, byPlan[2].Operation)
+	if byBackup[0].Operation != "newest" || byBackup[2].Operation != "oldest" {
+		t.Fatalf("ListRunsByBackup() order = %q..%q, want newest..oldest", byBackup[0].Operation, byBackup[2].Operation)
 	}
 
 	byRepo, err := s.ListRunsByRepo(ctx, repository.ID)
@@ -341,21 +341,21 @@ func TestListRuns(t *testing.T) {
 	ctx := context.Background()
 	repository := createTestRepo(t, s, "run-list-all")
 	other := createTestRepo(t, s, "run-list-all-other")
-	first := createTestPlan(t, s, repository, "run-list-all-plan")
+	first := createTestBackup(t, s, repository, "run-list-all-backup")
 
 	ids := make([]string, 0, 3)
 	for i, op := range []string{"oldest", "middle", "newest"} {
 		repoID := repository.ID
-		var planID *string
+		var backupID *string
 		if i%2 == 0 {
-			planID = &first.ID
+			backupID = &first.ID
 		}
 		if i == 1 {
 			repoID = other.ID
 		}
 		run, err := s.CreateRun(ctx, CreateRunParams{
 			RepoID:    repoID,
-			PlanID:    planID,
+			BackupID:  backupID,
 			Operation: op,
 			StartedAt: base.Add(time.Duration(i) * time.Minute),
 		})

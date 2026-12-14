@@ -41,6 +41,7 @@ type fakeRestic struct {
 	snapshotsCalls []core.Repository
 	snapshotsOut   *core.SnapshotsResult
 	snapshotsErr   error
+	snapshotsFn    func(ctx context.Context, repo core.Repository, opts core.SnapshotsOptions) (*core.SnapshotsResult, error)
 	backupCalls    []core.BackupOptions
 	backupFn       func(ctx context.Context, repo core.Repository, opts core.BackupOptions) (*core.BackupResult, error)
 
@@ -140,13 +141,16 @@ func (f *fakeRestic) VerifyExisting(_ context.Context, repo core.Repository, _ .
 	return &core.VerifyResult{CommandResult: core.CommandResult{Operation: core.OperationVerifyExisting, Status: core.StatusCompleted}}, nil
 }
 
-func (f *fakeRestic) Snapshots(_ context.Context, repo core.Repository, _ core.SnapshotsOptions) (*core.SnapshotsResult, error) {
+func (f *fakeRestic) Snapshots(ctx context.Context, repo core.Repository, opts core.SnapshotsOptions) (*core.SnapshotsResult, error) {
 	f.mu.Lock()
 	f.snapshotsCalls = append(f.snapshotsCalls, repo)
-	out, err, panicValue := f.snapshotsOut, f.snapshotsErr, f.panicSnapshots
+	out, err, panicValue, fn := f.snapshotsOut, f.snapshotsErr, f.panicSnapshots, f.snapshotsFn
 	f.mu.Unlock()
 	if panicValue != nil {
 		panic(panicValue)
+	}
+	if fn != nil {
+		return fn(ctx, repo, opts)
 	}
 	if err != nil {
 		return nil, err
@@ -403,20 +407,20 @@ func (e *testEnv) createRepositoryViaStore(name, location, password string) *sto
 	return repository
 }
 
-func (e *testEnv) createPlanViaStore(name string, repository *store.Repository, sources ...string) *store.Plan {
+func (e *testEnv) createBackupViaStore(name string, repository *store.Repository, sources ...string) *store.Backup {
 	e.t.Helper()
 	if len(sources) == 0 {
 		sources = []string{"/data"}
 	}
-	plan, err := e.store.CreatePlan(context.Background(), store.CreatePlanParams{
+	backup, err := e.store.CreateBackup(context.Background(), store.CreateBackupParams{
 		Name:    name,
 		RepoID:  repository.ID,
 		Sources: sources,
 	})
 	if err != nil {
-		e.t.Fatalf("CreatePlan(%q) error = %v", name, err)
+		e.t.Fatalf("CreateBackup(%q) error = %v", name, err)
 	}
-	return plan
+	return backup
 }
 
 func (e *testEnv) waitForRunStatus(runID string, want store.RunStatus, timeout time.Duration) *store.Run {

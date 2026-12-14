@@ -24,10 +24,10 @@ func TestMigrationV4CreatesNewColumnsAndDropsSchedules(t *testing.T) {
 	s := openTestStore(t)
 	ctx := context.Background()
 
-	if version, err := s.SchemaVersion(ctx); err != nil || version != 4 {
-		t.Fatalf("SchemaVersion() = %d, %v, want 4", version, err)
+	if version, err := s.SchemaVersion(ctx); err != nil || version != 5 {
+		t.Fatalf("SchemaVersion() = %d, %v, want 5", version, err)
 	}
-	for _, table := range []string{"procedures", "procedure_runs", "procedure_step_runs", "hooks"} {
+	for _, table := range []string{"jobs", "job_runs", "job_step_runs", "hooks"} {
 		var name string
 		if err := s.db.QueryRowContext(ctx,
 			`SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`, table).Scan(&name); err != nil {
@@ -40,23 +40,23 @@ func TestMigrationV4CreatesNewColumnsAndDropsSchedules(t *testing.T) {
 		t.Fatalf("count schedules table error = %v", err)
 	}
 	if schedules != 0 {
-		t.Fatal("schedules table still exists after migration v4")
+		t.Fatal("schedules table still exists after migration v5")
 	}
 	for _, tableColumn := range []struct{ table, column string }{
-		{"plans", "schedule_json"},
-		{"procedures", "schedule_json"},
-		{"procedure_runs", "warnings_json"},
+		{"backups", "schedule_json"},
+		{"jobs", "schedule_json"},
+		{"job_runs", "warnings_json"},
 	} {
 		if !tableHasColumn(t, s, tableColumn.table, tableColumn.column) {
 			t.Fatalf("column %s.%s missing", tableColumn.table, tableColumn.column)
 		}
 	}
 	for _, index := range []string{
-		"idx_procedure_runs_status",
-		"idx_procedure_runs_procedure_id",
-		"idx_procedure_runs_schedule_id",
-		"idx_procedure_step_runs_status",
-		"idx_procedure_step_runs_run_id",
+		"idx_job_runs_status",
+		"idx_job_runs_job_id",
+		"idx_job_runs_schedule_id",
+		"idx_job_step_runs_status",
+		"idx_job_step_runs_run_id",
 		"idx_hooks_enabled",
 	} {
 		var name string
@@ -130,24 +130,24 @@ func TestMigrationV3PreservesV2Rows(t *testing.T) {
 	}
 	defer s.Close()
 
-	if version, err := s.SchemaVersion(ctx); err != nil || version != 4 {
-		t.Fatalf("SchemaVersion() = %d, %v, want 4", version, err)
+	if version, err := s.SchemaVersion(ctx); err != nil || version != 5 {
+		t.Fatalf("SchemaVersion() = %d, %v, want 5", version, err)
 	}
 	run, err := s.GetRun(ctx, "run-v2")
 	if err != nil {
 		t.Fatalf("GetRun(legacy) error = %v", err)
 	}
-	if run.PlanID == nil || *run.PlanID != "plan-v2" {
-		t.Fatalf("legacy run PlanID = %v, want plan-v2", run.PlanID)
+	if run.BackupID == nil || *run.BackupID != "plan-v2" {
+		t.Fatalf("legacy run BackupID = %v, want plan-v2", run.BackupID)
 	}
 	if _, err := s.GetRepository(ctx, "repo-v2"); err != nil {
 		t.Fatalf("GetRepository(legacy) error = %v", err)
 	}
 
-	procedure := createTestProcedure(t, s, "post-migration")
-	schedule := createTestSchedule(t, s, procedure, "post-migration-schedule")
-	procedureRun := createTestProcedureRun(t, s, procedure, schedule, ProcedureTriggerSchedule)
-	if procedureRun.ScheduleID == nil || *procedureRun.ScheduleID != schedule.ID {
-		t.Fatalf("new procedure run schedule = %v, want %s", procedureRun.ScheduleID, schedule.ID)
+	job := createTestJob(t, s, "post-migration")
+	schedule := createTestSchedule(t, s, job, "post-migration-schedule")
+	jobRun := createTestJobRun(t, s, job, schedule, JobTriggerSchedule)
+	if jobRun.ScheduleID == nil || *jobRun.ScheduleID != schedule.ID {
+		t.Fatalf("new job run schedule = %v, want %s", jobRun.ScheduleID, schedule.ID)
 	}
 }

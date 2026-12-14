@@ -155,12 +155,12 @@ func TestDispatchSupportsMethodsAndRendersBodies(t *testing.T) {
 	}), nil)
 	fake.add(testHook("post", "post-hook", server.URL+"/post", func(config map[string]any) {
 		config["headers"] = map[string]any{"Content-Type": "text/plain"}
-		config["body_template"] = "procedure={{procedure_name}} run={{run_id}} status={{status}} error={{error_msg}}"
+		config["body_template"] = "job={{job_name}} run={{run_id}} status={{status}} error={{error_msg}}"
 	}), nil)
 	fake.add(testHook("put", "put-hook", server.URL+"/put", func(config map[string]any) {
 		config["method"] = MethodPut
 		config["headers"] = map[string]any{"Content-Type": "application/json"}
-		config["body_template"] = `{"procedure":"{{procedure_name}}","run_id":"{{run_id}}","status":"{{status}}","error":"{{error_msg}}"}`
+		config["body_template"] = `{"job":"{{job_name}}","run_id":"{{run_id}}","status":"{{status}}","error":"{{error_msg}}"}`
 	}), nil)
 
 	recorder := &auditRecorder{}
@@ -168,10 +168,10 @@ func TestDispatchSupportsMethodsAndRendersBodies(t *testing.T) {
 	defer func() { _ = d.Close() }()
 
 	payload := Payload{
-		ProcedureName: "nightly backup",
-		RunID:         "run-123",
-		Status:        "completed_with_warnings",
-		ErrorMsg:      "line one\nline \"two\"",
+		JobName:  "nightly backup",
+		RunID:    "run-123",
+		Status:   "completed_with_warnings",
+		ErrorMsg: "line one\nline \"two\"",
 	}
 	if err := d.Dispatch(context.Background(), TriggerSuccess, []string{"get", "post", "put"}, payload); err != nil {
 		t.Fatalf("Dispatch() error = %v", err)
@@ -192,7 +192,7 @@ func TestDispatchSupportsMethodsAndRendersBodies(t *testing.T) {
 	if got := captures["/get"]; got.method != http.MethodGet || got.body != "" || got.custom != "custom-value" {
 		t.Fatalf("GET capture = %+v", got)
 	}
-	wantPostBody := "procedure=nightly backup run=run-123 status=completed_with_warnings error=line one\nline \"two\""
+	wantPostBody := "job=nightly backup run=run-123 status=completed_with_warnings error=line one\nline \"two\""
 	if got := captures["/post"]; got.method != http.MethodPost || got.body != wantPostBody {
 		t.Fatalf("POST capture = %+v, want body %q", got, wantPostBody)
 	}
@@ -204,7 +204,7 @@ func TestDispatchSupportsMethodsAndRendersBodies(t *testing.T) {
 	if err := json.Unmarshal([]byte(put.body), &decoded); err != nil {
 		t.Fatalf("PUT body is not valid JSON: %v (%q)", err, put.body)
 	}
-	if decoded["procedure"] != payload.ProcedureName || decoded["error"] != payload.ErrorMsg ||
+	if decoded["job"] != payload.JobName || decoded["error"] != payload.ErrorMsg ||
 		decoded["run_id"] != payload.RunID || decoded["status"] != payload.Status {
 		t.Fatalf("PUT decoded body = %+v", decoded)
 	}
@@ -431,7 +431,7 @@ func TestDispatchTimesOutAfterConfiguredBudget(t *testing.T) {
 	if elapsed > 2*time.Second {
 		t.Fatalf("Dispatch+Wait took %v, timeout budget was not honoured", elapsed)
 	}
-	// The procedure-facing call returned immediately and never returned the
+	// The job-facing call returned immediately and never returned the
 	// timeout as an error.
 	if err := d.Dispatch(context.Background(), TriggerSuccess, []string{"slow"}, Payload{}); err != nil {
 		t.Fatalf("second Dispatch() error = %v", err)
@@ -690,6 +690,79 @@ func TestTestHookReturnsStatusWithoutEchoingSecrets(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), secret) {
 		t.Fatalf("TestHook decrypt error leaks the secret: %v", err)
+	}
+}
+
+func TestTestConfigValidatesAndSendsTransientConfigWithoutLeakingSecret(t *testing.T) {
+	const secret = "transient-hook-secret-0123456789"
+	var (
+		mu       sync.Mutex
+		received []*http.Request
+		bodies   []string
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		received = append(received, r.Clone(context.Background()))
+		bodies = append(bodies, string(body))
+		mu.Unlock()
+		switch r.URL.Path {
+		case "/ok":
+			w.WriteHeader(http.StatusNoContent)
+		case "/fail":
+			w.WriteHeader(http.StatusTeapot)
+			_, _ = w.Write([]byte("echo " + r.Header.Get("X-Api-Key")))
+		}
+	}))
+	defer server.Close()
+
+	var logs strings.Builder
+	logger := slog.New(slog.NewTextHandler(&logs, nil))
+	d := NewDispatcher(nil, WithLogger(logger), WithTimeout(2*time.Second))
+	defer func() { _ = d.Close() }()
+
+	cfg := Config{
+		Method:       MethodPost,
+		URL:          server.URL + "/ok",
+		Headers:      map[string]string{"X-Custom": "value"},
+		BodyTemplate: "status={{status}}",
+		SecretHeader: "X-Api-Key",
+	}
+	result, err := d.TestConfig(context.Background(), cfg, []byte(secret))
+	if err != nil {
+		t.Fatalf("TestConfig() error = %v", err)
+	}
+	if result.StatusCode != http.StatusNoContent {
+		t.Fatalf("status = %d, want 204", result.StatusCode)
+	}
+	mu.Lock()
+	if len(received) != 1 {
+		mu.Unlock()
+		t.Fatalf("requests = %d, want 1", len(received))
+	}
+	req := received[0]
+	body := bodies[0]
+	mu.Unlock()
+	if req.Method != http.MethodPost || req.Header.Get("X-Custom") != "value" ||
+		req.Header.Get("X-Api-Key") != secret || body != "status=test" {
+		t.Fatalf("request = method %s headers %v body %q", req.Method, req.Header, body)
+	}
+
+	failCfg := cfg
+	failCfg.URL = server.URL + "/fail"
+	if _, err := d.TestConfig(context.Background(), failCfg, []byte(secret)); !errors.Is(err, ErrUnexpectedStatus) {
+		t.Fatalf("TestConfig(fail) error = %v, want ErrUnexpectedStatus", err)
+	} else if strings.Contains(err.Error(), secret) {
+		t.Fatalf("TestConfig(fail) error leaked secret: %v", err)
+	}
+	if strings.Contains(logs.String(), secret) {
+		t.Fatalf("logs leaked secret: %s", logs.String())
+	}
+
+	// Validation happens before any network request.
+	bad := Config{URL: "ftp://example.com/hook"}
+	if _, err := d.TestConfig(context.Background(), bad, []byte(secret)); !errors.Is(err, ErrUnsupportedScheme) {
+		t.Fatalf("TestConfig(bad) error = %v, want ErrUnsupportedScheme", err)
 	}
 }
 

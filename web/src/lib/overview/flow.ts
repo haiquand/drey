@@ -2,27 +2,41 @@ import type { components } from '$lib/api/schema';
 
 export type StateResponse = components['schemas']['StateResponse'];
 export type StateCounts = components['schemas']['StateCountsResponse'];
-export type ProcedureRun = components['schemas']['ProcedureRunResponse'];
+export type StateIssue = components['schemas']['StateIssueResponse'];
+export type JobRun = components['schemas']['JobRunResponse'];
 export type Run = components['schemas']['RunResponse'];
 
 export interface OverviewCounts {
 	repositories: number;
-	plans: number;
+	backups: number;
 	runs: number;
 	snapshots: number | null;
+}
+
+export interface OverviewIssue {
+	id: string;
+	kind: string;
+	name: string;
+	status: string;
+	operation?: string;
+	message: string;
+	warnings: string[];
+	timestamp: string;
+	href: string;
+	tone: 'danger' | 'warning';
 }
 
 export interface OverviewStats {
 	state: StateResponse | null;
 	counts: OverviewCounts;
-	pendingApprovals: ProcedureRun[];
+	pendingApprovals: JobRun[];
+	issues: OverviewIssue[];
 	warnings: string[];
 	errors: string[];
 }
 
 export interface OverviewApi {
 	getState(): Promise<StateResponse>;
-	listSnapshots(repoID: string): Promise<components['schemas']['SnapshotResponse'][]>;
 }
 
 export interface OverviewState {
@@ -37,8 +51,9 @@ export function createOverviewState(): OverviewState {
 		error: null,
 		stats: {
 			state: null,
-			counts: { repositories: 0, plans: 0, runs: 0, snapshots: null },
+			counts: { repositories: 0, backups: 0, runs: 0, snapshots: null },
 			pendingApprovals: [],
+			issues: [],
 			warnings: [],
 			errors: []
 		}
@@ -51,33 +66,39 @@ export function describeError(error: unknown): string {
 	return 'The request failed. Check the connection and try again.';
 }
 
+export function overviewIssues(state: StateResponse): OverviewIssue[] {
+	return (state.recent_issues ?? []).map((issue) => {
+		const warnings = issue.warnings ?? [];
+		const isWarning =
+			issue.status.includes('warning') || (issue.status !== 'failed' && warnings.length > 0);
+		return {
+			id: issue.id,
+			kind: issue.kind,
+			name: issue.name,
+			status: issue.status,
+			operation: issue.operation ?? '',
+			message: issue.message,
+			warnings,
+			timestamp: issue.timestamp,
+			href:
+				issue.kind === 'job'
+					? `/jobs/runs/${encodeURIComponent(issue.id)}`
+					: `/runs?run=${encodeURIComponent(issue.id)}`,
+			tone: isWarning ? 'warning' : 'danger'
+		};
+	});
+}
+
 export function overviewWarnings(state: StateResponse): string[] {
-	const messages: string[] = [];
-	for (const run of state.active_procedure_runs ?? []) {
-		for (const warning of run.warnings ?? []) {
-			if (warning.message) messages.push(`Procedure run ${run.id}: ${warning.message}`);
-		}
-	}
-	for (const run of state.recent_runs ?? []) {
-		if (run.status === 'completed_with_warnings') {
-			const summary = run.summary as { warnings?: { message?: string }[] } | null | undefined;
-			const warningMessages = (summary?.warnings ?? [])
-				.map((warning) => warning.message)
-				.filter((message): message is string => Boolean(message));
-			messages.push(
-				warningMessages.length > 0
-					? `Run ${run.id}: ${warningMessages.join('; ')}`
-					: `Run ${run.id} completed with warnings.`
-			);
-		}
-	}
-	return [...new Set(messages)];
+	return overviewIssues(state)
+		.filter((issue) => issue.tone === 'warning')
+		.map((issue) => `${issue.name}: ${issue.message}`);
 }
 
 export function overviewErrors(state: StateResponse): string[] {
-	return (state.recent_runs ?? [])
-		.filter((run) => run.status === 'failed' || run.status === 'interrupted')
-		.map((run) => `Run ${run.id} ${run.status}${run.error ? `: ${run.error}` : '.'}`);
+	return overviewIssues(state)
+		.filter((issue) => issue.tone === 'danger')
+		.map((issue) => `${issue.name} ${issue.status}: ${issue.message}`);
 }
 
 export async function loadOverview(state: OverviewState, api: OverviewApi): Promise<void> {
@@ -85,27 +106,21 @@ export async function loadOverview(state: OverviewState, api: OverviewApi): Prom
 	state.error = null;
 	try {
 		const snapshot = await api.getState();
-		let snapshots: number | null = 0;
-		const repositories = snapshot.repositories ?? [];
-		const results = await Promise.allSettled(
-			repositories.map((repository) => api.listSnapshots(repository.id))
-		);
-		for (const result of results) {
-			if (result.status === 'fulfilled') snapshots = (snapshots ?? 0) + result.value.length;
-		}
-		if (results.some((result) => result.status === 'rejected')) snapshots = null;
-		const pendingApprovals = (snapshot.active_procedure_runs ?? []).filter(
+		const pendingApprovals = (snapshot.active_job_runs ?? []).filter(
 			(run) => run.status === 'waiting_approval'
 		);
+		const issues = overviewIssues(snapshot);
+		const snapshots = snapshot.snapshots_available ? snapshot.counts.snapshots : null;
 		state.stats = {
 			state: snapshot,
 			counts: {
 				repositories: snapshot.counts.repos,
-				plans: snapshot.counts.plans,
+				backups: snapshot.counts.backups,
 				runs: snapshot.counts.runs,
 				snapshots
 			},
 			pendingApprovals,
+			issues,
 			warnings: overviewWarnings(snapshot),
 			errors: overviewErrors(snapshot)
 		};

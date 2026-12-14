@@ -150,12 +150,43 @@ function installStorage(name: 'localStorage' | 'sessionStorage'): MemoryStorage 
 }
 
 describe('repository UX source contracts', () => {
-	it('locks the init path behind a custom-path toggle and validates attach paths', () => {
+	it('widens the modal and locks init path styling behind the custom-path toggle', () => {
+		expect(repositoryFormSource).toContain('maxWidth="max-w-2xl"');
 		expect(repositoryFormSource).toContain('defaultInitLocation');
 		expect(repositoryFormSource).toContain('Custom path');
-		expect(repositoryFormSource).toContain('Validate path');
+		expect(repositoryFormSource).toContain(
+			'bg-slate-100 dark:bg-slate-800/60 text-slate-500 cursor-not-allowed select-none'
+		);
+		expect(repositoryFormSource).toContain('disabled={lockedInitPath}');
 		expect(repositoryFormSource).toContain('onValidatePath');
-		expect(repositoryFormSource).toContain('disabled={mode ===');
+	});
+
+	it('auto-validates attach paths with debounce, blur, cleanup and sequence guard', () => {
+		expect(repositoryFormSource).not.toContain('Validate path');
+		expect(repositoryFormSource).toContain('VALIDATION_DEBOUNCE_MS = 400');
+		expect(repositoryFormSource).toContain('setTimeout');
+		expect(repositoryFormSource).toContain('clearTimeout');
+		expect(repositoryFormSource).toContain('onDestroy');
+		expect(repositoryFormSource).toContain('oninput={handleLocationInput}');
+		expect(repositoryFormSource).toContain('onblur={handleLocationBlur}');
+		expect(repositoryFormSource).toContain('validationRequestSeq');
+		expect(repositoryFormSource).toContain('suggested_name');
+		expect(repositoryFormSource).toContain('!name.trim()');
+	});
+
+	it('resets pending path validation when Type or Origin changes', () => {
+		expect(repositoryFormSource).toContain('function resetPathValidation');
+		expect(repositoryFormSource).toContain('onchange={handleTypeChange}');
+		expect(repositoryFormSource).toContain('onchange={handleOriginChange}');
+		expect(repositoryFormSource).toContain('clearValidationTimer();\n\t\tinvalidatePendingValidation();');
+		expect(repositoryFormSource).toContain('validation = null');
+		expect(repositoryFormSource).toContain('validationError = null');
+		expect(repositoryFormSource).toContain('validating = false');
+	});
+
+	it('marks required fields with a red asterisk', () => {
+		expect(repositoryFormSource).toContain('text-rose-500');
+		expect(repositoryFormSource).toContain('aria-hidden="true">*</span>');
 	});
 
 	it('offers password visibility and strong generation without type=number', () => {

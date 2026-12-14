@@ -24,6 +24,50 @@ export function emptyScheduleForm(): ScheduleFormValues {
 	};
 }
 
+/** A required/enabled schedule used by Create Backup (cron expression is required). */
+export function requiredScheduleForm(timezone = 'UTC'): ScheduleFormValues {
+	return {
+		enabled: true,
+		cronExpr: '',
+		timezone: resolveDefaultTimezone(timezone),
+		overlapPolicy: 'skip'
+	};
+}
+
+export function isValidTimezone(raw: string | null | undefined): boolean {
+	const timezone = (raw ?? '').trim();
+	if (!timezone || timezone === 'Local') return false;
+	try {
+		new Intl.DateTimeFormat('en-US', { timeZone: timezone });
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+function browserTimezone(): string {
+	try {
+		return Intl.DateTimeFormat().resolvedOptions().timeZone ?? '';
+	} catch {
+		return '';
+	}
+}
+
+/**
+ * Resolves the best schedule timezone: server default_timezone when it is a
+ * real IANA zone (not "Local"/empty), then the browser timezone, then UTC.
+ */
+export function resolveDefaultTimezone(
+	serverTimezone: string | null | undefined,
+	browserFallback = browserTimezone()
+): string {
+	const server = (serverTimezone ?? '').trim();
+	if (server && server !== 'Local' && isValidTimezone(server)) return server;
+	const browser = (browserFallback ?? '').trim();
+	if (browser && browser !== 'Local' && isValidTimezone(browser)) return browser;
+	return 'UTC';
+}
+
 export function scheduleToForm(schedule: Schedule | null | undefined): ScheduleFormValues {
 	if (!schedule) return emptyScheduleForm();
 	return {

@@ -175,7 +175,7 @@ func newHTTPClient(base *http.Client) *http.Client {
 //
 // It returns immediately. Delivery failures, non-2xx responses, timeouts and
 // store/decrypt errors are recorded through the audit sink and never returned,
-// so a hook can never flip or block a procedure run. The only error returned is
+// so a hook can never flip or block a job run. The only error returned is
 // ErrInvalidTrigger for an unknown trigger or ErrClosed after Close.
 //
 // ctx supplies values (tracing, correlation ids) only; deliveries are not
@@ -304,6 +304,18 @@ func (d *Dispatcher) TestHook(ctx context.Context, hookID string) (Result, error
 		return Result{}, err
 	}
 	return d.send(ctx, cfg, Payload{Status: "test"}, secret)
+}
+
+// TestConfig validates and executes a single transient hook request without
+// persisting anything. It is used by POST /api/v1/hooks/test for unsaved hook
+// forms. The provided secret is only used for this one request and is never
+// included in the result or any returned error.
+func (d *Dispatcher) TestConfig(ctx context.Context, cfg Config, secret []byte) (Result, error) {
+	normalized, err := cfg.Validate()
+	if err != nil {
+		return Result{}, err
+	}
+	return d.send(ctx, normalized, Payload{Status: "test"}, secret)
 }
 
 // secretFor fetches a hook's plaintext secret at request-build time. Hooks

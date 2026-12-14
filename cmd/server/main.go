@@ -151,6 +151,39 @@ func loadConfig(args []string, getenv func(string) string) (config, error) {
 	return cfg, nil
 }
 
+// ensureDataDirs creates every directory Drey owns under the configured data
+// directory: data/ (for the SQLite database), restic-repos/ (managed local
+// repositories) and gitops/ (reserved GitOps working tree). Directories are
+// created with mode 0750 (subject to the process umask).
+func ensureDataDirs(cfg config) error {
+	dataDir := strings.TrimSpace(cfg.dataDir)
+	if dataDir == "" {
+		return errors.New("data directory must not be empty")
+	}
+	repoDir := strings.TrimSpace(cfg.repoDir)
+	if repoDir == "" {
+		repoDir = filepath.Join(dataDir, "restic-repos")
+	}
+	gitopsDir := strings.TrimSpace(cfg.gitopsDir)
+	if gitopsDir == "" {
+		gitopsDir = filepath.Join(dataDir, "gitops")
+	}
+	dirs := []struct {
+		name string
+		path string
+	}{
+		{name: "data", path: filepath.Join(dataDir, "data")},
+		{name: "repository", path: repoDir},
+		{name: "gitops", path: gitopsDir},
+	}
+	for _, dir := range dirs {
+		if err := os.MkdirAll(dir.path, 0o750); err != nil {
+			return fmt.Errorf("create %s directory %s: %w", dir.name, dir.path, err)
+		}
+	}
+	return nil
+}
+
 // ensureDBDir creates the parent directory of an on-disk SQLite database. The
 // in-memory DSNs used by tests and embedders are left untouched.
 func ensureDBDir(path string) error {
@@ -225,6 +258,9 @@ func runServer(ctx context.Context, args []string, getenv func(string) string, o
 	key, err := secret.LoadKeyFromEnvFunc(getenv, nil)
 	if err != nil {
 		// The error names the missing variable, never key material.
+		return err
+	}
+	if err := ensureDataDirs(cfg); err != nil {
 		return err
 	}
 	if err := ensureDBDir(cfg.dbPath); err != nil {
@@ -323,7 +359,7 @@ func runServer(ctx context.Context, args []string, getenv func(string) string, o
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.shutdownTimeout)
 		defer cancel()
 		if err := deps.runtime.Close(shutdownCtx); err != nil {
-			logger.Warn("procedure runtime shutdown incomplete", "error", err)
+			logger.Warn("job runtime shutdown incomplete", "error", err)
 		}
 		if err := deps.scheduler.Stop(shutdownCtx); err != nil {
 			logger.Warn("scheduler shutdown incomplete", "error", err)

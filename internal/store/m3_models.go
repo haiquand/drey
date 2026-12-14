@@ -5,27 +5,27 @@ import (
 	"time"
 )
 
-// ProcedureMode selects the representation of a procedure definition.
-type ProcedureMode string
+// JobMode selects the representation of a job definition.
+type JobMode string
 
 const (
-	// ProcedureModeGraph is a node/edge workflow definition.
-	ProcedureModeGraph ProcedureMode = "graph"
-	// ProcedureModeStages is an ordered stage definition.
-	ProcedureModeStages ProcedureMode = "stages"
+	// JobModeGraph is a node/edge workflow definition.
+	JobModeGraph JobMode = "graph"
+	// JobModeStages is an ordered stage definition.
+	JobModeStages JobMode = "stages"
 )
 
-func (m ProcedureMode) valid() bool {
-	return m == ProcedureModeGraph || m == ProcedureModeStages
+func (m JobMode) valid() bool {
+	return m == JobModeGraph || m == JobModeStages
 }
 
-// Procedure is a reusable workflow definition. Definition and Hooks are JSON
+// Job is a reusable workflow definition. Definition and Hooks are JSON
 // objects validated by the store before they are persisted. Schedule is the
 // optional embedded cron trigger; it is stored in the schedule_json column.
-type Procedure struct {
+type Job struct {
 	ID         string
 	Name       string
-	Mode       ProcedureMode
+	Mode       JobMode
 	Definition map[string]any
 	Hooks      map[string]any
 	Schedule   Schedule
@@ -34,90 +34,90 @@ type Procedure struct {
 	UpdatedAt  time.Time
 }
 
-// CreateProcedureParams describes a new procedure.
-type CreateProcedureParams struct {
+// CreateJobParams describes a new job.
+type CreateJobParams struct {
 	Name       string
-	Mode       ProcedureMode
+	Mode       JobMode
 	Definition map[string]any
 	Hooks      map[string]any
 	Schedule   *Schedule
 	ManagedBy  string
 }
 
-// UpdateProcedureParams applies the non-nil fields.
-type UpdateProcedureParams struct {
+// UpdateJobParams applies the non-nil fields.
+type UpdateJobParams struct {
 	Name       *string
-	Mode       *ProcedureMode
+	Mode       *JobMode
 	Definition *map[string]any
 	Hooks      *map[string]any
 	Schedule   *Schedule
 	ManagedBy  *string
 }
 
-// ProcedureRunTrigger records how a procedure run was started.
-type ProcedureRunTrigger string
+// JobRunTrigger records how a job run was started.
+type JobRunTrigger string
 
 const (
-	// ProcedureTriggerManual is an operator-triggered procedure run.
-	ProcedureTriggerManual ProcedureRunTrigger = "manual"
-	// ProcedureTriggerSchedule is a scheduler-triggered procedure run.
-	ProcedureTriggerSchedule ProcedureRunTrigger = "schedule"
+	// JobTriggerManual is an operator-triggered job run.
+	JobTriggerManual JobRunTrigger = "manual"
+	// JobTriggerSchedule is a scheduler-triggered job run.
+	JobTriggerSchedule JobRunTrigger = "schedule"
 
-	// ProcedureRunTriggerManual is an alias matching the ProcedureRun type name.
-	ProcedureRunTriggerManual = ProcedureTriggerManual
-	// ProcedureRunTriggerSchedule is an alias matching the ProcedureRun type name.
-	ProcedureRunTriggerSchedule = ProcedureTriggerSchedule
+	// JobRunTriggerManual is an alias matching the JobRun type name.
+	JobRunTriggerManual = JobTriggerManual
+	// JobRunTriggerSchedule is an alias matching the JobRun type name.
+	JobRunTriggerSchedule = JobTriggerSchedule
 )
 
-func (t ProcedureRunTrigger) valid() bool {
-	return t == ProcedureTriggerManual || t == ProcedureTriggerSchedule
+func (t JobRunTrigger) valid() bool {
+	return t == JobTriggerManual || t == JobTriggerSchedule
 }
 
-// ProcedureRunStatus enumerates the lifecycle of a procedure run.
-type ProcedureRunStatus string
+// JobRunStatus enumerates the lifecycle of a job run.
+type JobRunStatus string
 
 const (
-	ProcedureRunRunning               ProcedureRunStatus = "running"
-	ProcedureRunWaitingApproval       ProcedureRunStatus = "waiting_approval"
-	ProcedureRunCompleted             ProcedureRunStatus = "completed"
-	ProcedureRunCompletedWithWarnings ProcedureRunStatus = "completed_with_warnings"
-	ProcedureRunFailed                ProcedureRunStatus = "failed"
-	ProcedureRunCanceled              ProcedureRunStatus = "canceled"
-	ProcedureRunInterrupted           ProcedureRunStatus = "interrupted"
+	JobRunRunning               JobRunStatus = "running"
+	JobRunWaitingApproval       JobRunStatus = "waiting_approval"
+	JobRunCompleted             JobRunStatus = "completed"
+	JobRunCompletedWithWarnings JobRunStatus = "completed_with_warnings"
+	JobRunFailed                JobRunStatus = "failed"
+	JobRunCanceled              JobRunStatus = "canceled"
+	JobRunInterrupted           JobRunStatus = "interrupted"
 
-	// Aliases matching the ProcedureRunStatus type name.
-	ProcedureRunStatusRunning               = ProcedureRunRunning
-	ProcedureRunStatusWaitingApproval       = ProcedureRunWaitingApproval
-	ProcedureRunStatusCompleted             = ProcedureRunCompleted
-	ProcedureRunStatusCompletedWithWarnings = ProcedureRunCompletedWithWarnings
-	ProcedureRunStatusFailed                = ProcedureRunFailed
-	ProcedureRunStatusCanceled              = ProcedureRunCanceled
-	ProcedureRunStatusInterrupted           = ProcedureRunInterrupted
+	// Aliases matching the JobRunStatus type name.
+	JobRunStatusRunning               = JobRunRunning
+	JobRunStatusWaitingApproval       = JobRunWaitingApproval
+	JobRunStatusCompleted             = JobRunCompleted
+	JobRunStatusCompletedWithWarnings = JobRunCompletedWithWarnings
+	JobRunStatusFailed                = JobRunFailed
+	JobRunStatusCanceled              = JobRunCanceled
+	JobRunStatusInterrupted           = JobRunInterrupted
 )
 
-func (s ProcedureRunStatus) valid() bool {
+func (s JobRunStatus) valid() bool {
 	switch s {
-	case ProcedureRunRunning, ProcedureRunWaitingApproval, ProcedureRunCompleted,
-		ProcedureRunCompletedWithWarnings, ProcedureRunFailed, ProcedureRunCanceled,
-		ProcedureRunInterrupted:
+	case JobRunRunning, JobRunWaitingApproval, JobRunCompleted,
+		JobRunCompletedWithWarnings, JobRunFailed, JobRunCanceled,
+		JobRunInterrupted:
 		return true
 	}
 	return false
 }
 
 // Terminal reports whether no further progress is expected for the status.
-func (s ProcedureRunStatus) Terminal() bool {
+func (s JobRunStatus) Terminal() bool {
 	switch s {
-	case ProcedureRunCompleted, ProcedureRunCompletedWithWarnings, ProcedureRunFailed,
-		ProcedureRunCanceled, ProcedureRunInterrupted:
+	case JobRunCompleted, JobRunCompletedWithWarnings, JobRunFailed,
+		JobRunCanceled, JobRunInterrupted:
 		return true
 	}
 	return false
 }
 
-// ProcedureRunWarning records a non-fatal problem (for example a failed hook
-// delivery) attached to a procedure run. Warnings never make a run fail.
-type ProcedureRunWarning struct {
+// JobRunWarning records a non-fatal problem (for example a failed hook
+// delivery) attached to a job run. Warnings never make a run fail.
+type JobRunWarning struct {
 	HookID     string         `json:"hook_id,omitempty"`
 	HookName   string         `json:"hook_name,omitempty"`
 	Trigger    string         `json:"trigger,omitempty"`
@@ -127,136 +127,136 @@ type ProcedureRunWarning struct {
 	At         time.Time      `json:"at"`
 }
 
-// ProcedureWarning is an alias for ProcedureRunWarning.
-type ProcedureWarning = ProcedureRunWarning
+// JobWarning is an alias for JobRunWarning.
+type JobWarning = JobRunWarning
 
-// ProcedureRun records one execution of a procedure. ProcedureID and
+// JobRun records one execution of a job. JobID and
 // ScheduleID become NULL when their source row is deleted; the historical run
 // itself is kept. Warnings is the decoded warnings_json document.
-type ProcedureRun struct {
-	ID          string
-	ProcedureID *string
-	ScheduleID  *string
-	Trigger     ProcedureRunTrigger
-	Status      ProcedureRunStatus
-	ErrorMsg    string
-	Warnings    []ProcedureRunWarning
-	StartedAt   time.Time
-	FinishedAt  *time.Time
+type JobRun struct {
+	ID         string
+	JobID      *string
+	ScheduleID *string
+	Trigger    JobRunTrigger
+	Status     JobRunStatus
+	ErrorMsg   string
+	Warnings   []JobRunWarning
+	StartedAt  time.Time
+	FinishedAt *time.Time
 }
 
-// CreateProcedureRunParams starts a procedure run. Status defaults to running.
-type CreateProcedureRunParams struct {
-	ProcedureID *string
-	ScheduleID  *string
-	Trigger     ProcedureRunTrigger
-	Status      ProcedureRunStatus
-	StartedAt   time.Time
+// CreateJobRunParams starts a job run. Status defaults to running.
+type CreateJobRunParams struct {
+	JobID      *string
+	ScheduleID *string
+	Trigger    JobRunTrigger
+	Status     JobRunStatus
+	StartedAt  time.Time
 }
 
-// UpdateProcedureRunParams applies the non-nil fields. An empty ProcedureID or
+// UpdateJobRunParams applies the non-nil fields. An empty JobID or
 // ScheduleID clears the corresponding association. Warnings replaces the whole
-// warning list when non-nil; use AppendProcedureRunWarnings to add entries.
-type UpdateProcedureRunParams struct {
-	ProcedureID *string
-	ScheduleID  *string
-	Trigger     *ProcedureRunTrigger
-	Status      *ProcedureRunStatus
-	ErrorMsg    *string
-	Warnings    *[]ProcedureRunWarning
-	FinishedAt  *time.Time
+// warning list when non-nil; use AppendJobRunWarnings to add entries.
+type UpdateJobRunParams struct {
+	JobID      *string
+	ScheduleID *string
+	Trigger    *JobRunTrigger
+	Status     *JobRunStatus
+	ErrorMsg   *string
+	Warnings   *[]JobRunWarning
+	FinishedAt *time.Time
 }
 
-// FinishProcedureRunParams closes a procedure run with a terminal status.
-type FinishProcedureRunParams struct {
-	Status   ProcedureRunStatus
+// FinishJobRunParams closes a job run with a terminal status.
+type FinishJobRunParams struct {
+	Status   JobRunStatus
 	ErrorMsg string
 }
 
-// ProcedureStepAction is the action a procedure step performs.
-type ProcedureStepAction string
+// JobStepAction is the action a job step performs.
+type JobStepAction string
 
 const (
-	ProcedureStepPlan     ProcedureStepAction = "plan"
-	ProcedureStepBackup   ProcedureStepAction = "backup"
-	ProcedureStepCheck    ProcedureStepAction = "check"
-	ProcedureStepForget   ProcedureStepAction = "forget"
-	ProcedureStepApproval ProcedureStepAction = "approval"
+	JobStepPlan     JobStepAction = "plan"
+	JobStepBackup   JobStepAction = "backup"
+	JobStepCheck    JobStepAction = "check"
+	JobStepForget   JobStepAction = "forget"
+	JobStepApproval JobStepAction = "approval"
 
-	// Aliases matching the ProcedureStepAction type name.
-	ProcedureStepActionPlan     = ProcedureStepPlan
-	ProcedureStepActionBackup   = ProcedureStepBackup
-	ProcedureStepActionCheck    = ProcedureStepCheck
-	ProcedureStepActionForget   = ProcedureStepForget
-	ProcedureStepActionApproval = ProcedureStepApproval
+	// Aliases matching the JobStepAction type name.
+	JobStepActionPlan     = JobStepPlan
+	JobStepActionBackup   = JobStepBackup
+	JobStepActionCheck    = JobStepCheck
+	JobStepActionForget   = JobStepForget
+	JobStepActionApproval = JobStepApproval
 )
 
-func (a ProcedureStepAction) valid() bool {
+func (a JobStepAction) valid() bool {
 	switch a {
-	case ProcedureStepPlan, ProcedureStepBackup, ProcedureStepCheck,
-		ProcedureStepForget, ProcedureStepApproval:
+	case JobStepPlan, JobStepBackup, JobStepCheck,
+		JobStepForget, JobStepApproval:
 		return true
 	}
 	return false
 }
 
-// ProcedureStepStatus enumerates the lifecycle of a single procedure step.
-type ProcedureStepStatus string
+// JobStepStatus enumerates the lifecycle of a single job step.
+type JobStepStatus string
 
 const (
-	ProcedureStepPending               ProcedureStepStatus = "pending"
-	ProcedureStepRunning               ProcedureStepStatus = "running"
-	ProcedureStepWaitingApproval       ProcedureStepStatus = "waiting_approval"
-	ProcedureStepCompleted             ProcedureStepStatus = "completed"
-	ProcedureStepCompletedWithWarnings ProcedureStepStatus = "completed_with_warnings"
-	ProcedureStepFailed                ProcedureStepStatus = "failed"
-	ProcedureStepSkipped               ProcedureStepStatus = "skipped"
-	ProcedureStepTimedOut              ProcedureStepStatus = "timed_out"
-	ProcedureStepCanceled              ProcedureStepStatus = "canceled"
-	ProcedureStepInterrupted           ProcedureStepStatus = "interrupted"
+	JobStepPending               JobStepStatus = "pending"
+	JobStepRunning               JobStepStatus = "running"
+	JobStepWaitingApproval       JobStepStatus = "waiting_approval"
+	JobStepCompleted             JobStepStatus = "completed"
+	JobStepCompletedWithWarnings JobStepStatus = "completed_with_warnings"
+	JobStepFailed                JobStepStatus = "failed"
+	JobStepSkipped               JobStepStatus = "skipped"
+	JobStepTimedOut              JobStepStatus = "timed_out"
+	JobStepCanceled              JobStepStatus = "canceled"
+	JobStepInterrupted           JobStepStatus = "interrupted"
 
-	// Aliases matching the ProcedureStepStatus type name.
-	ProcedureStepStatusPending               = ProcedureStepPending
-	ProcedureStepStatusRunning               = ProcedureStepRunning
-	ProcedureStepStatusWaitingApproval       = ProcedureStepWaitingApproval
-	ProcedureStepStatusCompleted             = ProcedureStepCompleted
-	ProcedureStepStatusCompletedWithWarnings = ProcedureStepCompletedWithWarnings
-	ProcedureStepStatusFailed                = ProcedureStepFailed
-	ProcedureStepStatusSkipped               = ProcedureStepSkipped
-	ProcedureStepStatusTimedOut              = ProcedureStepTimedOut
-	ProcedureStepStatusCanceled              = ProcedureStepCanceled
-	ProcedureStepStatusInterrupted           = ProcedureStepInterrupted
+	// Aliases matching the JobStepStatus type name.
+	JobStepStatusPending               = JobStepPending
+	JobStepStatusRunning               = JobStepRunning
+	JobStepStatusWaitingApproval       = JobStepWaitingApproval
+	JobStepStatusCompleted             = JobStepCompleted
+	JobStepStatusCompletedWithWarnings = JobStepCompletedWithWarnings
+	JobStepStatusFailed                = JobStepFailed
+	JobStepStatusSkipped               = JobStepSkipped
+	JobStepStatusTimedOut              = JobStepTimedOut
+	JobStepStatusCanceled              = JobStepCanceled
+	JobStepStatusInterrupted           = JobStepInterrupted
 )
 
-func (s ProcedureStepStatus) valid() bool {
+func (s JobStepStatus) valid() bool {
 	switch s {
-	case ProcedureStepPending, ProcedureStepRunning, ProcedureStepWaitingApproval,
-		ProcedureStepCompleted, ProcedureStepCompletedWithWarnings, ProcedureStepFailed,
-		ProcedureStepSkipped, ProcedureStepTimedOut, ProcedureStepCanceled,
-		ProcedureStepInterrupted:
+	case JobStepPending, JobStepRunning, JobStepWaitingApproval,
+		JobStepCompleted, JobStepCompletedWithWarnings, JobStepFailed,
+		JobStepSkipped, JobStepTimedOut, JobStepCanceled,
+		JobStepInterrupted:
 		return true
 	}
 	return false
 }
 
 // Terminal reports whether no further progress is expected for the step status.
-func (s ProcedureStepStatus) Terminal() bool {
+func (s JobStepStatus) Terminal() bool {
 	switch s {
-	case ProcedureStepCompleted, ProcedureStepCompletedWithWarnings, ProcedureStepFailed,
-		ProcedureStepSkipped, ProcedureStepTimedOut, ProcedureStepCanceled,
-		ProcedureStepInterrupted:
+	case JobStepCompleted, JobStepCompletedWithWarnings, JobStepFailed,
+		JobStepSkipped, JobStepTimedOut, JobStepCanceled,
+		JobStepInterrupted:
 		return true
 	}
 	return false
 }
 
-// ProcedureStepRun records one step of a procedure run.
-type ProcedureStepRun struct {
+// JobStepRun records one step of a job run.
+type JobStepRun struct {
 	ID               string
-	ProcedureRunID   string
+	JobRunID         string
 	StepID           string
-	Action           ProcedureStepAction
-	Status           ProcedureStepStatus
+	Action           JobStepAction
+	Status           JobStepStatus
 	Attempt          int
 	RunID            *string
 	Output           map[string]any
@@ -267,12 +267,12 @@ type ProcedureStepRun struct {
 	FinishedAt       *time.Time
 }
 
-// CreateProcedureStepRunParams describes a new step run.
-type CreateProcedureStepRunParams struct {
-	ProcedureRunID   string
+// CreateJobStepRunParams describes a new step run.
+type CreateJobStepRunParams struct {
+	JobRunID         string
 	StepID           string
-	Action           ProcedureStepAction
-	Status           ProcedureStepStatus
+	Action           JobStepAction
+	Status           JobStepStatus
 	Attempt          int
 	RunID            *string
 	Output           map[string]any
@@ -282,10 +282,10 @@ type CreateProcedureStepRunParams struct {
 	FinishedAt       *time.Time
 }
 
-// UpdateProcedureStepRunParams applies the non-nil fields. An empty RunID
+// UpdateJobStepRunParams applies the non-nil fields. An empty RunID
 // clears the link to the underlying restic run.
-type UpdateProcedureStepRunParams struct {
-	Status           *ProcedureStepStatus
+type UpdateJobStepRunParams struct {
+	Status           *JobStepStatus
 	Attempt          *int
 	RunID            *string
 	Output           *map[string]any
@@ -296,9 +296,9 @@ type UpdateProcedureStepRunParams struct {
 	FinishedAt       *time.Time
 }
 
-// FinishProcedureStepRunParams closes a step run with a terminal status.
-type FinishProcedureStepRunParams struct {
-	Status   ProcedureStepStatus
+// FinishJobStepRunParams closes a step run with a terminal status.
+type FinishJobStepRunParams struct {
+	Status   JobStepStatus
 	RunID    *string
 	ErrorMsg string
 }
@@ -321,7 +321,7 @@ func (p ScheduleOverlapPolicy) valid() bool {
 }
 
 // Schedule is an embedded cron trigger. It is serialised as schedule_json on
-// plans and procedures; a schedule without cron_expr is inactive.
+// backups and jobs; a schedule without cron_expr is inactive.
 type Schedule struct {
 	Enabled       bool                  `json:"enabled"`
 	CronExpr      string                `json:"cron_expr"`
@@ -349,7 +349,7 @@ func (t HookType) valid() bool {
 	return t == HookTypeHTTP
 }
 
-// Hook is an HTTP webhook attached to a procedure. The plaintext secret and
+// Hook is an HTTP webhook attached to a job. The plaintext secret and
 // sealed ciphertext are deliberately absent from the read model; use
 // DecryptHookSecret from internal callers when the secret is needed.
 type Hook struct {

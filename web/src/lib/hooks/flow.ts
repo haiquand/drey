@@ -2,6 +2,7 @@ import type { components } from '$lib/api/schema';
 
 export type Hook = components['schemas']['HookResponse'];
 export type HookTestResult = components['schemas']['HookTestResponse'];
+export type TransientHookTestRequest = components['schemas']['TransientHookTestRequest'];
 export type CreateHookRequest = components['schemas']['CreateHookRequest'];
 export type UpdateHookRequest = components['schemas']['UpdateHookRequest'];
 
@@ -45,12 +46,15 @@ export type HookApi = {
 	updateHook(id: string, input: UpdateHookRequest): Promise<Hook>;
 	deleteHook(id: string): Promise<void>;
 	testHook(id: string): Promise<HookTestResult>;
+	testHookConfig?(input: TransientHookTestRequest): Promise<HookTestResult>;
 };
 
 export interface HookTestState {
 	hookId: string;
 	statusCode: number;
 	durationMs: number;
+	/** Human label for an unsaved draft test (no stored hook id exists). */
+	label?: string;
 }
 
 export interface HooksState {
@@ -163,11 +167,7 @@ export function parseHeaderLines(raw: string): HeaderParse {
 	return { ok: true, headers };
 }
 
-function validateBase(form: HookFormValues): string | null {
-	const name = form.name.trim();
-	if (!name) return 'Hook name is required.';
-	if (CONTROL_CHARS.test(name)) return 'Hook name contains control characters.';
-	if (form.type.trim() !== '' && form.type.trim() !== 'http') return 'Only the generic HTTP hook type is supported.';
+function validateConfigFields(form: HookFormValues): string | null {
 	if (!HOOK_METHODS.includes(form.method)) return 'Method must be GET, POST or PUT.';
 	const url = form.url.trim();
 	if (!url) return 'URL is required.';
@@ -194,9 +194,17 @@ function validateBase(form: HookFormValues): string | null {
 	return null;
 }
 
-export function buildHookConfig(form: HookFormValues): HookPayloadResult<HookConfig> {
-	const baseError = validateBase(form);
-	if (baseError) return { ok: false, error: baseError };
+function validateBase(form: HookFormValues): string | null {
+	const name = form.name.trim();
+	if (!name) return 'Hook name is required.';
+	if (CONTROL_CHARS.test(name)) return 'Hook name contains control characters.';
+	if (form.type.trim() !== '' && form.type.trim() !== 'http') return 'Only the generic HTTP hook type is supported.';
+	return validateConfigFields(form);
+}
+
+function buildConfigPayload(form: HookFormValues): HookPayloadResult<HookConfig> {
+	const configError = validateConfigFields(form);
+	if (configError) return { ok: false, error: configError };
 	const parsedHeaders = parseHeaderLines(form.headers);
 	if (!parsedHeaders.ok) return parsedHeaders;
 
@@ -208,6 +216,30 @@ export function buildHookConfig(form: HookFormValues): HookPayloadResult<HookCon
 	if (secretHeader) config.secret_header = secretHeader;
 	if (secretPrefix) config.secret_prefix = secretPrefix;
 	return { ok: true, payload: config };
+}
+
+export function buildHookConfig(form: HookFormValues): HookPayloadResult<HookConfig> {
+	const baseError = validateBase(form);
+	if (baseError) return { ok: false, error: baseError };
+	return buildConfigPayload(form);
+}
+
+/** Builds the flat transient payload for POST /api/v1/hooks/test (not persisted). */
+export function buildTransientHookTestPayload(
+	form: HookFormValues
+): HookPayloadResult<TransientHookTestRequest> {
+	const built = buildConfigPayload(form);
+	if (!built.ok) return built;
+	const payload: TransientHookTestRequest = {
+		url: built.payload.url,
+		method: built.payload.method
+	};
+	if (built.payload.headers) payload.headers = built.payload.headers;
+	if (built.payload.body_template !== undefined) payload.body_template = built.payload.body_template;
+	if (built.payload.secret_header) payload.secret_header = built.payload.secret_header;
+	if (built.payload.secret_prefix) payload.secret_prefix = built.payload.secret_prefix;
+	if (form.secret !== '') payload.secret = form.secret;
+	return { ok: true, payload };
 }
 
 export function buildCreateHookPayload(
@@ -354,6 +386,43 @@ export async function testHook(state: HooksState, api: HookApi, id: string): Pro
 			hookId: id,
 			statusCode: result.status_code,
 			durationMs: result.duration_ms
+		};
+		state.notice = `Hook test succeeded with HTTP ${result.status_code} in ${result.duration_ms} ms.`;
+		return true;
+	} catch (error) {
+		state.error = describeError(error);
+		return false;
+	} finally {
+		state.testingId = null;
+	}
+}
+
+export async function testHookConfig(
+	state: HooksState,
+	api: HookApi,
+	form: HookFormValues
+): Promise<boolean> {
+	const built = buildTransientHookTestPayload(form);
+	if (!built.ok) {
+		state.error = built.error;
+		return false;
+	}
+	if (!api.testHookConfig) {
+		state.error = 'Hook test is not configured.';
+		return false;
+	}
+	state.testingId = 'transient';
+	state.error = null;
+	state.notice = null;
+	state.testResult = null;
+	try {
+		const result = await api.testHookConfig(built.payload);
+		const label = form.name.trim() || form.url.trim() || 'Hook draft';
+		state.testResult = {
+			hookId: 'transient',
+			statusCode: result.status_code,
+			durationMs: result.duration_ms,
+			label
 		};
 		state.notice = `Hook test succeeded with HTTP ${result.status_code} in ${result.duration_ms} ms.`;
 		return true;

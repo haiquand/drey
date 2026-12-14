@@ -1,12 +1,21 @@
 package store
 
-// migration is a single, forward-only schema step. Statements run in one
-// transaction together with the PRAGMA user_version bump, so a failed migration
-// leaves the database untouched.
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"regexp"
+)
+
+// migration is a single, forward-only schema step. Statements and the optional
+// data hook run in one transaction together with the PRAGMA user_version bump,
+// so a failed migration leaves the database untouched.
 type migration struct {
 	version    int
 	name       string
 	statements []string
+	data       func(context.Context, *sql.Tx) error
 }
 
 // migrations must stay append-only: the version of each entry is its position
@@ -337,4 +346,212 @@ var migrations = []migration{
 			`DROP TABLE schedules`,
 		},
 	},
+	{
+		version: 5,
+		name:    "rename plans to backups and procedures to jobs",
+		statements: []string{
+			// Rename the parent tables first. SQLite rewrites foreign key
+			// references in child tables when a table or column is renamed, so
+			// the existing ON DELETE semantics are preserved without dropping
+			// and recreating rows (which would trigger cascades).
+			`ALTER TABLE plans RENAME TO backups`,
+			`DROP INDEX idx_plans_repo_id`,
+			`CREATE INDEX idx_backups_repo_id ON backups(repo_id)`,
+
+			`ALTER TABLE procedures RENAME TO jobs`,
+
+			`ALTER TABLE procedure_runs RENAME TO job_runs`,
+			`ALTER TABLE job_runs RENAME COLUMN procedure_id TO job_id`,
+			`DROP INDEX idx_procedure_runs_status`,
+			`DROP INDEX idx_procedure_runs_procedure_id`,
+			`DROP INDEX idx_procedure_runs_schedule_id`,
+			`CREATE INDEX idx_job_runs_status ON job_runs(status)`,
+			`CREATE INDEX idx_job_runs_job_id ON job_runs(job_id)`,
+			`CREATE INDEX idx_job_runs_schedule_id ON job_runs(schedule_id)`,
+
+			`ALTER TABLE procedure_step_runs RENAME TO job_step_runs`,
+			`ALTER TABLE job_step_runs RENAME COLUMN procedure_run_id TO job_run_id`,
+			`DROP INDEX idx_procedure_step_runs_status`,
+			`DROP INDEX idx_procedure_step_runs_run_id`,
+			`CREATE INDEX idx_job_step_runs_status ON job_step_runs(status)`,
+			`CREATE INDEX idx_job_step_runs_run_id ON job_step_runs(run_id)`,
+
+			`ALTER TABLE runs RENAME COLUMN plan_id TO backup_id`,
+			`DROP INDEX idx_runs_plan_id`,
+			`CREATE INDEX idx_runs_backup_id ON runs(backup_id)`,
+
+			// Keep overflow legacy schedules intact while aligning the column
+			// name with the new jobs terminology.
+			`ALTER TABLE legacy_schedules RENAME COLUMN procedure_id TO job_id`,
+		},
+		data: migrateV5Data,
+	},
+}
+
+// legacyProcedureNamePlaceholder matches the v4 hook placeholder, including
+// whitespace variants, so migrated body templates keep interpolating after the
+// rename to {{job_name}}.
+var legacyProcedureNamePlaceholder = regexp.MustCompile(`\{\{\s*procedure_name\s*\}\}`)
+
+// migrateV5Data rewrites JSON documents that reference the old terminology:
+// job step params plan_id -> backup_id, and hook body_template placeholders
+// {{procedure_name}} -> {{job_name}}.
+func migrateV5Data(ctx context.Context, tx *sql.Tx) error {
+	if err := rewriteV5JobDefinitions(ctx, tx); err != nil {
+		return err
+	}
+	return rewriteV5HookConfigs(ctx, tx)
+}
+
+func rewriteV5JobDefinitions(ctx context.Context, tx *sql.Tx) error {
+	rows, err := tx.QueryContext(ctx, `SELECT id, definition_json FROM jobs`)
+	if err != nil {
+		return fmt.Errorf("read job definitions: %w", err)
+	}
+	type jobUpdate struct {
+		id         string
+		definition string
+	}
+	var updates []jobUpdate
+	for rows.Next() {
+		var (
+			id         string
+			definition string
+		)
+		if err := rows.Scan(&id, &definition); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("scan job definition: %w", err)
+		}
+		var document map[string]any
+		if err := json.Unmarshal([]byte(definition), &document); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("decode job %q definition: %w", id, err)
+		}
+		if !rewriteJobStepParams(document) {
+			continue
+		}
+		encoded, err := json.Marshal(document)
+		if err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("encode job %q definition: %w", id, err)
+		}
+		updates = append(updates, jobUpdate{id: id, definition: string(encoded)})
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return fmt.Errorf("iterate job definitions: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("close job definitions: %w", err)
+	}
+	for _, update := range updates {
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE jobs SET definition_json = ? WHERE id = ?`,
+			update.definition, update.id); err != nil {
+			return fmt.Errorf("update job %q definition: %w", update.id, err)
+		}
+	}
+	return nil
+}
+
+// rewriteJobStepParams walks graph and stages definitions and moves every
+// step param plan_id to backup_id. When backup_id already exists it wins and
+// the stale plan_id key is simply removed. It reports whether anything changed.
+func rewriteJobStepParams(document map[string]any) bool {
+	changed := false
+	rewriteSteps := func(raw any) {
+		steps, ok := raw.([]any)
+		if !ok {
+			return
+		}
+		for _, item := range steps {
+			step, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			params, ok := step["params"].(map[string]any)
+			if !ok {
+				continue
+			}
+			value, exists := params["plan_id"]
+			if !exists {
+				continue
+			}
+			if _, alreadyRenamed := params["backup_id"]; !alreadyRenamed {
+				params["backup_id"] = value
+			}
+			delete(params, "plan_id")
+			changed = true
+		}
+	}
+
+	rewriteSteps(document["steps"])
+	if stages, ok := document["stages"].([]any); ok {
+		for _, stage := range stages {
+			switch typed := stage.(type) {
+			case []any:
+				rewriteSteps(typed)
+			case map[string]any:
+				rewriteSteps(typed["steps"])
+			}
+		}
+	}
+	return changed
+}
+
+func rewriteV5HookConfigs(ctx context.Context, tx *sql.Tx) error {
+	rows, err := tx.QueryContext(ctx, `SELECT id, config_json FROM hooks`)
+	if err != nil {
+		return fmt.Errorf("read hook configs: %w", err)
+	}
+	type hookUpdate struct {
+		id     string
+		config string
+	}
+	var updates []hookUpdate
+	for rows.Next() {
+		var (
+			id     string
+			config string
+		)
+		if err := rows.Scan(&id, &config); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("scan hook config: %w", err)
+		}
+		var document map[string]any
+		if err := json.Unmarshal([]byte(config), &document); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("decode hook %q config: %w", id, err)
+		}
+		template, ok := document["body_template"].(string)
+		if !ok {
+			continue
+		}
+		rewritten := legacyProcedureNamePlaceholder.ReplaceAllString(template, "{{job_name}}")
+		if rewritten == template {
+			continue
+		}
+		document["body_template"] = rewritten
+		encoded, err := json.Marshal(document)
+		if err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("encode hook %q config: %w", id, err)
+		}
+		updates = append(updates, hookUpdate{id: id, config: string(encoded)})
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return fmt.Errorf("iterate hook configs: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("close hook configs: %w", err)
+	}
+	for _, update := range updates {
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE hooks SET config_json = ? WHERE id = ?`,
+			update.config, update.id); err != nil {
+			return fmt.Errorf("update hook %q config: %w", update.id, err)
+		}
+	}
+	return nil
 }

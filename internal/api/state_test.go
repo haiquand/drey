@@ -17,7 +17,7 @@ func TestGetStateEmpty(t *testing.T) {
 	}
 
 	raw := rec.Body.String()
-	for _, want := range []string{`"repositories":[]`, `"plans":[]`, `"recent_runs":[]`} {
+	for _, want := range []string{`"repositories":[]`, `"backups":[]`, `"recent_runs":[]`} {
 		if !strings.Contains(raw, want) {
 			t.Fatalf("empty state must serialize %s, got %s", want, raw)
 		}
@@ -43,8 +43,8 @@ func TestGetStatePopulatedMasksPasswordsAndCounts(t *testing.T) {
 	)
 	repoA := env.createRepositoryViaStore("alpha", "/srv/restic/alpha", secretA)
 	repoB := env.createRepositoryViaStore("beta", "/srv/restic/beta", secretB)
-	planA := env.createPlanViaStore("daily-alpha", repoA, "/data/alpha")
-	_ = env.createPlanViaStore("daily-beta", repoB, "/data/beta")
+	backupA := env.createBackupViaStore("daily-alpha", repoA, "/data/alpha")
+	_ = env.createBackupViaStore("daily-beta", repoB, "/data/beta")
 
 	base := time.Date(2026, 7, 1, 10, 0, 0, 0, time.UTC)
 	const totalRuns = 22
@@ -52,7 +52,7 @@ func TestGetStatePopulatedMasksPasswordsAndCounts(t *testing.T) {
 	for i := range totalRuns {
 		run, err := env.store.CreateRun(ctx, store.CreateRunParams{
 			RepoID:    repoA.ID,
-			PlanID:    &planA.ID,
+			BackupID:  &backupA.ID,
 			Operation: "backup",
 			StartedAt: base.Add(time.Duration(i) * time.Minute),
 		})
@@ -105,8 +105,8 @@ func TestGetStatePopulatedMasksPasswordsAndCounts(t *testing.T) {
 			t.Fatalf("repo %q password = %q, want %q", repo.Name, repo.Password, maskedPassword)
 		}
 	}
-	if len(body.Plans) != 2 {
-		t.Fatalf("plans len = %d, want 2", len(body.Plans))
+	if len(body.Backups) != 2 {
+		t.Fatalf("backups len = %d, want 2", len(body.Backups))
 	}
 	if len(body.RecentRuns) != stateRecentRunsLimit {
 		t.Fatalf("recent_runs len = %d, want %d", len(body.RecentRuns), stateRecentRunsLimit)
@@ -122,7 +122,7 @@ func TestGetStatePopulatedMasksPasswordsAndCounts(t *testing.T) {
 
 	wantCounts := stateCountsResponse{
 		Repos:       2,
-		Plans:       2,
+		Backups:     2,
 		Runs:        totalRuns,
 		Running:     2,
 		Interrupted: 3,
@@ -158,5 +158,133 @@ func TestGetStateRequiresAdminToken(t *testing.T) {
 	}
 	if rec := env.requestWithToken(http.MethodGet, "/api/v1/state", testAdminToken); rec.Code != http.StatusOK {
 		t.Fatalf("authenticated status = %d, want 200", rec.Code)
+	}
+}
+
+func TestGetStateDefaultTimezone(t *testing.T) {
+	env := newTestEnv(t)
+	t.Setenv("TZ", "America/New_York")
+	rec := env.request(http.MethodGet, "/api/v1/state", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var body stateResponse
+	decodeBody(t, rec, &body)
+	if body.DefaultTimezone != "America/New_York" {
+		t.Fatalf("default_timezone = %q, want America/New_York", body.DefaultTimezone)
+	}
+
+	t.Setenv("TZ", "Not/A_Real_Zone")
+	rec = env.request(http.MethodGet, "/api/v1/state", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("fallback status = %d: %s", rec.Code, rec.Body.String())
+	}
+	decodeBody(t, rec, &body)
+	if want := time.Local.String(); body.DefaultTimezone != want {
+		t.Fatalf("fallback default_timezone = %q, want %q", body.DefaultTimezone, want)
+	}
+
+	for _, tz := range []string{"", "Local"} {
+		t.Setenv("TZ", tz)
+		rec = env.request(http.MethodGet, "/api/v1/state", nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("TZ=%q status = %d: %s", tz, rec.Code, rec.Body.String())
+		}
+		decodeBody(t, rec, &body)
+		if body.DefaultTimezone != "Local" {
+			t.Fatalf("TZ=%q default_timezone = %q, want Local", tz, body.DefaultTimezone)
+		}
+	}
+}
+
+func TestGetStateRecentIssuesSummary(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := t.Context()
+	repo := env.createRepositoryViaStore("issues-repo", "/srv/restic/issues", "pw")
+	backup := env.createBackupViaStore("nightly-backup", repo, "/data")
+	job := createM3Job(t, env.store, "nightly-job")
+	base := time.Date(2026, 8, 1, 10, 0, 0, 0, time.UTC)
+
+	failedRun, err := env.store.CreateRun(ctx, store.CreateRunParams{
+		BackupID: &backup.ID, RepoID: repo.ID, Operation: "backup", StartedAt: base,
+	})
+	if err != nil {
+		t.Fatalf("CreateRun() error = %v", err)
+	}
+	if _, err := env.store.FinishRun(ctx, failedRun.ID, store.FinishRunParams{
+		Status: store.RunStatusFailed, ErrorMsg: "disk full",
+	}); err != nil {
+		t.Fatalf("FinishRun() error = %v", err)
+	}
+
+	failedJobRun, err := env.store.CreateJobRun(ctx, store.CreateJobRunParams{
+		JobID: &job.ID, Trigger: store.JobTriggerManual, StartedAt: base.Add(time.Minute),
+	})
+	if err != nil {
+		t.Fatalf("CreateJobRun(failed) error = %v", err)
+	}
+	if _, err := env.store.FinishJobRun(ctx, failedJobRun.ID, store.FinishJobRunParams{
+		Status: store.JobRunFailed, ErrorMsg: "step failed",
+	}); err != nil {
+		t.Fatalf("FinishJobRun(failed) error = %v", err)
+	}
+
+	warnJobRun, err := env.store.CreateJobRun(ctx, store.CreateJobRunParams{
+		JobID: &job.ID, Trigger: store.JobTriggerSchedule, StartedAt: base.Add(2 * time.Minute),
+	})
+	if err != nil {
+		t.Fatalf("CreateJobRun(warning) error = %v", err)
+	}
+	if _, err := env.store.AppendJobRunWarnings(ctx, warnJobRun.ID, store.JobRunWarning{
+		HookID: "hook-1", HookName: "notify", Trigger: "on_success",
+		StatusCode: 500, Message: "hook returned HTTP 500", At: base.Add(2*time.Minute + time.Second),
+	}); err != nil {
+		t.Fatalf("AppendJobRunWarnings() error = %v", err)
+	}
+	if _, err := env.store.FinishJobRun(ctx, warnJobRun.ID, store.FinishJobRunParams{
+		Status: store.JobRunCompletedWithWarnings,
+	}); err != nil {
+		t.Fatalf("FinishJobRun(warning) error = %v", err)
+	}
+
+	rec := env.request(http.MethodGet, "/api/v1/state", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var body stateResponse
+	decodeBody(t, rec, &body)
+	byID := make(map[string]stateIssueResponse, len(body.RecentIssues))
+	for _, issue := range body.RecentIssues {
+		byID[issue.ID] = issue
+	}
+
+	backupIssue, ok := byID[failedRun.ID]
+	if !ok {
+		t.Fatalf("failed backup run missing from recent_issues: %+v", body.RecentIssues)
+	}
+	if backupIssue.Kind != "backup" || backupIssue.Name != "nightly-backup" ||
+		backupIssue.Status != string(store.RunStatusFailed) || backupIssue.Operation != "backup" ||
+		backupIssue.Message != "disk full" || backupIssue.Timestamp.IsZero() {
+		t.Fatalf("backup issue = %+v", backupIssue)
+	}
+
+	failedIssue, ok := byID[failedJobRun.ID]
+	if !ok {
+		t.Fatalf("failed job run missing from recent_issues: %+v", body.RecentIssues)
+	}
+	if failedIssue.Kind != "job" || failedIssue.Name != "nightly-job" ||
+		failedIssue.Status != string(store.JobRunFailed) || failedIssue.Message != "step failed" {
+		t.Fatalf("failed job issue = %+v", failedIssue)
+	}
+
+	warnIssue, ok := byID[warnJobRun.ID]
+	if !ok {
+		t.Fatalf("warning job run missing from recent_issues: %+v", body.RecentIssues)
+	}
+	if warnIssue.Kind != "job" || warnIssue.Name != "nightly-job" ||
+		warnIssue.Status != string(store.JobRunCompletedWithWarnings) ||
+		warnIssue.Message != "hook returned HTTP 500" || len(warnIssue.Warnings) != 1 ||
+		warnIssue.Warnings[0] != "hook returned HTTP 500" {
+		t.Fatalf("warning job issue = %+v", warnIssue)
 	}
 }

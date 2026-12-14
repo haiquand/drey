@@ -1,8 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
+import overviewPageSource from '../src/routes/+page.svelte?raw';
 import {
 	createOverviewState,
 	loadOverview,
 	overviewErrors,
+	overviewIssues,
 	overviewWarnings,
 	type OverviewApi,
 	type StateResponse
@@ -14,6 +16,7 @@ function state(overrides: Partial<StateResponse> = {}): StateResponse {
 	return {
 		version: { component: 'drey-server', version: 'test', go_version: 'go' },
 		default_repo_dir: '/var/lib/drey/restic-repos',
+		default_timezone: 'UTC',
 		repositories: [
 			{
 				id: 'repo-1',
@@ -27,110 +30,116 @@ function state(overrides: Partial<StateResponse> = {}): StateResponse {
 				updated_at: CREATED_AT
 			}
 		],
-		plans: [],
-		recent_runs: [
+		backups: [],
+		recent_runs: [],
+		active_job_runs: [
 			{
-				id: 'run-failed',
-				repo_id: 'repo-1',
-				operation: 'backup',
-				status: 'failed',
-				summary: {},
-				error: 'disk full',
-				started_at: CREATED_AT,
-				cancelable: false
-			},
-			{
-				id: 'run-warning',
-				repo_id: 'repo-1',
-				operation: 'backup',
-				status: 'completed_with_warnings',
-				summary: { warnings: [{ message: 'file unreadable' }] },
-				started_at: CREATED_AT,
-				cancelable: false
-			}
-		],
-		active_procedure_runs: [
-			{
-				id: 'proc-run-1',
-				procedure_id: 'proc-1',
+				id: 'job-run-1',
+				job_id: 'job-1',
 				trigger: 'schedule',
 				status: 'waiting_approval',
 				started_at: CREATED_AT,
 				steps: [],
-				warnings: [
-					{
-						at: CREATED_AT,
-						hook_id: 'hook-1',
-						hook_name: 'notify',
-						trigger: 'on_start',
-						status_code: 500,
-						message: 'hook returned HTTP 500'
-					}
-				]
+				warnings: []
+			}
+		],
+		snapshot_counts: { 'repo-1': 5 },
+		snapshot_summaries: [
+			{ repo_id: 'repo-1', count: 5, available: true }
+		],
+		snapshots_available: true,
+		recent_issues: [
+			{
+				id: 'run-failed',
+				kind: 'backup',
+				name: 'nightly',
+				status: 'failed',
+				operation: 'backup',
+				message: 'disk full',
+				timestamp: CREATED_AT
+			},
+			{
+				id: 'job-warn',
+				kind: 'job',
+				name: 'nightly-job',
+				status: 'completed_with_warnings',
+				message: 'hook returned HTTP 500',
+				warnings: ['hook returned HTTP 500'],
+				timestamp: CREATED_AT
 			}
 		],
 		counts: {
 			repos: 1,
-			plans: 2,
+			backups: 2,
 			runs: 7,
 			running: 0,
 			interrupted: 0,
 			failed: 1,
-			procedures: 1,
-			procedure_runs: 1
+			jobs: 1,
+			job_runs: 1,
+			snapshots: 5
 		},
 		...overrides
 	};
 }
 
-function fakeApi(snapshot: StateResponse, snapshots = 3): OverviewApi {
+function fakeApi(snapshot: StateResponse): OverviewApi {
 	return {
-		getState: vi.fn(async () => snapshot),
-		listSnapshots: vi.fn(async () =>
-			Array.from({ length: snapshots }, (_, index) => ({
-				id: `snap-${index}`,
-				time: CREATED_AT,
-				is_latest: index === 0
-			}))
-		)
+		getState: vi.fn(async () => snapshot)
 	};
 }
 
 describe('overview state', () => {
-	it('loads real counts, snapshot totals and pending approvals', async () => {
+	it('uses cached snapshot counts from /state and maps recent issues', async () => {
 		const overview = createOverviewState();
 		const api = fakeApi(state());
 		await loadOverview(overview, api);
 		expect(api.getState).toHaveBeenCalledOnce();
-		expect(api.listSnapshots).toHaveBeenCalledWith('repo-1');
 		expect(overview.loading).toBe(false);
 		expect(overview.error).toBeNull();
 		expect(overview.stats.counts).toEqual({
 			repositories: 1,
-			plans: 2,
+			backups: 2,
 			runs: 7,
-			snapshots: 3
+			snapshots: 5
 		});
-		expect(overview.stats.pendingApprovals.map((run) => run.id)).toEqual(['proc-run-1']);
-		expect(overview.stats.warnings.join(' ')).toContain('file unreadable');
+		expect(overview.stats.pendingApprovals.map((run) => run.id)).toEqual(['job-run-1']);
+		expect(overview.stats.issues).toHaveLength(2);
+		expect(overview.stats.issues[0]).toMatchObject({
+			id: 'run-failed',
+			kind: 'backup',
+			href: '/runs?run=run-failed',
+			tone: 'danger'
+		});
+		expect(overview.stats.issues[1]).toMatchObject({
+			id: 'job-warn',
+			kind: 'job',
+			href: '/jobs/runs/job-warn',
+			tone: 'warning'
+		});
 		expect(overview.stats.warnings.join(' ')).toContain('hook returned HTTP 500');
 		expect(overview.stats.errors.join(' ')).toContain('disk full');
 	});
 
-	it('shows the snapshot count as unavailable when a repository fails', async () => {
+	it('shows the snapshot count as unavailable when snapshots_available is false', async () => {
 		const overview = createOverviewState();
-		const api = fakeApi(state());
-		api.listSnapshots = vi.fn(async () => {
-			throw new Error('restic offline');
-		});
+		const api = fakeApi(state({ snapshots_available: false }));
 		await loadOverview(overview, api);
 		expect(overview.stats.counts.snapshots).toBeNull();
 	});
 
 	it('collects warning and error helpers defensively', () => {
 		const source = state();
-		expect(overviewWarnings(source)).toHaveLength(2);
-		expect(overviewErrors(source)).toEqual(['Run run-failed failed: disk full']);
+		expect(overviewIssues(source)).toHaveLength(2);
+		expect(overviewWarnings(source)).toEqual(['nightly-job: hook returned HTTP 500']);
+		expect(overviewErrors(source)).toEqual(['nightly failed: disk full']);
+	});
+
+	it('renders clickable issue links in the Warnings & errors card', () => {
+		expect(overviewPageSource).toContain('overview.stats.issues');
+		expect(overviewPageSource).toContain('href={issue.href}');
+		expect(overviewPageSource).toContain('Open run');
+		expect(overviewPageSource).not.toContain('listSnapshots');
 	});
 
 	it('unwinds loading and reports state errors', async () => {

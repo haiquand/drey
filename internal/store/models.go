@@ -137,10 +137,10 @@ func (t RepoToken) Masked() string {
 	return t.TokenPrefix + "…"
 }
 
-// Plan describes what to back up and how long to keep it. Sources, Excludes and
+// Backup describes what to back up and how long to keep it. Sources, Excludes and
 // Tags are string lists; Retention is a JSON object (restic retention policy).
 // Schedule is the optional embedded cron trigger stored in schedule_json.
-type Plan struct {
+type Backup struct {
 	ID        string
 	Name      string
 	RepoID    string
@@ -153,8 +153,8 @@ type Plan struct {
 	UpdatedAt time.Time
 }
 
-// CreatePlanParams describes a new plan.
-type CreatePlanParams struct {
+// CreateBackupParams describes a new backup.
+type CreateBackupParams struct {
 	Name      string
 	RepoID    string
 	Sources   []string
@@ -164,9 +164,9 @@ type CreatePlanParams struct {
 	Schedule  *Schedule
 }
 
-// UpdatePlanParams applies the non-nil fields. A non-nil Schedule replaces the
+// UpdateBackupParams applies the non-nil fields. A non-nil Schedule replaces the
 // embedded trigger; pass an empty Schedule to clear it.
-type UpdatePlanParams struct {
+type UpdateBackupParams struct {
 	Name      *string
 	RepoID    *string
 	Sources   *[]string
@@ -176,10 +176,10 @@ type UpdatePlanParams struct {
 	Schedule  *Schedule
 }
 
-// Run records one operation against a repository. PlanID is nil for ad-hoc runs.
+// Run records one operation against a repository. BackupID is nil for ad-hoc runs.
 type Run struct {
 	ID         string
-	PlanID     *string
+	BackupID   *string
 	RepoID     string
 	Operation  string
 	Status     RunStatus
@@ -193,7 +193,7 @@ type Run struct {
 
 // CreateRunParams starts a run. Status defaults to running when empty.
 type CreateRunParams struct {
-	PlanID    *string
+	BackupID  *string
 	RepoID    string
 	Operation string
 	Status    RunStatus

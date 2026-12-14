@@ -4,11 +4,24 @@ import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { apiRequest, expect, login, test, type DreyServer } from './fixtures';
 
+interface StateIssueResponse {
+	id: string;
+	kind: string;
+	name: string;
+	status: string;
+	message: string;
+	warnings?: string[] | null;
+	timestamp: string;
+}
+
 interface StateResponse {
 	repositories: { id: string; name: string }[];
-	plans: { id: string; name: string }[];
-	counts: { repos: number; plans: number; runs: number };
+	backups: { id: string; name: string }[];
+	counts: { repos: number; backups: number; runs: number; snapshots: number };
 	default_repo_dir?: string;
+	default_timezone: string;
+	snapshots_available: boolean;
+	recent_issues: StateIssueResponse[] | null;
 }
 
 interface RepositoryResponse {
@@ -17,7 +30,7 @@ interface RepositoryResponse {
 	location: string;
 }
 
-interface PlanResponse {
+interface BackupResponse {
 	id: string;
 	name: string;
 	schedule?: { enabled: boolean; cron_expr: string };
@@ -35,20 +48,20 @@ interface SnapshotResponse {
 	is_latest: boolean;
 }
 
-interface ProcedureResponse {
+interface JobResponse {
 	id: string;
 	name: string;
 }
 
-interface ProcedureRunResponse {
+interface JobRunResponse {
 	id: string;
 	status: string;
 	warnings: { message: string }[] | null;
 }
 
 const repoName = 'e2e-repo';
-const planName = 'e2e-plan';
-const procedureName = 'e2e-procedure';
+const backupName = 'e2e-backup';
+const jobName = 'e2e-job';
 let sourceDir = '';
 let sourceSegments: string[] = [];
 
@@ -64,17 +77,17 @@ async function waitForRun(server: DreyServer, runID: string, timeout = 60_000): 
 	throw new Error(`timed out waiting for run ${runID}`);
 }
 
-async function waitForProcedureRun(
+async function waitForJobRun(
 	server: DreyServer,
-	procedureID: string,
+	jobID: string,
 	timeout = 60_000
-): Promise<ProcedureRunResponse> {
+): Promise<JobRunResponse> {
 	const deadline = Date.now() + timeout;
 	while (Date.now() < deadline) {
-		const { status, data } = await apiRequest<{ runs: ProcedureRunResponse[] }>(
+		const { status, data } = await apiRequest<{ runs: JobRunResponse[] }>(
 			server,
 			'GET',
-			`/api/v1/procedure-runs?procedure_id=${encodeURIComponent(procedureID)}`
+			`/api/v1/job-runs?job_id=${encodeURIComponent(jobID)}`
 		);
 		if (status === 200) {
 			const run = (data.runs ?? []).find((candidate) =>
@@ -84,7 +97,7 @@ async function waitForProcedureRun(
 		}
 		await new Promise((resolve) => setTimeout(resolve, 250));
 	}
-	throw new Error(`timed out waiting for procedure ${procedureID} to finish`);
+	throw new Error(`timed out waiting for job ${jobID} to finish`);
 }
 
 function treeRow(page: import('@playwright/test').Page, name: string) {
@@ -103,9 +116,9 @@ test.describe.serial('Drey golden paths', () => {
 		const { data: state } = await apiRequest<StateResponse>(server, 'GET', '/api/v1/state');
 		const expected = [
 			['Repositories', state.counts.repos],
-			['Plans', state.counts.plans],
+			['Backups', state.counts.backups],
 			['Runs', state.counts.runs],
-			['Snapshots', 0]
+			['Snapshots', state.counts.snapshots]
 		] as const;
 		for (const [label, count] of expected) {
 			const card = page.getByRole('main').getByRole('link', { name: new RegExp(label) }).first();
@@ -116,7 +129,7 @@ test.describe.serial('Drey golden paths', () => {
 		await expect(page.getByRole('heading', { name: 'Warnings & errors', level: 2 })).toBeVisible();
 	});
 
-	test('Path 2: default repo path, strong password, plan with cron and manual backup', async ({ page, server }) => {
+	test('Path 2: default repo path, strong password, backup with cron and manual backup', async ({ page, server }) => {
 		await login(page, server);
 		const { data: state } = await apiRequest<StateResponse>(server, 'GET', '/api/v1/state');
 		const defaultRepoDir = state.default_repo_dir ?? path.join(server.dataDir, 'restic-repos');
@@ -125,10 +138,14 @@ test.describe.serial('Drey golden paths', () => {
 		await page.getByRole('button', { name: 'Add repository' }).first().click();
 		const dialog = page.getByRole('dialog');
 		await expect(dialog).toBeVisible();
+		await expect(dialog.getByRole('button', { name: /validate path/i })).toHaveCount(0);
 		await dialog.locator('#repository-name').fill(repoName);
 
 		const location = dialog.locator('#repository-location');
 		await expect(location).toBeDisabled();
+		await expect(location).toHaveClass(/bg-slate-100/);
+		await expect(location).toHaveClass(/cursor-not-allowed/);
+		await expect(location).toHaveClass(/select-none/);
 		await expect(location).toHaveValue(`${defaultRepoDir}/${repoName}`);
 		const customPath = dialog.getByRole('checkbox');
 		await customPath.check();
@@ -147,35 +164,69 @@ test.describe.serial('Drey golden paths', () => {
 		await expect(dialog).toBeHidden();
 		await expect(page.getByRole('heading', { name: repoName, level: 2 })).toBeVisible();
 
+		// Attach mode auto-validates inline on debounce and blur without a validate button.
+		await page.getByRole('button', { name: 'Add repository' }).first().click();
+		const attachDialog = page.getByRole('dialog');
+		await expect(attachDialog).toBeVisible();
+		await expect(attachDialog.getByRole('button', { name: /validate path/i })).toHaveCount(0);
+		await attachDialog.locator('#repository-origin').selectOption('attach');
+		const attachLocation = attachDialog.locator('#repository-location');
+		await expect(attachLocation).toBeEnabled();
+		await attachLocation.fill(`${defaultRepoDir}/${repoName}`);
+		await expect(attachDialog.getByText(/existing restic repository/i)).toBeVisible({ timeout: 10_000 });
+		await expect(attachDialog.locator('#repository-name')).toHaveValue(repoName);
+		await attachLocation.fill(path.join(server.tempDir, 'missing-attach-path'));
+		await attachLocation.blur();
+		await expect(attachDialog.getByText(/path does not exist/i)).toBeVisible({ timeout: 10_000 });
+		await attachDialog.getByRole('button', { name: 'Close' }).click();
+		await expect(attachDialog).toBeHidden();
+
+		const { data: reposAfterCreate } = await apiRequest<{ repositories: { id: string; name: string }[] }>(
+			server,
+			'GET',
+			'/api/v1/repos'
+		);
+		const createdRepo = reposAfterCreate.repositories.find((candidate) => candidate.name === repoName);
+		if (!createdRepo) throw new Error('created repository was not found');
+
 		sourceDir = path.join(server.tempDir, 'source');
 		await fs.mkdir(path.join(sourceDir, 'nested'), { recursive: true });
 		await fs.writeFile(path.join(sourceDir, 'alpha.txt'), 'alpha from playwright\n');
 		await fs.writeFile(path.join(sourceDir, 'nested', 'beta.txt'), 'beta from playwright\n');
 		sourceSegments = sourceDir.split('/').filter(Boolean);
 
-		await page.goto(`${server.baseURL}/plans`);
-		await page.getByRole('button', { name: 'Create plan' }).first().click();
-		const planDialog = page.getByRole('dialog');
-		await expect(planDialog).toBeVisible();
-		await planDialog.locator('#plan-name').fill(planName);
-		await planDialog.locator('#plan-repo').selectOption({ label: repoName });
-		await planDialog.locator('#plan-sources').fill(sourceDir);
-		const cronFieldset = planDialog.locator('fieldset').filter({ hasText: 'Cron schedule' });
-		await cronFieldset.getByRole('checkbox').check();
-		await planDialog.locator('#plan-schedule-cron').fill('0 2 * * *');
-		await planDialog.locator('#plan-schedule-timezone').fill('UTC');
-
-		const createdPlan = page.waitForResponse(
-			(response) => response.request().method() === 'POST' && response.url().endsWith('/api/v1/plans')
+		await page.goto(`${server.baseURL}/backups`);
+		await page.getByRole('button', { name: 'Create backup' }).first().click();
+		const backupDialog = page.getByRole('dialog');
+		await expect(backupDialog).toBeVisible();
+		await expect(backupDialog.locator('#backup-repo')).toHaveValue(createdRepo.id);
+		await expect(backupDialog.locator('#backup-repo')).not.toContainText('Select a repository');
+		const cronFieldset = backupDialog.locator('fieldset').filter({ hasText: 'Cron schedule' });
+		await expect(cronFieldset.getByRole('checkbox')).toHaveCount(0);
+		const browserTimezone = await page.evaluate(
+			() => Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
 		);
-		await planDialog.getByRole('button', { name: 'Create plan' }).click();
-		expect((await createdPlan).status()).toBe(201);
-		await expect(planDialog).toBeHidden();
-		await expect(page.getByRole('heading', { name: planName, level: 2 })).toBeVisible();
+		const expectedTimezone =
+			state.default_timezone && state.default_timezone !== 'Local'
+				? state.default_timezone
+				: browserTimezone || 'UTC';
+		await expect(backupDialog.locator('#backup-schedule-timezone')).toHaveValue(expectedTimezone);
+		await backupDialog.locator('#backup-name').fill(backupName);
+		await backupDialog.locator('#backup-sources').fill(sourceDir);
+		await backupDialog.locator('#backup-schedule-cron').fill('0 2 * * *');
+		await backupDialog.locator('#backup-schedule-timezone').fill('UTC');
+
+		const createdBackup = page.waitForResponse(
+			(response) => response.request().method() === 'POST' && response.url().endsWith('/api/v1/backups')
+		);
+		await backupDialog.getByRole('button', { name: 'Create backup' }).click();
+		expect((await createdBackup).status()).toBe(201);
+		await expect(backupDialog).toBeHidden();
+		await expect(page.getByRole('heading', { name: backupName, level: 2 })).toBeVisible();
 		await expect(page.getByText('0 2 * * * · UTC · skip')).toBeVisible();
 
 		const backupResponse = page.waitForResponse(
-			(response) => response.request().method() === 'POST' && response.url().includes('/api/v1/plans/') && response.url().endsWith('/backup')
+			(response) => response.request().method() === 'POST' && response.url().includes('/api/v1/backups/') && response.url().endsWith('/backup')
 		);
 		await page.getByRole('button', { name: 'Run backup', exact: true }).first().click();
 		const backup = await backupResponse;
@@ -192,15 +243,15 @@ test.describe.serial('Drey golden paths', () => {
 		server
 	}) => {
 		await login(page, server);
-		const { data: plans } = await apiRequest<{ plans: PlanResponse[] }>(server, 'GET', '/api/v1/plans');
-		const plan = plans.plans.find((candidate) => candidate.name === planName);
-		if (!plan) throw new Error('plan from Path 2 was not found');
+		const { data: backups } = await apiRequest<{ backups: BackupResponse[] }>(server, 'GET', '/api/v1/backups');
+		const backup = backups.backups.find((candidate) => candidate.name === backupName);
+		if (!backup) throw new Error('backup from Path 2 was not found');
 		await fs.writeFile(path.join(sourceDir, 'newer.txt'), 'second snapshot payload\n');
 		await new Promise((resolve) => setTimeout(resolve, 1100));
 		const { status, data: secondRun } = await apiRequest<RunResponse>(
 			server,
 			'POST',
-			`/api/v1/plans/${plan.id}/backup`
+			`/api/v1/backups/${backup.id}/backup`
 		);
 		expect(status).toBe(202);
 		const secondCompleted = await waitForRun(server, secondRun.id);
@@ -250,9 +301,13 @@ test.describe.serial('Drey golden paths', () => {
 		await expect(breadcrumb.getByRole('button', { name: 'source', exact: true })).toHaveCount(0);
 	});
 
-	test('Path 4: hook defaults, adjacent test button, procedure run warnings', async ({ page, server }) => {
+	test('Path 4: hook defaults, adjacent test button, job run warnings', async ({ page, server }) => {
+		let statelessRequests = 0;
+		let statelessAuthorization = '';
 		const webhook = http.createServer((request, response) => {
 			if ((request.url ?? '').startsWith('/ok')) {
+				statelessRequests += 1;
+				statelessAuthorization = request.headers.authorization ?? '';
 				response.writeHead(204).end();
 				return;
 			}
@@ -262,6 +317,8 @@ test.describe.serial('Drey golden paths', () => {
 		const webhookPort = (webhook.address() as AddressInfo).port;
 		const hookName = 'e2e-failing-hook';
 		const hookURL = `http://127.0.0.1:${webhookPort}/fail`;
+		const hookOKURL = `http://127.0.0.1:${webhookPort}/ok`;
+		const transientSecret = 'e2e-transient-hook-secret-0123456789';
 
 		try {
 			await login(page, server);
@@ -282,6 +339,24 @@ test.describe.serial('Drey golden paths', () => {
 				expect(testBox.x).toBeLessThan(saveBox.x);
 			}
 			await dialog.locator('#hook-name').fill(hookName);
+			await dialog.locator('#hook-url').fill(hookOKURL);
+			await dialog.locator('#hook-secret').fill(transientSecret);
+			await expect(testButton).toBeEnabled();
+			const statelessResponse = page.waitForResponse(
+				(response) => response.request().method() === 'POST' && response.url().endsWith('/api/v1/hooks/test')
+			);
+			await testButton.click();
+			const testResult = await statelessResponse;
+			expect(testResult.status()).toBe(200);
+			expect(await testResult.text()).not.toContain(transientSecret);
+			await expect(dialog).toBeVisible();
+			await expect(dialog.getByText('Hook test succeeded', { exact: true })).toBeVisible();
+			await expect(dialog.getByText(/HTTP 204/)).toBeVisible();
+			expect(statelessRequests).toBe(1);
+			expect(statelessAuthorization).toBe(`Bearer ${transientSecret}`);
+			const { data: beforeSave } = await apiRequest<{ hooks: unknown[] }>(server, 'GET', '/api/v1/hooks');
+			expect(beforeSave.hooks ?? []).toHaveLength(0);
+
 			await dialog.locator('#hook-url').fill(hookURL);
 			await saveButton.click();
 			await expect(dialog).toBeHidden();
@@ -290,43 +365,47 @@ test.describe.serial('Drey golden paths', () => {
 			await hookRow.getByRole('button', { name: 'Test', exact: true }).click();
 			await expect(page.getByText('Hook operation failed')).toBeVisible();
 
-			await page.goto(`${server.baseURL}/procedures`);
-			await page.getByRole('button', { name: 'Create procedure' }).first().click();
-			const procedureDialog = page.getByRole('dialog');
-			await expect(procedureDialog).toBeVisible();
-			await procedureDialog.locator('#procedure-name').fill(procedureName);
-			await procedureDialog.locator('#procedure-definition').fill(
+			await page.goto(`${server.baseURL}/jobs`);
+			await page.getByRole('button', { name: 'Create job' }).first().click();
+			const jobDialog = page.getByRole('dialog');
+			await expect(jobDialog).toBeVisible();
+			await jobDialog.locator('#job-name').fill(jobName);
+			await jobDialog.locator('#job-definition').fill(
 				JSON.stringify({ steps: [{ id: 'plan', action: 'plan' }] }, null, 2)
 			);
-			const successHooks = procedureDialog.locator('fieldset').filter({ hasText: 'on_success' });
+			const successHooks = jobDialog.locator('fieldset').filter({ hasText: 'on_success' });
 			await expect(successHooks.getByText(hookName)).toBeVisible();
 			await successHooks.getByRole('checkbox').check();
-			await procedureDialog.getByRole('button', { name: 'Create procedure' }).click();
-			await expect(procedureDialog).toBeHidden();
+			await jobDialog.getByRole('button', { name: 'Create job' }).click();
+			await expect(jobDialog).toBeHidden();
 
-			const { data: procedures } = await apiRequest<{ procedures: ProcedureResponse[] }>(
+			const { data: jobs } = await apiRequest<{ jobs: JobResponse[] }>(
 				server,
 				'GET',
-				'/api/v1/procedures'
+				'/api/v1/jobs'
 			);
-			const procedure = procedures.procedures.find((candidate) => candidate.name === procedureName);
-			if (!procedure) throw new Error('procedure was not created');
-			const row = page.getByRole('row').filter({ hasText: procedureName }).first();
+			const job = jobs.jobs.find((candidate) => candidate.name === jobName);
+			if (!job) throw new Error('job was not created');
+			const row = page.getByRole('row').filter({ hasText: jobName }).first();
 			await row.getByRole('button', { name: 'Run', exact: true }).click();
-			const run = await waitForProcedureRun(server, procedure.id);
+			const run = await waitForJobRun(server, job.id);
 			expect(run.status).not.toBe('failed');
 			await expect.poll(async () => {
-				const { data } = await apiRequest<{ runs: ProcedureRunResponse[] }>(
+				const { data } = await apiRequest<{ runs: JobRunResponse[] }>(
 					server,
 					'GET',
-					`/api/v1/procedure-runs?procedure_id=${encodeURIComponent(procedure.id)}`
+					`/api/v1/job-runs?job_id=${encodeURIComponent(job.id)}`
 				);
 				return data.runs?.[0]?.warnings?.length ?? 0;
 			}, { timeout: 30_000 }).toBeGreaterThan(0);
 
-			await page.reload();
-			await expect(page.getByText(/warning/i).first()).toBeVisible({ timeout: 15_000 });
-			await page.goto(`${server.baseURL}/procedures/runs/${run.id}`);
+			await page.goto(`${server.baseURL}/`);
+			const issueLink = page.locator(`a[href="/jobs/runs/${run.id}"]`);
+			await expect(issueLink).toBeVisible({ timeout: 15_000 });
+			await expect(issueLink).toContainText(jobName);
+			await expect(issueLink).toContainText(/HTTP 500|non-2xx|hook returned|warning/i);
+			await issueLink.click();
+			await expect(page).toHaveURL(new RegExp(`/jobs/runs/${run.id}$`));
 			await expect(page.getByText('Hook warnings (1)', { exact: true })).toBeVisible();
 			await expect(page.getByText(/HTTP 500|non-2xx|hook returned/i).first()).toBeVisible();
 		} finally {
