@@ -604,7 +604,11 @@ func (s *Server) updatePlan(ctx context.Context, in *updatePlanInput) (*planOutp
 		params.Excludes = &excludes
 	}
 	if in.Body.Schedule != nil {
-		schedule, err := scheduleFromRequest("plan", in.Body.Schedule)
+		current, err := s.store.GetPlan(ctx, in.PlanID)
+		if err != nil {
+			return nil, apiError(err)
+		}
+		schedule, err := scheduleFromRequest("plan", mergeScheduleRequest(current.Schedule, in.Body.Schedule))
 		if err != nil {
 			return nil, huma.Error400BadRequest(err.Error())
 		}

@@ -132,7 +132,7 @@ func (s *Server) updateProcedure(ctx context.Context, in *updateProcedureInput) 
 		params.Definition = &definition
 	}
 	if in.Body.Schedule != nil {
-		schedule, err := scheduleFromRequest("procedure", in.Body.Schedule)
+		schedule, err := scheduleFromRequest("procedure", mergeScheduleRequest(current.Schedule, in.Body.Schedule))
 		if err != nil {
 			return nil, huma.Error400BadRequest(err.Error())
 		}

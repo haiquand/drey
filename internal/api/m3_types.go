@@ -196,6 +196,55 @@ func scheduleFromRequest(kind string, request *scheduleRequest) (*store.Schedule
 	return schedule, nil
 }
 
+func scheduleRequestEmpty(request *scheduleRequest) bool {
+	return request != nil && request.Enabled == nil &&
+		strings.TrimSpace(request.CronExpr) == "" &&
+		strings.TrimSpace(request.Timezone) == "" &&
+		strings.TrimSpace(request.OverlapPolicy) == "" &&
+		request.LastRunAt == nil && request.NextRunAt == nil
+}
+
+// mergeScheduleRequest overlays a partial schedule update on the stored
+// schedule. Omitted fields keep their current values; an explicitly empty
+// object clears the embedded schedule.
+func mergeScheduleRequest(existing store.Schedule, request *scheduleRequest) *scheduleRequest {
+	if request == nil || scheduleRequestEmpty(request) {
+		return request
+	}
+	merged := &scheduleRequest{
+		CronExpr:      existing.CronExpr,
+		Timezone:      existing.Timezone,
+		OverlapPolicy: string(existing.OverlapPolicy),
+		LastRunAt:     existing.LastRunAt,
+		NextRunAt:     existing.NextRunAt,
+	}
+	enabled := existing.Enabled
+	if !enabled && strings.TrimSpace(existing.CronExpr) == "" &&
+		strings.TrimSpace(request.CronExpr) != "" && request.Enabled == nil {
+		enabled = true
+	}
+	if request.Enabled != nil {
+		enabled = *request.Enabled
+	}
+	merged.Enabled = &enabled
+	if strings.TrimSpace(request.CronExpr) != "" {
+		merged.CronExpr = request.CronExpr
+	}
+	if strings.TrimSpace(request.Timezone) != "" {
+		merged.Timezone = request.Timezone
+	}
+	if strings.TrimSpace(request.OverlapPolicy) != "" {
+		merged.OverlapPolicy = request.OverlapPolicy
+	}
+	if request.LastRunAt != nil {
+		merged.LastRunAt = request.LastRunAt
+	}
+	if request.NextRunAt != nil {
+		merged.NextRunAt = request.NextRunAt
+	}
+	return merged
+}
+
 type hookResponse struct {
 	ID        string         `json:"id"`
 	Name      string         `json:"name"`

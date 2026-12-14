@@ -223,8 +223,9 @@ var migrations = []migration{
 
 			// Preserve the legacy schedules rows inside their procedure. Only one
 			// embedded schedule fits per procedure, so the deterministic first
-			// enabled/oldest row wins; the others are intentionally dropped with
-			// the table below.
+			// enabled/oldest row becomes primary. Any overflow rows are copied to
+			// legacy_schedules before the standalone table is dropped, so this
+			// migration never silently loses schedule data.
 			`UPDATE procedures SET schedule_json = (
 				SELECT json_object(
 					'enabled', json(CASE WHEN s.enabled = 1 THEN 'true' ELSE 'false' END),
@@ -299,6 +300,37 @@ var migrations = []migration{
 			`DROP TABLE procedure_step_runs_keep`,
 			`CREATE INDEX idx_procedure_step_runs_status ON procedure_step_runs(status)`,
 			`CREATE INDEX idx_procedure_step_runs_run_id ON procedure_step_runs(run_id)`,
+
+			// Extra legacy schedules cannot be represented in the single embedded
+			// schedule_json object. Keep them verbatim in a recovery table instead
+			// of silently discarding them when the old table is dropped.
+			`CREATE TABLE legacy_schedules (
+				id             TEXT PRIMARY KEY,
+				name           TEXT NOT NULL,
+				procedure_id   TEXT NOT NULL,
+				cron_expr      TEXT NOT NULL,
+				timezone       TEXT NOT NULL,
+				overlap_policy TEXT NOT NULL,
+				enabled        INTEGER NOT NULL,
+				last_run_at    INTEGER,
+				next_run_at    INTEGER,
+				created_at     INTEGER NOT NULL,
+				updated_at     INTEGER NOT NULL
+			)`,
+			`INSERT INTO legacy_schedules (
+				id, name, procedure_id, cron_expr, timezone, overlap_policy, enabled,
+				last_run_at, next_run_at, created_at, updated_at
+			) SELECT
+				s.id, s.name, s.procedure_id, s.cron_expr, s.timezone, s.overlap_policy,
+				s.enabled, s.last_run_at, s.next_run_at, s.created_at, s.updated_at
+			FROM schedules s
+			WHERE s.id <> (
+				SELECT p.id
+				FROM schedules p
+				WHERE p.procedure_id = s.procedure_id
+				ORDER BY p.enabled DESC, p.created_at, p.name
+				LIMIT 1
+			)`,
 
 			// The standalone schedules table is superseded by the embedded
 			// schedule_json columns.

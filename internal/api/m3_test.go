@@ -279,6 +279,23 @@ func TestPlanAndProcedureEmbeddedScheduleAPI(t *testing.T) {
 		t.Fatalf("notifier reloads = %d, want 2 after update", notifier.count())
 	}
 
+	// A partial schedule update must preserve the omitted cron/timezone fields.
+	rec = env.request(http.MethodPatch, "/api/v1/plans/"+created.ID, map[string]any{
+		"schedule": map[string]any{"enabled": false},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("disable plan schedule status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var disabled planResponse
+	decodeBody(t, rec, &disabled)
+	if disabled.Schedule == nil || disabled.Schedule.Enabled ||
+		disabled.Schedule.CronExpr != "30 1 * * *" || disabled.Schedule.Timezone != "UTC" {
+		t.Fatalf("partial schedule update = %+v, want disabled with cron/timezone preserved", disabled.Schedule)
+	}
+	if notifier.count() != 3 {
+		t.Fatalf("notifier reloads = %d, want 3 after partial update", notifier.count())
+	}
+
 	if rec = env.request(http.MethodPost, "/api/v1/plans", map[string]any{
 		"name": "bad-cron", "repo_id": repo.ID, "sources": []string{"/data"},
 		"schedule": map[string]any{"cron_expr": "bad", "enabled": true},
@@ -308,6 +325,18 @@ func TestPlanAndProcedureEmbeddedScheduleAPI(t *testing.T) {
 	if proc.Schedule == nil || proc.Schedule.CronExpr != "0 3 * * *" || !proc.Schedule.Enabled ||
 		proc.Schedule.Timezone != "UTC" {
 		t.Fatalf("created procedure schedule = %+v", proc.Schedule)
+	}
+	rec = env.request(http.MethodPut, "/api/v1/procedures/"+proc.ID, map[string]any{
+		"schedule": map[string]any{"enabled": false},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("disable procedure schedule status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var disabledProc procedureResponse
+	decodeBody(t, rec, &disabledProc)
+	if disabledProc.Schedule == nil || disabledProc.Schedule.Enabled ||
+		disabledProc.Schedule.CronExpr != "0 3 * * *" || disabledProc.Schedule.Timezone != "UTC" {
+		t.Fatalf("partial procedure schedule update = %+v", disabledProc.Schedule)
 	}
 
 	// The standalone schedule routes are gone.
