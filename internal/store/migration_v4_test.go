@@ -69,8 +69,8 @@ func TestMigrationV4EmbeddsSchedulesAndKeepsRuns(t *testing.T) {
 	}
 	defer s.Close()
 
-	if version, err := s.SchemaVersion(ctx); err != nil || version != 5 {
-		t.Fatalf("SchemaVersion() = %d, %v, want 5", version, err)
+	if version, err := s.SchemaVersion(ctx); err != nil || version != len(migrations) {
+		t.Fatalf("SchemaVersion() = %d, %v, want %d", version, err, len(migrations))
 	}
 	job, err := s.GetJob(ctx, "proc-v3")
 	if err != nil {
@@ -204,8 +204,8 @@ func TestMigrationV4PreservesOverflowSchedulesInLegacyTable(t *testing.T) {
 	}
 	defer s.Close()
 
-	if version, err := s.SchemaVersion(ctx); err != nil || version != 5 {
-		t.Fatalf("SchemaVersion() = %d, %v, want 5", version, err)
+	if version, err := s.SchemaVersion(ctx); err != nil || version != len(migrations) {
+		t.Fatalf("SchemaVersion() = %d, %v, want %d", version, err, len(migrations))
 	}
 
 	job, err := s.GetJob(ctx, "proc-overflow")

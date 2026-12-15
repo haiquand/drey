@@ -31,7 +31,7 @@ func newM3Dependencies(st *store.Store, runner *core.Runner, bus *core.EventBus,
 	return newM3DependenciesWithRepoDir(st, runner, bus, restHandler, adminToken, "", logger)
 }
 
-func newM3DependenciesWithRepoDir(st *store.Store, runner *core.Runner, bus *core.EventBus, restHandler interface{ InvalidateRepository(string) }, adminToken, repoDir string, logger *slog.Logger) (*m3Dependencies, error) {
+func newM3DependenciesWithRepoDir(st *store.Store, runner *core.Runner, bus *core.EventBus, restHandler interface{ InvalidateRepository(string) }, adminToken, repoDir string, logger *slog.Logger, browseRoots ...string) (*m3Dependencies, error) {
 	snapshotCache := core.NewSnapshotCache(core.DefaultSnapshotCacheTTL, time.Now)
 	dispatcher := hooks.NewDispatcher(st,
 		hooks.WithLogger(logger),
@@ -61,6 +61,7 @@ func newM3DependenciesWithRepoDir(st *store.Store, runner *core.Runner, bus *cor
 		Hooks:                dispatcher,
 		SnapshotCache:        snapshotCache,
 		RepoDir:              repoDir,
+		BrowseRoots:          browseRoots,
 		Version:              versionString(),
 		AdminToken:           adminToken,
 		Logger:               logger,
@@ -533,6 +534,22 @@ func (r *jobStepRunner) RunStep(ctx context.Context, invocation job.StepInvocati
 		if err != nil {
 			return job.StepResult{Status: job.StepFailed, Error: err.Error()}, err
 		}
+		opts := core.BackupOptions{}
+		if backup != nil {
+			opts.Paths = backup.Sources
+			opts.Tags = backup.Tags
+			opts.Excludes = backup.Excludes
+			if backup.SourceID != "" {
+				source, err := r.st.GetSource(ctx, backup.SourceID)
+				if err != nil {
+					return job.StepResult{Status: job.StepFailed, Error: err.Error(), Err: err}, err
+				}
+				opts.Paths = source.Paths
+				opts.Excludes = source.Excludes
+			}
+		} else {
+			opts.Paths = paramStrings(params, "paths")
+		}
 		var legacyBackupID *string
 		if backup != nil {
 			legacyBackupID = &backup.ID
@@ -543,15 +560,33 @@ func (r *jobStepRunner) RunStep(ctx context.Context, invocation job.StepInvocati
 		if err != nil {
 			return job.StepResult{Status: job.StepFailed, Error: err.Error(), Err: err}, err
 		}
-		opts := core.BackupOptions{RunID: legacyRun.ID}
-		if backup != nil {
-			opts.Paths = backup.Sources
-			opts.Tags = backup.Tags
-			opts.Excludes = backup.Excludes
-		} else {
-			opts.Paths = paramStrings(params, "paths")
+		opts.RunID = legacyRun.ID
+		pathStatus := core.CheckBackupPaths(opts.Paths)
+		missingWarnings := core.MissingPathWarnings(pathStatus.Missing)
+		if len(pathStatus.Existing) == 0 {
+			err := core.NoExistingPathsError(pathStatus.Missing)
+			failed := &core.BackupResult{CommandResult: core.CommandResult{
+				RunID: legacyRun.ID, Operation: core.OperationBackup,
+				Status: core.StatusFailed, ExitCode: -1, Warnings: missingWarnings,
+			}}
+			r.finishLegacyRun(ctx, legacyRun.ID, repo.ID, true, failed, err)
+			return job.StepResult{Status: job.StepFailed, Error: err.Error(), Err: err,
+				Output: map[string]any{"run_id": legacyRun.ID}}, err
 		}
+		opts.Paths = pathStatus.Existing
 		result, err := r.runner.Backup(ctx, core.Repository{Location: repo.Location, Password: string(password)}, opts)
+		if len(missingWarnings) > 0 {
+			if result == nil {
+				result = &core.BackupResult{CommandResult: core.CommandResult{
+					RunID: legacyRun.ID, Operation: core.OperationBackup,
+					Status: core.StatusFailed, ExitCode: -1,
+				}}
+			}
+			result.Warnings = append(missingWarnings, result.Warnings...)
+			if err == nil && result.Status == core.StatusCompleted {
+				result.Status = core.StatusCompletedWithWarnings
+			}
+		}
 		r.finishLegacyRun(ctx, legacyRun.ID, repo.ID, true, result, err)
 		if err != nil {
 			return job.StepResult{Status: job.StepFailed, Error: err.Error(), Err: err,
@@ -650,6 +685,52 @@ func (r *jobStepRunner) RunStep(ctx context.Context, invocation job.StepInvocati
 
 func (r *jobStepRunner) finishLegacyRun(ctx context.Context, runID, repoID string, invalidateSnapshots bool, result any, runErr error) {
 	params := store.FinishRunParams{Status: store.RunStatusFailed}
+	completedStatus := store.RunStatusCompleted
+	switch typed := result.(type) {
+	case *core.BackupResult:
+		if typed != nil {
+			if typed.ExitCode >= 0 {
+				exitCode := typed.ExitCode
+				params.ExitCode = &exitCode
+			}
+			params.SnapshotID = typed.SnapshotID
+			summary := map[string]any{}
+			if typed.Summary != nil {
+				summary["restic"] = typed.Summary
+			}
+			if typed.SnapshotID != "" {
+				summary["snapshot_id"] = typed.SnapshotID
+			}
+			if len(typed.Warnings) > 0 {
+				summary["warnings"] = typed.Warnings
+			}
+			if len(summary) > 0 {
+				if encoded, err := json.Marshal(summary); err == nil {
+					params.Summary = encoded
+				}
+			}
+			if typed.Status == core.StatusCompletedWithWarnings {
+				completedStatus = store.RunStatusCompletedWithWarnings
+			}
+		}
+	case *core.CheckResult:
+		if typed != nil {
+			if typed.ExitCode >= 0 {
+				exitCode := typed.ExitCode
+				params.ExitCode = &exitCode
+			}
+		}
+	case *core.ForgetResult:
+		if typed != nil {
+			if typed.ExitCode >= 0 {
+				exitCode := typed.ExitCode
+				params.ExitCode = &exitCode
+			}
+			if typed.Status == core.StatusCompletedWithWarnings {
+				completedStatus = store.RunStatusCompletedWithWarnings
+			}
+		}
+	}
 	if runErr != nil {
 		if errors.Is(ctx.Err(), context.Canceled) {
 			params.Status = store.RunStatusCanceled
@@ -658,24 +739,7 @@ func (r *jobStepRunner) finishLegacyRun(ctx context.Context, runID, repoID strin
 			params.ErrorMsg = runErr.Error()
 		}
 	} else {
-		switch typed := result.(type) {
-		case *core.BackupResult:
-			params.Status = store.RunStatusCompleted
-			if typed.Status == core.StatusCompletedWithWarnings {
-				params.Status = store.RunStatusCompletedWithWarnings
-			}
-			params.SnapshotID = typed.SnapshotID
-			params.ExitCode = &typed.ExitCode
-		case *core.CheckResult:
-			params.Status = store.RunStatusCompleted
-			params.ExitCode = &typed.ExitCode
-		case *core.ForgetResult:
-			params.Status = store.RunStatusCompleted
-			if typed.Status == core.StatusCompletedWithWarnings {
-				params.Status = store.RunStatusCompletedWithWarnings
-			}
-			params.ExitCode = &typed.ExitCode
-		}
+		params.Status = completedStatus
 	}
 	_, _ = r.st.FinishRun(context.WithoutCancel(ctx), runID, params)
 	if invalidateSnapshots && r.snapshotCache != nil && repoID != "" {

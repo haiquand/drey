@@ -1,0 +1,241 @@
+package api
+
+import (
+	"net/http"
+	"strings"
+	"testing"
+)
+
+func TestSourceCRUD(t *testing.T) {
+	env := newTestEnv(t)
+
+	created := env.request(http.MethodPost, "/api/v1/sources", map[string]any{
+		"name":     " documents ",
+		"paths":    []string{"/home/drey//docs/", "/srv/data"},
+		"excludes": []string{"*.tmp", "**/cache/**"},
+	})
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create status = %d, want 201: %s", created.Code, created.Body.String())
+	}
+	var source sourceResponse
+	decodeBody(t, created, &source)
+	if source.ID == "" || source.Name != "documents" || source.ManagedBy != "ui" {
+		t.Fatalf("created source = %+v", source)
+	}
+	if len(source.Paths) != 2 || source.Paths[0] != "/home/drey/docs" || source.Paths[1] != "/srv/data" {
+		t.Fatalf("paths = %v, want cleaned absolute paths", source.Paths)
+	}
+	if len(source.Excludes) != 2 || source.Excludes[0] != "*.tmp" {
+		t.Fatalf("excludes = %v", source.Excludes)
+	}
+
+	got := env.request(http.MethodGet, "/api/v1/sources/"+source.ID, nil)
+	if got.Code != http.StatusOK {
+		t.Fatalf("get status = %d, want 200: %s", got.Code, got.Body.String())
+	}
+	var gotSource sourceResponse
+	decodeBody(t, got, &gotSource)
+	if gotSource.ID != source.ID || gotSource.Name != source.Name {
+		t.Fatalf("get source = %+v", gotSource)
+	}
+
+	list := env.request(http.MethodGet, "/api/v1/sources", nil)
+	if list.Code != http.StatusOK {
+		t.Fatalf("list status = %d, want 200", list.Code)
+	}
+	var listBody sourceListResponse
+	decodeBody(t, list, &listBody)
+	if len(listBody.Sources) != 1 || listBody.Sources[0].ID != source.ID {
+		t.Fatalf("sources = %+v", listBody.Sources)
+	}
+
+	updated := env.request(http.MethodPut, "/api/v1/sources/"+source.ID, map[string]any{
+		"name":       "archives",
+		"paths":      []string{"/archive/2026"},
+		"excludes":   []string{"*.iso"},
+		"managed_by": "gitops",
+	})
+	if updated.Code != http.StatusOK {
+		t.Fatalf("update status = %d, want 200: %s", updated.Code, updated.Body.String())
+	}
+	var updatedSource sourceResponse
+	decodeBody(t, updated, &updatedSource)
+	if updatedSource.Name != "archives" || len(updatedSource.Paths) != 1 ||
+		updatedSource.Paths[0] != "/archive/2026" || len(updatedSource.Excludes) != 1 ||
+		updatedSource.Excludes[0] != "*.iso" || updatedSource.ManagedBy != "gitops" {
+		t.Fatalf("updated source = %+v", updatedSource)
+	}
+
+	if got := env.request(http.MethodDelete, "/api/v1/sources/"+source.ID, nil); got.Code != http.StatusNoContent {
+		t.Fatalf("delete status = %d, want 204: %s", got.Code, got.Body.String())
+	}
+	if got := env.request(http.MethodGet, "/api/v1/sources/"+source.ID, nil); got.Code != http.StatusNotFound {
+		t.Fatalf("get after delete status = %d, want 404", got.Code)
+	}
+	if got := env.request(http.MethodDelete, "/api/v1/sources/"+source.ID, nil); got.Code != http.StatusNotFound {
+		t.Fatalf("second delete status = %d, want 404", got.Code)
+	}
+}
+
+func TestSourceValidation(t *testing.T) {
+	env := newTestEnv(t)
+
+	if got := env.request(http.MethodPost, "/api/v1/sources", map[string]any{
+		"name": "valid", "paths": []string{"/data"},
+	}); got.Code != http.StatusCreated {
+		t.Fatalf("fixture create status = %d: %s", got.Code, got.Body.String())
+	}
+
+	cases := map[string]struct {
+		payload any
+		status  int
+	}{
+		"blank name":       {map[string]any{"name": " ", "paths": []string{"/data"}}, http.StatusBadRequest},
+		"no paths":         {map[string]any{"name": "no-paths", "paths": []string{}}, http.StatusBadRequest},
+		"missing paths":    {map[string]any{"name": "missing-paths"}, http.StatusBadRequest},
+		"relative path":    {map[string]any{"name": "relative", "paths": []string{"data"}}, http.StatusBadRequest},
+		"traversal path":   {map[string]any{"name": "traversal", "paths": []string{"/data/../etc"}}, http.StatusBadRequest},
+		"blank path entry": {map[string]any{"name": "blank-path", "paths": []string{"/data", " "}}, http.StatusBadRequest},
+		"control path":     {map[string]any{"name": "control", "paths": []string{"/data\x01"}}, http.StatusBadRequest},
+		"bad exclude":      {map[string]any{"name": "exclude", "paths": []string{"/data"}, "excludes": []string{"../secret"}}, http.StatusBadRequest},
+		"duplicate name":   {map[string]any{"name": "valid", "paths": []string{"/other"}}, http.StatusConflict},
+		"bad update paths": {`{"paths":[]}`, http.StatusBadRequest},
+	}
+	listRec := env.request(http.MethodGet, "/api/v1/sources", nil)
+	var list sourceListResponse
+	decodeBody(t, listRec, &list)
+	existing := list.Sources[0]
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			if name == "bad update paths" {
+				rec := env.request(http.MethodPut, "/api/v1/sources/"+existing.ID, tc.payload)
+				if rec.Code != tc.status {
+					t.Fatalf("status = %d, want %d: %s", rec.Code, tc.status, rec.Body.String())
+				}
+				return
+			}
+			if got := env.request(http.MethodPost, "/api/v1/sources", tc.payload); got.Code != tc.status {
+				t.Fatalf("status = %d, want %d: %s", got.Code, tc.status, got.Body.String())
+			}
+		})
+	}
+
+	if got := env.request(http.MethodGet, "/api/v1/sources/missing", nil).Code; got != http.StatusNotFound {
+		t.Fatalf("missing source status = %d, want 404", got)
+	}
+	if got := env.request(http.MethodPut, "/api/v1/sources/missing", map[string]any{"name": "x"}).Code; got != http.StatusNotFound {
+		t.Fatalf("update missing status = %d, want 404", got)
+	}
+}
+
+func TestSourceDeleteConflictsWhenReferencedByBackup(t *testing.T) {
+	env := newTestEnv(t)
+	repository := env.createRepositoryViaStore("source-delete-ref", "/srv/restic/source-ref", "p")
+
+	created := env.request(http.MethodPost, "/api/v1/sources", map[string]any{
+		"name": "bound", "paths": []string{"/data/docs"},
+	})
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create source status = %d: %s", created.Code, created.Body.String())
+	}
+	var source sourceResponse
+	decodeBody(t, created, &source)
+
+	backupRec := env.request(http.MethodPost, "/api/v1/backups", map[string]any{
+		"name": "bound-backup", "repo_id": repository.ID, "source_id": source.ID,
+	})
+	if backupRec.Code != http.StatusCreated {
+		t.Fatalf("create backup status = %d: %s", backupRec.Code, backupRec.Body.String())
+	}
+	var backup backupResponse
+	decodeBody(t, backupRec, &backup)
+
+	conflict := env.request(http.MethodDelete, "/api/v1/sources/"+source.ID, nil)
+	if conflict.Code != http.StatusConflict {
+		t.Fatalf("delete referenced source status = %d, want 409: %s", conflict.Code, conflict.Body.String())
+	}
+	if !strings.Contains(conflict.Body.String(), "conflict") {
+		t.Fatalf("conflict body = %s", conflict.Body.String())
+	}
+
+	if rec := env.request(http.MethodDelete, "/api/v1/backups/"+backup.ID, nil); rec.Code != http.StatusNoContent {
+		t.Fatalf("delete backup status = %d: %s", rec.Code, rec.Body.String())
+	}
+	if rec := env.request(http.MethodDelete, "/api/v1/sources/"+source.ID, nil); rec.Code != http.StatusNoContent {
+		t.Fatalf("delete unreferenced source status = %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestBackupSupportsSourceIDAndLegacyFallback(t *testing.T) {
+	env := newTestEnv(t)
+	repository := env.createRepositoryViaStore("backup-source-repo", "/srv/restic/bs", "p")
+
+	created := env.request(http.MethodPost, "/api/v1/sources", map[string]any{
+		"name": "source-a", "paths": []string{"/data/a"}, "excludes": []string{"*.tmp"},
+	})
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create source status = %d: %s", created.Code, created.Body.String())
+	}
+	var source sourceResponse
+	decodeBody(t, created, &source)
+
+	// Bound source is authoritative for paths/excludes.
+	backupRec := env.request(http.MethodPost, "/api/v1/backups", map[string]any{
+		"name": "bound", "repo_id": repository.ID, "source_id": source.ID,
+		"sources": []string{"/should/be/ignored"},
+	})
+	if backupRec.Code != http.StatusCreated {
+		t.Fatalf("create bound backup status = %d: %s", backupRec.Code, backupRec.Body.String())
+	}
+	var bound backupResponse
+	decodeBody(t, backupRec, &bound)
+	if bound.SourceID != source.ID || len(bound.Sources) != 1 || bound.Sources[0] != "/data/a" ||
+		len(bound.Excludes) != 1 || bound.Excludes[0] != "*.tmp" {
+		t.Fatalf("bound backup = %+v", bound)
+	}
+
+	// Legacy payload without source_id stays supported.
+	legacyRec := env.request(http.MethodPost, "/api/v1/backups", map[string]any{
+		"name": "legacy", "repo_id": repository.ID, "sources": []string{"/legacy/data"},
+	})
+	if legacyRec.Code != http.StatusCreated {
+		t.Fatalf("create legacy backup status = %d: %s", legacyRec.Code, legacyRec.Body.String())
+	}
+	var legacy backupResponse
+	decodeBody(t, legacyRec, &legacy)
+	if legacy.SourceID != "" || len(legacy.Sources) != 1 || legacy.Sources[0] != "/legacy/data" {
+		t.Fatalf("legacy backup = %+v", legacy)
+	}
+
+	// PATCH can rebind to another source, resolving its paths/excludes.
+	second := env.request(http.MethodPost, "/api/v1/sources", map[string]any{
+		"name": "source-b", "paths": []string{"/data/b"}, "excludes": []string{"*.iso"},
+	})
+	var secondSource sourceResponse
+	decodeBody(t, second, &secondSource)
+	patched := env.request(http.MethodPatch, "/api/v1/backups/"+legacy.ID, map[string]any{
+		"source_id": secondSource.ID,
+	})
+	if patched.Code != http.StatusOK {
+		t.Fatalf("patch source_id status = %d: %s", patched.Code, patched.Body.String())
+	}
+	var rebound backupResponse
+	decodeBody(t, patched, &rebound)
+	if rebound.SourceID != secondSource.ID || len(rebound.Sources) != 1 || rebound.Sources[0] != "/data/b" ||
+		len(rebound.Excludes) != 1 || rebound.Excludes[0] != "*.iso" {
+		t.Fatalf("rebound backup = %+v", rebound)
+	}
+
+	// Unknown source IDs are rejected.
+	if got := env.request(http.MethodPost, "/api/v1/backups", map[string]any{
+		"name": "missing-source", "repo_id": repository.ID, "source_id": "missing",
+	}).Code; got != http.StatusNotFound {
+		t.Fatalf("unknown source create status = %d, want 404", got)
+	}
+	if got := env.request(http.MethodPatch, "/api/v1/backups/"+bound.ID, map[string]any{
+		"source_id": "missing",
+	}).Code; got != http.StatusNotFound {
+		t.Fatalf("unknown source patch status = %d, want 404", got)
+	}
+}

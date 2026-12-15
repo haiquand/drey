@@ -24,8 +24,8 @@ func TestMigrationV4CreatesNewColumnsAndDropsSchedules(t *testing.T) {
 	s := openTestStore(t)
 	ctx := context.Background()
 
-	if version, err := s.SchemaVersion(ctx); err != nil || version != 5 {
-		t.Fatalf("SchemaVersion() = %d, %v, want 5", version, err)
+	if version, err := s.SchemaVersion(ctx); err != nil || version != len(migrations) {
+		t.Fatalf("SchemaVersion() = %d, %v, want %d", version, err, len(migrations))
 	}
 	for _, table := range []string{"jobs", "job_runs", "job_step_runs", "hooks"} {
 		var name string
@@ -130,8 +130,8 @@ func TestMigrationV3PreservesV2Rows(t *testing.T) {
 	}
 	defer s.Close()
 
-	if version, err := s.SchemaVersion(ctx); err != nil || version != 5 {
-		t.Fatalf("SchemaVersion() = %d, %v, want 5", version, err)
+	if version, err := s.SchemaVersion(ctx); err != nil || version != len(migrations) {
+		t.Fatalf("SchemaVersion() = %d, %v, want %d", version, err, len(migrations))
 	}
 	run, err := s.GetRun(ctx, "run-v2")
 	if err != nil {

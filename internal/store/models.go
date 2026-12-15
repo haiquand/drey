@@ -137,6 +137,34 @@ func (t RepoToken) Masked() string {
 	return t.TokenPrefix + "…"
 }
 
+// Source describes a reusable set of backup source paths and excludes. It is
+// bound to backups via backups.source_id and survives independent of them.
+type Source struct {
+	ID        string
+	Name      string
+	Paths     []string
+	Excludes  []string
+	ManagedBy string
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
+// CreateSourceParams describes a new source.
+type CreateSourceParams struct {
+	Name      string
+	Paths     []string
+	Excludes  []string
+	ManagedBy string
+}
+
+// UpdateSourceParams applies the non-nil fields.
+type UpdateSourceParams struct {
+	Name      *string
+	Paths     *[]string
+	Excludes  *[]string
+	ManagedBy *string
+}
+
 // Backup describes what to back up and how long to keep it. Sources, Excludes and
 // Tags are string lists; Retention is a JSON object (restic retention policy).
 // Schedule is the optional embedded cron trigger stored in schedule_json.
@@ -144,6 +172,7 @@ type Backup struct {
 	ID        string
 	Name      string
 	RepoID    string
+	SourceID  string
 	Sources   []string
 	Excludes  []string
 	Tags      []string
@@ -157,6 +186,7 @@ type Backup struct {
 type CreateBackupParams struct {
 	Name      string
 	RepoID    string
+	SourceID  string
 	Sources   []string
 	Excludes  []string
 	Tags      []string
@@ -165,10 +195,12 @@ type CreateBackupParams struct {
 }
 
 // UpdateBackupParams applies the non-nil fields. A non-nil Schedule replaces the
-// embedded trigger; pass an empty Schedule to clear it.
+// embedded trigger; pass an empty Schedule to clear it. A non-nil SourceID
+// binds (or clears, when empty) the backup's source reference.
 type UpdateBackupParams struct {
 	Name      *string
 	RepoID    *string
+	SourceID  *string
 	Sources   *[]string
 	Excludes  *[]string
 	Tags      *[]string

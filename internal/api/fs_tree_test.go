@@ -1,0 +1,156 @@
+package api
+
+import (
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func fsTreeURL(path string, includeFiles bool) string {
+	query := url.Values{}
+	if path != "" {
+		query.Set("path", path)
+	}
+	if includeFiles {
+		query.Set("include_files", "true")
+	}
+	if encoded := query.Encode(); encoded != "" {
+		return "/api/v1/fs/tree?" + encoded
+	}
+	return "/api/v1/fs/tree"
+}
+
+func TestFSTreeListsChildrenSortedAndCappedBehavior(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "b-dir"), 0o750); err != nil {
+		t.Fatalf("mkdir b-dir: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "a-dir", "nested"), 0o750); err != nil {
+		t.Fatalf("mkdir a-dir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "a-file.txt"), []byte("x"), 0o600); err != nil {
+		t.Fatalf("write file: %v", err)
+	}
+
+	env := newTestEnv(t, func(cfg *Config) { cfg.BrowseRoots = []string{root} })
+
+	// Default path resolves to the first browse root; files stay hidden.
+	dirsOnly := env.request(http.MethodGet, "/api/v1/fs/tree", nil)
+	if dirsOnly.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", dirsOnly.Code, dirsOnly.Body.String())
+	}
+	var body fsTreeResponse
+	decodeBody(t, dirsOnly, &body)
+	if body.Path != root {
+		t.Fatalf("path = %q, want %q", body.Path, root)
+	}
+	if len(body.Entries) != 2 {
+		t.Fatalf("entries = %+v, want two directories", body.Entries)
+	}
+	if body.Entries[0].Name != "a-dir" || !body.Entries[0].IsDir || !body.Entries[0].HasChildren ||
+		body.Entries[0].Path != filepath.Join(root, "a-dir") {
+		t.Fatalf("entries[0] = %+v", body.Entries[0])
+	}
+	if body.Entries[1].Name != "b-dir" || !body.Entries[1].IsDir || body.Entries[1].HasChildren {
+		t.Fatalf("entries[1] = %+v", body.Entries[1])
+	}
+	if body.Truncated {
+		t.Fatal("truncated = true, want false")
+	}
+
+	// include_files adds files after directories.
+	withFiles := env.request(http.MethodGet, fsTreeURL(root, true), nil)
+	if withFiles.Code != http.StatusOK {
+		t.Fatalf("include_files status = %d: %s", withFiles.Code, withFiles.Body.String())
+	}
+	var withFilesBody fsTreeResponse
+	decodeBody(t, withFiles, &withFilesBody)
+	if len(withFilesBody.Entries) != 3 {
+		t.Fatalf("entries = %+v, want 3", withFilesBody.Entries)
+	}
+	last := withFilesBody.Entries[2]
+	if last.Name != "a-file.txt" || last.IsDir || last.HasChildren {
+		t.Fatalf("file entry = %+v", last)
+	}
+
+	// Credentials are required when the admin token is enabled.
+	protected := newTestEnv(t, func(cfg *Config) {
+		cfg.AdminToken = testAdminToken
+		cfg.BrowseRoots = []string{root}
+	})
+	if got := protected.request(http.MethodGet, fsTreeURL(root, false), nil).Code; got != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated fs/tree status = %d, want 401", got)
+	}
+	if got := protected.requestWithToken(http.MethodGet, fsTreeURL(root, false), testAdminToken).Code; got != http.StatusOK {
+		t.Fatalf("authenticated fs/tree status = %d, want 200", got)
+	}
+}
+
+func TestFSTreeRejectsEscapesAndInvalidPaths(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "secret.txt"), []byte("secret"), 0o600); err != nil {
+		t.Fatalf("write secret: %v", err)
+	}
+	escapeLink := filepath.Join(root, "escape")
+	if err := os.Symlink(outside, escapeLink); err != nil {
+		t.Fatalf("symlink escape: %v", err)
+	}
+	if err := os.Symlink(filepath.Join(root, "missing-target"), filepath.Join(root, "broken")); err != nil {
+		t.Fatalf("symlink broken: %v", err)
+	}
+
+	env := newTestEnv(t, func(cfg *Config) { cfg.BrowseRoots = []string{root} })
+
+	if got := env.request(http.MethodGet, fsTreeURL(outside, true), nil).Code; got != http.StatusForbidden {
+		t.Fatalf("outside root status = %d, want 403", got)
+	}
+	if got := env.request(http.MethodGet, fsTreeURL(escapeLink, true), nil).Code; got != http.StatusForbidden {
+		t.Fatalf("symlink escape status = %d, want 403", got)
+	}
+	if got := env.request(http.MethodGet, fsTreeURL(root+"/../"+filepath.Base(outside), true), nil).Code; got != http.StatusBadRequest {
+		t.Fatalf("traversal status = %d, want 400", got)
+	}
+	if got := env.request(http.MethodGet, fsTreeURL("relative", false), nil).Code; got != http.StatusBadRequest {
+		t.Fatalf("relative status = %d, want 400", got)
+	}
+	if got := env.request(http.MethodGet, fsTreeURL(filepath.Join(root, "missing"), false), nil).Code; got != http.StatusNotFound {
+		t.Fatalf("missing status = %d, want 404", got)
+	}
+
+	// Escaping and broken symlinks are omitted from the listing.
+	rec := env.request(http.MethodGet, fsTreeURL(root, true), nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("root status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var body fsTreeResponse
+	decodeBody(t, rec, &body)
+	if len(body.Entries) != 0 {
+		t.Fatalf("entries = %+v, want escaping/broken symlinks omitted", body.Entries)
+	}
+}
+
+func TestFSTreeCapsAt500Entries(t *testing.T) {
+	root := t.TempDir()
+	for i := 0; i < 505; i++ {
+		name := filepath.Join(root, "file-"+string(rune('a'+i%26))+string(rune('a'+(i/26)%26))+string(rune('a'+i/26/26)))
+		if err := os.WriteFile(name, nil, 0o600); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+	env := newTestEnv(t, func(cfg *Config) { cfg.BrowseRoots = []string{root} })
+	rec := env.request(http.MethodGet, fsTreeURL(root, true), nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var body fsTreeResponse
+	decodeBody(t, rec, &body)
+	if len(body.Entries) != maxFSTreeEntries {
+		t.Fatalf("entries = %d, want %d", len(body.Entries), maxFSTreeEntries)
+	}
+	if !body.Truncated {
+		t.Fatal("truncated = false, want true")
+	}
+}

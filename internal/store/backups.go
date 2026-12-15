@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-const backupColumns = `id, name, repo_id, sources, excludes, tags, retention, schedule_json, created_at, updated_at`
+const backupColumns = `id, name, repo_id, source_id, sources, excludes, tags, retention, schedule_json, created_at, updated_at`
 
 // CreateBackup inserts a backup. Sources, excludes and tags must be non-empty
 // string lists; retention must be a JSON object. A missing repository surfaces
@@ -22,7 +22,7 @@ func (s *Store) CreateBackup(ctx context.Context, params CreateBackupParams) (*B
 	if err != nil {
 		return nil, err
 	}
-	backup := &Backup{Name: name, RepoID: repoID}
+	backup := &Backup{Name: name, RepoID: repoID, SourceID: strings.TrimSpace(params.SourceID)}
 	if backup.Sources, err = normalizeStringList("sources", params.Sources); err != nil {
 		return nil, err
 	}
@@ -68,8 +68,8 @@ func (s *Store) CreateBackup(ctx context.Context, params CreateBackupParams) (*B
 	}
 	now := s.nowMillis()
 	if _, err := s.db.ExecContext(ctx, `INSERT INTO backups (`+backupColumns+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		id, backup.Name, backup.RepoID, sources, excludes, tags, retention, scheduleJSON, now, now,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		id, backup.Name, backup.RepoID, nullableStringID(backup.SourceID), sources, excludes, tags, retention, scheduleJSON, now, now,
 	); err != nil {
 		return nil, fmt.Errorf("store: create backup %q: %w", backup.Name, classifyError(err))
 	}
@@ -118,6 +118,9 @@ func (s *Store) UpdateBackup(ctx context.Context, id string, params UpdateBackup
 				return err
 			}
 		}
+		if params.SourceID != nil {
+			backup.SourceID = strings.TrimSpace(*params.SourceID)
+		}
 		if params.Sources != nil {
 			if backup.Sources, err = normalizeStringList("sources", *params.Sources); err != nil {
 				return err
@@ -165,9 +168,9 @@ func (s *Store) UpdateBackup(ctx context.Context, id string, params UpdateBackup
 		}
 		backup.UpdatedAt = toTime(s.nowMillis())
 		if _, err := tx.ExecContext(ctx, `UPDATE backups
-			SET name = ?, repo_id = ?, sources = ?, excludes = ?, tags = ?, retention = ?, schedule_json = ?, updated_at = ?
+			SET name = ?, repo_id = ?, source_id = ?, sources = ?, excludes = ?, tags = ?, retention = ?, schedule_json = ?, updated_at = ?
 			WHERE id = ?`,
-			backup.Name, backup.RepoID, sources, excludes, tags, retention, scheduleJSON, toMillis(backup.UpdatedAt), id,
+			backup.Name, backup.RepoID, nullableStringID(backup.SourceID), sources, excludes, tags, retention, scheduleJSON, toMillis(backup.UpdatedAt), id,
 		); err != nil {
 			return fmt.Errorf("store: update backup %q: %w", id, classifyError(err))
 		}
@@ -227,12 +230,13 @@ func (s *Store) queryBackups(ctx context.Context, query string, args ...any) ([]
 func scanBackup(row scanner, id string) (*Backup, error) {
 	var (
 		backup               Backup
+		sourceID             sql.NullString
 		sources, excludes    string
 		tags, retention      string
 		scheduleJSON         string
 		createdAt, updatedAt int64
 	)
-	if err := row.Scan(&backup.ID, &backup.Name, &backup.RepoID, &sources, &excludes,
+	if err := row.Scan(&backup.ID, &backup.Name, &backup.RepoID, &sourceID, &sources, &excludes,
 		&tags, &retention, &scheduleJSON, &createdAt, &updatedAt); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			if id == "" {
@@ -241,6 +245,9 @@ func scanBackup(row scanner, id string) (*Backup, error) {
 			return nil, fmt.Errorf("store: backup %q: %w", id, ErrNotFound)
 		}
 		return nil, fmt.Errorf("store: scan backup: %w", err)
+	}
+	if sourceID.Valid {
+		backup.SourceID = sourceID.String
 	}
 	var err error
 	if backup.Sources, err = parseStringList("sources", sources); err != nil {
@@ -290,4 +297,12 @@ func normalizeObject(kind string, value map[string]any) (map[string]any, error) 
 		return nil, err
 	}
 	return out, nil
+}
+
+// nullableStringID converts an optional ID string to a SQL NULL when empty.
+func nullableStringID(id string) any {
+	if strings.TrimSpace(id) == "" {
+		return nil
+	}
+	return strings.TrimSpace(id)
 }

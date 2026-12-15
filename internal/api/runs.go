@@ -78,15 +78,44 @@ func (s *Server) executeBackup(ctx context.Context, runID string, repository *st
 			s.logger.Error("backup runner panicked", "run_id", runID, "panic", detail)
 		}
 	}()
-	return s.restic.Backup(ctx, core.Repository{
+	pathStatus := core.CheckBackupPaths(backup.Sources)
+	missingWarnings := core.MissingPathWarnings(pathStatus.Missing)
+	if len(pathStatus.Existing) == 0 {
+		// Never invoke restic without at least one existing path: an empty
+		// snapshot would be created otherwise.
+		return &core.BackupResult{CommandResult: core.CommandResult{
+			RunID:     runID,
+			Operation: core.OperationBackup,
+			Status:    core.StatusFailed,
+			ExitCode:  -1,
+			Warnings:  missingWarnings,
+		}}, core.NoExistingPathsError(pathStatus.Missing)
+	}
+
+	result, err = s.restic.Backup(ctx, core.Repository{
 		Location: repository.Location,
 		Password: string(password),
 	}, core.BackupOptions{
 		RunID:    runID,
-		Paths:    backup.Sources,
+		Paths:    pathStatus.Existing,
 		Tags:     backup.Tags,
 		Excludes: backup.Excludes,
 	})
+	if len(missingWarnings) > 0 {
+		if result == nil {
+			result = &core.BackupResult{CommandResult: core.CommandResult{
+				RunID:     runID,
+				Operation: core.OperationBackup,
+				Status:    core.StatusFailed,
+				ExitCode:  -1,
+			}}
+		}
+		result.Warnings = append(missingWarnings, result.Warnings...)
+		if err == nil && result.Status == core.StatusCompleted {
+			result.Status = core.StatusCompletedWithWarnings
+		}
+	}
+	return result, err
 }
 
 // finishRun persists the terminal state of a run with its own timeout, decoupled
