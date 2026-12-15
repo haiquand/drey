@@ -73,6 +73,32 @@ export function createJobsApi(): JobApi {
 			);
 		},
 
+		async importJobYaml(yaml: string): Promise<Job> {
+			return unwrap(await api.POST('/api/v1/jobs/import-yaml', { body: { yaml } }));
+		},
+
+		async importJobYAML(yaml: string): Promise<Job> {
+			return unwrap(await api.POST('/api/v1/jobs/import-yaml', { body: { yaml } }));
+		},
+
+		async getJobYaml(id: string): Promise<string> {
+			const data = unwrap(
+				await api.GET('/api/v1/jobs/{id}/yaml', {
+					params: { path: { id } }
+				})
+			);
+			return data.yaml;
+		},
+
+		async getJobYAML(id: string): Promise<string> {
+			const data = unwrap(
+				await api.GET('/api/v1/jobs/{id}/yaml', {
+					params: { path: { id } }
+				})
+			);
+			return data.yaml;
+		},
+
 		async listRuns(): Promise<JobRun[]> {
 			const data = unwrap(await api.GET('/api/v1/job-runs'));
 			return data.runs ?? [];

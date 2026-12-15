@@ -686,6 +686,28 @@
         ],
         "type": "object"
       },
+      "ImportJobYAMLRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/ImportJobYAMLRequest.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "yaml": {
+            "description": "Job YAML document (schema version 1)",
+            "type": "string"
+          }
+        },
+        "required": [
+          "yaml"
+        ],
+        "type": "object"
+      },
       "JobListResponse": {
         "additionalProperties": false,
         "properties": {
@@ -983,6 +1005,27 @@
           "status",
           "attempt",
           "output"
+        ],
+        "type": "object"
+      },
+      "JobYAMLResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/JobYAMLResponse.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "yaml": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "yaml"
         ],
         "type": "object"
       },
@@ -3195,6 +3238,47 @@
         ]
       }
     },
+    "/api/v1/jobs/import-yaml": {
+      "post": {
+        "operationId": "importJobYAML",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportJobYAMLRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobResponse"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Import a Job YAML document",
+        "tags": [
+          "jobs"
+        ]
+      }
+    },
     "/api/v1/jobs/{id}": {
       "delete": {
         "operationId": "deleteJob",
@@ -3361,6 +3445,49 @@
           }
         },
         "summary": "Manually trigger a job run",
+        "tags": [
+          "jobs"
+        ]
+      }
+    },
+    "/api/v1/jobs/{id}/yaml": {
+      "get": {
+        "operationId": "getJobYAML",
+        "parameters": [
+          {
+            "description": "Job id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Job id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobYAMLResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Render a stored job as canonical YAML",
         "tags": [
           "jobs"
         ]

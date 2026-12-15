@@ -14,6 +14,7 @@
 		deleteJob,
 		formatDuration,
 		formatTimestamp,
+		importJobYaml,
 		loadJobRuns,
 		loadJobs,
 		jobSummary,
@@ -27,6 +28,7 @@
 		type JobsState
 	} from '$lib/jobs/flow';
 	import ConfirmDialog from './ConfirmDialog.svelte';
+	import ImportYamlDialog from './ImportYamlDialog.svelte';
 	import JobFormDialog from './JobFormDialog.svelte';
 
 	const api = createJobsApi();
@@ -40,6 +42,7 @@
 	let formTarget = $state<Job | null>(null);
 	let deleteOpen = $state(false);
 	let deleteTarget = $state<Job | null>(null);
+	let importOpen = $state(false);
 
 	onMount(() => {
 		void loadJobs(jobsState, api);
@@ -52,6 +55,16 @@
 		formTarget = null;
 		formMode = 'create';
 		formOpen = true;
+	}
+
+	function openImport(): void {
+		jobsState.error = null;
+		importOpen = true;
+	}
+
+	async function submitYamlImport(yaml: string): Promise<boolean> {
+		const imported = await importJobYaml(jobsState, api, yaml);
+		return imported !== null;
 	}
 
 	function openEdit(job: Job): void {
@@ -109,7 +122,10 @@
 				started by a schedule.
 			</p>
 		</div>
-		<Button onclick={openCreate}>Create job</Button>
+		<div class="flex flex-wrap gap-2">
+			<Button variant="outline" onclick={openImport}>Import YAML</Button>
+			<Button onclick={openCreate}>Create job</Button>
+		</div>
 	</div>
 
 	{#if jobsState.error}
@@ -181,6 +197,10 @@
 											{jobsState.runningId === job.id ? 'Starting…' : 'Run'}
 										</Button>
 										<Button variant="outline" size="sm" onclick={() => openEdit(job)}>Edit</Button>
+										<a
+											class="inline-flex h-8 items-center rounded-lg border border-slate-300 px-3 text-xs font-medium hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
+											href={`/jobs/${encodeURIComponent(job.id)}`}
+										>View YAML</a>
 										<Button variant="danger" size="sm" onclick={() => requestDelete(job)}>Delete</Button>
 									</div>
 								</td>
@@ -264,6 +284,13 @@
 	saving={jobsState.mutating}
 	error={jobsState.error}
 	onSubmit={submitJob}
+/>
+
+<ImportYamlDialog
+	bind:open={importOpen}
+	busy={jobsState.mutating}
+	error={jobsState.error}
+	onImport={submitYamlImport}
 />
 
 <ConfirmDialog
