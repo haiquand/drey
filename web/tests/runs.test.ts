@@ -4,14 +4,17 @@ import {
 	cancelRun,
 	createRunsState,
 	formatDuration,
+	hasMissingPathWarning,
 	isTerminalEvent,
 	isTerminalStatus,
 	loadRuns,
 	backupName,
 	repositoryName,
 	runStatusMeta,
+	runWarnings,
 	selectRun,
 	selectedRun,
+	warningMessages,
 	type Backup,
 	type Repository,
 	type Run,
@@ -298,6 +301,34 @@ describe('runs state and status handling', () => {
 		expect(selectedRun(state)?.cancelable).toBe(false);
 		expect(state.canceling).toBe(false);
 		expect(state.error).toBeNull();
+	});
+
+	it('extracts persisted missing-path warnings from run summaries and live events', async () => {
+		const persisted = run({
+			status: 'completed_with_warnings',
+			summary: {
+				warnings: [
+					{ message: 'source path does not exist: /missing', source: 'path_missing', item: '/missing' }
+				]
+			}
+		});
+		expect(runWarnings(persisted)).toEqual(['source path does not exist: /missing']);
+		expect(hasMissingPathWarning(runWarnings(persisted))).toBe(true);
+		expect(warningMessages(['first', { message: 'second' }, 'first'])).toEqual(['first', 'second']);
+
+		const api = createFakeApi();
+		const state = createRunsState();
+		await loadRuns(state, api);
+		await selectRun(state, api, 'run-1');
+		applyRunEvent(state, {
+			type: 'run.completed',
+			run_id: 'run-1',
+			status: 'completed_with_warnings',
+			warnings: [{ message: 'source path does not exist: /gone', source: 'path_missing' }],
+			time: '2026-01-02T03:10:00Z'
+		});
+		const selected = selectedRun(state);
+		expect(runWarnings(selected ?? {})).toEqual(['source path does not exist: /gone']);
 	});
 
 	it('formats durations defensively', () => {

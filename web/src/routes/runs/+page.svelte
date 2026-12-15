@@ -13,10 +13,12 @@
 		createRunsState,
 		formatDuration,
 		formatRunTime,
+		hasMissingPathWarning,
 		loadRuns,
 		backupName,
 		repositoryName,
 		runStatusMeta,
+		runWarnings,
 		selectRun,
 		selectedRun,
 		type Run,
@@ -35,6 +37,7 @@
 
 	const selected = $derived(selectedRun(runsState));
 	const selectedStatus = $derived(selected ? runStatusMeta(selected.status) : null);
+	const selectedWarnings = $derived(selected ? runWarnings(selected) : []);
 
 	onMount(() => {
 		let disposed = false;
@@ -327,6 +330,21 @@
 
 					{#if selected.error}
 						<Alert variant="error" class="mt-5" title="Run error">{selected.error}</Alert>
+					{/if}
+					{#if selectedWarnings.length > 0}
+						<Alert
+							variant="warning"
+							class="mt-5"
+							title={hasMissingPathWarning(selectedWarnings)
+								? `Missing source path warnings (${selectedWarnings.length})`
+								: `Run warnings (${selectedWarnings.length})`}
+						>
+							<ul class="list-disc space-y-1 pl-4">
+								{#each selectedWarnings as warning, warningIndex (warningIndex)}
+									<li class="break-words">{warning}</li>
+								{/each}
+							</ul>
+						</Alert>
 					{/if}
 					{#if runsState.streamError}
 						<Alert variant="error" class="mt-5" title="Live stream">{runsState.streamError}</Alert>

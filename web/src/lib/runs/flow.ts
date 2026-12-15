@@ -49,6 +49,51 @@ export interface RunSummary {
 	backup_end?: string;
 	snapshot_id?: string;
 	dry_run?: boolean;
+	warnings?: unknown;
+	restic?: { warnings?: unknown } & Record<string, unknown>;
+	[key: string]: unknown;
+}
+
+/** Extracts a display message from a persisted or streamed run warning. */
+export function warningMessage(warning: unknown): string {
+	if (typeof warning === 'string') return warning.trim();
+	if (warning && typeof warning === 'object') {
+		const record = warning as RunWarning & { message?: unknown };
+		if (typeof record.message === 'string' && record.message.trim()) return record.message.trim();
+		if (typeof record.item === 'string' && record.item.trim()) return record.item.trim();
+	}
+	return '';
+}
+
+/** Normalizes warning lists that may contain strings or core.Warning objects. */
+export function warningMessages(value: unknown): string[] {
+	if (typeof value === 'string') return value.trim() ? [value.trim()] : [];
+	if (!Array.isArray(value)) return [];
+	const messages: string[] = [];
+	for (const item of value) {
+		const message = warningMessage(item);
+		if (message && !messages.includes(message)) messages.push(message);
+	}
+	return messages;
+}
+
+/** Reads persisted warnings from a RunResponse summary document. */
+export function runWarnings(run: { summary?: unknown }): string[] {
+	const summary = run.summary;
+	if (!summary || typeof summary !== 'object') return [];
+	const doc = summary as { warnings?: unknown; restic?: { warnings?: unknown } };
+	const messages: string[] = [];
+	for (const message of [
+		...warningMessages(doc.warnings),
+		...warningMessages(doc.restic?.warnings)
+	]) {
+		if (!messages.includes(message)) messages.push(message);
+	}
+	return messages;
+}
+
+export function hasMissingPathWarning(messages: string[]): boolean {
+	return messages.some((message) => /source path does not exist|missing/i.test(message));
 }
 
 /** The transport-agnostic event written by the Go SSE endpoint. */
@@ -231,6 +276,15 @@ export function applyRunEvent(state: RunsState, event: RunEvent): boolean {
 				next.snapshot_id = event.snapshot_id;
 			}
 			if (event.summary) next.summary = event.summary;
+			if (event.warnings && event.warnings.length > 0) {
+				const current =
+					next.summary && typeof next.summary === 'object'
+						? { ...(next.summary as RunSummary) }
+						: ({} as RunSummary);
+				const existing = Array.isArray(current.warnings) ? current.warnings : [];
+				current.warnings = [...existing, ...event.warnings];
+				next.summary = current;
+			}
 			if (event.error) next.error = event.error;
 			if (event.type === 'run.failed' && !next.error && event.message) next.error = event.message;
 			if (isTerminalEvent(event)) {

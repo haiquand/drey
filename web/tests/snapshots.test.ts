@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import restoreDialogSource from '../src/routes/snapshots/RestoreDialog.svelte?raw';
 import snapshotsPageSource from '../src/routes/snapshots/+page.svelte?raw';
+import fileTreeSource from '../src/lib/components/FileTree.svelte?raw';
 import {
 	downloadFilename,
 	filenameFromPath,
@@ -309,10 +310,15 @@ describe('restore dialog UX', () => {
 		expect(restoreDialogSource).toMatch(/no per-path\s+selection/i);
 	});
 
-	it('wires the expandable tree explorer through the self-directory filter', () => {
+	it('wires the shared FileTree explorer through the self-directory filter', () => {
 		expect(snapshotsPageSource).toContain('filterTreeNodes(tree.nodes');
-		expect(snapshotsPageSource).toContain('SnapshotTree');
+		expect(snapshotsPageSource).toContain('FileTree');
+		expect(snapshotsPageSource).not.toContain('components/SnapshotTree');
 		expect(snapshotsPageSource).toContain('toggleDirectory');
+		expect(snapshotsPageSource).toContain('showType');
+		expect(snapshotsPageSource).toContain('showModified');
+		expect(fileTreeSource).toContain('Download .zip');
+		expect(fileTreeSource).toContain('onDownload');
 	});
 });
 

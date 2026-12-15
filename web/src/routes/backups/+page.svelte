@@ -9,6 +9,7 @@
 	import { api as apiClient } from '$lib/api/client';
 	import { createBackupsApi } from '$lib/backups/client';
 	import {
+		boundSourcePaths,
 		createBackup,
 		createBackupsState,
 		deleteBackup,
@@ -16,6 +17,8 @@
 		repositoryName,
 		retentionSummary,
 		runBackup,
+		sourceForBackup,
+		sourceName,
 		updateBackup,
 		type Backup,
 		type BackupFormValues,
@@ -118,6 +121,12 @@
 			Register a repository on the Repositories page before creating a backup.
 		</Alert>
 	{/if}
+	{#if !backupsState.loading && backupsState.sources.length === 0}
+		<Alert variant="warning" title="No sources available">
+			Create a source with the directory tree picker before creating a backup.
+			<a class="font-medium underline underline-offset-2" href="/sources">Go to Sources</a>
+		</Alert>
+	{/if}
 
 	{#if backupsState.loading}
 		<Card class="p-6 text-sm text-slate-500 dark:text-slate-400">Loading backups…</Card>
@@ -140,7 +149,9 @@
 							<div class="flex flex-wrap items-center gap-2">
 								<h2 class="truncate text-lg font-semibold">{backup.name}</h2>
 								<Badge variant="muted">{repositoryName(backupsState.repositories, backup.repo_id)}</Badge>
-								<Badge variant="default">{backup.sources?.length ?? 0} source{(backup.sources?.length ?? 0) === 1 ? '' : 's'}</Badge>
+								<Badge variant="default">
+									Source: {sourceName(backupsState.sources, backup.source_id)}
+								</Badge>
 							</div>
 							<div class="mt-2 flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
 								<span>Retention: {retentionSummary(backup.retention)}</span>
@@ -168,16 +179,27 @@
 					<div class="mt-5 grid gap-4 lg:grid-cols-3">
 						<div>
 							<p class="text-xs font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400">
-								Sources
+								Bound source
 							</p>
-							{#if backup.sources && backup.sources.length > 0}
+							{#if sourceForBackup(backupsState.sources, backup)}
+								<p class="mt-2 text-sm font-medium">
+									{sourceForBackup(backupsState.sources, backup)?.name}
+								</p>
+							{:else if backup.source_id}
+								<p class="mt-2 break-all font-mono text-xs text-slate-500 dark:text-slate-400">
+									{backup.source_id}
+								</p>
+							{:else}
+								<p class="mt-2 text-xs text-amber-600 dark:text-amber-400">Source not bound</p>
+							{/if}
+							{#if boundSourcePaths(backupsState.sources, backup).length > 0}
 								<ul class="mt-2 space-y-1">
-									{#each backup.sources as source (source)}
-										<li class="break-all font-mono text-xs text-slate-700 dark:text-slate-300">{source}</li>
+									{#each boundSourcePaths(backupsState.sources, backup) as path (path)}
+										<li class="break-all font-mono text-xs text-slate-700 dark:text-slate-300">{path}</li>
 									{/each}
 								</ul>
 							{:else}
-								<p class="mt-2 text-xs text-slate-500 dark:text-slate-400">No sources configured</p>
+								<p class="mt-2 text-xs text-slate-500 dark:text-slate-400">No paths configured</p>
 							{/if}
 						</div>
 						<div>
@@ -220,6 +242,7 @@
 	mode={formMode}
 	backup={formTarget}
 	repositories={backupsState.repositories}
+	sources={backupsState.sources}
 	defaultTimezone={defaultTimezone}
 	saving={backupsState.mutating}
 	error={backupsState.error}

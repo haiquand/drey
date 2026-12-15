@@ -135,11 +135,66 @@ describe('overview state', () => {
 		expect(overviewErrors(source)).toEqual(['nightly failed: disk full']);
 	});
 
-	it('renders clickable issue links in the Warnings & errors card', () => {
+	it('renders clickable issue links and warning details in the Warnings & errors card', () => {
 		expect(overviewPageSource).toContain('overview.stats.issues');
 		expect(overviewPageSource).toContain('href={issue.href}');
 		expect(overviewPageSource).toContain('Open run');
+		expect(overviewPageSource).toContain('issue.warnings');
 		expect(overviewPageSource).not.toContain('listSnapshots');
+	});
+
+	it('surfaces completed_with_warnings runs and missing-path warnings from recent_runs', () => {
+		const source = state({
+			recent_runs: [
+				{
+					id: 'run-missing-path',
+					backup_id: 'backup-1',
+					repo_id: 'repo-1',
+					operation: 'backup',
+					status: 'completed_with_warnings',
+					exit_code: 0,
+					summary: {
+						warnings: [
+							{
+								message: 'source path does not exist: /missing/path',
+								source: 'path_missing',
+								item: '/missing/path'
+							}
+						]
+					},
+					started_at: CREATED_AT,
+					finished_at: CREATED_AT,
+					cancelable: false
+				}
+			],
+			backups: [
+				{
+					id: 'backup-1',
+					name: 'nightly-source-backup',
+					repo_id: 'repo-1',
+					source_id: 'source-1',
+					sources: ['/missing/path'],
+					excludes: [],
+					tags: [],
+					retention: {},
+					created_at: CREATED_AT,
+					updated_at: CREATED_AT
+				}
+			]
+		});
+
+		const issues = overviewIssues(source);
+		const warningIssue = issues.find((issue) => issue.id === 'run-missing-path');
+		expect(warningIssue).toMatchObject({
+			kind: 'backup',
+			name: 'nightly-source-backup',
+			status: 'completed_with_warnings',
+			tone: 'warning',
+			href: '/runs?run=run-missing-path'
+		});
+		expect(warningIssue?.warnings).toEqual(['source path does not exist: /missing/path']);
+		expect(warningIssue?.message).toContain('/missing/path');
+		expect(overviewWarnings(source).join(' ')).toContain('source path does not exist: /missing/path');
 	});
 
 	it('unwinds loading and reports state errors', async () => {
