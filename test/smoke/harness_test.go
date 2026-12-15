@@ -42,6 +42,10 @@ type serverProcess struct {
 	t       *testing.T
 	baseURL string
 	dataDir string
+	// browseRoot is the dedicated DREY_BROWSE_ROOTS allow-list entry for the
+	// filesystem tree endpoint. Keeping it inside the test temp directory makes
+	// directory browsing deterministic and lets tests prove out-of-root rejection.
+	browseRoot string
 	// resticBin and the CLI environment are kept on the harness so the test can
 	// cross-check the repository with the real restic binary.
 	resticBin string
@@ -73,7 +77,8 @@ func startDreyServer(t *testing.T, resticBin string) *serverProcess {
 	dataDir := filepath.Join(workDir, "data")
 	homeDir := filepath.Join(workDir, "home")
 	cacheDir := filepath.Join(workDir, "restic-cache")
-	for _, dir := range []string{homeDir, cacheDir} {
+	browseRoot := filepath.Join(workDir, "browse-root")
+	for _, dir := range []string{homeDir, cacheDir, browseRoot} {
 		if err := os.MkdirAll(dir, 0o750); err != nil {
 			t.Fatalf("create %s: %v", dir, err)
 		}
@@ -89,6 +94,7 @@ func startDreyServer(t *testing.T, resticBin string) *serverProcess {
 		"DREY_ADMIN_TOKEN="+smokeAdminToken,
 		"DREY_LISTEN="+addr,
 		"DREY_RESTIC_PATH="+resticBin,
+		"DREY_BROWSE_ROOTS="+browseRoot,
 		"DREY_LOG_LEVEL=info",
 		"HOME="+homeDir,
 		"RESTIC_CACHE_DIR="+cacheDir,
@@ -100,14 +106,15 @@ func startDreyServer(t *testing.T, resticBin string) *serverProcess {
 	}
 
 	s := &serverProcess{
-		t:         t,
-		baseURL:   "http://" + addr,
-		dataDir:   dataDir,
-		resticBin: resticBin,
-		logs:      logs,
-		cmd:       cmd,
-		client:    &http.Client{Timeout: requestTimeout},
-		exited:    make(chan struct{}),
+		t:          t,
+		baseURL:    "http://" + addr,
+		dataDir:    dataDir,
+		browseRoot: browseRoot,
+		resticBin:  resticBin,
+		logs:       logs,
+		cmd:        cmd,
+		client:     &http.Client{Timeout: requestTimeout},
+		exited:     make(chan struct{}),
 	}
 	go func() {
 		err := cmd.Wait()

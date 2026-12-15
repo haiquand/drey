@@ -91,13 +91,54 @@ type schedule struct {
 }
 
 type backup struct {
-	ID       string    `json:"id"`
-	Name     string    `json:"name"`
-	RepoID   string    `json:"repo_id"`
-	Sources  []string  `json:"sources"`
-	Excludes []string  `json:"excludes"`
-	Tags     []string  `json:"tags"`
-	Schedule *schedule `json:"schedule,omitempty"`
+	ID        string         `json:"id"`
+	Name      string         `json:"name"`
+	RepoID    string         `json:"repo_id"`
+	SourceID  string         `json:"source_id,omitempty"`
+	Sources   []string       `json:"sources"`
+	Excludes  []string       `json:"excludes"`
+	Tags      []string       `json:"tags"`
+	Retention map[string]any `json:"retention,omitempty"`
+	Schedule  *schedule      `json:"schedule,omitempty"`
+}
+
+type source struct {
+	ID        string   `json:"id"`
+	Name      string   `json:"name"`
+	Paths     []string `json:"paths"`
+	Excludes  []string `json:"excludes"`
+	ManagedBy string   `json:"managed_by"`
+}
+
+type sourceList struct {
+	Sources []source `json:"sources"`
+}
+
+type fsTreeEntry struct {
+	Name        string `json:"name"`
+	Path        string `json:"path"`
+	IsDir       bool   `json:"is_dir"`
+	HasChildren bool   `json:"has_children"`
+}
+
+type fsTreeResponse struct {
+	Path      string        `json:"path"`
+	Entries   []fsTreeEntry `json:"entries"`
+	Truncated bool          `json:"truncated"`
+}
+
+type jobYAMLResponse struct {
+	YAML string `json:"yaml"`
+}
+
+type runWarning struct {
+	Message string `json:"message"`
+	Item    string `json:"item"`
+	Source  string `json:"source"`
+}
+
+type runSummary struct {
+	Warnings []runWarning `json:"warnings"`
 }
 
 type run struct {
@@ -714,6 +755,485 @@ func TestDreySmoke(t *testing.T) {
 			t.Fatalf("recent issue missing warning details: %+v", *warningIssue)
 		}
 	})
+
+	t.Run("sources CRUD and referenced delete protection", func(t *testing.T) {
+		requireID(t, "repository", repo.ID)
+		sourcePathA := filepath.Join(t.TempDir(), "docs")
+		sourcePathB := filepath.Join(t.TempDir(), "archive")
+
+		created := server.api(t, http.MethodPost, "/api/v1/sources", map[string]any{
+			"name":     " smoke-sources-crud ",
+			"paths":    []string{sourcePathA + "//", sourcePathB},
+			"excludes": []string{"*.tmp"},
+		})
+		requireStatus(t, created, http.StatusCreated)
+		var createdSource source
+		created.decode(t, &createdSource)
+		requireID(t, "source", createdSource.ID)
+		if createdSource.Name != "smoke-sources-crud" || createdSource.ManagedBy != "ui" {
+			t.Fatalf("created source = %+v", createdSource)
+		}
+		if len(createdSource.Paths) != 2 || createdSource.Paths[0] != sourcePathA || createdSource.Paths[1] != sourcePathB {
+			t.Fatalf("created source paths = %v, want cleaned absolute paths", createdSource.Paths)
+		}
+		if len(createdSource.Excludes) != 1 || createdSource.Excludes[0] != "*.tmp" {
+			t.Fatalf("created source excludes = %v", createdSource.Excludes)
+		}
+
+		fetched := server.api(t, http.MethodGet, "/api/v1/sources/"+url.PathEscape(createdSource.ID), nil)
+		requireStatus(t, fetched, http.StatusOK)
+		var fetchedSource source
+		fetched.decode(t, &fetchedSource)
+		if fetchedSource.ID != createdSource.ID || fetchedSource.Name != createdSource.Name {
+			t.Fatalf("fetched source = %+v", fetchedSource)
+		}
+
+		listed := server.api(t, http.MethodGet, "/api/v1/sources", nil)
+		requireStatus(t, listed, http.StatusOK)
+		var sources sourceList
+		listed.decode(t, &sources)
+		sawCreated := false
+		for _, item := range sources.Sources {
+			if item.ID == createdSource.ID {
+				sawCreated = true
+				break
+			}
+		}
+		if !sawCreated {
+			t.Fatalf("source list does not contain %q: %+v", createdSource.ID, sources.Sources)
+		}
+
+		updatedPath := filepath.Join(t.TempDir(), "updated-docs")
+		updated := server.api(t, http.MethodPut, "/api/v1/sources/"+url.PathEscape(createdSource.ID), map[string]any{
+			"name":       "smoke-sources-crud-updated",
+			"paths":      []string{updatedPath + "/"},
+			"excludes":   []string{"*.iso"},
+			"managed_by": "gitops",
+		})
+		requireStatus(t, updated, http.StatusOK)
+		var updatedSource source
+		updated.decode(t, &updatedSource)
+		if updatedSource.Name != "smoke-sources-crud-updated" ||
+			len(updatedSource.Paths) != 1 || updatedSource.Paths[0] != updatedPath ||
+			len(updatedSource.Excludes) != 1 || updatedSource.Excludes[0] != "*.iso" ||
+			updatedSource.ManagedBy != "gitops" {
+			t.Fatalf("updated source = %+v", updatedSource)
+		}
+
+		bound := server.api(t, http.MethodPost, "/api/v1/backups", map[string]any{
+			"name":      "smoke-source-bound-backup",
+			"repo_id":   repo.ID,
+			"source_id": createdSource.ID,
+		})
+		requireStatus(t, bound, http.StatusCreated)
+		var boundBackup backup
+		bound.decode(t, &boundBackup)
+		requireID(t, "bound backup", boundBackup.ID)
+		if boundBackup.SourceID != createdSource.ID ||
+			len(boundBackup.Sources) != 1 || boundBackup.Sources[0] != updatedPath ||
+			len(boundBackup.Excludes) != 1 || boundBackup.Excludes[0] != "*.iso" {
+			t.Fatalf("bound backup = %+v", boundBackup)
+		}
+
+		conflict := server.api(t, http.MethodDelete, "/api/v1/sources/"+url.PathEscape(createdSource.ID), nil)
+		requireStatus(t, conflict, http.StatusConflict)
+		requireBodyContains(t, conflict, "conflict")
+		requireBodyContains(t, conflict, "referenced")
+
+		stillThere := server.api(t, http.MethodGet, "/api/v1/sources/"+url.PathEscape(createdSource.ID), nil)
+		requireStatus(t, stillThere, http.StatusOK)
+
+		deletedBackup := server.api(t, http.MethodDelete, "/api/v1/backups/"+url.PathEscape(boundBackup.ID), nil)
+		requireStatus(t, deletedBackup, http.StatusNoContent)
+
+		deletedSource := server.api(t, http.MethodDelete, "/api/v1/sources/"+url.PathEscape(createdSource.ID), nil)
+		requireStatus(t, deletedSource, http.StatusNoContent)
+
+		missing := server.api(t, http.MethodGet, "/api/v1/sources/"+url.PathEscape(createdSource.ID), nil)
+		requireStatus(t, missing, http.StatusNotFound)
+	})
+
+	t.Run("filesystem tree browsing and root confinement", func(t *testing.T) {
+		root := server.browseRoot
+		if root == "" {
+			t.Fatal("smoke harness did not configure a browse root")
+		}
+		if err := os.MkdirAll(filepath.Join(root, "alpha", "nested"), 0o750); err != nil {
+			t.Fatalf("create alpha dir: %v", err)
+		}
+		if err := os.MkdirAll(filepath.Join(root, "beta"), 0o750); err != nil {
+			t.Fatalf("create beta dir: %v", err)
+		}
+		writeFile(t, filepath.Join(root, "note.txt"), "visible in include_files mode\n")
+
+		outside := t.TempDir()
+		writeFile(t, filepath.Join(outside, "secret.txt"), "outside browse root\n")
+		escapeLink := filepath.Join(root, "escape")
+		symlinkCreated := os.Symlink(outside, escapeLink) == nil
+
+		// Default browsing resolves to the first configured root and hides files.
+		defaultTree := server.api(t, http.MethodGet, "/api/v1/fs/tree", nil)
+		requireStatus(t, defaultTree, http.StatusOK)
+		var defaultBody fsTreeResponse
+		defaultTree.decode(t, &defaultBody)
+		if defaultBody.Path != root {
+			t.Fatalf("default fs/tree path = %q, want %q", defaultBody.Path, root)
+		}
+		if defaultBody.Truncated {
+			t.Fatal("default fs/tree truncated = true, want false")
+		}
+		alpha := findFSEntry(defaultBody.Entries, "alpha")
+		beta := findFSEntry(defaultBody.Entries, "beta")
+		if alpha == nil || !alpha.IsDir || !alpha.HasChildren || alpha.Path != filepath.Join(root, "alpha") {
+			t.Fatalf("alpha entry = %+v, want an expandable directory", alpha)
+		}
+		if beta == nil || !beta.IsDir || beta.HasChildren {
+			t.Fatalf("beta entry = %+v, want an empty directory", beta)
+		}
+		if findFSEntry(defaultBody.Entries, "note.txt") != nil {
+			t.Fatal("default fs/tree exposed a file without include_files")
+		}
+		if findFSEntry(defaultBody.Entries, "escape") != nil {
+			t.Fatal("fs/tree exposed a symlink escaping the browse root")
+		}
+
+		query := url.Values{}
+		query.Set("path", root)
+		query.Set("include_files", "true")
+		withFiles := server.api(t, http.MethodGet, "/api/v1/fs/tree?"+query.Encode(), nil)
+		requireStatus(t, withFiles, http.StatusOK)
+		var filesBody fsTreeResponse
+		withFiles.decode(t, &filesBody)
+		note := findFSEntry(filesBody.Entries, "note.txt")
+		if note == nil || note.IsDir || note.Path != filepath.Join(root, "note.txt") {
+			t.Fatalf("note.txt entry = %+v, want a file entry", note)
+		}
+
+		nestedQuery := url.Values{}
+		nestedQuery.Set("path", filepath.Join(root, "alpha"))
+		nestedQuery.Set("include_files", "true")
+		nested := server.api(t, http.MethodGet, "/api/v1/fs/tree?"+nestedQuery.Encode(), nil)
+		requireStatus(t, nested, http.StatusOK)
+		var nestedBody fsTreeResponse
+		nested.decode(t, &nestedBody)
+		child := findFSEntry(nestedBody.Entries, "nested")
+		if child == nil || !child.IsDir || child.Path != filepath.Join(root, "alpha", "nested") {
+			t.Fatalf("nested entry = %+v, want %s", child, filepath.Join(root, "alpha", "nested"))
+		}
+
+		// Parent-directory traversal is rejected before the allow-list check.
+		traversal := url.Values{}
+		traversal.Set("path", root+"/../")
+		traversalRes := server.api(t, http.MethodGet, "/api/v1/fs/tree?"+traversal.Encode(), nil)
+		requireStatus(t, traversalRes, http.StatusBadRequest)
+		requireBodyContains(t, traversalRes, "..")
+
+		// Sibling temp directories are outside the configured browse root.
+		outsideQuery := url.Values{}
+		outsideQuery.Set("path", outside)
+		outsideQuery.Set("include_files", "true")
+		outsideRes := server.api(t, http.MethodGet, "/api/v1/fs/tree?"+outsideQuery.Encode(), nil)
+		requireStatus(t, outsideRes, http.StatusForbidden)
+		requireBodyContains(t, outsideRes, "outside")
+
+		if symlinkCreated {
+			escapeRes := server.api(t, http.MethodGet, "/api/v1/fs/tree?path="+url.QueryEscape(escapeLink), nil)
+			requireStatus(t, escapeRes, http.StatusForbidden)
+		}
+
+		relativeQuery := url.Values{}
+		relativeQuery.Set("path", "relative")
+		relativeRes := server.api(t, http.MethodGet, "/api/v1/fs/tree?"+relativeQuery.Encode(), nil)
+		requireStatus(t, relativeRes, http.StatusBadRequest)
+
+		missingQuery := url.Values{}
+		missingQuery.Set("path", filepath.Join(root, "missing"))
+		missingRes := server.api(t, http.MethodGet, "/api/v1/fs/tree?"+missingQuery.Encode(), nil)
+		requireStatus(t, missingRes, http.StatusNotFound)
+	})
+
+	t.Run("pre-backup missing path validation with restic", func(t *testing.T) {
+		requireID(t, "repository", repo.ID)
+		cliEnv := resticCLIEnv(t)
+
+		existingDir := filepath.Join(t.TempDir(), "existing-data")
+		writeFile(t, filepath.Join(existingDir, "keep.txt"), "kept during partial backup\n")
+		missingPartial := filepath.Join(t.TempDir(), "missing-data")
+
+		partialSourceRes := server.api(t, http.MethodPost, "/api/v1/sources", map[string]any{
+			"name":  "smoke-partial-source",
+			"paths": []string{existingDir, missingPartial},
+		})
+		requireStatus(t, partialSourceRes, http.StatusCreated)
+		var partialSource source
+		partialSourceRes.decode(t, &partialSource)
+		requireID(t, "partial source", partialSource.ID)
+
+		partialBackupRes := server.api(t, http.MethodPost, "/api/v1/backups", map[string]any{
+			"name":      "smoke-partial-backup",
+			"repo_id":   repo.ID,
+			"source_id": partialSource.ID,
+		})
+		requireStatus(t, partialBackupRes, http.StatusCreated)
+		var partialBackup backup
+		partialBackupRes.decode(t, &partialBackup)
+		requireID(t, "partial backup", partialBackup.ID)
+
+		beforePartial := resticSnapshots(t, server, repo.Location, cliEnv)
+		partialRun := startBackup(t, server, partialBackup.ID)
+		partialRun = waitForRunTerminal(t, server, partialRun.ID)
+		if partialRun.Status != "completed_with_warnings" {
+			t.Fatalf("partial run status = %q, want completed_with_warnings (error: %s)",
+				partialRun.Status, partialRun.Error)
+		}
+		if partialRun.ExitCode == nil || *partialRun.ExitCode != 0 {
+			t.Fatalf("partial run exit code = %v, want 0", partialRun.ExitCode)
+		}
+		if partialRun.Error != "" {
+			t.Fatalf("partial run error = %q, want empty", partialRun.Error)
+		}
+		if partialRun.SnapshotID == "" {
+			t.Fatal("partial run did not create a restic snapshot")
+		}
+		var partialSummary runSummary
+		if err := json.Unmarshal(partialRun.Summary, &partialSummary); err != nil {
+			t.Fatalf("decode partial run summary: %v\nsummary: %s", err, partialRun.Summary)
+		}
+		var missingWarning *runWarning
+		for i := range partialSummary.Warnings {
+			warning := &partialSummary.Warnings[i]
+			if strings.Contains(warning.Message, missingPartial) {
+				missingWarning = warning
+				break
+			}
+		}
+		if missingWarning == nil {
+			t.Fatalf("partial run summary warnings = %+v, want missing path %q", partialSummary.Warnings, missingPartial)
+		}
+		if missingWarning.Source != "path_missing" || missingWarning.Item != missingPartial ||
+			!strings.Contains(missingWarning.Message, "source path does not exist") {
+			t.Fatalf("missing path warning = %+v", *missingWarning)
+		}
+
+		afterPartial := resticSnapshots(t, server, repo.Location, cliEnv)
+		if len(afterPartial) != len(beforePartial)+1 {
+			t.Fatalf("restic snapshots after partial backup = %d, want %d",
+				len(afterPartial), len(beforePartial)+1)
+		}
+		partialSnapshot := findResticSnapshot(afterPartial, partialRun.SnapshotID)
+		if partialSnapshot == nil {
+			t.Fatalf("restic CLI snapshots %+v do not contain run snapshot %q", afterPartial, partialRun.SnapshotID)
+		}
+		if len(partialSnapshot.Paths) != 1 || partialSnapshot.Paths[0] != existingDir {
+			t.Fatalf("partial snapshot paths = %v, want only existing path %q",
+				partialSnapshot.Paths, existingDir)
+		}
+		lsOutput := runRestic(t, server.resticBin, repo.Location, cliEnv, "ls", partialRun.SnapshotID, "--json")
+		if !strings.Contains(lsOutput, "keep.txt") {
+			t.Fatalf("partial snapshot does not contain keep.txt:\n%s", lsOutput)
+		}
+		if strings.Contains(lsOutput, missingPartial) {
+			t.Fatalf("partial snapshot unexpectedly references missing path %q:\n%s", missingPartial, lsOutput)
+		}
+
+		// Zero existing paths must fail before restic is invoked and must not
+		// create an empty snapshot in the real repository.
+		missingA := filepath.Join(t.TempDir(), "missing-a")
+		missingB := filepath.Join(t.TempDir(), "missing-b")
+		zeroSourceRes := server.api(t, http.MethodPost, "/api/v1/sources", map[string]any{
+			"name":  "smoke-zero-source",
+			"paths": []string{missingA, missingB},
+		})
+		requireStatus(t, zeroSourceRes, http.StatusCreated)
+		var zeroSource source
+		zeroSourceRes.decode(t, &zeroSource)
+		requireID(t, "zero source", zeroSource.ID)
+
+		zeroBackupRes := server.api(t, http.MethodPost, "/api/v1/backups", map[string]any{
+			"name":      "smoke-zero-backup",
+			"repo_id":   repo.ID,
+			"source_id": zeroSource.ID,
+		})
+		requireStatus(t, zeroBackupRes, http.StatusCreated)
+		var zeroBackup backup
+		zeroBackupRes.decode(t, &zeroBackup)
+		requireID(t, "zero backup", zeroBackup.ID)
+
+		beforeZero := resticSnapshots(t, server, repo.Location, cliEnv)
+		zeroRun := startBackup(t, server, zeroBackup.ID)
+		zeroRun = waitForRunTerminal(t, server, zeroRun.ID)
+		if zeroRun.Status != "failed" {
+			t.Fatalf("zero-valid-path run status = %q, want failed", zeroRun.Status)
+		}
+		if !strings.Contains(zeroRun.Error, "no existing source paths") ||
+			!strings.Contains(zeroRun.Error, missingA) || !strings.Contains(zeroRun.Error, missingB) {
+			t.Fatalf("zero-valid-path run error = %q, want both missing paths named", zeroRun.Error)
+		}
+		if zeroRun.SnapshotID != "" {
+			t.Fatalf("zero-valid-path run created snapshot %q", zeroRun.SnapshotID)
+		}
+		var zeroSummary runSummary
+		if err := json.Unmarshal(zeroRun.Summary, &zeroSummary); err != nil {
+			t.Fatalf("decode zero run summary: %v\nsummary: %s", err, zeroRun.Summary)
+		}
+		if len(zeroSummary.Warnings) != 2 {
+			t.Fatalf("zero-valid-path summary warnings = %+v, want two missing-path warnings", zeroSummary.Warnings)
+		}
+		afterZero := resticSnapshots(t, server, repo.Location, cliEnv)
+		if len(afterZero) != len(beforeZero) {
+			t.Fatalf("restic snapshot count changed from %d to %d when all paths were missing",
+				len(beforeZero), len(afterZero))
+		}
+	})
+
+	t.Run("job YAML import and live reverse-resolved render", func(t *testing.T) {
+		requireID(t, "repository", repo.ID)
+		yamlSourceDir := filepath.Join(t.TempDir(), "yaml-source")
+		writeFile(t, filepath.Join(yamlSourceDir, "data.txt"), "yaml source payload\n")
+
+		oldBackupName := "smoke-yaml-backup-old"
+		newBackupName := "smoke-yaml-backup-new"
+		yamlBackupRes := server.api(t, http.MethodPost, "/api/v1/backups", map[string]any{
+			"name":    oldBackupName,
+			"repo_id": repo.ID,
+			"sources": []string{yamlSourceDir},
+		})
+		requireStatus(t, yamlBackupRes, http.StatusCreated)
+		var yamlBackup backup
+		yamlBackupRes.decode(t, &yamlBackup)
+		requireID(t, "yaml backup", yamlBackup.ID)
+
+		document := fmt.Sprintf(`version: 1
+name: smoke-yaml-job
+on:
+  cron: "0 3 * * *"
+  timezone: UTC
+  overlap: skip
+steps:
+  - id: run_yaml
+    uses: backup
+    with:
+      backup_name: %s
+    timeout: 1h
+`, oldBackupName)
+
+		imported := server.api(t, http.MethodPost, "/api/v1/jobs/import-yaml", map[string]any{
+			"yaml": document,
+		})
+		requireStatus(t, imported, http.StatusCreated)
+		var importedJob job
+		imported.decode(t, &importedJob)
+		requireID(t, "imported job", importedJob.ID)
+		if importedJob.Name != "smoke-yaml-job" || importedJob.Mode != "graph" {
+			t.Fatalf("imported job = %+v", importedJob)
+		}
+		steps, _ := importedJob.Definition["steps"].([]any)
+		if len(steps) != 1 {
+			t.Fatalf("imported job definition steps = %+v, want one step", importedJob.Definition)
+		}
+		stepMap, _ := steps[0].(map[string]any)
+		params, _ := stepMap["params"].(map[string]any)
+		if params["backup_id"] != yamlBackup.ID {
+			t.Fatalf("imported step params = %+v, want backup_id %q", params, yamlBackup.ID)
+		}
+
+		preview := server.api(t, http.MethodGet, "/api/v1/jobs/"+url.PathEscape(importedJob.ID)+"/yaml", nil)
+		requireStatus(t, preview, http.StatusOK)
+		var previewBody jobYAMLResponse
+		preview.decode(t, &previewBody)
+		for _, want := range []string{
+			"version: 1",
+			"name: smoke-yaml-job",
+			`cron: "0 3 * * *"`,
+			"backup_name: " + oldBackupName,
+		} {
+			if !strings.Contains(previewBody.YAML, want) {
+				t.Fatalf("GET job yaml missing %q:\n%s", want, previewBody.YAML)
+			}
+		}
+		if strings.Contains(previewBody.YAML, yamlBackup.ID) {
+			t.Fatalf("GET job yaml rendered a raw backup id instead of the name:\n%s", previewBody.YAML)
+		}
+		if previewBody.YAML != document {
+			t.Fatalf("GET job yaml round-trip mismatch:\n--- got ---\n%s\n--- want ---\n%s",
+				previewBody.YAML, document)
+		}
+
+		renamed := server.api(t, http.MethodPatch, "/api/v1/backups/"+url.PathEscape(yamlBackup.ID), map[string]any{
+			"name": newBackupName,
+		})
+		requireStatus(t, renamed, http.StatusOK)
+		var renamedBackup backup
+		renamed.decode(t, &renamedBackup)
+		if renamedBackup.Name != newBackupName {
+			t.Fatalf("renamed backup = %+v", renamedBackup)
+		}
+
+		previewAfter := server.api(t, http.MethodGet, "/api/v1/jobs/"+url.PathEscape(importedJob.ID)+"/yaml", nil)
+		requireStatus(t, previewAfter, http.StatusOK)
+		var previewAfterBody jobYAMLResponse
+		previewAfter.decode(t, &previewAfterBody)
+		if !strings.Contains(previewAfterBody.YAML, "backup_name: "+newBackupName) {
+			t.Fatalf("GET job yaml did not resolve renamed backup %q:\n%s", newBackupName, previewAfterBody.YAML)
+		}
+		if strings.Contains(previewAfterBody.YAML, oldBackupName) {
+			t.Fatalf("GET job yaml still contains stale backup name %q:\n%s", oldBackupName, previewAfterBody.YAML)
+		}
+		wantRenamed := strings.Replace(document, oldBackupName, newBackupName, 1)
+		if previewAfterBody.YAML != wantRenamed {
+			t.Fatalf("GET job yaml after rename mismatch:\n--- got ---\n%s\n--- want ---\n%s",
+				previewAfterBody.YAML, wantRenamed)
+		}
+	})
+}
+
+func findFSEntry(entries []fsTreeEntry, name string) *fsTreeEntry {
+	for i := range entries {
+		if entries[i].Name == name {
+			return &entries[i]
+		}
+	}
+	return nil
+}
+
+func waitForRunTerminal(t *testing.T, server *serverProcess, runID string) run {
+	t.Helper()
+	deadline := time.Now().Add(asyncTimeout)
+	var last run
+	for time.Now().Before(deadline) {
+		last = getRun(t, server, runID)
+		if jobRunTerminal(last.Status) {
+			return last
+		}
+		time.Sleep(pollInterval)
+	}
+	t.Fatalf("run %s did not reach a terminal status within %s; last: %+v",
+		runID, asyncTimeout, last)
+	return last
+}
+
+type resticSnapshot struct {
+	ID    string   `json:"id"`
+	Paths []string `json:"paths"`
+}
+
+func resticSnapshots(t *testing.T, server *serverProcess, repoLocation string, env []string) []resticSnapshot {
+	t.Helper()
+	output := runRestic(t, server.resticBin, repoLocation, env, "snapshots", "--json")
+	var snapshots []resticSnapshot
+	if err := json.Unmarshal([]byte(output), &snapshots); err != nil {
+		t.Fatalf("parse restic snapshots JSON: %v\n%s", err, output)
+	}
+	return snapshots
+}
+
+func findResticSnapshot(snapshots []resticSnapshot, id string) *resticSnapshot {
+	for i := range snapshots {
+		if snapshots[i].ID == id {
+			return &snapshots[i]
+		}
+	}
+	return nil
 }
 
 func requireID(t *testing.T, kind, id string) {
