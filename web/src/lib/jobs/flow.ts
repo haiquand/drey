@@ -13,6 +13,8 @@ export type JobStepRun = components['schemas']['JobStepRunResponse'];
 export type JobTriggerResult = components['schemas']['JobRunTriggerResponse'];
 export type CreateJobRequest = components['schemas']['CreateJobRequest'];
 export type UpdateJobRequest = components['schemas']['UpdateJobRequest'];
+export type ImportJobYAMLRequest = components['schemas']['ImportJobYAMLRequest'];
+export type JobYAMLResponse = components['schemas']['JobYAMLResponse'];
 
 export type JobMode = 'graph' | 'stages';
 export type StepAction = 'plan' | 'backup' | 'check' | 'forget' | 'approval';
@@ -48,6 +50,10 @@ export type JobApi = {
 	updateJob(id: string, input: UpdateJobRequest): Promise<Job>;
 	deleteJob(id: string): Promise<void>;
 	runJob(id: string): Promise<JobTriggerResult>;
+	importJobYaml?(yaml: string): Promise<Job>;
+	importJobYAML?(yaml: string): Promise<Job>;
+	getJobYaml?(id: string): Promise<string>;
+	getJobYAML?(id: string): Promise<string>;
 	listRuns(): Promise<JobRun[]>;
 	getRun(id: string): Promise<JobRun>;
 	cancelRun(id: string): Promise<JobRun>;
@@ -67,6 +73,13 @@ export interface JobsState {
 	mutating: boolean;
 	runningId: string | null;
 	notice: string | null;
+}
+
+export interface JobYamlState {
+	loading: boolean;
+	error: string | null;
+	yaml: string;
+	jobId: string | null;
 }
 
 export interface JobRunState {
@@ -89,6 +102,15 @@ export function createJobsState(): JobsState {
 		mutating: false,
 		runningId: null,
 		notice: null
+	};
+}
+
+export function createJobYamlState(): JobYamlState {
+	return {
+		loading: false,
+		error: null,
+		yaml: '',
+		jobId: null
 	};
 }
 
@@ -555,6 +577,81 @@ export async function runJob(
 	}
 }
 
+function yamlImporter(api: JobApi): (yaml: string) => Promise<Job> {
+	const importer = api.importJobYaml ?? api.importJobYAML;
+	if (!importer) {
+		throw new Error('Job YAML import is not available in this client.');
+	}
+	return (yaml: string) => importer.call(api, yaml);
+}
+
+function yamlLoader(api: JobApi): (id: string) => Promise<string> {
+	const loader = api.getJobYaml ?? api.getJobYAML;
+	if (!loader) {
+		throw new Error('Job YAML preview is not available in this client.');
+	}
+	return (id: string) => loader.call(api, id);
+}
+
+export async function importJobYaml(
+	state: JobsState,
+	api: JobApi,
+	yaml: string
+): Promise<Job | null> {
+	if (!yaml || yaml.trim() === '') {
+		state.error = 'Paste a Job YAML document first.';
+		return null;
+	}
+	state.mutating = true;
+	state.error = null;
+	state.notice = null;
+	try {
+		const created = await yamlImporter(api)(yaml);
+		state.jobs = sortJobs([
+			...state.jobs.filter((job) => job.id !== created.id && job.name !== created.name),
+			created
+		]);
+		state.notice = `Job ${created.name} imported from YAML.`;
+		return created;
+	} catch (error) {
+		state.error = describeError(error);
+		return null;
+	} finally {
+		state.mutating = false;
+	}
+}
+
+export async function fetchJobYaml(api: JobApi, id: string): Promise<string> {
+	return yamlLoader(api)(id);
+}
+
+export async function loadJobYaml(
+	state: JobYamlState,
+	api: JobApi,
+	id: string
+): Promise<string | null> {
+	if (state.jobId !== id) {
+		state.yaml = '';
+		state.jobId = id;
+	}
+	state.loading = true;
+	state.error = null;
+	try {
+		const yaml = await yamlLoader(api)(id);
+		if (state.jobId !== id) return null;
+		state.yaml = yaml;
+		return yaml;
+	} catch (error) {
+		if (state.jobId === id) {
+			state.yaml = '';
+			state.error = describeError(error);
+		}
+		return null;
+	} finally {
+		if (state.jobId === id) state.loading = false;
+	}
+}
+
 export async function loadJobRuns(
 	state: JobRunState,
 	api: JobApi
@@ -686,3 +783,8 @@ export async function rejectJobStep(
 		state.decidingStepId = null;
 	}
 }
+
+// Acronym-friendly aliases kept for callers that spell YAML in upper case.
+export const importJobYAML = importJobYaml;
+export const loadJobYAML = loadJobYaml;
+export const fetchJobYAML = fetchJobYaml;

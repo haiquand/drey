@@ -263,8 +263,21 @@ func newHandler(st *store.Store, runner *core.Runner, bus *core.EventBus, restHa
 	return newMux(deps.apiServer.Router(), restHandler, assets.Handler()), deps.apiServer, nil
 }
 
-// run starts the server and blocks until ctx is canceled or the listener fails.
+// run dispatches offline CLI subcommands (fmt/lint) or starts the server and
+// blocks until ctx is canceled or the listener fails.
 func run(ctx context.Context, args []string, getenv func(string) string) error {
+	return runWithIO(ctx, args, getenv, os.Stdin, os.Stdout)
+}
+
+func runWithIO(ctx context.Context, args []string, getenv func(string) string, stdin io.Reader, stdout io.Writer) error {
+	if len(args) > 0 && isCLISubcommand(args[0]) {
+		switch args[0] {
+		case "fmt":
+			return runFmtCommand(args[1:], stdin, stdout)
+		case "lint":
+			return runLintCommand(args[1:], stdin, stdout)
+		}
+	}
 	return runServer(ctx, args, getenv, nil)
 }
 

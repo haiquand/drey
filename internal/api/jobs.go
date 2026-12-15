@@ -56,6 +56,7 @@ func (s *Server) registerM3Operations(api huma.API) {
 		DefaultStatus: http.StatusAccepted,
 	}, s.runJob)
 
+	registerJobYAMLOperations(api, s)
 	registerJobRunOperations(api, s)
 	registerHookOperations(api, s)
 }

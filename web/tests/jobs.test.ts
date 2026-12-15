@@ -1,4 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
+import codeBlockSource from '../src/lib/components/ui/code-block/code-block.svelte?raw';
+import importYamlDialogSource from '../src/routes/jobs/ImportYamlDialog.svelte?raw';
+import jobDetailSource from '../src/routes/jobs/[id]/+page.svelte?raw';
 import jobFormSource from '../src/routes/jobs/JobFormDialog.svelte?raw';
 import jobRunSource from '../src/routes/jobs/runs/[id]/+page.svelte?raw';
 import {
@@ -9,13 +12,17 @@ import {
 	canCancelRun,
 	createJob,
 	createJobRunState,
+	createJobYamlState,
 	createJobsState,
 	deleteJob,
 	emptyHookSelection,
 	emptyJobForm,
+	fetchJobYaml,
 	hooksFromJob,
+	importJobYaml,
 	loadJobRuns,
 	loadJobs,
+	loadJobYaml,
 	needsApproval,
 	outputJSON,
 	parseJobDefinition,
@@ -118,6 +125,20 @@ function createFakeApi(initial: Job[] = [job()]): JobApi {
 			if (index >= 0) jobs.splice(index, 1);
 		}),
 		runJob: vi.fn(async () => ({ job_run_id: 'run-2' })),
+		importJobYaml: vi.fn(async (yaml: string) => {
+			const created = job({
+				id: `imported-${++counter}`,
+				name: 'imported',
+				mode: 'graph',
+				definition: {
+					steps: [{ id: 'run_photos', action: 'backup', params: { backup_id: `bkp-${yaml.length}` } }]
+				},
+				hooks: {}
+			});
+			jobs.push(created);
+			return created;
+		}),
+		getJobYaml: vi.fn(async (id: string) => `version: 1\nname: ${id}\n`),
 		listRuns: vi.fn(async () => runs.map((item) => ({ ...item }))),
 		getRun: vi.fn(async (id) => ({ ...(runs.find((item) => item.id === id) ?? run()), id })),
 		cancelRun: vi.fn(async (id) => ({ ...(runs.find((item) => item.id === id) ?? run()), id, status: 'canceled' })),
@@ -145,6 +166,15 @@ describe('job UX source contracts', () => {
 		expect(jobRunSource).toContain('Hook warnings');
 		expect(jobRunSource).toContain('runState.selected.warnings');
 		expect(jobRunSource).toContain('warning.message');
+	});
+
+	it('provides a YAML import dialog and readonly CodeBlock preview', () => {
+		expect(importYamlDialogSource).toContain('Job YAML');
+		expect(importYamlDialogSource).toContain('Textarea');
+		expect(jobDetailSource).toContain('CodeBlock');
+		expect(jobDetailSource).toContain('loadJobYaml');
+		expect(codeBlockSource).toContain('navigator.clipboard');
+		expect(codeBlockSource).toContain('Copy code');
 	});
 });
 
@@ -457,5 +487,84 @@ describe('job run detail and approvals', () => {
 		expect(outputJSON({ bytes: 1 })).toContain('"bytes"');
 		expect(outputJSON({})).toBe('');
 		expect(outputJSON(null)).toBe('');
+	});
+});
+
+
+describe('job YAML import and preview', () => {
+	it('imports YAML and merges the created job into state', async () => {
+		const state = createJobsState();
+		const api = createFakeApi([]);
+		const document = 'version: 1\nname: imported\n';
+		const created = await importJobYaml(state, api, document);
+		expect(created).not.toBeNull();
+		expect(api.importJobYaml).toHaveBeenCalledWith(document);
+		expect(state.mutating).toBe(false);
+		expect(state.error).toBeNull();
+		expect(state.jobs.some((item) => item.id === created?.id)).toBe(true);
+		expect(state.notice).toContain('imported');
+	});
+
+	it('rejects blank YAML and unwinds mutating on API failure', async () => {
+		const state = createJobsState();
+		const api = createFakeApi([]);
+		expect(await importJobYaml(state, api, '   ')).toBeNull();
+		expect(state.error).toContain('Paste');
+		expect(api.importJobYaml).not.toHaveBeenCalled();
+
+		api.importJobYaml = vi.fn(async () => {
+			throw new Error('invalid job YAML: unknown field');
+		});
+		expect(await importJobYaml(state, api, 'version: 1\nname: bad\n')).toBeNull();
+		expect(state.error).toBe('invalid job YAML: unknown field');
+		expect(state.mutating).toBe(false);
+	});
+
+	it('loads and renders job YAML preview state', async () => {
+		const state = createJobYamlState();
+		const api = createFakeApi();
+		expect(await fetchJobYaml(api, 'proc-1')).toBe('version: 1\nname: proc-1\n');
+		const yaml = await loadJobYaml(state, api, 'proc-1');
+		expect(yaml).toBe('version: 1\nname: proc-1\n');
+		expect(state.loading).toBe(false);
+		expect(state.jobId).toBe('proc-1');
+		expect(state.yaml).toContain('version: 1');
+		expect(state.error).toBeNull();
+
+		api.getJobYaml = vi.fn(async () => {
+			throw new Error('job not found');
+		});
+		expect(await loadJobYaml(state, api, 'missing')).toBeNull();
+		expect(state.loading).toBe(false);
+		expect(state.error).toBe('job not found');
+	});
+});
+
+
+describe('job YAML preview state isolation', () => {
+	it('clears stale YAML when switching job ids and after load errors', async () => {
+		const state = createJobYamlState();
+		const api = createFakeApi();
+		await loadJobYaml(state, api, 'proc-1');
+		expect(state.jobId).toBe('proc-1');
+		expect(state.yaml).toContain('proc-1');
+
+		api.getJobYaml = vi.fn(async (id: string) => `version: 1\nname: ${id}\n`);
+		await loadJobYaml(state, api, 'proc-2');
+		expect(state.jobId).toBe('proc-2');
+		expect(state.yaml).toContain('proc-2');
+		expect(state.yaml).not.toContain('proc-1');
+
+		api.getJobYaml = vi.fn(async () => {
+			throw new Error('job not found');
+		});
+		expect(await loadJobYaml(state, api, 'proc-3')).toBeNull();
+		expect(state.jobId).toBe('proc-3');
+		expect(state.yaml).toBe('');
+		expect(state.error).toBe('job not found');
+	});
+
+	it('guards detail rendering on the current job id', () => {
+		expect(jobDetailSource).toContain('yamlState.jobId === jobId');
 	});
 });
