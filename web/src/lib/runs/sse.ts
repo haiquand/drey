@@ -1,4 +1,4 @@
-import type { RunEvent } from './flow';
+import { isTerminalEvent, type RunEvent } from './flow';
 
 export interface SSEFrame {
 	event?: string;
@@ -177,7 +177,7 @@ export async function streamRunEvents(options: StreamRunEventsOptions): Promise<
 			const event = parseRunEvent(frame);
 			if (!event) continue;
 			options.onEvent(event);
-			if (event.type === 'run.completed' || event.type === 'run.failed') return true;
+			if (isTerminalEvent(event)) return true;
 		}
 		return false;
 	};

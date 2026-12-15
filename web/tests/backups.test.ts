@@ -3,6 +3,7 @@ import backupFormSource from '../src/routes/backups/BackupFormDialog.svelte?raw'
 import backupsPageSource from '../src/routes/backups/+page.svelte?raw';
 import scheduleFieldsSource from '../src/lib/components/ScheduleFields.svelte?raw';
 import {
+	boundSourcePaths,
 	buildBackupPayload,
 	createBackup,
 	createBackupsState,
@@ -13,12 +14,14 @@ import {
 	repositoryName,
 	retentionSummary,
 	runBackup,
+	sourceName,
 	updateBackup,
 	type Backup,
 	type BackupApi,
 	type BackupFormValues,
 	type Repository,
-	type Run
+	type Run,
+	type Source
 } from '../src/lib/backups/flow';
 import { resolveDefaultTimezone, scheduleToForm } from '../src/lib/schedule';
 
@@ -39,12 +42,26 @@ function repository(overrides: Partial<Repository> = {}): Repository {
 	};
 }
 
+function source(overrides: Partial<Source> = {}): Source {
+	return {
+		id: 'source-1',
+		name: 'personal-data',
+		paths: ['/home/drey/documents', '/srv/data'],
+		excludes: ['*.tmp'],
+		managed_by: 'ui',
+		created_at: CREATED_AT,
+		updated_at: CREATED_AT,
+		...overrides
+	};
+}
+
 function backup(overrides: Partial<Backup> = {}): Backup {
 	return {
 		id: 'backup-1',
 		name: 'nightly',
 		repo_id: 'repo-1',
-		sources: ['/home/drey'],
+		source_id: 'source-1',
+		sources: ['/home/drey/documents', '/srv/data'],
 		excludes: ['*.tmp'],
 		tags: ['nightly'],
 		retention: { keep_last: 7 },
@@ -72,8 +89,7 @@ function form(overrides: Partial<BackupFormValues> = {}): BackupFormValues {
 	return {
 		name: 'nightly',
 		repoId: 'repo-1',
-		sources: '/home/drey/documents\n/srv/data',
-		excludes: '*.tmp\n/home/drey/.cache',
+		sourceId: 'source-1',
 		tags: 'nightly, home',
 		retention: {
 			keepLast: '7',
@@ -92,16 +108,22 @@ function form(overrides: Partial<BackupFormValues> = {}): BackupFormValues {
 	};
 }
 
-function createFakeApi(repositories: Repository[] = [repository()], backups: Backup[] = [backup()]): BackupApi {
+function createFakeApi(
+	repositories: Repository[] = [repository()],
+	backups: Backup[] = [backup()],
+	sources: Source[] = [source()]
+): BackupApi {
 	let counter = backups.length;
 	return {
 		listRepositories: vi.fn(async () => repositories.map((item) => ({ ...item }))),
+		listSources: vi.fn(async () => sources.map((item) => ({ ...item }))),
 		listBackups: vi.fn(async () => backups.map((item) => ({ ...item }))),
 		createBackup: vi.fn(async (input) =>
 			backup({
 				id: `created-${++counter}`,
 				name: input.name,
 				repo_id: input.repo_id ?? '',
+				source_id: input.source_id ?? '',
 				sources: input.sources ?? [],
 				excludes: input.excludes ?? [],
 				tags: input.tags ?? [],
@@ -113,6 +135,7 @@ function createFakeApi(repositories: Repository[] = [repository()], backups: Bac
 				id,
 				name: input.name ?? 'nightly',
 				repo_id: input.repo_id ?? 'repo-1',
+				source_id: input.source_id ?? 'source-1',
 				sources: input.sources ?? [],
 				excludes: input.excludes ?? [],
 				tags: input.tags ?? [],
@@ -125,13 +148,12 @@ function createFakeApi(repositories: Repository[] = [repository()], backups: Bac
 }
 
 describe('backup validation and payload mapping', () => {
-	it('parses sources, excludes, tags and retention into the API payload', () => {
+	it('binds a Source and maps tags, retention and schedule into the API payload', () => {
 		const result = buildBackupPayload(
 			form({
 				name: '  nightly-home  ',
 				repoId: ' repo-1 ',
-				sources: ' /home/drey/documents \n /srv/data, /etc/config ',
-				excludes: '*.tmp\n/home/drey/.cache',
+				sourceId: ' source-1 ',
 				tags: 'nightly, home\nprod'
 			})
 		);
@@ -141,8 +163,7 @@ describe('backup validation and payload mapping', () => {
 			payload: {
 				name: 'nightly-home',
 				repo_id: 'repo-1',
-				sources: ['/home/drey/documents', '/srv/data', '/etc/config'],
-				excludes: ['*.tmp', '/home/drey/.cache'],
+				source_id: 'source-1',
 				tags: ['nightly', 'home', 'prod'],
 				retention: { keep_last: 7, keep_daily: 14, keep_monthly: 6 },
 				schedule: {
@@ -164,9 +185,9 @@ describe('backup validation and payload mapping', () => {
 			ok: false,
 			error: 'Choose a repository for this backup.'
 		});
-		expect(buildBackupPayload(form({ sources: ' , \n' }))).toEqual({
+		expect(buildBackupPayload(form({ sourceId: '  ' }))).toEqual({
 			ok: false,
-			error: 'Add at least one source path.'
+			error: 'Choose a source for this backup.'
 		});
 
 		const api = createFakeApi();
@@ -205,22 +226,10 @@ describe('backup validation and payload mapping', () => {
 		expect(mapped.schedule.enabled).toBe(true);
 	});
 
-	it('rejects unsafe sources, excludes and invalid retention values', () => {
-		expect(buildBackupPayload(form({ sources: 'relative/path' }))).toEqual({
+	it('rejects control-character tags and invalid retention values', () => {
+		expect(buildBackupPayload(form({ tags: 'nightly\u0000bad' }))).toEqual({
 			ok: false,
-			error: 'Source path must be absolute: relative/path'
-		});
-		expect(buildBackupPayload(form({ sources: '/home/../etc' }))).toEqual({
-			ok: false,
-			error: 'Source path must not contain "..": /home/../etc'
-		});
-		expect(buildBackupPayload(form({ sources: '/home/\u0000secret' }))).toEqual({
-			ok: false,
-			error: 'Source paths must not contain control characters.'
-		});
-		expect(buildBackupPayload(form({ excludes: '/home/../cache' }))).toEqual({
-			ok: false,
-			error: 'Exclude pattern must not contain "..": /home/../cache'
+			error: 'Tags must not contain control characters.'
 		});
 		expect(
 			buildBackupPayload(
@@ -248,13 +257,13 @@ describe('backup validation and payload mapping', () => {
 	it('prefills forms and renders retention summaries', () => {
 		const values = backupToForm(
 			backup({
-				sources: ['/home/drey', '/srv/data'],
+				source_id: 'source-1',
 				excludes: null,
 				tags: null,
 				retention: { keep_last: 7, keep_daily: 14, keep_monthly: 6 }
 			})
 		);
-		expect(values.sources).toBe('/home/drey\n/srv/data');
+		expect(values.sourceId).toBe('source-1');
 		expect(values.tags).toBe('');
 		expect(values.retention.keepLast).toBe('7');
 		expect(retentionSummary({ keep_last: 7, keep_daily: 14, keep_monthly: 6 })).toBe(
@@ -271,11 +280,21 @@ describe('backup form UX source contracts', () => {
 		expect(backupFormSource).not.toContain('{repository.name} · {repository.type}');
 	});
 
+	it('requires selecting an existing Source and guides to /sources when none exist', () => {
+		expect(backupFormSource).toContain('sourceId');
+		expect(backupFormSource).toContain('sources');
+		expect(backupFormSource).toContain('No sources available');
+		expect(backupFormSource).toContain('href="/sources"');
+		expect(backupFormSource).toContain('sources.length === 0');
+		expect(backupFormSource).not.toContain('backup-sources');
+		expect(backupFormSource).not.toContain('One absolute path per line');
+	});
+
 	it('defaults to the first repository and removes the placeholder option', () => {
 		expect(backupFormSource).not.toContain('Select a repository');
 		expect(backupFormSource).toContain('repositories[0]?.id');
 		expect(backupFormSource).toContain('No repositories available');
-		expect(backupFormSource).toContain('disabled={saving || repositories.length === 0 || !repoId.trim()}');
+		expect(backupFormSource).toContain('repositories.length === 0 || sources.length === 0');
 	});
 
 	it('hides the schedule Enabled checkbox and marks required labels', () => {
@@ -291,7 +310,7 @@ describe('backup form UX source contracts', () => {
 		expect(scheduleFieldsSource).toContain('required={required}');
 	});
 
-	it('guards async defaultTimezone/repository updates from resetting edits', () => {
+	it('guards async defaultTimezone/repository/source updates from resetting edits', () => {
 		expect(backupFormSource).toContain('lastLoadedKey');
 		expect(backupFormSource).toContain('untrack');
 		expect(backupFormSource).toContain('timezoneManuallyEdited');
@@ -299,19 +318,26 @@ describe('backup form UX source contracts', () => {
 		expect(backupFormSource).toContain('const firstRepoId = repositories[0]?.id');
 		expect(backupFormSource).toContain("untrack(() => repoId) === ''");
 		expect(backupFormSource).toContain('schedule = { ...untrack(() => schedule), timezone: resolved }');
+		expect(backupFormSource).toContain('const firstSourceId = sources[0]?.id');
+		expect(backupFormSource).toContain("untrack(() => sourceId) === ''");
 	});
 
-	it('loads default_timezone from /api/v1/state', () => {
+	it('loads default_timezone from /api/v1/state and displays bound source names', () => {
 		expect(backupsPageSource).toContain('/api/v1/state');
 		expect(backupsPageSource).toContain('data.default_timezone');
 		expect(backupsPageSource).toContain('resolveDefaultTimezone');
+		expect(backupsPageSource).toContain('sourceName');
+		expect(backupsPageSource).toContain('boundSourcePaths');
+		expect(backupsPageSource).toContain('sources={backupsState.sources}');
+		expect(backupsPageSource).toContain('/sources');
 	});
 });
 
 describe('backup schedule defaults and timezone resolution', () => {
 	it('creates enabled-by-default schedules and prefills the resolved timezone', () => {
-		const values = emptyBackupForm('repo-1', 'Europe/Berlin');
+		const values = emptyBackupForm('repo-1', 'Europe/Berlin', 'source-1');
 		expect(values.repoId).toBe('repo-1');
+		expect(values.sourceId).toBe('source-1');
 		expect(values.schedule).toEqual({
 			enabled: true,
 			cronExpr: '',
@@ -350,7 +376,7 @@ describe('embedded backup schedule', () => {
 			overlap_policy: 'queue'
 		});
 
-		const source = backup({
+		const sourceBackup = backup({
 			schedule: {
 				enabled: true,
 				cron_expr: '30 1 * * *',
@@ -358,7 +384,7 @@ describe('embedded backup schedule', () => {
 				overlap_policy: 'skip'
 			}
 		});
-		expect(scheduleToForm(source.schedule)).toEqual({
+		expect(scheduleToForm(sourceBackup.schedule)).toEqual({
 			enabled: true,
 			cronExpr: '30 1 * * *',
 			timezone: 'UTC',
@@ -395,10 +421,11 @@ describe('embedded backup schedule', () => {
 });
 
 describe('backup management flow', () => {
-	it('loads backups and repositories sorted by name', async () => {
+	it('loads backups, repositories and sources sorted by name', async () => {
 		const api = createFakeApi(
 			[repository({ id: 'repo-2', name: 'archive' }), repository()],
-			[backup({ id: 'backup-2', name: 'weekly' }), backup()]
+			[backup({ id: 'backup-2', name: 'weekly' }), backup()],
+			[source({ id: 'source-2', name: 'media' }), source()]
 		);
 		const state = createBackupsState();
 
@@ -407,17 +434,23 @@ describe('backup management flow', () => {
 		expect(state.loading).toBe(false);
 		expect(state.repositories.map((item) => item.name)).toEqual(['archive', 'prod']);
 		expect(state.backups.map((item) => item.name)).toEqual(['nightly', 'weekly']);
+		expect(state.sources.map((item) => item.name)).toEqual(['media', 'personal-data']);
 		expect(repositoryName(state.repositories, 'repo-2')).toBe('archive');
+		expect(sourceName(state.sources, 'source-1')).toBe('personal-data');
+		expect(boundSourcePaths(state.sources, state.backups[0])).toEqual([
+			'/home/drey/documents',
+			'/srv/data'
+		]);
 	});
 
-	it('creates, edits and deletes a backup', async () => {
+	it('creates, edits and deletes a backup bound to a source', async () => {
 		const api = createFakeApi();
 		const state = createBackupsState();
 		await loadBackups(state, api);
 
 		const created = await createBackup(state, api, form({ name: 'weekly' }));
 		expect(api.createBackup).toHaveBeenCalledWith(
-			expect.objectContaining({ name: 'weekly', repo_id: 'repo-1' })
+			expect.objectContaining({ name: 'weekly', repo_id: 'repo-1', source_id: 'source-1' })
 		);
 		expect(created?.name).toBe('weekly');
 		expect(state.backups.map((item) => item.name)).toEqual(['nightly', 'weekly']);
@@ -425,7 +458,7 @@ describe('backup management flow', () => {
 		const updated = await updateBackup(state, api, 'backup-1', form({ name: 'nightly-v2' }));
 		expect(api.updateBackup).toHaveBeenCalledWith(
 			'backup-1',
-			expect.objectContaining({ name: 'nightly-v2' })
+			expect.objectContaining({ name: 'nightly-v2', source_id: 'source-1' })
 		);
 		expect(updated?.name).toBe('nightly-v2');
 		expect(state.backups.find((item) => item.id === 'backup-1')?.name).toBe('nightly-v2');

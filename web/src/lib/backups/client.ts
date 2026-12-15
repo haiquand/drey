@@ -6,6 +6,7 @@ import type {
 	BackupApi,
 	Repository,
 	Run,
+	Source,
 	UpdateBackupRequest
 } from './flow';
 
@@ -35,12 +36,17 @@ function ensureOk(result: { error?: unknown; response: Response }): void {
 	}
 }
 
-/** Typed OpenAPI adapter for backup and repository-selector operations. */
+/** Typed OpenAPI adapter for backup and repository/source selector operations. */
 export function createBackupsApi(): BackupApi {
 	return {
 		async listRepositories(): Promise<Repository[]> {
 			const data = unwrap(await api.GET('/api/v1/repos'));
 			return data.repositories ?? [];
+		},
+
+		async listSources(): Promise<Source[]> {
+			const data = unwrap(await api.GET('/api/v1/sources'));
+			return data.sources ?? [];
 		},
 
 		async listBackups(): Promise<Backup[]> {

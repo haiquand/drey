@@ -31,7 +31,8 @@ export interface paths {
         };
         /** Get one backup */
         get: operations["getBackup"];
-        put?: never;
+        /** Replace a backup */
+        put: operations["replaceBackup"];
         post?: never;
         /** Delete a backup (its run history is kept) */
         delete: operations["deleteBackup"];
@@ -52,6 +53,23 @@ export interface paths {
         put?: never;
         /** Start an asynchronous backup run */
         post: operations["startBackup"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/fs/tree": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Browse server directories (read-only, admin only) */
+        get: operations["browseFilesystemTree"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -232,6 +250,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/jobs/import-yaml": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Import a Job YAML document */
+        post: operations["importJobYAML"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/jobs/{id}": {
         parameters: {
             query?: never;
@@ -262,6 +297,23 @@ export interface paths {
         put?: never;
         /** Manually trigger a job run */
         post: operations["runJob"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/jobs/{id}/yaml": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Render a stored job as canonical YAML */
+        get: operations["getJobYAML"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -476,6 +528,43 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/sources": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List backup sources */
+        get: operations["listSources"];
+        put?: never;
+        /** Create a backup source */
+        post: operations["createSource"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sources/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get one backup source */
+        get: operations["getSource"];
+        /** Update a backup source */
+        put: operations["updateSource"];
+        post?: never;
+        /** Delete a backup source */
+        delete: operations["deleteSource"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/state": {
         parameters: {
             query?: never;
@@ -549,6 +638,7 @@ export interface components {
                 [key: string]: unknown;
             };
             schedule?: components["schemas"]["ScheduleResponse"];
+            source_id?: string;
             sources: string[] | null;
             tags: string[] | null;
             /** Format: date-time */
@@ -602,6 +692,7 @@ export interface components {
                 [key: string]: unknown;
             };
             schedule?: components["schemas"]["ScheduleRequest"];
+            source_id?: string;
             sources?: string[] | null;
             tags?: string[] | null;
         };
@@ -651,6 +742,18 @@ export interface components {
             origin: string;
             password: string;
             type: string;
+        };
+        CreateSourceRequest: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/CreateSourceRequest.json
+             */
+            readonly $schema?: string;
+            excludes?: string[] | null;
+            managed_by?: string;
+            name?: string;
+            paths?: string[] | null;
         };
         CreateTokenRequest: {
             /**
@@ -709,6 +812,23 @@ export interface components {
              */
             type: string;
         };
+        FsTreeEntry: {
+            has_children: boolean;
+            is_dir: boolean;
+            name: string;
+            path: string;
+        };
+        FsTreeResponse: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/FsTreeResponse.json
+             */
+            readonly $schema?: string;
+            entries: components["schemas"]["FsTreeEntry"][] | null;
+            path: string;
+            truncated: boolean;
+        };
         HookListResponse: {
             /**
              * Format: uri
@@ -749,6 +869,16 @@ export interface components {
             duration_ms: number;
             /** Format: int64 */
             status_code: number;
+        };
+        ImportJobYAMLRequest: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/ImportJobYAMLRequest.json
+             */
+            readonly $schema?: string;
+            /** @description Job YAML document (schema version 1) */
+            yaml: string;
         };
         JobListResponse: {
             /**
@@ -859,6 +989,15 @@ export interface components {
             started_at?: string;
             status: string;
             step_id: string;
+        };
+        JobYAMLResponse: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/JobYAMLResponse.json
+             */
+            readonly $schema?: string;
+            yaml: string;
         };
         RejectJobStepInputBody: {
             /**
@@ -1009,6 +1148,32 @@ export interface components {
             nodes: components["schemas"]["TreeNode"][] | null;
             path?: string;
             snapshot_id: string;
+        };
+        SourceListResponse: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/SourceListResponse.json
+             */
+            readonly $schema?: string;
+            sources: components["schemas"]["SourceResponse"][] | null;
+        };
+        SourceResponse: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/SourceResponse.json
+             */
+            readonly $schema?: string;
+            /** Format: date-time */
+            created_at: string;
+            excludes: string[] | null;
+            id: string;
+            managed_by: string;
+            name: string;
+            paths: string[] | null;
+            /** Format: date-time */
+            updated_at: string;
         };
         StateCountsResponse: {
             /** Format: int64 */
@@ -1167,6 +1332,7 @@ export interface components {
                 [key: string]: unknown;
             };
             schedule?: components["schemas"]["ScheduleRequest"];
+            source_id?: string;
             sources?: string[];
             tags?: string[];
         };
@@ -1214,6 +1380,18 @@ export interface components {
             managed_by?: string;
             name?: string;
             password?: string;
+        };
+        UpdateSourceRequest: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/UpdateSourceRequest.json
+             */
+            readonly $schema?: string;
+            excludes?: string[];
+            managed_by?: string;
+            name?: string;
+            paths?: string[];
         };
         ValidateRepositoryPathRequest: {
             /**
@@ -1367,6 +1545,42 @@ export interface operations {
             };
         };
     };
+    replaceBackup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Backup id */
+                backupID: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateBackupRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackupResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     deleteBackup: {
         parameters: {
             query?: never;
@@ -1452,6 +1666,40 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RunResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    browseFilesystemTree: {
+        parameters: {
+            query?: {
+                /** @description Directory to browse (defaults to / or the first allowed root) */
+                path?: string;
+                /** @description Include regular files in the listing */
+                include_files?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FsTreeResponse"];
                 };
             };
             /** @description Error */
@@ -1930,6 +2178,39 @@ export interface operations {
             };
         };
     };
+    importJobYAML: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ImportJobYAMLRequest"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     getJob: {
         parameters: {
             query?: never;
@@ -2047,6 +2328,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["JobRunTriggerResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    getJobYAML: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Job id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobYAMLResponse"];
                 };
             };
             /** @description Error */
@@ -2584,6 +2897,166 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["RunResponse"];
                 };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    listSources: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SourceListResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    createSource: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateSourceRequest"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SourceResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    getSource: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Source id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SourceResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    updateSource: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Source id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateSourceRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SourceResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    deleteSource: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Source id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Error */
             default: {

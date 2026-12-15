@@ -1,4 +1,5 @@
 <script lang="ts">
+	// svelte-guard-ignore: $effect blocks only reset/derive local form state from dialog props and never re-read the state they write.
 	import { onDestroy } from 'svelte';
 	import Alert from '$lib/components/Alert.svelte';
 	import Badge from '$lib/components/Badge.svelte';

@@ -5,6 +5,7 @@
 	import Dialog from '$lib/components/Dialog.svelte';
 	import Input from '$lib/components/Input.svelte';
 	import ScheduleFields from '$lib/components/ScheduleFields.svelte';
+	import * as Select from '$lib/components/ui/select';
 	import {
 		emptyBackupForm,
 		backupToForm,
@@ -12,7 +13,8 @@
 		type BackupFormValues,
 		type Repository,
 		type RetentionFieldValue,
-		type RetentionFields
+		type RetentionFields,
+		type Source
 	} from '$lib/backups/flow';
 	import { resolveDefaultTimezone, type ScheduleFormValues } from '$lib/schedule';
 
@@ -28,6 +30,7 @@
 		mode: 'create' | 'edit';
 		backup?: Backup | null;
 		repositories: Repository[];
+		sources: Source[];
 		defaultTimezone?: string;
 		saving?: boolean;
 		error?: string | null;
@@ -39,6 +42,7 @@
 		mode,
 		backup = null,
 		repositories,
+		sources,
 		defaultTimezone = 'UTC',
 		saving = false,
 		error = null,
@@ -47,8 +51,7 @@
 
 	let name = $state('');
 	let repoId = $state('');
-	let sources = $state('');
-	let excludes = $state('');
+	let sourceId = $state('');
 	let tags = $state('');
 	let retention = $state<RetentionInputFields>({
 		keepLast: '',
@@ -66,8 +69,10 @@
 	let lastLoadedKey = '';
 	let timezoneManuallyEdited = $state(false);
 
+	const selectedSource = $derived(sources.find((source) => source.id === sourceId) ?? null);
+
 	// Full resets happen only when the dialog opens or the edited target/mode
-	// changes. Async repository/defaultTimezone updates must never wipe edits.
+	// changes. Async repository/source/defaultTimezone updates must never wipe edits.
 	$effect(() => {
 		const key = open ? `${mode}:${backup?.id ?? 'new'}` : '';
 		if (!open) {
@@ -79,12 +84,11 @@
 		const values = untrack(() =>
 			backup
 				? backupToForm(backup, defaultTimezone)
-				: emptyBackupForm(repositories[0]?.id ?? '', defaultTimezone)
+				: emptyBackupForm(repositories[0]?.id ?? '', defaultTimezone, sources[0]?.id ?? '')
 		);
 		name = values.name;
 		repoId = values.repoId;
-		sources = values.sources;
-		excludes = values.excludes;
+		sourceId = values.sourceId;
 		tags = values.tags;
 		retention = {
 			keepLast: inputText(values.retention.keepLast),
@@ -115,13 +119,21 @@
 		}
 	});
 
+	// Backfill only sourceId if sources arrive after the dialog was opened.
+	$effect(() => {
+		const firstSourceId = sources[0]?.id ?? '';
+		if (!open || mode !== 'create' || !firstSourceId) return;
+		if (untrack(() => sourceId) === '') {
+			sourceId = firstSourceId;
+		}
+	});
+
 	async function submit(event: SubmitEvent): Promise<void> {
 		event.preventDefault();
 		const saved = await onSubmit({
 			name,
 			repoId,
-			sources,
-			excludes,
+			sourceId,
 			tags,
 			retention: { ...retention },
 			schedule: { ...schedule, enabled: true }
@@ -133,7 +145,7 @@
 <Dialog
 	bind:open
 	title={mode === 'create' ? 'Create backup' : 'Edit backup'}
-	description="Choose a repository and describe the sources, exclusions, tags and retention policy."
+	description="Choose a repository and a named source. Paths and excludes come from the bound source."
 >
 	<form class="space-y-4" onsubmit={submit}>
 		<div class="grid gap-4 sm:grid-cols-2">
@@ -174,34 +186,51 @@
 			</div>
 		</div>
 
-		<div class="grid gap-4 sm:grid-cols-2">
-			<div class="space-y-2">
-				<label class="text-sm font-medium" for="backup-sources">
-					Sources<span class="ml-0.5 text-rose-500" aria-hidden="true">*</span>
-				</label>
-				<textarea
-					id="backup-sources"
-					bind:value={sources}
-					rows="4"
-					spellcheck={false}
-					placeholder="/home/drey/documents&#10;/srv/data"
-					class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs text-slate-900 shadow-sm outline-none transition placeholder:text-slate-400 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500"
-					required
-				></textarea>
-				<p class="text-xs text-slate-500 dark:text-slate-400">One absolute path per line.</p>
-			</div>
-			<div class="space-y-2">
-				<label class="text-sm font-medium" for="backup-excludes">Excludes</label>
-				<textarea
-					id="backup-excludes"
-					bind:value={excludes}
-					rows="4"
-					spellcheck={false}
-					placeholder="*.tmp&#10;/home/drey/.cache"
-					class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs text-slate-900 shadow-sm outline-none transition placeholder:text-slate-400 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500"
-				></textarea>
-				<p class="text-xs text-slate-500 dark:text-slate-400">One restic glob pattern per line.</p>
-			</div>
+		<div class="space-y-2">
+			<label class="text-sm font-medium" for="backup-source">
+				Source<span class="ml-0.5 text-rose-500" aria-hidden="true">*</span>
+			</label>
+			<Select.Root type="single" bind:value={sourceId}>
+				<Select.Trigger
+					id="backup-source"
+					name="source_id"
+					class="w-full"
+					aria-label="Backup source"
+					aria-required="true"
+					disabled={sources.length === 0}
+				>
+					<Select.Value placeholder="Select a source" />
+				</Select.Trigger>
+				<Select.Content>
+					{#each sources as source (source.id)}
+						<Select.Item value={source.id} label={source.name}>{source.name}</Select.Item>
+					{/each}
+				</Select.Content>
+			</Select.Root>
+			{#if sources.length === 0}
+				<Alert variant="warning" title="No sources available">
+					Create a source first so this backup can bind to named paths.
+					<a class="font-medium underline underline-offset-2" href="/sources">Go to Sources</a>
+				</Alert>
+			{:else if selectedSource}
+				<div class="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs dark:border-slate-800 dark:bg-slate-800/50">
+					<p class="font-medium text-slate-700 dark:text-slate-200">
+						Bound source: {selectedSource.name}
+					</p>
+					{#if (selectedSource.paths ?? []).length > 0}
+						<ul class="mt-1 space-y-0.5 font-mono text-slate-500 dark:text-slate-400">
+							{#each selectedSource.paths ?? [] as path (path)}
+								<li class="break-all">{path}</li>
+							{/each}
+						</ul>
+					{/if}
+					{#if (selectedSource.excludes ?? []).length > 0}
+						<p class="mt-1 text-slate-500 dark:text-slate-400">
+							Excludes: {(selectedSource.excludes ?? []).join(', ')}
+						</p>
+					{/if}
+				</div>
+			{/if}
 		</div>
 
 		<div class="space-y-2">
@@ -283,7 +312,10 @@
 		{#if error}<Alert variant="error" title="Backup not saved">{error}</Alert>{/if}
 
 		<div class="flex justify-end">
-			<Button type="submit" disabled={saving || repositories.length === 0 || !repoId.trim()}>
+			<Button
+				type="submit"
+				disabled={saving || repositories.length === 0 || sources.length === 0 || !repoId.trim() || !sourceId.trim()}
+			>
 				{saving ? 'Saving…' : mode === 'create' ? 'Create backup' : 'Save changes'}
 			</Button>
 		</div>

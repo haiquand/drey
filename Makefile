@@ -1,4 +1,4 @@
-.PHONY: test smoke-test e2e-test dev-server build-server build-agent build-desktop build-all web-test web-check web-build check-arch clean
+.PHONY: test smoke-test e2e-test dev-server build-server build-agent build-desktop build-all web-test web-check web-build check-arch check-contracts clean
 
 BIN_DIR ?= bin
 
@@ -13,7 +13,10 @@ test:
 smoke-test:
 	$(MAKE) web-build
 	$(MAKE) build-server
-	CGO_ENABLED=1 go test -v -tags=smoke ./test/smoke/...
+	# Run through `mise exec` so the real mise-installed restic binary (not the
+	# shim) is on PATH; the smoke harness isolates HOME, which would otherwise
+	# make the shim re-install restic and pollute its JSON output.
+	CGO_ENABLED=1 mise exec -- go test -v -tags=smoke ./test/smoke/...
 
 # Playwright golden-path suite (issue #61). The browser tests drive the real
 # compiled server and web assets against temporary data directories.
@@ -97,6 +100,42 @@ check-arch:
 		done; \
 	done; \
 	echo "check-arch: OK (entrypoints isolated from internal/restserver; internal/core pure; GOOS=$(ARCH_GOOS) GOARCH=$(ARCH_GOARCH), incl. test binaries)"
+
+# --- Contract consistency gate (issue #77) --------------------------------
+# Regenerates the Huma OpenAPI document and the generated TypeScript schema,
+# then compares them against the checked-in files. The originals are backed up
+# and restored so a failing check never leaves the working tree mutated.
+check-contracts:
+	@set -eu; \
+	tmp="$$(mktemp -d)"; \
+	backup_openapi="$$tmp/openapi.json"; \
+	backup_schema="$$tmp/schema.d.ts"; \
+	cp internal/api/openapi.json "$$backup_openapi"; \
+	cp web/src/lib/api/schema.d.ts "$$backup_schema"; \
+	restore() { \
+		cp "$$backup_openapi" internal/api/openapi.json; \
+		cp "$$backup_schema" web/src/lib/api/schema.d.ts; \
+		rm -rf "$$tmp"; \
+	}; \
+	trap restore EXIT INT TERM; \
+	UPDATE_OPENAPI=1 go test -count=1 -run '^TestOpenAPISpec$$' ./internal/api >/dev/null; \
+	mise exec -- pnpm --dir web run api:gen >/dev/null; \
+	status=0; \
+	if ! cmp -s "$$backup_openapi" internal/api/openapi.json; then \
+		echo "check-contracts: FAIL: internal/api/openapi.json is out of date"; \
+		diff -u "$$backup_openapi" internal/api/openapi.json || true; \
+		status=1; \
+	fi; \
+	if ! cmp -s "$$backup_schema" web/src/lib/api/schema.d.ts; then \
+		echo "check-contracts: FAIL: web/src/lib/api/schema.d.ts is out of date"; \
+		diff -u "$$backup_schema" web/src/lib/api/schema.d.ts || true; \
+		status=1; \
+	fi; \
+	if [ "$$status" -ne 0 ]; then \
+		echo "check-contracts: regenerate with: UPDATE_OPENAPI=1 go test -run TestOpenAPISpec ./internal/api && mise exec -- pnpm --dir web run api:gen"; \
+		exit "$$status"; \
+	fi; \
+	echo "check-contracts: OK (internal/api/openapi.json and web/src/lib/api/schema.d.ts match current code)"
 
 clean:
 	rm -rf $(BIN_DIR)

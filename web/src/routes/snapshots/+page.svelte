@@ -4,7 +4,7 @@
 	import Badge from '$lib/components/Badge.svelte';
 	import Button from '$lib/components/Button.svelte';
 	import Card from '$lib/components/Card.svelte';
-	import SnapshotTree from '$lib/components/SnapshotTree.svelte';
+	import FileTree from '$lib/components/FileTree.svelte';
 	import { getStoredToken } from '$lib/api/token';
 	import { cn } from '$lib/utils';
 	import {
@@ -469,15 +469,20 @@
 				<p class="mt-4 text-sm text-slate-500 dark:text-slate-400">This directory is empty.</p>
 			{:else}
 				<div class="mt-4">
-					<SnapshotTree
+					<FileTree
 						{nodes}
 						children={childrenByPath}
 						expanded={expandedPaths}
 						loadingPath={expandingPath}
 						{downloading}
-						onToggle={toggleDirectory}
-						onOpen={openDirectory}
-						onDownload={downloadNode}
+						showType
+						showSize
+						showModified
+						caption="Expandable snapshot file tree"
+						emptyMessage="This directory is empty."
+						onToggle={(entry) => toggleDirectory(entry as TreeNode)}
+						onOpen={(entry) => openDirectory(entry as TreeNode)}
+						onDownload={(entry) => downloadNode(entry as TreeNode)}
 					/>
 				</div>
 			{/if}

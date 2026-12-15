@@ -25,6 +25,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -100,6 +101,9 @@ type Config struct {
 	// RepoDir is the default directory for managed local repositories. It is
 	// exposed by GET /api/v1/state for the init preflight UI.
 	RepoDir string
+	// BrowseRoots optionally restricts GET /api/v1/fs/tree to these absolute
+	// directories (DREY_BROWSE_ROOTS). Empty defaults to "/".
+	BrowseRoots []string
 	// Version is reported by GET /api/v1/version.
 	Version string
 	// SpecVersion is the OpenAPI info.version. Defaults to "1.0.0" so the
@@ -127,6 +131,8 @@ type Server struct {
 	snapshotCache   *core.SnapshotCache
 	snapshotLoads   *snapshotFlightGroup
 	repoDir         string
+	browseRoots     []string
+	browseRootsReal []string
 	version         string
 	specVersion     string
 	adminTokenHash  [32]byte
@@ -170,6 +176,10 @@ func New(cfg Config) (*Server, error) {
 	if cfg.SnapshotCache == nil {
 		cfg.SnapshotCache = core.NewSnapshotCache(core.DefaultSnapshotCacheTTL, time.Now)
 	}
+	browseRoots, browseRootsReal, err := normalizeBrowseRoots(cfg.BrowseRoots)
+	if err != nil {
+		return nil, fmt.Errorf("api: %w", err)
+	}
 	baseCtx, cancel := context.WithCancel(context.Background())
 	adminHash := hashAdminToken(cfg.AdminToken)
 	return &Server{
@@ -183,6 +193,8 @@ func New(cfg Config) (*Server, error) {
 		snapshotCache:   cfg.SnapshotCache,
 		snapshotLoads:   newSnapshotFlightGroup(),
 		repoDir:         cfg.RepoDir,
+		browseRoots:     browseRoots,
+		browseRootsReal: browseRootsReal,
 		version:         cfg.Version,
 		specVersion:     cfg.SpecVersion,
 		adminTokenHash:  adminHash,
@@ -270,6 +282,8 @@ func (s *Server) buildRouter() http.Handler {
 	s.registerOperations(s.humaAPI)
 	s.registerMaintenanceOperations(s.humaAPI)
 	s.registerM3Operations(s.humaAPI)
+	s.registerSourceOperations(s.humaAPI)
+	s.registerFSOperations(s.humaAPI)
 	return r
 }
 

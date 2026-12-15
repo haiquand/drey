@@ -61,11 +61,13 @@ func TestOpenAPISpec(t *testing.T) {
 		"/api/v1/repos/{repoID}/tokens/{tokenID}":        {"delete"},
 		"/api/v1/repos/{repoID}/snapshots":               {"get"},
 		"/api/v1/backups":                                {"get", "post"},
-		"/api/v1/backups/{backupID}":                     {"get", "patch", "delete"},
+		"/api/v1/backups/{backupID}":                     {"get", "patch", "put", "delete"},
 		"/api/v1/backups/{backupID}/backup":              {"post"},
 		"/api/v1/jobs":                                   {"get", "post"},
+		"/api/v1/jobs/import-yaml":                       {"post"},
 		"/api/v1/jobs/{id}":                              {"get", "put", "delete"},
 		"/api/v1/jobs/{id}/run":                          {"post"},
+		"/api/v1/jobs/{id}/yaml":                         {"get"},
 		"/api/v1/job-runs":                               {"get"},
 		"/api/v1/job-runs/{id}":                          {"get"},
 		"/api/v1/job-runs/{id}/cancel":                   {"post"},
@@ -81,6 +83,9 @@ func TestOpenAPISpec(t *testing.T) {
 		"/api/v1/repos/{repoID}/snapshots/{snapId}/tree": {"get"},
 		"/api/v1/repos/{repoID}/restore":                 {"post"},
 		"/api/v1/repos/{repoID}/unlock":                  {"post"},
+		"/api/v1/sources":                                {"get", "post"},
+		"/api/v1/sources/{id}":                           {"get", "put", "delete"},
+		"/api/v1/fs/tree":                                {"get"},
 	}
 	for path, methods := range wantOperations {
 		item, ok := paths[path].(map[string]any)

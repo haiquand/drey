@@ -33,6 +33,8 @@ interface RepositoryResponse {
 interface BackupResponse {
 	id: string;
 	name: string;
+	source_id?: string;
+	sources?: string[];
 	schedule?: { enabled: boolean; cron_expr: string };
 }
 
@@ -62,6 +64,10 @@ interface JobRunResponse {
 const repoName = 'e2e-repo';
 const backupName = 'e2e-backup';
 const jobName = 'e2e-job';
+const sourceName = 'e2e-source';
+const missingSourceName = 'e2e-missing-source';
+const missingBackupName = 'e2e-missing-path-backup';
+const yamlJobName = 'e2e-yaml-job';
 let sourceDir = '';
 let sourceSegments: string[] = [];
 
@@ -195,12 +201,44 @@ test.describe.serial('Drey golden paths', () => {
 		await fs.writeFile(path.join(sourceDir, 'nested', 'beta.txt'), 'beta from playwright\n');
 		sourceSegments = sourceDir.split('/').filter(Boolean);
 
+		// Path 2a: create a Source through the /sources FileTree picker backed by
+		// GET /api/v1/fs/tree (rooted at the fixture's DREY_BROWSE_ROOTS temp dir).
+		await page.goto(`${server.baseURL}/sources`);
+		await page.getByRole('button', { name: 'Add source' }).first().click();
+		const sourceDialog = page.getByRole('dialog');
+		await expect(sourceDialog).toBeVisible();
+		await sourceDialog.locator('#source-name').fill(sourceName);
+		await expect(sourceDialog.getByRole('row').filter({ hasText: sourceDir })).toBeVisible();
+		const expandSource = sourceDialog.getByRole('button', { name: 'Expand source', exact: true });
+		await expect(expandSource).toBeVisible();
+		await expandSource.click();
+		await expect(sourceDialog.getByRole('row').filter({ hasText: 'nested' }).first()).toBeVisible();
+		await sourceDialog.getByRole('checkbox', { name: 'Select source', exact: true }).check();
+		await expect(sourceDialog.getByLabel('Selected source paths')).toContainText(sourceDir);
+
+		const createdSourcePromise = page.waitForResponse(
+			(response) => response.request().method() === 'POST' && response.url().endsWith('/api/v1/sources')
+		);
+		await sourceDialog.getByRole('button', { name: 'Create source' }).click();
+		const createdSourceResponse = await createdSourcePromise;
+		expect(createdSourceResponse.status()).toBe(201);
+		const createdSource = (await createdSourceResponse.json()) as { id: string; name: string };
+		await expect(sourceDialog).toBeHidden();
+		const sourceListItem = page.locator('ul li button').filter({ hasText: sourceName }).first();
+		await expect(sourceListItem).toBeVisible();
+		await expect(sourceListItem).toContainText('1 path');
+		await expect(sourceListItem).toContainText(sourceDir);
+
+		// Path 2b: BackupFormDialog binds to the newly created Source.
 		await page.goto(`${server.baseURL}/backups`);
 		await page.getByRole('button', { name: 'Create backup' }).first().click();
 		const backupDialog = page.getByRole('dialog');
 		await expect(backupDialog).toBeVisible();
 		await expect(backupDialog.locator('#backup-repo')).toHaveValue(createdRepo.id);
 		await expect(backupDialog.locator('#backup-repo')).not.toContainText('Select a repository');
+		await expect(backupDialog.locator('#backup-source')).toContainText(createdSource.id);
+		await expect(backupDialog.getByText(`Bound source: ${sourceName}`, { exact: true })).toBeVisible();
+		await expect(backupDialog.getByText(sourceDir, { exact: true })).toBeVisible();
 		const cronFieldset = backupDialog.locator('fieldset').filter({ hasText: 'Cron schedule' });
 		await expect(cronFieldset.getByRole('checkbox')).toHaveCount(0);
 		const browserTimezone = await page.evaluate(
@@ -212,7 +250,6 @@ test.describe.serial('Drey golden paths', () => {
 				: browserTimezone || 'UTC';
 		await expect(backupDialog.locator('#backup-schedule-timezone')).toHaveValue(expectedTimezone);
 		await backupDialog.locator('#backup-name').fill(backupName);
-		await backupDialog.locator('#backup-sources').fill(sourceDir);
 		await backupDialog.locator('#backup-schedule-cron').fill('0 2 * * *');
 		await backupDialog.locator('#backup-schedule-timezone').fill('UTC');
 
@@ -220,9 +257,14 @@ test.describe.serial('Drey golden paths', () => {
 			(response) => response.request().method() === 'POST' && response.url().endsWith('/api/v1/backups')
 		);
 		await backupDialog.getByRole('button', { name: 'Create backup' }).click();
-		expect((await createdBackup).status()).toBe(201);
+		const createdBackupResponse = await createdBackup;
+		expect(createdBackupResponse.status()).toBe(201);
+		const createdBackupPayload = (await createdBackupResponse.json()) as BackupResponse;
+		expect(createdBackupPayload.source_id).toBe(createdSource.id);
+		expect(createdBackupPayload.sources).toEqual([sourceDir]);
 		await expect(backupDialog).toBeHidden();
 		await expect(page.getByRole('heading', { name: backupName, level: 2 })).toBeVisible();
+		await expect(page.getByText(`Source: ${sourceName}`, { exact: true })).toBeVisible();
 		await expect(page.getByText('0 2 * * * · UTC · skip')).toBeVisible();
 
 		const backupResponse = page.waitForResponse(
@@ -411,5 +453,130 @@ test.describe.serial('Drey golden paths', () => {
 		} finally {
 			await new Promise<void>((resolve, reject) => webhook.close((error) => (error ? reject(error) : resolve())));
 		}
+	});
+
+	test('Path 5: partial missing path backup shows warnings on Runs and Overview', async ({ page, server }) => {
+		await login(page, server);
+		const { data: state } = await apiRequest<StateResponse>(server, 'GET', '/api/v1/state');
+		const repo = state.repositories.find((candidate) => candidate.name === repoName);
+		if (!repo) throw new Error('repository from Path 2 was not found');
+
+		const existingDir = path.join(server.tempDir, 'missing-source-existing');
+		await fs.mkdir(existingDir, { recursive: true });
+		await fs.writeFile(path.join(existingDir, 'kept.txt'), 'partial backup payload\n');
+		const missingPath = path.join(server.tempDir, 'missing-source-absent');
+		await fs.rm(missingPath, { recursive: true, force: true });
+
+		const { status: sourceStatus, data: createdSource } = await apiRequest<{ id: string }>(
+			server,
+			'POST',
+			'/api/v1/sources',
+			{ name: missingSourceName, paths: [existingDir, missingPath] }
+		);
+		expect(sourceStatus).toBe(201);
+
+		const { status: backupStatus, data: createdBackup } = await apiRequest<{ id: string }>(
+			server,
+			'POST',
+			'/api/v1/backups',
+			{
+				name: missingBackupName,
+				repo_id: repo.id,
+				source_id: createdSource.id,
+				schedule: { enabled: true, cron_expr: '0 1 * * *', timezone: 'UTC', overlap_policy: 'skip' }
+			}
+		);
+		expect(backupStatus).toBe(201);
+
+		await page.goto(`${server.baseURL}/backups`);
+		const missingCardSource = page.getByText(missingBackupName, { exact: true }).first();
+		await expect(missingCardSource).toBeVisible();
+		await expect(page.getByText(`Source: ${missingSourceName}`, { exact: true })).toBeVisible();
+
+		const { status: startStatus, data: queued } = await apiRequest<RunResponse>(
+			server,
+			'POST',
+			`/api/v1/backups/${createdBackup.id}/backup`
+		);
+		expect(startStatus).toBe(202);
+		const completed = await waitForRun(server, queued.id);
+		expect(completed.status).toBe('completed_with_warnings');
+
+		await page.goto(`${server.baseURL}/runs?run=${encodeURIComponent(queued.id)}`);
+		await expect(page.getByRole('heading', { name: 'Runs', level: 1 })).toBeVisible();
+		await expect(page.getByText('Completed with warnings', { exact: true }).first()).toBeVisible();
+		await expect(page.getByText('Missing source path warnings (1)', { exact: true })).toBeVisible();
+		await expect(
+			page.getByText(`source path does not exist: ${missingPath}`, { exact: true }).first()
+		).toBeVisible();
+
+		await page.goto(server.baseURL);
+		await expect(page.getByRole('heading', { name: 'Overview', level: 1 })).toBeVisible();
+		const issueLink = page.locator(`a[href="/runs?run=${queued.id}"]`);
+		await expect(issueLink).toBeVisible({ timeout: 15_000 });
+		await expect(issueLink).toContainText(missingBackupName);
+		await expect(issueLink).toContainText('completed_with_warnings');
+		await expect(issueLink).toContainText(`source path does not exist: ${missingPath}`);
+	});
+
+	test('Path 6: Job YAML import renders canonical CodeBlock preview and copy', async ({ page, server }) => {
+		await login(page, server);
+		await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], {
+			origin: server.baseURL
+		});
+		const document = `version: 1
+name: ${yamlJobName}
+on:
+  cron: "0 4 * * *"
+  timezone: UTC
+  overlap: skip
+steps:
+  - id: backup_step
+    uses: backup
+    with:
+      backup_name: ${backupName}
+    timeout: 1h
+`;
+
+		await page.goto(`${server.baseURL}/jobs`);
+		await page.getByRole('button', { name: 'Import YAML' }).click();
+		const importDialog = page.getByRole('dialog');
+		await expect(importDialog).toBeVisible();
+		await importDialog.locator('#job-yaml-import').fill(document);
+		const importResponsePromise = page.waitForResponse(
+			(response) =>
+				response.request().method() === 'POST' && response.url().endsWith('/api/v1/jobs/import-yaml')
+		);
+		await importDialog.getByRole('button', { name: 'Import job' }).click();
+		const importResponse = await importResponsePromise;
+		expect(importResponse.status()).toBe(201);
+		const importedJob = (await importResponse.json()) as JobResponse;
+		await expect(importDialog).toBeHidden();
+
+		const jobRow = page.getByRole('row').filter({ hasText: yamlJobName }).first();
+		await expect(jobRow).toBeVisible();
+		await jobRow.getByRole('link', { name: 'View YAML' }).click();
+		await expect(page).toHaveURL(new RegExp(`/jobs/${importedJob.id}$`));
+		await expect(page.getByRole('heading', { name: 'Job YAML', level: 1 })).toBeVisible();
+
+		const { status: yamlStatus, data: yamlResponse } = await apiRequest<{ yaml: string }>(
+			server,
+			'GET',
+			`/api/v1/jobs/${importedJob.id}/yaml`
+		);
+		expect(yamlStatus).toBe(200);
+		const codeBlock = page.locator('[data-slot="code-block"]').first();
+		await expect(codeBlock).toBeVisible();
+		await expect(codeBlock).toContainText(`name: ${yamlJobName}`);
+		await expect(codeBlock).toContainText(`backup_name: ${backupName}`);
+		await expect(codeBlock).toContainText('cron: "0 4 * * *"');
+		expect(await codeBlock.locator('pre code').textContent()).toBe(yamlResponse.yaml);
+
+		const copyButton = codeBlock.getByRole('button', { name: 'Copy code' });
+		await expect(copyButton).toBeVisible();
+		await copyButton.click();
+		await expect(copyButton).toHaveAttribute('title', 'Copied');
+		const clipboard = await page.evaluate(() => navigator.clipboard.readText());
+		expect(clipboard).toBe(yamlResponse.yaml);
 	});
 });

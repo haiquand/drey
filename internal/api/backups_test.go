@@ -111,6 +111,167 @@ func TestBackupValidation(t *testing.T) {
 	}
 }
 
+func TestBackupUpdateCrossFieldInvariants(t *testing.T) {
+	type backupFixture struct {
+		repositoryID string
+		sourceA      sourceResponse
+		sourceB      sourceResponse
+		backup       backupResponse
+	}
+	newFixture := func(t *testing.T, env *testEnv) backupFixture {
+		t.Helper()
+		repository := env.createRepositoryViaStore("backup-invariants", "/srv/restic/bi", "p")
+		createSource := func(name string, paths, excludes []string) sourceResponse {
+			rec := env.request(http.MethodPost, "/api/v1/sources", map[string]any{
+				"name": name, "paths": paths, "excludes": excludes,
+			})
+			if rec.Code != http.StatusCreated {
+				t.Fatalf("create source %q status = %d: %s", name, rec.Code, rec.Body.String())
+			}
+			var source sourceResponse
+			decodeBody(t, rec, &source)
+			return source
+		}
+		sourceA := createSource("source-a", []string{"/data/a"}, []string{"*.tmp"})
+		sourceB := createSource("source-b", []string{"/data/b"}, []string{"*.iso"})
+		backupRec := env.request(http.MethodPost, "/api/v1/backups", map[string]any{
+			"name": "bound", "repo_id": repository.ID, "source_id": sourceA.ID,
+			"tags": []string{"nightly"}, "retention": map[string]any{"keep_last": 7},
+		})
+		if backupRec.Code != http.StatusCreated {
+			t.Fatalf("create backup status = %d: %s", backupRec.Code, backupRec.Body.String())
+		}
+		var bound backupResponse
+		decodeBody(t, backupRec, &bound)
+		return backupFixture{repositoryID: repository.ID, sourceA: sourceA, sourceB: sourceB, backup: bound}
+	}
+
+	verifyBoundMirror := func(t *testing.T, got backupResponse, fx backupFixture) {
+		t.Helper()
+		if got.SourceID != fx.sourceA.ID ||
+			len(got.Sources) != len(fx.sourceA.Paths) || len(got.Sources) != 1 || got.Sources[0] != "/data/a" ||
+			len(got.Excludes) != 1 || got.Excludes[0] != "*.tmp" {
+			t.Fatalf("bound backup mirror = %+v, want source A paths/excludes", got)
+		}
+	}
+
+	cases := []struct {
+		name       string
+		payload    func(fx backupFixture) map[string]any
+		wantStatus int
+		verify     func(t *testing.T, got backupResponse, fx backupFixture)
+	}{
+		{
+			name:       "bound patch sources rejected",
+			payload:    func(backupFixture) map[string]any { return map[string]any{"sources": []string{"/manual/override"}} },
+			wantStatus: http.StatusBadRequest,
+			verify: func(t *testing.T, got backupResponse, fx backupFixture) {
+				verifyBoundMirror(t, got, fx)
+				if got.Name != "bound" || !got.UpdatedAt.Equal(fx.backup.UpdatedAt) {
+					t.Fatalf("rejected source patch mutated backup: %+v", got)
+				}
+			},
+		},
+		{
+			name:       "bound patch excludes rejected",
+			payload:    func(backupFixture) map[string]any { return map[string]any{"excludes": []string{"manual"}} },
+			wantStatus: http.StatusBadRequest,
+			verify: func(t *testing.T, got backupResponse, fx backupFixture) {
+				verifyBoundMirror(t, got, fx)
+				if !got.UpdatedAt.Equal(fx.backup.UpdatedAt) {
+					t.Fatalf("rejected excludes patch mutated backup: %+v", got)
+				}
+			},
+		},
+		{
+			name: "bound patch sources and excludes rejected",
+			payload: func(backupFixture) map[string]any {
+				return map[string]any{"sources": []string{"/manual/override"}, "excludes": []string{"manual"}}
+			},
+			wantStatus: http.StatusBadRequest,
+			verify: func(t *testing.T, got backupResponse, fx backupFixture) {
+				verifyBoundMirror(t, got, fx)
+				if !got.UpdatedAt.Equal(fx.backup.UpdatedAt) {
+					t.Fatalf("rejected source/excludes patch mutated backup: %+v", got)
+				}
+			},
+		},
+		{
+			name: "clearing source_id allows manual sources and excludes",
+			payload: func(backupFixture) map[string]any {
+				return map[string]any{
+					"source_id": "", "sources": []string{"/manual/override"}, "excludes": []string{"manual"},
+				}
+			},
+			wantStatus: http.StatusOK,
+			verify: func(t *testing.T, got backupResponse, _ backupFixture) {
+				if got.SourceID != "" || len(got.Sources) != 1 || got.Sources[0] != "/manual/override" ||
+					len(got.Excludes) != 1 || got.Excludes[0] != "manual" ||
+					len(got.Tags) != 1 || got.Tags[0] != "nightly" || got.Retention["keep_last"] != float64(7) {
+					t.Fatalf("manual backup after clearing source_id = %+v", got)
+				}
+			},
+		},
+		{
+			name: "rebinding source_id mirrors new source",
+			payload: func(fx backupFixture) map[string]any {
+				return map[string]any{"source_id": fx.sourceB.ID}
+			},
+			wantStatus: http.StatusOK,
+			verify: func(t *testing.T, got backupResponse, fx backupFixture) {
+				if got.SourceID != fx.sourceB.ID || len(got.Sources) != 1 || got.Sources[0] != "/data/b" ||
+					len(got.Excludes) != 1 || got.Excludes[0] != "*.iso" {
+					t.Fatalf("rebound backup = %+v", got)
+				}
+			},
+		},
+		{
+			name:       "partial update name preserves bound source and metadata",
+			payload:    func(backupFixture) map[string]any { return map[string]any{"name": "renamed"} },
+			wantStatus: http.StatusOK,
+			verify: func(t *testing.T, got backupResponse, fx backupFixture) {
+				verifyBoundMirror(t, got, fx)
+				if got.Name != "renamed" || len(got.Tags) != 1 || got.Tags[0] != "nightly" ||
+					got.Retention["keep_last"] != float64(7) {
+					t.Fatalf("partial backup update = %+v", got)
+				}
+			},
+		},
+		{
+			name:       "partial update tags preserves bound source and metadata",
+			payload:    func(backupFixture) map[string]any { return map[string]any{"tags": []string{"weekly"}} },
+			wantStatus: http.StatusOK,
+			verify: func(t *testing.T, got backupResponse, fx backupFixture) {
+				verifyBoundMirror(t, got, fx)
+				if got.Name != "bound" || len(got.Tags) != 1 || got.Tags[0] != "weekly" ||
+					got.Retention["keep_last"] != float64(7) {
+					t.Fatalf("partial backup tags update = %+v", got)
+				}
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		for _, method := range []string{http.MethodPatch, http.MethodPut} {
+			t.Run(tc.name+"/"+method, func(t *testing.T) {
+				env := newTestEnv(t)
+				fx := newFixture(t, env)
+				rec := env.request(method, "/api/v1/backups/"+fx.backup.ID, tc.payload(fx))
+				if rec.Code != tc.wantStatus {
+					t.Fatalf("%s backup status = %d, want %d: %s", method, rec.Code, tc.wantStatus, rec.Body.String())
+				}
+				gotRec := env.request(http.MethodGet, "/api/v1/backups/"+fx.backup.ID, nil)
+				if gotRec.Code != http.StatusOK {
+					t.Fatalf("get backup status = %d: %s", gotRec.Code, gotRec.Body.String())
+				}
+				var got backupResponse
+				decodeBody(t, gotRec, &got)
+				tc.verify(t, got, fx)
+			})
+		}
+	}
+}
+
 func TestSnapshotsEndpoint(t *testing.T) {
 	env := newTestEnv(t)
 	const password = "snapshot-password"

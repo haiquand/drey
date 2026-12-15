@@ -1,4 +1,5 @@
 <script lang="ts">
+	// svelte-guard-ignore: $effect only resets local form state when the dialog open/step changes; it never re-reads the state it writes.
 	import Alert from '$lib/components/Alert.svelte';
 	import Button from '$lib/components/Button.svelte';
 	import Dialog from '$lib/components/Dialog.svelte';

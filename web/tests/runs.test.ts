@@ -1,17 +1,22 @@
 import { describe, expect, it, vi } from 'vitest';
+import runsPageSource from '../src/routes/runs/+page.svelte?raw';
 import {
 	applyRunEvent,
 	cancelRun,
 	createRunsState,
 	formatDuration,
+	hasMissingPathWarning,
 	isTerminalEvent,
 	isTerminalStatus,
 	loadRuns,
 	backupName,
+	refreshRun,
 	repositoryName,
 	runStatusMeta,
+	runWarnings,
 	selectRun,
 	selectedRun,
+	warningMessages,
 	type Backup,
 	type Repository,
 	type Run,
@@ -298,6 +303,163 @@ describe('runs state and status handling', () => {
 		expect(selectedRun(state)?.cancelable).toBe(false);
 		expect(state.canceling).toBe(false);
 		expect(state.error).toBeNull();
+	});
+
+	it('extracts persisted missing-path warnings from run summaries and live events', async () => {
+		const persisted = run({
+			status: 'completed_with_warnings',
+			summary: {
+				warnings: [
+					{ message: 'source path does not exist: /missing', source: 'path_missing', item: '/missing' }
+				]
+			}
+		});
+		expect(runWarnings(persisted)).toEqual(['source path does not exist: /missing']);
+		expect(hasMissingPathWarning(runWarnings(persisted))).toBe(true);
+		expect(warningMessages(['first', { message: 'second' }, 'first'])).toEqual(['first', 'second']);
+
+		const api = createFakeApi();
+		const state = createRunsState();
+		await loadRuns(state, api);
+		await selectRun(state, api, 'run-1');
+		applyRunEvent(state, {
+			type: 'run.completed',
+			run_id: 'run-1',
+			status: 'completed_with_warnings',
+			warnings: [{ message: 'source path does not exist: /gone', source: 'path_missing' }],
+			time: '2026-01-02T03:10:00Z'
+		});
+		const selected = selectedRun(state);
+		expect(runWarnings(selected ?? {})).toEqual(['source path does not exist: /gone']);
+	});
+
+	it('refetches the persisted run after a terminal SSE event to pick up warnings', async () => {
+		const api = createFakeApi();
+		const state = createRunsState();
+		await loadRuns(state, api);
+		await selectRun(state, api, 'run-1');
+
+		const terminal = applyRunEvent(state, {
+			type: 'run.completed',
+			run_id: 'run-1',
+			status: 'completed',
+			exit_code: 0,
+			time: '2026-01-02T03:10:00Z',
+			message: 'completed'
+		});
+		expect(terminal).toBe(true);
+		expect(selectedRun(state)?.status).toBe('completed');
+		expect(runWarnings(selectedRun(state) ?? {})).toEqual([]);
+
+		vi.mocked(api.getRun).mockResolvedValueOnce(
+			run({
+				id: 'run-1',
+				status: 'completed_with_warnings',
+				exit_code: 0,
+				finished_at: '2026-01-02T03:10:01Z',
+				cancelable: false,
+				summary: {
+					warnings: [
+						{
+							message: 'source path does not exist: /missing/path',
+							source: 'path_missing',
+							item: '/missing/path'
+						}
+					]
+				}
+			})
+		);
+
+		const refreshed = await refreshRun(state, api, 'run-1');
+
+		expect(api.getRun).toHaveBeenCalledWith('run-1');
+		expect(refreshed?.status).toBe('completed_with_warnings');
+		expect(selectedRun(state)).toMatchObject({
+			status: 'completed_with_warnings',
+			exit_code: 0,
+			finished_at: '2026-01-02T03:10:01Z',
+			cancelable: false
+		});
+		expect(runWarnings(selectedRun(state) ?? {})).toEqual([
+			'source path does not exist: /missing/path'
+		]);
+	});
+
+	it('never downgrades a terminal run to a lagging non-terminal row', async () => {
+		const api = createFakeApi();
+		const state = createRunsState();
+		await loadRuns(state, api);
+		await selectRun(state, api, 'run-1');
+		applyRunEvent(state, {
+			type: 'run.completed',
+			run_id: 'run-1',
+			status: 'completed',
+			exit_code: 0,
+			time: '2026-01-02T03:10:00Z',
+			message: 'completed'
+		});
+		expect(selectedRun(state)?.status).toBe('completed');
+
+		vi.mocked(api.getRun)
+			.mockResolvedValueOnce(run({ id: 'run-1', status: 'running', cancelable: true }))
+			.mockResolvedValueOnce(
+				run({
+					id: 'run-1',
+					status: 'completed_with_warnings',
+					exit_code: 0,
+					finished_at: '2026-01-02T03:10:01Z',
+					cancelable: false,
+					summary: {
+						warnings: [
+							{
+								message: 'source path does not exist: /lagging/path',
+								source: 'path_missing',
+								item: '/lagging/path'
+							}
+						]
+					}
+				})
+			);
+
+		const refreshed = await refreshRun(state, api, 'run-1', { retryDelayMs: 0 });
+
+		expect(api.getRun).toHaveBeenCalledTimes(2);
+		expect(refreshed?.status).toBe('completed_with_warnings');
+		expect(selectedRun(state)?.status).toBe('completed_with_warnings');
+		expect(runWarnings(selectedRun(state) ?? {})).toEqual([
+			'source path does not exist: /lagging/path'
+		]);
+	});
+
+	it('keeps the terminal row when bounded retries only return non-terminal rows', async () => {
+		const api = createFakeApi();
+		const state = createRunsState();
+		await loadRuns(state, api);
+		await selectRun(state, api, 'run-1');
+		applyRunEvent(state, {
+			type: 'run.completed',
+			run_id: 'run-1',
+			status: 'completed',
+			exit_code: 0,
+			time: '2026-01-02T03:10:00Z',
+			message: 'completed'
+		});
+		vi.mocked(api.getRun).mockResolvedValue(
+			run({ id: 'run-1', status: 'running', cancelable: true })
+		);
+
+		const refreshed = await refreshRun(state, api, 'run-1', { retryDelayMs: 0 });
+
+		expect(api.getRun).toHaveBeenCalledTimes(5);
+		expect(refreshed?.status).toBe('completed');
+		expect(selectedRun(state)?.status).toBe('completed');
+		expect(selectedRun(state)?.cancelable).toBe(false);
+	});
+
+	it('refreshes the persisted run from connectRun after a terminal event', () => {
+		expect(runsPageSource).toContain("from '$lib/runs/sse'");
+		expect(runsPageSource).toContain('sawTerminalEvent = true');
+		expect(runsPageSource).toContain('await refreshRun(runsState, api, runId)');
 	});
 
 	it('formats durations defensively', () => {

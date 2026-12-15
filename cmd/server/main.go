@@ -74,6 +74,7 @@ type config struct {
 	repoDir         string
 	gitopsDir       string
 	resticPath      string
+	browseRoots     []string
 	logLevel        slog.Level
 	shutdownTimeout time.Duration
 }
@@ -104,6 +105,7 @@ func loadConfig(args []string, getenv func(string) string) (config, error) {
 	if value := strings.TrimSpace(getenv("DREY_RESTIC_PATH")); value != "" {
 		cfg.resticPath = value
 	}
+	cfg.browseRoots = parseBrowseRoots(getenv("DREY_BROWSE_ROOTS"))
 	logLevel := strings.TrimSpace(getenv("DREY_LOG_LEVEL"))
 	if logLevel == "" {
 		logLevel = defaultLogLevel
@@ -200,6 +202,24 @@ func ensureDBDir(path string) error {
 	return nil
 }
 
+// parseBrowseRoots parses DREY_BROWSE_ROOTS using comma separation and the
+// platform list separator (filepath.SplitList), accepting either style.
+func parseBrowseRoots(raw string) []string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	var roots []string
+	for _, part := range strings.Split(raw, ",") {
+		for _, item := range filepath.SplitList(part) {
+			if trimmed := strings.TrimSpace(item); trimmed != "" {
+				roots = append(roots, trimmed)
+			}
+		}
+	}
+	return roots
+}
+
 func parseLogLevel(value string) (slog.Level, error) {
 	switch strings.ToLower(strings.TrimSpace(value)) {
 	case "debug":
@@ -243,8 +263,21 @@ func newHandler(st *store.Store, runner *core.Runner, bus *core.EventBus, restHa
 	return newMux(deps.apiServer.Router(), restHandler, assets.Handler()), deps.apiServer, nil
 }
 
-// run starts the server and blocks until ctx is canceled or the listener fails.
+// run dispatches offline CLI subcommands (fmt/lint) or starts the server and
+// blocks until ctx is canceled or the listener fails.
 func run(ctx context.Context, args []string, getenv func(string) string) error {
+	return runWithIO(ctx, args, getenv, os.Stdin, os.Stdout)
+}
+
+func runWithIO(ctx context.Context, args []string, getenv func(string) string, stdin io.Reader, stdout io.Writer) error {
+	if len(args) > 0 && isCLISubcommand(args[0]) {
+		switch args[0] {
+		case "fmt":
+			return runFmtCommand(args[1:], stdin, stdout)
+		case "lint":
+			return runLintCommand(args[1:], stdin, stdout)
+		}
+	}
 	return runServer(ctx, args, getenv, nil)
 }
 
@@ -303,7 +336,7 @@ func runServer(ctx context.Context, args []string, getenv func(string) string, o
 	if err != nil {
 		return err
 	}
-	deps, err := newM3DependenciesWithRepoDir(st, runner, bus, restHandler, adminToken, cfg.repoDir, logger)
+	deps, err := newM3DependenciesWithRepoDir(st, runner, bus, restHandler, adminToken, cfg.repoDir, logger, cfg.browseRoots...)
 	if err != nil {
 		return err
 	}

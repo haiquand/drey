@@ -123,6 +123,9 @@ func (s *Store) UpdateJobStepRun(ctx context.Context, id string, params UpdateJo
 		if err != nil {
 			return err
 		}
+		if params.Status != nil && step.Status.Terminal() && !params.Status.Terminal() {
+			return fmt.Errorf("%w: job step %q is already terminal (status %q)", ErrConflict, id, step.Status)
+		}
 		statusChanged := params.Status != nil
 		if params.Status != nil {
 			if !params.Status.valid() {
@@ -193,6 +196,90 @@ func (s *Store) UpdateJobStepRun(ctx context.Context, id string, params UpdateJo
 		return nil, err
 	}
 	return updated, nil
+}
+
+// MarkWaitingApproval atomically transitions a running job run and its
+// pending/running step to waiting_approval. Late or out-of-order calls after
+// the step or run has already left the expected state are no-ops: they return
+// applied=false without modifying either table.
+func (s *Store) MarkWaitingApproval(ctx context.Context, runID, stepID string, deadline time.Time) (bool, error) {
+	runID = strings.TrimSpace(runID)
+	stepID = strings.TrimSpace(stepID)
+	var applied bool
+	rollbackNotRunning := errors.New("job run is no longer running")
+	err := s.inTx(ctx, func(tx *sql.Tx) error {
+		run, err := scanJobRun(tx.QueryRowContext(ctx,
+			`SELECT `+jobRunColumns+` FROM job_runs WHERE id = ?`, runID), runID)
+		if err != nil {
+			return err
+		}
+		if run.Status != JobRunRunning {
+			return nil
+		}
+
+		step, err := scanJobStepRun(tx.QueryRowContext(ctx,
+			`SELECT `+jobStepRunColumns+` FROM job_step_runs WHERE job_run_id = ? AND step_id = ?`,
+			runID, stepID), runID+"/"+stepID)
+		switch {
+		case err == nil:
+			if step.Status != JobStepPending && step.Status != JobStepRunning {
+				return nil
+			}
+			result, err := tx.ExecContext(ctx, `UPDATE job_step_runs
+				SET status = ?, approval_deadline = ?
+				WHERE id = ? AND status IN (?, ?)`,
+				string(JobStepWaitingApproval), toMillis(deadline), step.ID,
+				string(JobStepPending), string(JobStepRunning),
+			)
+			if err != nil {
+				return fmt.Errorf("store: mark job step %q waiting for approval: %w", step.ID, classifyError(err))
+			}
+			affected, err := result.RowsAffected()
+			if err != nil {
+				return fmt.Errorf("store: mark job step %q waiting for approval: %w", step.ID, err)
+			}
+			if affected == 0 {
+				return nil
+			}
+		case errors.Is(err, ErrNotFound):
+			id, err := newID()
+			if err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO job_step_runs (`+jobStepRunColumns+`)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				id, runID, stepID, string(JobStepApproval), string(JobStepWaitingApproval),
+				1, nil, "{}", toMillis(deadline), "", "", nil, nil,
+			); err != nil {
+				return fmt.Errorf("store: create approval job step run: %w", classifyError(err))
+			}
+		default:
+			return err
+		}
+
+		result, err := tx.ExecContext(ctx, `UPDATE job_runs
+			SET status = ? WHERE id = ? AND status = ?`,
+			string(JobRunWaitingApproval), runID, string(JobRunRunning))
+		if err != nil {
+			return fmt.Errorf("store: mark job run %q waiting for approval: %w", runID, classifyError(err))
+		}
+		affected, err := result.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("store: mark job run %q waiting for approval: %w", runID, err)
+		}
+		if affected == 0 {
+			return rollbackNotRunning
+		}
+		applied = true
+		return nil
+	})
+	if errors.Is(err, rollbackNotRunning) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return applied, nil
 }
 
 // FinishJobStepRun closes a step run with a terminal status.

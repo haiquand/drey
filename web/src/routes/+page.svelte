@@ -33,6 +33,14 @@
 		const date = new Date(value);
 		return Number.isNaN(date.getTime()) ? value : issueTimeFormatter.format(date);
 	}
+
+	function extraIssueMessage(issue: { message: string; warnings: string[] }): string {
+		let remainder = issue.message;
+		for (const warning of issue.warnings) {
+			remainder = remainder.split(warning).join('');
+		}
+		return remainder.replace(/^[\s;·-]+|[\s;·-]+$/g, '');
+	}
 </script>
 
 <div class="space-y-6">
@@ -127,7 +135,20 @@
 									</span>
 									<span class="font-mono text-xs text-slate-500 dark:text-slate-400">{issue.status}</span>
 								</div>
-								<p class="mt-1 break-words text-xs text-slate-600 dark:text-slate-300">{issue.message}</p>
+								{#if issue.warnings.length > 0}
+									<ul class="mt-1 list-disc space-y-0.5 pl-4 text-xs text-slate-600 dark:text-slate-300">
+										{#each issue.warnings as warning, warningIndex (warningIndex)}
+											<li class="break-words">{warning}</li>
+										{/each}
+									</ul>
+									{#if extraIssueMessage(issue)}
+										<p class="mt-1 break-words text-xs text-slate-600 dark:text-slate-300">
+											{extraIssueMessage(issue)}
+										</p>
+									{/if}
+								{:else}
+									<p class="mt-1 break-words text-xs text-slate-600 dark:text-slate-300">{issue.message}</p>
+								{/if}
 								<p class="mt-1 text-xs text-slate-500 dark:text-slate-400">
 									{formatIssueTime(issue.timestamp)} · Open run →
 								</p>
@@ -145,9 +166,13 @@
 			Backups and jobs own their embedded cron schedules. Hooks notify external systems at lifecycle boundaries.
 		</p>
 		<div class="mt-4 grid gap-3 sm:grid-cols-3">
+			<a class="rounded-xl border border-slate-200 p-4 transition hover:border-indigo-300 hover:bg-indigo-50/50 dark:border-slate-800 dark:hover:border-indigo-500/40 dark:hover:bg-indigo-500/5" href="/sources">
+				<p class="text-sm font-semibold">Sources</p>
+				<p class="mt-1 text-xs text-slate-500 dark:text-slate-400">Named directory groups selected from the server tree.</p>
+			</a>
 			<a class="rounded-xl border border-slate-200 p-4 transition hover:border-indigo-300 hover:bg-indigo-50/50 dark:border-slate-800 dark:hover:border-indigo-500/40 dark:hover:bg-indigo-500/5" href="/backups">
 				<p class="text-sm font-semibold">Backups</p>
-				<p class="mt-1 text-xs text-slate-500 dark:text-slate-400">Backup sources, retention and embedded cron triggers.</p>
+				<p class="mt-1 text-xs text-slate-500 dark:text-slate-400">Bound sources, retention and embedded cron triggers.</p>
 			</a>
 			<a class="rounded-xl border border-slate-200 p-4 transition hover:border-indigo-300 hover:bg-indigo-50/50 dark:border-slate-800 dark:hover:border-indigo-500/40 dark:hover:bg-indigo-500/5" href="/jobs">
 				<p class="text-sm font-semibold">Jobs</p>

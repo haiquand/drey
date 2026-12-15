@@ -176,12 +176,7 @@ func (m *ApprovalManager) AwaitApproval(ctx context.Context, request ApprovalReq
 
 	if m.state != nil {
 		if err := m.state.MarkWaitingApproval(ctx, request); err != nil {
-			m.mu.Lock()
-			if m.entries[key] == entry {
-				delete(m.entries, key)
-			}
-			m.mu.Unlock()
-			entry.resolve(ApprovalOutcome{Canceled: true, Err: err})
+			m.resolveEntry(key, entry, ApprovalOutcome{Canceled: true, Err: err})
 			return ApprovalRejected, err
 		}
 	}
@@ -206,16 +201,14 @@ func (m *ApprovalManager) AwaitApproval(ctx context.Context, request ApprovalReq
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			outcome = ApprovalOutcome{TimedOut: true, Err: ErrApprovalTimedOut}
 		}
-		if entry.resolve(outcome) {
-			m.removeEntry(key, entry)
+		if m.resolveEntry(key, entry, outcome) {
 			_ = m.recordOutcome(request, outcome)
 			return outcomeResult(outcome)
 		}
 		return outcomeResult(entry.result())
 	case <-timer.C:
 		outcome := ApprovalOutcome{TimedOut: true, Err: ErrApprovalTimedOut}
-		if entry.resolve(outcome) {
-			m.removeEntry(key, entry)
+		if m.resolveEntry(key, entry, outcome) {
 			_ = m.recordOutcome(request, outcome)
 			return outcomeResult(outcome)
 		}
@@ -264,23 +257,41 @@ func (m *ApprovalManager) resolveExternal(ctx context.Context, runID, stepID str
 	key := approvalKeyFor(runID, stepID)
 	m.mu.Lock()
 	entry, ok := m.entries[key]
-	m.mu.Unlock()
 	if !ok {
+		m.mu.Unlock()
 		return ErrApprovalNotPending
 	}
-	if !entry.resolve(outcome) {
+	if !m.resolveEntryLocked(key, entry, outcome) {
+		m.mu.Unlock()
 		return ErrApprovalAlreadyDecided
 	}
-	m.removeEntry(key, entry)
+	m.mu.Unlock()
 	return m.recordOutcomeContext(ctx, entry.request, outcome)
 }
 
-func (m *ApprovalManager) removeEntry(key approvalKey, entry *approvalEntry) {
+// resolveEntry resolves an entry and removes it from the pending map atomically
+// with respect to Pending/PendingCount observers. The done channel is closed
+// only after the map removal, so a waiter waking up never observes a stale
+// pending entry.
+func (m *ApprovalManager) resolveEntry(key approvalKey, entry *approvalEntry, outcome ApprovalOutcome) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.resolveEntryLocked(key, entry, outcome)
+}
+
+func (m *ApprovalManager) resolveEntryLocked(key approvalKey, entry *approvalEntry, outcome ApprovalOutcome) bool {
+	entry.mu.Lock()
+	defer entry.mu.Unlock()
+	if entry.resolved {
+		return false
+	}
+	entry.outcome = outcome
+	entry.resolved = true
 	if m.entries[key] == entry {
 		delete(m.entries, key)
 	}
+	close(entry.done)
+	return true
 }
 
 // Pending reports whether an approval gate is currently registered.
