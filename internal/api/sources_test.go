@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -126,6 +127,108 @@ func TestSourceValidation(t *testing.T) {
 	}
 	if got := env.request(http.MethodPut, "/api/v1/sources/missing", map[string]any{"name": "x"}).Code; got != http.StatusNotFound {
 		t.Fatalf("update missing status = %d, want 404", got)
+	}
+}
+
+func TestSourceUpdateCrossFieldInvariants(t *testing.T) {
+	type sourceFields struct {
+		name      string
+		paths     []string
+		excludes  []string
+		managedBy string
+	}
+	original := sourceFields{
+		name:      "docs",
+		paths:     []string{"/data/a", "/data/b"},
+		excludes:  []string{"*.tmp", "*.bak"},
+		managedBy: "gitops",
+	}
+	cases := []struct {
+		name       string
+		payload    map[string]any
+		wantStatus int
+		want       sourceFields
+	}{
+		{
+			name:       "empty managed_by",
+			payload:    map[string]any{"managed_by": ""},
+			wantStatus: http.StatusBadRequest,
+		},
+		{
+			name:       "whitespace managed_by",
+			payload:    map[string]any{"managed_by": "   "},
+			wantStatus: http.StatusBadRequest,
+		},
+		{
+			name:       "empty name",
+			payload:    map[string]any{"name": "   "},
+			wantStatus: http.StatusBadRequest,
+		},
+		{
+			name:       "empty paths",
+			payload:    map[string]any{"paths": []string{}},
+			wantStatus: http.StatusBadRequest,
+		},
+		{
+			name:       "partial update name preserves untouched fields",
+			payload:    map[string]any{"name": "renamed"},
+			wantStatus: http.StatusOK,
+			want: sourceFields{
+				name:      "renamed",
+				paths:     original.paths,
+				excludes:  original.excludes,
+				managedBy: original.managedBy,
+			},
+		},
+		{
+			name:       "partial update excludes preserves untouched fields",
+			payload:    map[string]any{"excludes": []string{"*.log"}},
+			wantStatus: http.StatusOK,
+			want: sourceFields{
+				name:      original.name,
+				paths:     original.paths,
+				excludes:  []string{"*.log"},
+				managedBy: original.managedBy,
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newTestEnv(t)
+			created := env.request(http.MethodPost, "/api/v1/sources", map[string]any{
+				"name":       original.name,
+				"paths":      original.paths,
+				"excludes":   original.excludes,
+				"managed_by": original.managedBy,
+			})
+			if created.Code != http.StatusCreated {
+				t.Fatalf("create source status = %d: %s", created.Code, created.Body.String())
+			}
+			var before sourceResponse
+			decodeBody(t, created, &before)
+
+			rec := env.request(http.MethodPut, "/api/v1/sources/"+before.ID, tc.payload)
+			if rec.Code != tc.wantStatus {
+				t.Fatalf("PUT source status = %d, want %d: %s", rec.Code, tc.wantStatus, rec.Body.String())
+			}
+			gotRec := env.request(http.MethodGet, "/api/v1/sources/"+before.ID, nil)
+			if gotRec.Code != http.StatusOK {
+				t.Fatalf("get source status = %d: %s", gotRec.Code, gotRec.Body.String())
+			}
+			var after sourceResponse
+			decodeBody(t, gotRec, &after)
+			if tc.wantStatus == http.StatusBadRequest {
+				if !reflect.DeepEqual(before, after) {
+					t.Fatalf("rejected update mutated source: before=%+v after=%+v", before, after)
+				}
+				return
+			}
+			if after.Name != tc.want.name || !reflect.DeepEqual(after.Paths, tc.want.paths) ||
+				!reflect.DeepEqual(after.Excludes, tc.want.excludes) || after.ManagedBy != tc.want.managedBy {
+				t.Fatalf("updated source = %+v, want fields %+v", after, tc.want)
+			}
+		})
 	}
 }
 

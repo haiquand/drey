@@ -294,14 +294,6 @@ func (m *ApprovalManager) resolveEntryLocked(key approvalKey, entry *approvalEnt
 	return true
 }
 
-func (m *ApprovalManager) removeEntry(key approvalKey, entry *approvalEntry) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.entries[key] == entry {
-		delete(m.entries, key)
-	}
-}
-
 // Pending reports whether an approval gate is currently registered.
 func (m *ApprovalManager) Pending(runID, stepID string) bool {
 	if m == nil {

@@ -25,6 +25,7 @@ import {
 	sortSources,
 	sourcePathError,
 	sourceToForm,
+	toUpdateSourceRequest,
 	updateSource,
 	type FsTreeResponse,
 	type Source,
@@ -146,6 +147,32 @@ describe('source validation and payload mapping', () => {
 		).toEqual({ ok: false, error: 'Exclude patterns must not contain control characters.' });
 	});
 
+	it('requires managed_by on edit/update but keeps it optional on create', () => {
+		const form = {
+			name: 'docs',
+			paths: ['/data/docs'],
+			excludes: '',
+			managedBy: '   '
+		};
+		expect(buildSourcePayload(form, { requireManagedBy: true })).toEqual({
+			ok: false,
+			error: 'Managed by is required.'
+		});
+		expect(() => toUpdateSourceRequest(form)).toThrow('Managed by is required.');
+		expect(buildSourcePayload(form)).toEqual({
+			ok: true,
+			payload: { name: 'docs', paths: ['/data/docs'], excludes: [] }
+		});
+		const required = buildSourcePayload(
+			{ ...form, managedBy: ' ops ' },
+			{ requireManagedBy: true }
+		);
+		expect(required).toEqual({
+			ok: true,
+			payload: { name: 'docs', paths: ['/data/docs'], excludes: [], managed_by: 'ops' }
+		});
+	});
+
 	it('normalizes paths, validates entries and maps source forms', () => {
 		expect(sourcePathError(' /data ')).toBeNull();
 		expect(sourcePathError('')).toContain('absolute');
@@ -238,6 +265,25 @@ describe('sources CRUD flow', () => {
 		expect(state.error).toContain('backup');
 	});
 
+	it('rejects clearing managed_by on update without calling the API', async () => {
+		const api = createFakeApi();
+		const state = createSourcesState();
+		await loadSources(state, api);
+		const before = state.sources.map((item) => ({ ...item }));
+
+		const updated = await updateSource(state, api, 'source-1', {
+			name: 'personal-data',
+			paths: ['/home/drey/documents'],
+			excludes: '*.tmp',
+			managedBy: ' '
+		});
+
+		expect(updated).toBeNull();
+		expect(state.error).toBe('Managed by is required.');
+		expect(api.updateSource).not.toHaveBeenCalled();
+		expect(state.sources).toEqual(before);
+	});
+
 	it('does not call the API when validation fails', async () => {
 		const api = createFakeApi();
 		const state = createSourcesState();
@@ -295,6 +341,7 @@ describe('sources UI source contracts', () => {
 		expect(sourceFormSource).toContain('selectedPaths');
 		expect(sourceFormSource).toContain('excludes');
 		expect(sourceFormSource).toContain('untrack');
+		expect(sourceFormSource).toContain("requireManagedBy: mode === 'edit'");
 		expect(sourceFormSource).not.toContain('type="number"');
 		expect(sourceFormSource).not.toContain('setTimeout(');
 		expect(fileTreeSource).toContain('$lib/components/ui/button');

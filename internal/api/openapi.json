@@ -2503,6 +2503,57 @@
         "tags": [
           "backups"
         ]
+      },
+      "put": {
+        "operationId": "replaceBackup",
+        "parameters": [
+          {
+            "description": "Backup id",
+            "in": "path",
+            "name": "backupID",
+            "required": true,
+            "schema": {
+              "description": "Backup id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateBackupRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackupResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Replace a backup",
+        "tags": [
+          "backups"
+        ]
       }
     },
     "/api/v1/backups/{backupID}/backup": {

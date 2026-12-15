@@ -39,6 +39,10 @@ export type SourceValidation =
 	| { ok: true; payload: SourcePayload }
 	| { ok: false; error: string };
 
+export interface BuildSourcePayloadOptions {
+	requireManagedBy?: boolean;
+}
+
 export interface SourcesApi {
 	listSources(): Promise<Source[]>;
 	createSource(input: CreateSourceRequest): Promise<Source>;
@@ -127,7 +131,10 @@ export function normalizeSourcePaths(paths: string[]): { paths?: string[]; error
 	return { paths: normalized };
 }
 
-export function buildSourcePayload(form: SourceFormValues): SourceValidation {
+export function buildSourcePayload(
+	form: SourceFormValues,
+	options: BuildSourcePayloadOptions = {}
+): SourceValidation {
 	const name = form.name.trim();
 	if (!name) return { ok: false, error: 'Source name is required.' };
 
@@ -147,6 +154,9 @@ export function buildSourcePayload(form: SourceFormValues): SourceValidation {
 	}
 
 	const managedBy = form.managedBy.trim();
+	if (options.requireManagedBy && !managedBy) {
+		return { ok: false, error: 'Managed by is required.' };
+	}
 	return {
 		ok: true,
 		payload: {
@@ -165,7 +175,7 @@ export function toCreateSourceRequest(form: SourceFormValues): CreateSourceReque
 }
 
 export function toUpdateSourceRequest(form: SourceFormValues): UpdateSourceRequest {
-	const validation = buildSourcePayload(form);
+	const validation = buildSourcePayload(form, { requireManagedBy: true });
 	if (!validation.ok) throw new Error(validation.error);
 	return validation.payload;
 }
@@ -251,7 +261,7 @@ export async function updateSource(
 	sourceId: string,
 	form: SourceFormValues
 ): Promise<Source | null> {
-	const validation = buildSourcePayload(form);
+	const validation = buildSourcePayload(form, { requireManagedBy: true });
 	if (!validation.ok) {
 		state.error = validation.error;
 		return null;

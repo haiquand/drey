@@ -31,7 +31,8 @@ export interface paths {
         };
         /** Get one backup */
         get: operations["getBackup"];
-        put?: never;
+        /** Replace a backup */
+        put: operations["replaceBackup"];
         post?: never;
         /** Delete a backup (its run history is kept) */
         delete: operations["deleteBackup"];
@@ -1523,6 +1524,42 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackupResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    replaceBackup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Backup id */
+                backupID: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateBackupRequest"];
+            };
+        };
         responses: {
             /** @description OK */
             200: {

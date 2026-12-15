@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -155,6 +156,215 @@ func TestJobRunTerminalStatusCannotBeReopened(t *testing.T) {
 	failed := JobRunFailed
 	if _, err := s.UpdateJobRun(ctx, run.ID, UpdateJobRunParams{Status: &failed}); err != nil {
 		t.Fatalf("terminal-to-terminal update error = %v", err)
+	}
+}
+
+func TestJobStepTerminalStatusCannotBeReopened(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	job := createTestJob(t, s, "step-terminal-guard")
+	run := createTestJobRun(t, s, job, nil, JobTriggerManual)
+
+	for _, terminal := range []JobStepStatus{
+		JobStepCompleted, JobStepCompletedWithWarnings, JobStepFailed,
+		JobStepSkipped, JobStepTimedOut, JobStepCanceled, JobStepInterrupted,
+	} {
+		t.Run(string(terminal), func(t *testing.T) {
+			step, err := s.CreateJobStepRun(ctx, CreateJobStepRunParams{
+				JobRunID: run.ID, StepID: "step-" + string(terminal),
+				Action: JobStepApproval, Status: terminal, ApprovedBy: "alice",
+			})
+			if err != nil {
+				t.Fatalf("CreateJobStepRun(%q) error = %v", terminal, err)
+			}
+			for _, active := range []JobStepStatus{JobStepPending, JobStepRunning, JobStepWaitingApproval} {
+				status := active
+				if _, err := s.UpdateJobStepRun(ctx, step.ID, UpdateJobStepRunParams{Status: &status}); !errors.Is(err, ErrConflict) {
+					t.Fatalf("UpdateJobStepRun(%q) error = %v, want ErrConflict", active, err)
+				}
+			}
+			stored, err := s.GetJobStepRun(ctx, step.ID)
+			if err != nil || stored.Status != terminal || stored.ApprovedBy != "alice" {
+				t.Fatalf("terminal step after rejected reopen = %+v, %v", stored, err)
+			}
+			// Terminal-to-terminal corrections remain possible.
+			failed := JobStepFailed
+			if _, err := s.UpdateJobStepRun(ctx, step.ID, UpdateJobStepRunParams{Status: &failed}); err != nil {
+				t.Fatalf("terminal-to-terminal update error = %v", err)
+			}
+		})
+	}
+}
+
+func TestMarkWaitingApprovalTransitions(t *testing.T) {
+	deadline := time.Date(2026, 6, 1, 12, 30, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name          string
+		initialStatus JobStepStatus
+	}{
+		{name: "pending step", initialStatus: JobStepPending},
+		{name: "running step", initialStatus: JobStepRunning},
+		{name: "missing step", initialStatus: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := openTestStore(t)
+			ctx := context.Background()
+			job := createTestJob(t, s, "waiting-"+tc.name)
+			run := createTestJobRun(t, s, job, nil, JobTriggerManual)
+			var step *JobStepRun
+			if tc.initialStatus != "" {
+				var err error
+				step, err = s.CreateJobStepRun(ctx, CreateJobStepRunParams{
+					JobRunID: run.ID, StepID: "approve", Action: JobStepApproval,
+					Status: tc.initialStatus,
+				})
+				if err != nil {
+					t.Fatalf("CreateJobStepRun() error = %v", err)
+				}
+			}
+
+			applied, err := s.MarkWaitingApproval(ctx, run.ID, "approve", deadline)
+			if err != nil || !applied {
+				t.Fatalf("MarkWaitingApproval() = (%v, %v), want (true, nil)", applied, err)
+			}
+			storedStep, err := s.GetJobStepRunByStep(ctx, run.ID, "approve")
+			if err != nil {
+				t.Fatalf("GetJobStepRunByStep() error = %v", err)
+			}
+			if storedStep.Status != JobStepWaitingApproval {
+				t.Fatalf("step status = %q, want waiting_approval", storedStep.Status)
+			}
+			if storedStep.ApprovalDeadline == nil || !storedStep.ApprovalDeadline.Equal(deadline) {
+				t.Fatalf("step deadline = %v, want %v", storedStep.ApprovalDeadline, deadline)
+			}
+			if step == nil && storedStep.Action != JobStepApproval {
+				t.Fatalf("inserted step action = %q, want approval", storedStep.Action)
+			}
+			storedRun, err := s.GetJobRun(ctx, run.ID)
+			if err != nil || storedRun.Status != JobRunWaitingApproval || storedRun.FinishedAt != nil {
+				t.Fatalf("run after MarkWaitingApproval = %+v, %v", storedRun, err)
+			}
+		})
+	}
+
+	t.Run("missing run", func(t *testing.T) {
+		s := openTestStore(t)
+		applied, err := s.MarkWaitingApproval(context.Background(), "missing-run", "approve", deadline)
+		if !errors.Is(err, ErrNotFound) || applied {
+			t.Fatalf("MarkWaitingApproval(missing) = (%v, %v), want (false, ErrNotFound)", applied, err)
+		}
+	})
+}
+
+func TestMarkWaitingApprovalDoesNotRegressNonRunningStep(t *testing.T) {
+	oldDeadline := time.Date(2026, 5, 1, 9, 0, 0, 0, time.UTC)
+	newDeadline := time.Date(2026, 6, 1, 12, 30, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		status     JobStepStatus
+		approvedBy string
+	}{
+		{status: JobStepWaitingApproval},
+		{status: JobStepCompleted, approvedBy: "alice"},
+		{status: JobStepCompletedWithWarnings, approvedBy: "alice"},
+		{status: JobStepFailed},
+		{status: JobStepCanceled},
+		{status: JobStepTimedOut},
+		{status: JobStepInterrupted},
+		{status: JobStepSkipped},
+	} {
+		t.Run(string(tc.status), func(t *testing.T) {
+			s := openTestStore(t)
+			ctx := context.Background()
+			job := createTestJob(t, s, "no-regress-step-"+string(tc.status))
+			run := createTestJobRun(t, s, job, nil, JobTriggerManual)
+			step, err := s.CreateJobStepRun(ctx, CreateJobStepRunParams{
+				JobRunID: run.ID, StepID: "approve", Action: JobStepApproval,
+				Status: tc.status, ApprovedBy: tc.approvedBy, ApprovalDeadline: &oldDeadline,
+			})
+			if err != nil {
+				t.Fatalf("CreateJobStepRun() error = %v", err)
+			}
+			beforeRun, err := s.GetJobRun(ctx, run.ID)
+			if err != nil {
+				t.Fatalf("GetJobRun() error = %v", err)
+			}
+			beforeStep, err := s.GetJobStepRun(ctx, step.ID)
+			if err != nil {
+				t.Fatalf("GetJobStepRun() error = %v", err)
+			}
+
+			applied, err := s.MarkWaitingApproval(ctx, run.ID, "approve", newDeadline)
+			if err != nil || applied {
+				t.Fatalf("MarkWaitingApproval() = (%v, %v), want (false, nil)", applied, err)
+			}
+			afterRun, err := s.GetJobRun(ctx, run.ID)
+			if err != nil {
+				t.Fatalf("GetJobRun() after error = %v", err)
+			}
+			afterStep, err := s.GetJobStepRun(ctx, step.ID)
+			if err != nil {
+				t.Fatalf("GetJobStepRun() after error = %v", err)
+			}
+			if !reflect.DeepEqual(beforeRun, afterRun) {
+				t.Fatalf("run changed from %+v to %+v", beforeRun, afterRun)
+			}
+			if !reflect.DeepEqual(beforeStep, afterStep) {
+				t.Fatalf("step changed from %+v to %+v", beforeStep, afterStep)
+			}
+		})
+	}
+}
+
+func TestMarkWaitingApprovalDoesNotModifyNonRunningRun(t *testing.T) {
+	deadline := time.Date(2026, 6, 1, 12, 30, 0, 0, time.UTC)
+	for _, status := range []JobRunStatus{
+		JobRunWaitingApproval, JobRunCompleted, JobRunFailed, JobRunCanceled,
+	} {
+		t.Run(string(status), func(t *testing.T) {
+			s := openTestStore(t)
+			ctx := context.Background()
+			job := createTestJob(t, s, "no-regress-run-"+string(status))
+			run, err := s.CreateJobRun(ctx, CreateJobRunParams{
+				JobID: &job.ID, Trigger: JobTriggerManual, Status: status,
+			})
+			if err != nil {
+				t.Fatalf("CreateJobRun(%q) error = %v", status, err)
+			}
+			step, err := s.CreateJobStepRun(ctx, CreateJobStepRunParams{
+				JobRunID: run.ID, StepID: "approve", Action: JobStepApproval,
+				Status: JobStepPending,
+			})
+			if err != nil {
+				t.Fatalf("CreateJobStepRun() error = %v", err)
+			}
+			beforeRun, err := s.GetJobRun(ctx, run.ID)
+			if err != nil {
+				t.Fatalf("GetJobRun() error = %v", err)
+			}
+			beforeStep, err := s.GetJobStepRun(ctx, step.ID)
+			if err != nil {
+				t.Fatalf("GetJobStepRun() error = %v", err)
+			}
+
+			applied, err := s.MarkWaitingApproval(ctx, run.ID, "approve", deadline)
+			if err != nil || applied {
+				t.Fatalf("MarkWaitingApproval() = (%v, %v), want (false, nil)", applied, err)
+			}
+			afterRun, err := s.GetJobRun(ctx, run.ID)
+			if err != nil {
+				t.Fatalf("GetJobRun() after error = %v", err)
+			}
+			afterStep, err := s.GetJobStepRun(ctx, step.ID)
+			if err != nil {
+				t.Fatalf("GetJobStepRun() after error = %v", err)
+			}
+			if !reflect.DeepEqual(beforeRun, afterRun) {
+				t.Fatalf("run changed from %+v to %+v", beforeRun, afterRun)
+			}
+			if !reflect.DeepEqual(beforeStep, afterStep) {
+				t.Fatalf("step changed from %+v to %+v", beforeStep, afterStep)
+			}
+		})
 	}
 }
 

@@ -269,6 +269,7 @@ func TestApprovalManagerConcurrentDecisionRace(t *testing.T) {
 }
 
 func TestApprovalManagerTimeoutApproveRace(t *testing.T) {
+	var approveWG sync.WaitGroup
 	for i := 0; i < 20; i++ {
 		manager := job.NewApprovalManager(job.ApprovalManagerConfig{})
 		await := make(chan error, 1)
@@ -280,7 +281,9 @@ func TestApprovalManagerTimeoutApproveRace(t *testing.T) {
 			await <- err
 		}()
 		runID := fmt.Sprintf("run-tiny-%d", i)
+		approveWG.Add(1)
 		go func() {
+			defer approveWG.Done()
 			_ = manager.Approve(runID, "approve", "racer")
 		}()
 		select {
@@ -291,6 +294,7 @@ func TestApprovalManagerTimeoutApproveRace(t *testing.T) {
 		case <-time.After(2 * time.Second):
 			t.Fatalf("iteration %d deadlocked", i)
 		}
+		approveWG.Wait()
 		if manager.PendingCount() != 0 {
 			t.Fatalf("iteration %d left %d pending approvals", i, manager.PendingCount())
 		}

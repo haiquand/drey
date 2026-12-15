@@ -190,7 +190,7 @@
 			if (!paths.includes(pending)) paths.push(pending);
 		}
 		const candidate: SourceFormValues = { name, paths, excludes, managedBy };
-		const validation = buildSourcePayload(candidate);
+		const validation = buildSourcePayload(candidate, { requireManagedBy: mode === 'edit' });
 		if (!validation.ok) {
 			localError = validation.error;
 			return;

@@ -363,24 +363,7 @@ func (a *jobStateAdapter) FinishRun(ctx context.Context, runID string, result jo
 type approvalStateAdapter struct{ st *store.Store }
 
 func (a *approvalStateAdapter) MarkWaitingApproval(ctx context.Context, request job.ApprovalRequest) error {
-	runStatus := store.JobRunWaitingApproval
-	if _, err := a.st.UpdateJobRun(ctx, request.RunID, store.UpdateJobRunParams{Status: &runStatus}); err != nil {
-		return err
-	}
-	stepStatus := store.JobStepWaitingApproval
-	deadline := request.Deadline
-	if existing, err := a.st.GetJobStepRunByStep(ctx, request.RunID, request.StepID); err == nil {
-		_, err = a.st.UpdateJobStepRun(ctx, existing.ID, store.UpdateJobStepRunParams{
-			Status: &stepStatus, ApprovalDeadline: &deadline,
-		})
-		return err
-	} else if !errors.Is(err, store.ErrNotFound) {
-		return err
-	}
-	_, err := a.st.CreateJobStepRun(ctx, store.CreateJobStepRunParams{
-		JobRunID: request.RunID, StepID: request.StepID, Action: store.JobStepApproval,
-		Status: stepStatus, ApprovalDeadline: &deadline,
-	})
+	_, err := a.st.MarkWaitingApproval(ctx, request.RunID, request.StepID, request.Deadline)
 	return err
 }
 

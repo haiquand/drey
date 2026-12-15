@@ -1,5 +1,9 @@
 import type { components } from '$lib/api/schema';
 import {
+	createLatestRequestGuard,
+	type LatestRequestGuard
+} from '$lib/async/latest-request';
+import {
 	buildScheduleRequest,
 	emptyScheduleForm,
 	scheduleToForm,
@@ -625,16 +629,15 @@ export async function fetchJobYaml(api: JobApi, id: string): Promise<string> {
 	return yamlLoader(api)(id);
 }
 
-const jobYamlRequestTokens = new WeakMap<JobYamlState, number>();
+const jobYamlGuards = new WeakMap<JobYamlState, LatestRequestGuard>();
 
-function nextJobYamlRequestToken(state: JobYamlState): number {
-	const token = (jobYamlRequestTokens.get(state) ?? 0) + 1;
-	jobYamlRequestTokens.set(state, token);
-	return token;
-}
-
-function isCurrentJobYamlRequest(state: JobYamlState, id: string, token: number): boolean {
-	return state.jobId === id && jobYamlRequestTokens.get(state) === token;
+function jobYamlGuard(state: JobYamlState): LatestRequestGuard {
+	let guard = jobYamlGuards.get(state);
+	if (!guard) {
+		guard = createLatestRequestGuard();
+		jobYamlGuards.set(state, guard);
+	}
+	return guard;
 }
 
 export async function loadJobYaml(
@@ -642,7 +645,9 @@ export async function loadJobYaml(
 	api: JobApi,
 	id: string
 ): Promise<string | null> {
-	const token = nextJobYamlRequestToken(state);
+	const guard = jobYamlGuard(state);
+	const { token } = guard.next();
+	const isCurrent = () => state.jobId === id && guard.isLatest(token);
 	if (state.jobId !== id) {
 		state.yaml = '';
 		state.jobId = id;
@@ -651,17 +656,17 @@ export async function loadJobYaml(
 	state.error = null;
 	try {
 		const yaml = await yamlLoader(api)(id);
-		if (!isCurrentJobYamlRequest(state, id, token)) return null;
+		if (!isCurrent()) return null;
 		state.yaml = yaml;
 		return yaml;
 	} catch (error) {
-		if (isCurrentJobYamlRequest(state, id, token)) {
+		if (isCurrent()) {
 			state.yaml = '';
 			state.error = describeError(error);
 		}
 		return null;
 	} finally {
-		if (isCurrentJobYamlRequest(state, id, token)) state.loading = false;
+		if (isCurrent()) state.loading = false;
 	}
 }
 
