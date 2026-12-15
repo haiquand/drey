@@ -630,18 +630,25 @@ export async function loadJobYaml(
 	api: JobApi,
 	id: string
 ): Promise<string | null> {
+	if (state.jobId !== id) {
+		state.yaml = '';
+		state.jobId = id;
+	}
 	state.loading = true;
 	state.error = null;
-	state.jobId = id;
 	try {
 		const yaml = await yamlLoader(api)(id);
+		if (state.jobId !== id) return null;
 		state.yaml = yaml;
 		return yaml;
 	} catch (error) {
-		state.error = describeError(error);
+		if (state.jobId === id) {
+			state.yaml = '';
+			state.error = describeError(error);
+		}
 		return null;
 	} finally {
-		state.loading = false;
+		if (state.jobId === id) state.loading = false;
 	}
 }
 

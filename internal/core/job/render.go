@@ -87,7 +87,7 @@ func RenderYAML(ctx context.Context, def any, reverse ReverseResolver) ([]byte, 
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	compiled, err := normalizeRenderInput(def)
+	compiled, hooksAreNames, err := normalizeRenderInput(def)
 	if err != nil {
 		return nil, err
 	}
@@ -107,19 +107,23 @@ func RenderYAML(ctx context.Context, def any, reverse ReverseResolver) ([]byte, 
 	}
 
 	var hooksErr error
-	renderHooks := func(trigger string, ids []string) []string {
-		if hooksErr != nil || len(ids) == 0 {
+	renderHooks := func(trigger string, values []string) []string {
+		if hooksErr != nil || len(values) == 0 {
 			return []string{}
 		}
-		if reverse == nil {
-			hooksErr = fmt.Errorf("%w: reverse resolver is required to render hooks.%s", ErrInvalidDefinition, trigger)
-			return nil
-		}
-		names := make([]string, 0, len(ids))
-		for _, id := range ids {
-			trimmed := strings.TrimSpace(id)
+		names := make([]string, 0, len(values))
+		for _, value := range values {
+			trimmed := strings.TrimSpace(value)
 			if trimmed == "" {
 				continue
+			}
+			if hooksAreNames {
+				names = append(names, trimmed)
+				continue
+			}
+			if reverse == nil {
+				hooksErr = fmt.Errorf("%w: reverse resolver is required to render hooks.%s", ErrInvalidDefinition, trigger)
+				return nil
 			}
 			name, err := reverse.ResolveHookNameByID(ctx, trimmed)
 			if err != nil {
@@ -190,27 +194,29 @@ func RenderYAML(ctx context.Context, def any, reverse ReverseResolver) ([]byte, 
 	return encodeRenderJob(model)
 }
 
-func normalizeRenderInput(def any) (*CompiledJob, error) {
+func normalizeRenderInput(def any) (*CompiledJob, bool, error) {
 	switch typed := def.(type) {
 	case nil:
-		return nil, fmt.Errorf("%w: job definition is nil", ErrInvalidDefinition)
+		return nil, false, fmt.Errorf("%w: job definition is nil", ErrInvalidDefinition)
 	case *CompiledJob:
 		if typed == nil {
-			return nil, fmt.Errorf("%w: job definition is nil", ErrInvalidDefinition)
+			return nil, false, fmt.Errorf("%w: job definition is nil", ErrInvalidDefinition)
 		}
-		return typed, nil
+		return typed, false, nil
 	case CompiledJob:
 		copy := typed
-		return &copy, nil
+		return &copy, false, nil
 	case *JobYAML:
 		if typed == nil {
-			return nil, fmt.Errorf("%w: job definition is nil", ErrInvalidDefinition)
+			return nil, false, fmt.Errorf("%w: job definition is nil", ErrInvalidDefinition)
 		}
-		return compiledFromYAML(typed)
+		compiled, err := compiledFromYAML(typed)
+		return compiled, true, err
 	case JobYAML:
-		return compiledFromYAML(&typed)
+		compiled, err := compiledFromYAML(&typed)
+		return compiled, true, err
 	default:
-		return nil, fmt.Errorf("%w: unsupported render input %T", ErrInvalidDefinition, def)
+		return nil, false, fmt.Errorf("%w: unsupported render input %T", ErrInvalidDefinition, def)
 	}
 }
 

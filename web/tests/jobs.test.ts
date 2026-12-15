@@ -539,3 +539,32 @@ describe('job YAML import and preview', () => {
 		expect(state.error).toBe('job not found');
 	});
 });
+
+
+describe('job YAML preview state isolation', () => {
+	it('clears stale YAML when switching job ids and after load errors', async () => {
+		const state = createJobYamlState();
+		const api = createFakeApi();
+		await loadJobYaml(state, api, 'proc-1');
+		expect(state.jobId).toBe('proc-1');
+		expect(state.yaml).toContain('proc-1');
+
+		api.getJobYaml = vi.fn(async (id: string) => `version: 1\nname: ${id}\n`);
+		await loadJobYaml(state, api, 'proc-2');
+		expect(state.jobId).toBe('proc-2');
+		expect(state.yaml).toContain('proc-2');
+		expect(state.yaml).not.toContain('proc-1');
+
+		api.getJobYaml = vi.fn(async () => {
+			throw new Error('job not found');
+		});
+		expect(await loadJobYaml(state, api, 'proc-3')).toBeNull();
+		expect(state.jobId).toBe('proc-3');
+		expect(state.yaml).toBe('');
+		expect(state.error).toBe('job not found');
+	});
+
+	it('guards detail rendering on the current job id', () => {
+		expect(jobDetailSource).toContain('yamlState.jobId === jobId');
+	});
+});

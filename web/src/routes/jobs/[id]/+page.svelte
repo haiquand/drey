@@ -48,7 +48,7 @@
 		</Button>
 	</div>
 
-	{#if yamlState.error}
+	{#if yamlState.error && yamlState.jobId === jobId}
 		<Alert variant="error" title="Cannot render job YAML">{yamlState.error}</Alert>
 	{/if}
 
@@ -60,7 +60,7 @@
 		<div class="mt-4">
 			{#if yamlState.loading && !yamlState.yaml}
 				<p class="text-sm text-slate-500 dark:text-slate-400">Loading job YAML…</p>
-			{:else if yamlState.yaml}
+			{:else if yamlState.yaml && yamlState.jobId === jobId}
 				<CodeBlock code={yamlState.yaml} language="yaml" title={`${jobId}.yaml`} />
 			{:else}
 				<p class="text-sm text-slate-500 dark:text-slate-400">No YAML rendered for this job.</p>

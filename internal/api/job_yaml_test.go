@@ -215,3 +215,82 @@ steps:
 		t.Fatalf("explicit DAG round-trip mismatch:\n--- got ---\n%s\n--- want ---\n%s", preview.YAML, document)
 	}
 }
+
+func TestJobYAMLImportCanonicalizesOnDefaults(t *testing.T) {
+	env := newTestEnv(t)
+	repo := env.createRepositoryViaStore("repo", "/data/repo", "secret")
+	env.createBackupViaStore("photos-daily", repo, "/data/photos")
+	tests := map[string]struct {
+		document  string
+		canonical string
+	}{
+		"only cron": {
+			document: `version: 1
+name: cron-only-api
+on:
+  cron: "0 3 * * *"
+steps:
+  - id: run_photos
+    uses: backup
+    with:
+      backup_name: photos-daily
+`,
+			canonical: `version: 1
+name: cron-only-api
+on:
+  cron: "0 3 * * *"
+  timezone: UTC
+  overlap: skip
+steps:
+  - id: run_photos
+    uses: backup
+    with:
+      backup_name: photos-daily
+`,
+		},
+		"cron and timezone": {
+			document: `version: 1
+name: timezone-only-api
+on:
+  cron: "30 2 * * 1"
+  timezone: Europe/Berlin
+steps:
+  - id: run_photos
+    uses: backup
+    with:
+      backup_name: photos-daily
+`,
+			canonical: `version: 1
+name: timezone-only-api
+on:
+  cron: "30 2 * * 1"
+  timezone: Europe/Berlin
+  overlap: skip
+steps:
+  - id: run_photos
+    uses: backup
+    with:
+      backup_name: photos-daily
+`,
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			rec := env.request(http.MethodPost, "/api/v1/jobs/import-yaml", map[string]any{"yaml": test.document})
+			if rec.Code != http.StatusCreated {
+				t.Fatalf("import status = %d: %s", rec.Code, rec.Body.String())
+			}
+			var created jobResponse
+			decodeBody(t, rec, &created)
+			rec = env.request(http.MethodGet, "/api/v1/jobs/"+created.ID+"/yaml", nil)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("get yaml status = %d: %s", rec.Code, rec.Body.String())
+			}
+			var preview jobYAMLResponse
+			decodeBody(t, rec, &preview)
+			if preview.YAML != test.canonical {
+				t.Fatalf("on defaults round-trip mismatch:\n--- got ---\n%s\n--- want ---\n%s", preview.YAML, test.canonical)
+			}
+		})
+	}
+}

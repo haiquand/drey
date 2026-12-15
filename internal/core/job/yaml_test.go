@@ -482,6 +482,46 @@ steps:
     with:
       backup_name: a
 `,
+		"subsecond timeout 500ms": `version: 1
+name: bad
+steps:
+  - id: a
+    uses: backup
+    timeout: 500ms
+    with:
+      backup_name: a
+`,
+		"subsecond timeout 1500ms": `version: 1
+name: bad
+steps:
+  - id: a
+    uses: backup
+    timeout: 1500ms
+    with:
+      backup_name: a
+`,
+		"subsecond retry interval 500ms": `version: 1
+name: bad
+steps:
+  - id: a
+    uses: backup
+    retry:
+      limit: 1
+      interval: 500ms
+    with:
+      backup_name: a
+`,
+		"subsecond retry interval 1500ms": `version: 1
+name: bad
+steps:
+  - id: a
+    uses: backup
+    retry:
+      limit: 1
+      interval: 1500ms
+    with:
+      backup_name: a
+`,
 	}
 	for name, doc := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -552,5 +592,128 @@ steps:
 	}
 	if node := plan.Node("first"); node == nil || node.Step.Params["backup_id"] != "bkp-photos" {
 		t.Fatalf("first compiled node = %+v", node)
+	}
+}
+
+func TestYAMLRoundTripOnDefaults(t *testing.T) {
+	resolver := newFakeResolver()
+	resolver.addBackup("photos-daily", "bkp-photos")
+	tests := map[string]struct {
+		source    string
+		canonical string
+	}{
+		"only cron": {
+			source: `version: 1
+name: cron-only
+on:
+  cron: "0 3 * * *"
+steps:
+  - id: run_photos
+    uses: backup
+    with:
+      backup_name: photos-daily
+`,
+			canonical: `version: 1
+name: cron-only
+on:
+  cron: "0 3 * * *"
+  timezone: UTC
+  overlap: skip
+steps:
+  - id: run_photos
+    uses: backup
+    with:
+      backup_name: photos-daily
+`,
+		},
+		"cron and timezone": {
+			source: `version: 1
+name: timezone-only
+on:
+  cron: "30 2 * * 1"
+  timezone: Europe/Berlin
+steps:
+  - id: run_photos
+    uses: backup
+    with:
+      backup_name: photos-daily
+`,
+			canonical: `version: 1
+name: timezone-only
+on:
+  cron: "30 2 * * 1"
+  timezone: Europe/Berlin
+  overlap: skip
+steps:
+  - id: run_photos
+    uses: backup
+    with:
+      backup_name: photos-daily
+`,
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			formatted, err := job.FormatYAML(test.source)
+			if err != nil {
+				t.Fatalf("FormatYAML(source) error = %v", err)
+			}
+			if string(formatted) != test.canonical {
+				t.Fatalf("FormatYAML(source) mismatch:\n--- got ---\n%s\n--- want ---\n%s", formatted, test.canonical)
+			}
+			compiled, err := job.CompileYAML(context.Background(), test.source, resolver)
+			if err != nil {
+				t.Fatalf("CompileYAML() error = %v", err)
+			}
+			if compiled.On == nil || compiled.On.Timezone != testTimezoneFor(test.canonical) || compiled.On.Overlap != "skip" {
+				t.Fatalf("compiled.On = %+v", compiled.On)
+			}
+			stored := simulateDB(t, compiled)
+			rendered, err := job.RenderYAML(context.Background(), stored, resolver)
+			if err != nil {
+				t.Fatalf("RenderYAML() error = %v", err)
+			}
+			reformatted, err := job.FormatYAML(rendered)
+			if err != nil {
+				t.Fatalf("FormatYAML(rendered) error = %v", err)
+			}
+			if string(rendered) != test.canonical || string(reformatted) != test.canonical {
+				t.Fatalf("round-trip mismatch:\n--- rendered ---\n%s\n--- formatted ---\n%s\n--- want ---\n%s", rendered, reformatted, test.canonical)
+			}
+		})
+	}
+}
+
+func testTimezoneFor(canonical string) string {
+	if strings.Contains(canonical, "Europe/Berlin") {
+		return "Europe/Berlin"
+	}
+	return "UTC"
+}
+
+func TestRenderYAMLRawJobYAMLHooksUseNamesDirectly(t *testing.T) {
+	parsed, err := job.ParseYAML([]byte(`version: 1
+name: raw-hooks
+hooks:
+  on_start: [uptime-kuma]
+  on_failure: [alert-webhook]
+steps:
+  - id: run_photos
+    uses: backup
+    with:
+      backup_name: photos-daily
+`))
+	if err != nil {
+		t.Fatalf("ParseYAML() error = %v", err)
+	}
+	for _, input := range []any{parsed, *parsed} {
+		rendered, err := job.RenderYAML(context.Background(), input, nil)
+		if err != nil {
+			t.Fatalf("RenderYAML(raw JobYAML, nil reverse) error = %v", err)
+		}
+		text := string(rendered)
+		if !strings.Contains(text, "on_start: [uptime-kuma]") || !strings.Contains(text, "on_failure: [alert-webhook]") {
+			t.Fatalf("raw YAML hooks were not rendered directly:\n%s", text)
+		}
 	}
 }

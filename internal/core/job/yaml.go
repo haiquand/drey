@@ -507,7 +507,9 @@ func validateJobYAML(job *JobYAML, registry *Registry) (*preparedJob, error) {
 		if _, err := cronParser.Parse(on.Cron); err != nil {
 			return nil, fmt.Errorf("%w: on.cron %q must be a valid 5-field cron expression: %v", ErrInvalidDefinition, on.Cron, err)
 		}
-		if on.Timezone != "" {
+		if on.Timezone == "" {
+			on.Timezone = "UTC"
+		} else {
 			location, err := time.LoadLocation(on.Timezone)
 			if err != nil {
 				return nil, fmt.Errorf("%w: on.timezone %q is not a valid IANA timezone", ErrInvalidDefinition, on.Timezone)
@@ -515,7 +517,9 @@ func validateJobYAML(job *JobYAML, registry *Registry) (*preparedJob, error) {
 			on.Timezone = location.String()
 		}
 		switch on.Overlap {
-		case "", "skip", "queue":
+		case "":
+			on.Overlap = "skip"
+		case "skip", "queue":
 		default:
 			return nil, fmt.Errorf("%w: on.overlap %q must be skip or queue", ErrInvalidDefinition, on.Overlap)
 		}
@@ -576,8 +580,8 @@ func validateJobYAML(job *JobYAML, registry *Registry) (*preparedJob, error) {
 			if err != nil {
 				return nil, fmt.Errorf("%w: step %q timeout %q: %v", ErrInvalidTimeout, id, step.Timeout, err)
 			}
-			if duration <= 0 {
-				return nil, fmt.Errorf("%w: step %q timeout must be positive", ErrInvalidTimeout, id)
+			if duration <= 0 || duration%time.Second != 0 {
+				return nil, fmt.Errorf("%w: step %q timeout %q must be a positive whole number of seconds", ErrInvalidTimeout, id, step.Timeout)
 			}
 			pstep.Timeout = duration
 		}
@@ -591,8 +595,8 @@ func validateJobYAML(job *JobYAML, registry *Registry) (*preparedJob, error) {
 				if err != nil {
 					return nil, fmt.Errorf("%w: step %q retry.interval %q: %v", ErrInvalidRetryPolicy, id, step.Retry.Interval, err)
 				}
-				if duration < 0 {
-					return nil, fmt.Errorf("%w: step %q retry.interval must not be negative", ErrInvalidRetryPolicy, id)
+				if duration <= 0 || duration%time.Second != 0 {
+					return nil, fmt.Errorf("%w: step %q retry.interval %q must be a positive whole number of seconds", ErrInvalidRetryPolicy, id, step.Retry.Interval)
 				}
 				policy.IntervalSec = int(duration / time.Second)
 			}
