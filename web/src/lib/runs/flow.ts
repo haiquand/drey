@@ -308,22 +308,55 @@ export function applyRunEvent(state: RunsState, event: RunEvent): boolean {
 	return isTerminalEvent(event);
 }
 
+export interface RefreshRunOptions {
+	maxAttempts?: number;
+	retryDelayMs?: number;
+}
+
+const REFRESH_RUN_MAX_ATTEMPTS = 5;
+const REFRESH_RUN_RETRY_DELAY_MS = 50;
+
+function retryDelay(ms: number): Promise<void> {
+	if (ms <= 0) return Promise.resolve();
+	return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 /**
  * Refetches one persisted run and upserts it into state. The SSE stream can
  * emit a terminal event before the server persists post-processing such as
  * missing-path warnings, so the runs page calls this after every terminal
- * event to converge on the stored status and summary.
+ * event to converge on the stored status and summary. If the run in state is
+ * already terminal, a lagging non-terminal persisted row must never downgrade
+ * it; retry with bounded backoff until the persisted row is terminal.
  */
 export async function refreshRun(
 	state: RunsState,
 	api: RunApi,
-	runId = state.selectedId
+	runId = state.selectedId,
+	options: RefreshRunOptions = {}
 ): Promise<Run | null> {
 	if (!runId) return null;
+	const current = state.runs.find((run) => run.id === runId);
+	const guardTerminal = current !== undefined && isTerminalStatus(current.status);
 	try {
-		const refreshed = await api.getRun(runId);
-		state.runs = upsertRun(state.runs, refreshed);
-		return refreshed;
+		if (!guardTerminal) {
+			const refreshed = await api.getRun(runId);
+			state.runs = upsertRun(state.runs, refreshed);
+			return refreshed;
+		}
+		const maxAttempts = Math.max(1, options.maxAttempts ?? REFRESH_RUN_MAX_ATTEMPTS);
+		const baseDelay = Math.max(0, options.retryDelayMs ?? REFRESH_RUN_RETRY_DELAY_MS);
+		for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+			const refreshed = await api.getRun(runId);
+			if (isTerminalStatus(refreshed.status)) {
+				state.runs = upsertRun(state.runs, refreshed);
+				return refreshed;
+			}
+			if (attempt < maxAttempts - 1) {
+				await retryDelay(baseDelay * 2 ** attempt);
+			}
+		}
+		return state.runs.find((run) => run.id === runId) ?? current ?? null;
 	} catch (error) {
 		if (state.selectedId === runId) {
 			state.streamError = describeError(error);

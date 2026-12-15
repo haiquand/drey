@@ -239,3 +239,65 @@ func TestBackupSupportsSourceIDAndLegacyFallback(t *testing.T) {
 		t.Fatalf("unknown source patch status = %d, want 404", got)
 	}
 }
+
+func TestUpdateBackupRejectsManualSourcesForBoundBackup(t *testing.T) {
+	env := newTestEnv(t)
+	repository := env.createRepositoryViaStore("bound-patch-repo", "/srv/restic/bp", "p")
+
+	created := env.request(http.MethodPost, "/api/v1/sources", map[string]any{
+		"name": "bound-patch-source", "paths": []string{"/data/a"}, "excludes": []string{"*.tmp"},
+	})
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create source status = %d: %s", created.Code, created.Body.String())
+	}
+	var source sourceResponse
+	decodeBody(t, created, &source)
+
+	backupRec := env.request(http.MethodPost, "/api/v1/backups", map[string]any{
+		"name": "bound-patch-backup", "repo_id": repository.ID, "source_id": source.ID,
+	})
+	if backupRec.Code != http.StatusCreated {
+		t.Fatalf("create backup status = %d: %s", backupRec.Code, backupRec.Body.String())
+	}
+	var bound backupResponse
+	decodeBody(t, backupRec, &bound)
+
+	for _, payload := range []map[string]any{
+		{"sources": []string{"/manual/override"}},
+		{"excludes": []string{"manual"}},
+		{"sources": []string{"/manual/override"}, "excludes": []string{"manual"}},
+	} {
+		rec := env.request(http.MethodPatch, "/api/v1/backups/"+bound.ID, payload)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("patch bound sources status = %d, want 400: %s", rec.Code, rec.Body.String())
+		}
+		if !strings.Contains(rec.Body.String(), "source_id") || !strings.Contains(rec.Body.String(), "bound source") {
+			t.Fatalf("patch bound sources body = %s, want bound source explanation", rec.Body.String())
+		}
+	}
+
+	got := env.request(http.MethodGet, "/api/v1/backups/"+bound.ID, nil)
+	if got.Code != http.StatusOK {
+		t.Fatalf("get backup status = %d: %s", got.Code, got.Body.String())
+	}
+	var after backupResponse
+	decodeBody(t, got, &after)
+	if after.SourceID != source.ID || len(after.Sources) != 1 || after.Sources[0] != "/data/a" ||
+		len(after.Excludes) != 1 || after.Excludes[0] != "*.tmp" {
+		t.Fatalf("bound backup mirror mutated after rejected patch: %+v", after)
+	}
+
+	// Clearing source_id allows manual sources/excludes again.
+	cleared := env.request(http.MethodPatch, "/api/v1/backups/"+bound.ID, map[string]any{
+		"source_id": "", "sources": []string{"/manual/override"}, "excludes": []string{"manual"},
+	})
+	if cleared.Code != http.StatusOK {
+		t.Fatalf("clear source_id patch status = %d: %s", cleared.Code, cleared.Body.String())
+	}
+	var manual backupResponse
+	decodeBody(t, cleared, &manual)
+	if manual.SourceID != "" || len(manual.Sources) != 1 || manual.Sources[0] != "/manual/override" ||
+		len(manual.Excludes) != 1 || manual.Excludes[0] != "manual" {
+		t.Fatalf("manual backup after clearing source_id = %+v", manual)
+	}
+}

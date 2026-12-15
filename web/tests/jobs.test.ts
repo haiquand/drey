@@ -46,6 +46,16 @@ import { emptyScheduleForm } from '../src/lib/schedule';
 
 const CREATED_AT = '2026-01-02T03:04:05Z';
 
+function deferred<T>() {
+	let resolve!: (value: T) => void;
+	let reject!: (reason?: unknown) => void;
+	const promise = new Promise<T>((res, rej) => {
+		resolve = res;
+		reject = rej;
+	});
+	return { promise, resolve, reject };
+}
+
 function job(overrides: Partial<Job> = {}): Job {
 	return {
 		id: 'proc-1',
@@ -562,6 +572,61 @@ describe('job YAML preview state isolation', () => {
 		expect(state.jobId).toBe('proc-3');
 		expect(state.yaml).toBe('');
 		expect(state.error).toBe('job not found');
+	});
+
+	it('ignores a stale A resolution after A -> B -> A when the newer A has settled', async () => {
+		const state = createJobYamlState();
+		const api = createFakeApi();
+		const firstA = deferred<string>();
+		const latestA = deferred<string>();
+		api.getJobYaml = vi
+			.fn()
+			.mockImplementationOnce(() => firstA.promise)
+			.mockImplementationOnce(async () => 'version: 1\nname: B\n')
+			.mockImplementationOnce(() => latestA.promise);
+
+		const stale = loadJobYaml(state, api, 'A');
+		await loadJobYaml(state, api, 'B');
+		const latest = loadJobYaml(state, api, 'A');
+		latestA.resolve('version: 1\nname: A latest\n');
+		await expect(latest).resolves.toBe('version: 1\nname: A latest\n');
+		expect(state).toMatchObject({
+			jobId: 'A',
+			yaml: 'version: 1\nname: A latest\n',
+			loading: false,
+			error: null
+		});
+
+		firstA.resolve('version: 1\nname: A stale\n');
+		await expect(stale).resolves.toBeNull();
+		expect(state.yaml).toBe('version: 1\nname: A latest\n');
+		expect(state.loading).toBe(false);
+		expect(state.error).toBeNull();
+	});
+
+	it('ignores a stale A rejection after A -> B -> A when the newer A has settled', async () => {
+		const state = createJobYamlState();
+		const api = createFakeApi();
+		const firstA = deferred<string>();
+		const latestA = deferred<string>();
+		api.getJobYaml = vi
+			.fn()
+			.mockImplementationOnce(() => firstA.promise)
+			.mockImplementationOnce(async () => 'version: 1\nname: B\n')
+			.mockImplementationOnce(() => latestA.promise);
+
+		const stale = loadJobYaml(state, api, 'A');
+		await loadJobYaml(state, api, 'B');
+		const latest = loadJobYaml(state, api, 'A');
+		latestA.resolve('version: 1\nname: A latest\n');
+		await expect(latest).resolves.toBe('version: 1\nname: A latest\n');
+
+		firstA.reject(new Error('stale A failed'));
+		await expect(stale).resolves.toBeNull();
+		expect(state.jobId).toBe('A');
+		expect(state.yaml).toBe('version: 1\nname: A latest\n');
+		expect(state.loading).toBe(false);
+		expect(state.error).toBeNull();
 	});
 
 	it('guards detail rendering on the current job id', () => {

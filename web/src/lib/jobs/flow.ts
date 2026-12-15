@@ -625,11 +625,24 @@ export async function fetchJobYaml(api: JobApi, id: string): Promise<string> {
 	return yamlLoader(api)(id);
 }
 
+const jobYamlRequestTokens = new WeakMap<JobYamlState, number>();
+
+function nextJobYamlRequestToken(state: JobYamlState): number {
+	const token = (jobYamlRequestTokens.get(state) ?? 0) + 1;
+	jobYamlRequestTokens.set(state, token);
+	return token;
+}
+
+function isCurrentJobYamlRequest(state: JobYamlState, id: string, token: number): boolean {
+	return state.jobId === id && jobYamlRequestTokens.get(state) === token;
+}
+
 export async function loadJobYaml(
 	state: JobYamlState,
 	api: JobApi,
 	id: string
 ): Promise<string | null> {
+	const token = nextJobYamlRequestToken(state);
 	if (state.jobId !== id) {
 		state.yaml = '';
 		state.jobId = id;
@@ -638,17 +651,17 @@ export async function loadJobYaml(
 	state.error = null;
 	try {
 		const yaml = await yamlLoader(api)(id);
-		if (state.jobId !== id) return null;
+		if (!isCurrentJobYamlRequest(state, id, token)) return null;
 		state.yaml = yaml;
 		return yaml;
 	} catch (error) {
-		if (state.jobId === id) {
+		if (isCurrentJobYamlRequest(state, id, token)) {
 			state.yaml = '';
 			state.error = describeError(error);
 		}
 		return null;
 	} finally {
-		if (state.jobId === id) state.loading = false;
+		if (isCurrentJobYamlRequest(state, id, token)) state.loading = false;
 	}
 }
 

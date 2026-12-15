@@ -385,6 +385,77 @@ describe('runs state and status handling', () => {
 		]);
 	});
 
+	it('never downgrades a terminal run to a lagging non-terminal row', async () => {
+		const api = createFakeApi();
+		const state = createRunsState();
+		await loadRuns(state, api);
+		await selectRun(state, api, 'run-1');
+		applyRunEvent(state, {
+			type: 'run.completed',
+			run_id: 'run-1',
+			status: 'completed',
+			exit_code: 0,
+			time: '2026-01-02T03:10:00Z',
+			message: 'completed'
+		});
+		expect(selectedRun(state)?.status).toBe('completed');
+
+		vi.mocked(api.getRun)
+			.mockResolvedValueOnce(run({ id: 'run-1', status: 'running', cancelable: true }))
+			.mockResolvedValueOnce(
+				run({
+					id: 'run-1',
+					status: 'completed_with_warnings',
+					exit_code: 0,
+					finished_at: '2026-01-02T03:10:01Z',
+					cancelable: false,
+					summary: {
+						warnings: [
+							{
+								message: 'source path does not exist: /lagging/path',
+								source: 'path_missing',
+								item: '/lagging/path'
+							}
+						]
+					}
+				})
+			);
+
+		const refreshed = await refreshRun(state, api, 'run-1', { retryDelayMs: 0 });
+
+		expect(api.getRun).toHaveBeenCalledTimes(2);
+		expect(refreshed?.status).toBe('completed_with_warnings');
+		expect(selectedRun(state)?.status).toBe('completed_with_warnings');
+		expect(runWarnings(selectedRun(state) ?? {})).toEqual([
+			'source path does not exist: /lagging/path'
+		]);
+	});
+
+	it('keeps the terminal row when bounded retries only return non-terminal rows', async () => {
+		const api = createFakeApi();
+		const state = createRunsState();
+		await loadRuns(state, api);
+		await selectRun(state, api, 'run-1');
+		applyRunEvent(state, {
+			type: 'run.completed',
+			run_id: 'run-1',
+			status: 'completed',
+			exit_code: 0,
+			time: '2026-01-02T03:10:00Z',
+			message: 'completed'
+		});
+		vi.mocked(api.getRun).mockResolvedValue(
+			run({ id: 'run-1', status: 'running', cancelable: true })
+		);
+
+		const refreshed = await refreshRun(state, api, 'run-1', { retryDelayMs: 0 });
+
+		expect(api.getRun).toHaveBeenCalledTimes(5);
+		expect(refreshed?.status).toBe('completed');
+		expect(selectedRun(state)?.status).toBe('completed');
+		expect(selectedRun(state)?.cancelable).toBe(false);
+	});
+
 	it('refreshes the persisted run from connectRun after a terminal event', () => {
 		expect(runsPageSource).toContain("from '$lib/runs/sse'");
 		expect(runsPageSource).toContain('sawTerminalEvent = true');

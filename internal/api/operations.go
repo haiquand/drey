@@ -607,6 +607,13 @@ func (s *Server) createBackup(ctx context.Context, in *createBackupInput) (*back
 }
 
 func (s *Server) updateBackup(ctx context.Context, in *updateBackupInput) (*backupOutput, error) {
+	current, err := s.store.GetBackup(ctx, in.BackupID)
+	if err != nil {
+		return nil, apiError(err)
+	}
+	if current.SourceID != "" && in.Body.SourceID == nil && (in.Body.Sources != nil || in.Body.Excludes != nil) {
+		return nil, huma.Error400BadRequest("backup sources and excludes are managed by the bound source; clear source_id to edit them manually")
+	}
 	params := store.UpdateBackupParams{
 		Name:      trimmedPointer(in.Body.Name),
 		RepoID:    trimmedPointer(in.Body.RepoID),
@@ -648,10 +655,6 @@ func (s *Server) updateBackup(ctx context.Context, in *updateBackupInput) (*back
 		}
 	}
 	if in.Body.Schedule != nil {
-		current, err := s.store.GetBackup(ctx, in.BackupID)
-		if err != nil {
-			return nil, apiError(err)
-		}
 		schedule, err := scheduleFromRequest("backup", mergeScheduleRequest(current.Schedule, in.Body.Schedule))
 		if err != nil {
 			return nil, huma.Error400BadRequest(err.Error())
