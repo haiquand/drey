@@ -140,6 +140,7 @@ describe('overview state', () => {
 		expect(overviewPageSource).toContain('href={issue.href}');
 		expect(overviewPageSource).toContain('Open run');
 		expect(overviewPageSource).toContain('issue.warnings');
+		expect(overviewPageSource).toContain('extraIssueMessage');
 		expect(overviewPageSource).not.toContain('listSnapshots');
 	});
 

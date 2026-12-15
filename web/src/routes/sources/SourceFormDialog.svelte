@@ -90,7 +90,7 @@
 		loadingRoot = true;
 		treeError = null;
 		try {
-			const tree = await browseTree?.();
+			const tree = await browseTree?.(undefined, true);
 			if (requestSeq !== rootRequestSeq) return;
 			rootNodes = (tree?.entries ?? []).map(toEntry);
 			treeTruncated = tree?.truncated ?? false;
@@ -235,7 +235,7 @@
 				</div>
 				{#if selectedPaths.length === 0}
 					<p class="text-xs text-slate-500 dark:text-slate-400">
-						Select directories from the tree below or add an absolute path manually.
+						Select directories or files from the tree below, or add an absolute path manually.
 					</p>
 				{:else}
 					<ul class="flex flex-wrap gap-2" aria-label="Selected source paths">

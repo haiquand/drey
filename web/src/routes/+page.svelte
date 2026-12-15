@@ -33,6 +33,14 @@
 		const date = new Date(value);
 		return Number.isNaN(date.getTime()) ? value : issueTimeFormatter.format(date);
 	}
+
+	function extraIssueMessage(issue: { message: string; warnings: string[] }): string {
+		let remainder = issue.message;
+		for (const warning of issue.warnings) {
+			remainder = remainder.split(warning).join('');
+		}
+		return remainder.replace(/^[\s;·-]+|[\s;·-]+$/g, '');
+	}
 </script>
 
 <div class="space-y-6">
@@ -133,8 +141,10 @@
 											<li class="break-words">{warning}</li>
 										{/each}
 									</ul>
-									{#if !issue.warnings.includes(issue.message) && issue.message}
-										<p class="mt-1 break-words text-xs text-slate-600 dark:text-slate-300">{issue.message}</p>
+									{#if extraIssueMessage(issue)}
+										<p class="mt-1 break-words text-xs text-slate-600 dark:text-slate-300">
+											{extraIssueMessage(issue)}
+										</p>
 									{/if}
 								{:else}
 									<p class="mt-1 break-words text-xs text-slate-600 dark:text-slate-300">{issue.message}</p>

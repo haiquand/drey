@@ -53,6 +53,7 @@ export interface SourcesState {
 	sources: Source[];
 	selectedId: string | null;
 	mutating: boolean;
+	deleteConflict: boolean;
 }
 
 export function createSourcesState(): SourcesState {
@@ -61,7 +62,8 @@ export function createSourcesState(): SourcesState {
 		error: null,
 		sources: [],
 		selectedId: null,
-		mutating: false
+		mutating: false,
+		deleteConflict: false
 	};
 }
 
@@ -203,6 +205,7 @@ export function isConflictError(error: unknown): boolean {
 export async function loadSources(state: SourcesState, api: SourcesApi): Promise<void> {
 	state.loading = true;
 	state.error = null;
+	state.deleteConflict = false;
 	try {
 		const sources = sortSources(await api.listSources());
 		state.sources = sources;
@@ -228,6 +231,7 @@ export async function createSource(
 	}
 	state.mutating = true;
 	state.error = null;
+	state.deleteConflict = false;
 	try {
 		const created = await api.createSource(validation.payload);
 		state.sources = sortSources([...state.sources, created]);
@@ -254,6 +258,7 @@ export async function updateSource(
 	}
 	state.mutating = true;
 	state.error = null;
+	state.deleteConflict = false;
 	try {
 		const updated = await api.updateSource(sourceId, validation.payload);
 		state.sources = sortSources(
@@ -275,6 +280,7 @@ export async function deleteSource(
 ): Promise<boolean> {
 	state.mutating = true;
 	state.error = null;
+	state.deleteConflict = false;
 	try {
 		await api.deleteSource(sourceId);
 		state.sources = state.sources.filter((source) => source.id !== sourceId);
@@ -284,8 +290,10 @@ export async function deleteSource(
 		return true;
 	} catch (error) {
 		if (isConflictError(error)) {
+			state.deleteConflict = true;
 			state.error = SOURCE_DELETE_CONFLICT_MESSAGE;
 		} else {
+			state.deleteConflict = false;
 			state.error = describeError(error);
 		}
 		return false;

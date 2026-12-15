@@ -17,6 +17,7 @@
 		loadRuns,
 		backupName,
 		repositoryName,
+		refreshRun,
 		runStatusMeta,
 		runWarnings,
 		selectRun,
@@ -72,6 +73,7 @@
 
 		const controller = new AbortController();
 		streamController = controller;
+		let sawTerminalEvent = false;
 		try {
 			await streamRunEvents({
 				runID: runId,
@@ -86,7 +88,10 @@
 				onEvent: (event) => {
 					if (runsState.selectedId !== runId) return;
 					const terminal = applyRunEvent(runsState, event);
-					if (terminal) runsState.streamState = 'closed';
+					if (terminal) {
+						sawTerminalEvent = true;
+						runsState.streamState = 'closed';
+					}
 				}
 			});
 			if (
@@ -95,6 +100,13 @@
 				runsState.streamState !== 'closed'
 			) {
 				runsState.streamState = 'closed';
+			}
+			// The core event bus emits run.completed before the API persists
+			// missing-path warnings and promotes the status to
+			// completed_with_warnings. Refetch the stored run after terminal
+			// events so the live view converges on the authoritative row.
+			if (sawTerminalEvent && !controller.signal.aborted) {
+				await refreshRun(runsState, api, runId);
 			}
 		} catch (error) {
 			if (runsState.selectedId === runId && !controller.signal.aborted) {

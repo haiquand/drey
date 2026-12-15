@@ -233,6 +233,7 @@ describe('sources CRUD flow', () => {
 
 		expect(deleted).toBe(false);
 		expect(state.sources).toHaveLength(1);
+		expect(state.deleteConflict).toBe(true);
 		expect(state.error).toBe(SOURCE_DELETE_CONFLICT_MESSAGE);
 		expect(state.error).toContain('backup');
 	});
@@ -284,9 +285,13 @@ describe('sources UI source contracts', () => {
 		expect(sourcesPageSource).toContain('SourceFormDialog');
 		expect(sourcesPageSource).toContain('createSourcesApi');
 		expect(sourcesPageSource).toContain('ConfirmDialog');
+		expect(sourcesPageSource).toContain('sourceState.deleteConflict');
+		expect(sourcesPageSource).not.toMatch(/\/conflict\/i/);
 		expect(sourcesPageSource).toContain('$lib/components/ui/button');
 		expect(sourceFormSource).toContain('FileTree');
 		expect(sourceFormSource).toContain('browseTree');
+		expect(sourceFormSource).toContain('browseTree?.(undefined, true)');
+		expect(sourceFormSource).toContain('browseTree?.(path, true)');
 		expect(sourceFormSource).toContain('selectedPaths');
 		expect(sourceFormSource).toContain('excludes');
 		expect(sourceFormSource).toContain('untrack');

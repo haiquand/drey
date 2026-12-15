@@ -77,17 +77,20 @@ export function warningMessages(value: unknown): string[] {
 	return messages;
 }
 
-/** Reads persisted warnings from a RunResponse summary document. */
-export function runWarnings(run: { summary?: unknown }): string[] {
-	const summary = run.summary;
-	if (!summary || typeof summary !== 'object') return [];
-	const doc = summary as { warnings?: unknown; restic?: { warnings?: unknown } };
+/** Reads persisted warnings from a RunResponse summary document (or top-level field). */
+export function runWarnings(run: { summary?: unknown; warnings?: unknown }): string[] {
 	const messages: string[] = [];
-	for (const message of [
-		...warningMessages(doc.warnings),
-		...warningMessages(doc.restic?.warnings)
-	]) {
-		if (!messages.includes(message)) messages.push(message);
+	const add = (value: unknown) => {
+		for (const message of warningMessages(value)) {
+			if (!messages.includes(message)) messages.push(message);
+		}
+	};
+	add(run.warnings);
+	const summary = run.summary;
+	if (summary && typeof summary === 'object') {
+		const doc = summary as { warnings?: unknown; restic?: { warnings?: unknown } };
+		add(doc.warnings);
+		add(doc.restic?.warnings);
 	}
 	return messages;
 }
@@ -183,7 +186,15 @@ export function isTerminalStatus(status: string): boolean {
 }
 
 export function isTerminalEvent(event: RunEvent): boolean {
-	return event.type === 'run.completed' || event.type === 'run.failed';
+	if (
+		event.type === 'run.completed' ||
+		event.type === 'run.failed' ||
+		event.type === 'run.canceled' ||
+		event.type === 'run.interrupted'
+	) {
+		return true;
+	}
+	return typeof event.status === 'string' && isTerminalStatus(event.status);
 }
 
 export function selectedRun(state: RunsState): Run | undefined {
@@ -295,6 +306,30 @@ export function applyRunEvent(state: RunsState, event: RunEvent): boolean {
 		}
 	}
 	return isTerminalEvent(event);
+}
+
+/**
+ * Refetches one persisted run and upserts it into state. The SSE stream can
+ * emit a terminal event before the server persists post-processing such as
+ * missing-path warnings, so the runs page calls this after every terminal
+ * event to converge on the stored status and summary.
+ */
+export async function refreshRun(
+	state: RunsState,
+	api: RunApi,
+	runId = state.selectedId
+): Promise<Run | null> {
+	if (!runId) return null;
+	try {
+		const refreshed = await api.getRun(runId);
+		state.runs = upsertRun(state.runs, refreshed);
+		return refreshed;
+	} catch (error) {
+		if (state.selectedId === runId) {
+			state.streamError = describeError(error);
+		}
+		return null;
+	}
 }
 
 export async function cancelRun(

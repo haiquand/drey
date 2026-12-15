@@ -37,6 +37,7 @@
 
 	function openCreate(): void {
 		sourceState.error = null;
+		sourceState.deleteConflict = false;
 		formTarget = null;
 		formMode = 'create';
 		formOpen = true;
@@ -44,6 +45,7 @@
 
 	function openEdit(source: Source): void {
 		sourceState.error = null;
+		sourceState.deleteConflict = false;
 		formTarget = source;
 		formMode = 'edit';
 		formOpen = true;
@@ -51,6 +53,7 @@
 
 	function requestDelete(source: Source): void {
 		sourceState.error = null;
+		sourceState.deleteConflict = false;
 		deleteTarget = source;
 		deleteOpen = true;
 	}
@@ -77,11 +80,8 @@
 	function selectSource(id: string): void {
 		sourceState.selectedId = id;
 		sourceState.error = null;
+		sourceState.deleteConflict = false;
 	}
-
-	const deletionConflict = $derived(
-		Boolean(sourceState.error && /referenced by|backup|conflict/i.test(sourceState.error))
-	);
 </script>
 
 <div class="space-y-6">
@@ -97,8 +97,10 @@
 	</div>
 
 	{#if sourceState.error}
-		<Alert.Root variant={deletionConflict ? 'default' : 'destructive'}>
-			<Alert.Title>{deletionConflict ? 'Source deletion blocked' : 'Source operation failed'}</Alert.Title>
+		<Alert.Root variant={sourceState.deleteConflict ? 'default' : 'destructive'}>
+			<Alert.Title>
+				{sourceState.deleteConflict ? 'Source deletion blocked' : 'Source operation failed'}
+			</Alert.Title>
 			<Alert.Description>{sourceState.error}</Alert.Description>
 		</Alert.Root>
 	{/if}

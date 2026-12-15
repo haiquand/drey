@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import runsPageSource from '../src/routes/runs/+page.svelte?raw';
 import {
 	applyRunEvent,
 	cancelRun,
@@ -9,6 +10,7 @@ import {
 	isTerminalStatus,
 	loadRuns,
 	backupName,
+	refreshRun,
 	repositoryName,
 	runStatusMeta,
 	runWarnings,
@@ -329,6 +331,64 @@ describe('runs state and status handling', () => {
 		});
 		const selected = selectedRun(state);
 		expect(runWarnings(selected ?? {})).toEqual(['source path does not exist: /gone']);
+	});
+
+	it('refetches the persisted run after a terminal SSE event to pick up warnings', async () => {
+		const api = createFakeApi();
+		const state = createRunsState();
+		await loadRuns(state, api);
+		await selectRun(state, api, 'run-1');
+
+		const terminal = applyRunEvent(state, {
+			type: 'run.completed',
+			run_id: 'run-1',
+			status: 'completed',
+			exit_code: 0,
+			time: '2026-01-02T03:10:00Z',
+			message: 'completed'
+		});
+		expect(terminal).toBe(true);
+		expect(selectedRun(state)?.status).toBe('completed');
+		expect(runWarnings(selectedRun(state) ?? {})).toEqual([]);
+
+		vi.mocked(api.getRun).mockResolvedValueOnce(
+			run({
+				id: 'run-1',
+				status: 'completed_with_warnings',
+				exit_code: 0,
+				finished_at: '2026-01-02T03:10:01Z',
+				cancelable: false,
+				summary: {
+					warnings: [
+						{
+							message: 'source path does not exist: /missing/path',
+							source: 'path_missing',
+							item: '/missing/path'
+						}
+					]
+				}
+			})
+		);
+
+		const refreshed = await refreshRun(state, api, 'run-1');
+
+		expect(api.getRun).toHaveBeenCalledWith('run-1');
+		expect(refreshed?.status).toBe('completed_with_warnings');
+		expect(selectedRun(state)).toMatchObject({
+			status: 'completed_with_warnings',
+			exit_code: 0,
+			finished_at: '2026-01-02T03:10:01Z',
+			cancelable: false
+		});
+		expect(runWarnings(selectedRun(state) ?? {})).toEqual([
+			'source path does not exist: /missing/path'
+		]);
+	});
+
+	it('refreshes the persisted run from connectRun after a terminal event', () => {
+		expect(runsPageSource).toContain("from '$lib/runs/sse'");
+		expect(runsPageSource).toContain('sawTerminalEvent = true');
+		expect(runsPageSource).toContain('await refreshRun(runsState, api, runId)');
 	});
 
 	it('formats durations defensively', () => {
