@@ -49,6 +49,54 @@ export interface RunSummary {
 	backup_end?: string;
 	snapshot_id?: string;
 	dry_run?: boolean;
+	warnings?: unknown;
+	restic?: { warnings?: unknown } & Record<string, unknown>;
+	[key: string]: unknown;
+}
+
+/** Extracts a display message from a persisted or streamed run warning. */
+export function warningMessage(warning: unknown): string {
+	if (typeof warning === 'string') return warning.trim();
+	if (warning && typeof warning === 'object') {
+		const record = warning as RunWarning & { message?: unknown };
+		if (typeof record.message === 'string' && record.message.trim()) return record.message.trim();
+		if (typeof record.item === 'string' && record.item.trim()) return record.item.trim();
+	}
+	return '';
+}
+
+/** Normalizes warning lists that may contain strings or core.Warning objects. */
+export function warningMessages(value: unknown): string[] {
+	if (typeof value === 'string') return value.trim() ? [value.trim()] : [];
+	if (!Array.isArray(value)) return [];
+	const messages: string[] = [];
+	for (const item of value) {
+		const message = warningMessage(item);
+		if (message && !messages.includes(message)) messages.push(message);
+	}
+	return messages;
+}
+
+/** Reads persisted warnings from a RunResponse summary document (or top-level field). */
+export function runWarnings(run: { summary?: unknown; warnings?: unknown }): string[] {
+	const messages: string[] = [];
+	const add = (value: unknown) => {
+		for (const message of warningMessages(value)) {
+			if (!messages.includes(message)) messages.push(message);
+		}
+	};
+	add(run.warnings);
+	const summary = run.summary;
+	if (summary && typeof summary === 'object') {
+		const doc = summary as { warnings?: unknown; restic?: { warnings?: unknown } };
+		add(doc.warnings);
+		add(doc.restic?.warnings);
+	}
+	return messages;
+}
+
+export function hasMissingPathWarning(messages: string[]): boolean {
+	return messages.some((message) => /source path does not exist|missing/i.test(message));
 }
 
 /** The transport-agnostic event written by the Go SSE endpoint. */
@@ -138,7 +186,15 @@ export function isTerminalStatus(status: string): boolean {
 }
 
 export function isTerminalEvent(event: RunEvent): boolean {
-	return event.type === 'run.completed' || event.type === 'run.failed';
+	if (
+		event.type === 'run.completed' ||
+		event.type === 'run.failed' ||
+		event.type === 'run.canceled' ||
+		event.type === 'run.interrupted'
+	) {
+		return true;
+	}
+	return typeof event.status === 'string' && isTerminalStatus(event.status);
 }
 
 export function selectedRun(state: RunsState): Run | undefined {
@@ -231,6 +287,15 @@ export function applyRunEvent(state: RunsState, event: RunEvent): boolean {
 				next.snapshot_id = event.snapshot_id;
 			}
 			if (event.summary) next.summary = event.summary;
+			if (event.warnings && event.warnings.length > 0) {
+				const current =
+					next.summary && typeof next.summary === 'object'
+						? { ...(next.summary as RunSummary) }
+						: ({} as RunSummary);
+				const existing = Array.isArray(current.warnings) ? current.warnings : [];
+				current.warnings = [...existing, ...event.warnings];
+				next.summary = current;
+			}
 			if (event.error) next.error = event.error;
 			if (event.type === 'run.failed' && !next.error && event.message) next.error = event.message;
 			if (isTerminalEvent(event)) {
@@ -241,6 +306,30 @@ export function applyRunEvent(state: RunsState, event: RunEvent): boolean {
 		}
 	}
 	return isTerminalEvent(event);
+}
+
+/**
+ * Refetches one persisted run and upserts it into state. The SSE stream can
+ * emit a terminal event before the server persists post-processing such as
+ * missing-path warnings, so the runs page calls this after every terminal
+ * event to converge on the stored status and summary.
+ */
+export async function refreshRun(
+	state: RunsState,
+	api: RunApi,
+	runId = state.selectedId
+): Promise<Run | null> {
+	if (!runId) return null;
+	try {
+		const refreshed = await api.getRun(runId);
+		state.runs = upsertRun(state.runs, refreshed);
+		return refreshed;
+	} catch (error) {
+		if (state.selectedId === runId) {
+			state.streamError = describeError(error);
+		}
+		return null;
+	}
 }
 
 export async function cancelRun(

@@ -1,4 +1,5 @@
 import type { components } from '$lib/api/schema';
+import { runWarnings } from '$lib/runs/flow';
 
 export type StateResponse = components['schemas']['StateResponse'];
 export type StateCounts = components['schemas']['StateCountsResponse'];
@@ -66,18 +67,31 @@ export function describeError(error: unknown): string {
 	return 'The request failed. Check the connection and try again.';
 }
 
+function combinedMessage(base: string, warnings: string[]): string {
+	const trimmed = base.trim();
+	if (warnings.length === 0) return trimmed;
+	const missing = warnings.filter((warning) => !trimmed.includes(warning));
+	if (missing.length === 0) return trimmed;
+	return trimmed ? `${trimmed}; ${missing.join('; ')}` : missing.join('; ');
+}
+
 export function overviewIssues(state: StateResponse): OverviewIssue[] {
-	return (state.recent_issues ?? []).map((issue) => {
+	const issues: OverviewIssue[] = [];
+	const seen = new Set<string>();
+	const backupNames = new Map<string, string>();
+	for (const backup of state.backups ?? []) backupNames.set(backup.id, backup.name);
+
+	for (const issue of state.recent_issues ?? []) {
 		const warnings = issue.warnings ?? [];
 		const isWarning =
 			issue.status.includes('warning') || (issue.status !== 'failed' && warnings.length > 0);
-		return {
+		issues.push({
 			id: issue.id,
 			kind: issue.kind,
 			name: issue.name,
 			status: issue.status,
 			operation: issue.operation ?? '',
-			message: issue.message,
+			message: combinedMessage(issue.message ?? '', warnings),
 			warnings,
 			timestamp: issue.timestamp,
 			href:
@@ -85,8 +99,39 @@ export function overviewIssues(state: StateResponse): OverviewIssue[] {
 					? `/jobs/runs/${encodeURIComponent(issue.id)}`
 					: `/runs?run=${encodeURIComponent(issue.id)}`,
 			tone: isWarning ? 'warning' : 'danger'
-		};
-	});
+		});
+		seen.add(issue.id);
+	}
+
+	// Backup runs promoted to completed_with_warnings (for example a missing
+	// source path) are not part of recent_issues, but /state still returns them
+	// in recent_runs. Surface their persisted summary warnings on Overview.
+	for (const run of state.recent_runs ?? []) {
+		if (seen.has(run.id)) continue;
+		const warnings = runWarnings(run);
+		const isWarning = run.status === 'completed_with_warnings' || (run.status !== 'failed' && warnings.length > 0);
+		const isFailure = run.status === 'failed';
+		if (!isWarning && !isFailure) continue;
+		const fallbackName = run.backup_id ? (backupNames.get(run.backup_id) ?? run.backup_id) : 'Ad-hoc run';
+		const message = combinedMessage(
+			run.error || (isWarning ? 'Backup run completed with warnings' : 'Backup run failed'),
+			warnings
+		);
+		issues.push({
+			id: run.id,
+			kind: 'backup',
+			name: fallbackName,
+			status: run.status,
+			operation: run.operation,
+			message,
+			warnings,
+			timestamp: run.finished_at ?? run.started_at,
+			href: `/runs?run=${encodeURIComponent(run.id)}`,
+			tone: isWarning ? 'warning' : 'danger'
+		});
+		seen.add(run.id);
+	}
+	return issues;
 }
 
 export function overviewWarnings(state: StateResponse): string[] {

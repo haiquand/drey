@@ -13,10 +13,13 @@
 		createRunsState,
 		formatDuration,
 		formatRunTime,
+		hasMissingPathWarning,
 		loadRuns,
 		backupName,
 		repositoryName,
+		refreshRun,
 		runStatusMeta,
+		runWarnings,
 		selectRun,
 		selectedRun,
 		type Run,
@@ -35,6 +38,7 @@
 
 	const selected = $derived(selectedRun(runsState));
 	const selectedStatus = $derived(selected ? runStatusMeta(selected.status) : null);
+	const selectedWarnings = $derived(selected ? runWarnings(selected) : []);
 
 	onMount(() => {
 		let disposed = false;
@@ -69,6 +73,7 @@
 
 		const controller = new AbortController();
 		streamController = controller;
+		let sawTerminalEvent = false;
 		try {
 			await streamRunEvents({
 				runID: runId,
@@ -83,7 +88,10 @@
 				onEvent: (event) => {
 					if (runsState.selectedId !== runId) return;
 					const terminal = applyRunEvent(runsState, event);
-					if (terminal) runsState.streamState = 'closed';
+					if (terminal) {
+						sawTerminalEvent = true;
+						runsState.streamState = 'closed';
+					}
 				}
 			});
 			if (
@@ -92,6 +100,13 @@
 				runsState.streamState !== 'closed'
 			) {
 				runsState.streamState = 'closed';
+			}
+			// The core event bus emits run.completed before the API persists
+			// missing-path warnings and promotes the status to
+			// completed_with_warnings. Refetch the stored run after terminal
+			// events so the live view converges on the authoritative row.
+			if (sawTerminalEvent && !controller.signal.aborted) {
+				await refreshRun(runsState, api, runId);
 			}
 		} catch (error) {
 			if (runsState.selectedId === runId && !controller.signal.aborted) {
@@ -327,6 +342,21 @@
 
 					{#if selected.error}
 						<Alert variant="error" class="mt-5" title="Run error">{selected.error}</Alert>
+					{/if}
+					{#if selectedWarnings.length > 0}
+						<Alert
+							variant="warning"
+							class="mt-5"
+							title={hasMissingPathWarning(selectedWarnings)
+								? `Missing source path warnings (${selectedWarnings.length})`
+								: `Run warnings (${selectedWarnings.length})`}
+						>
+							<ul class="list-disc space-y-1 pl-4">
+								{#each selectedWarnings as warning, warningIndex (warningIndex)}
+									<li class="break-words">{warning}</li>
+								{/each}
+							</ul>
+						</Alert>
 					{/if}
 					{#if runsState.streamError}
 						<Alert variant="error" class="mt-5" title="Live stream">{runsState.streamError}</Alert>

@@ -11,6 +11,7 @@ import {
 
 export type Backup = components['schemas']['BackupResponse'];
 export type Repository = components['schemas']['RepositoryResponse'];
+export type Source = components['schemas']['SourceResponse'];
 export type Run = components['schemas']['RunResponse'];
 export type CreateBackupRequest = components['schemas']['CreateBackupRequest'];
 export type UpdateBackupRequest = components['schemas']['UpdateBackupRequest'];
@@ -34,8 +35,7 @@ export interface RetentionFields {
 export interface BackupFormValues {
 	name: string;
 	repoId: string;
-	sources: string;
-	excludes: string;
+	sourceId: string;
 	tags: string;
 	retention: RetentionFields;
 	schedule: ScheduleFormValues;
@@ -44,8 +44,7 @@ export interface BackupFormValues {
 export interface BackupPayload {
 	name: string;
 	repo_id: string;
-	sources: string[];
-	excludes: string[];
+	source_id: string;
 	tags: string[];
 	retention: Record<string, number>;
 	schedule: ScheduleRequest;
@@ -57,6 +56,7 @@ export type BackupValidation =
 
 export interface BackupApi {
 	listRepositories(): Promise<Repository[]>;
+	listSources(): Promise<Source[]>;
 	listBackups(): Promise<Backup[]>;
 	createBackup(input: CreateBackupRequest): Promise<Backup>;
 	updateBackup(id: string, input: UpdateBackupRequest): Promise<Backup>;
@@ -69,6 +69,7 @@ export interface BackupsState {
 	error: string | null;
 	backups: Backup[];
 	repositories: Repository[];
+	sources: Source[];
 	mutating: boolean;
 	runningBackupId: string | null;
 }
@@ -79,17 +80,21 @@ export function createBackupsState(): BackupsState {
 		error: null,
 		backups: [],
 		repositories: [],
+		sources: [],
 		mutating: false,
 		runningBackupId: null
 	};
 }
 
-export function emptyBackupForm(repoId = '', defaultTimezone = 'UTC'): BackupFormValues {
+export function emptyBackupForm(
+	repoId = '',
+	defaultTimezone = 'UTC',
+	sourceId = ''
+): BackupFormValues {
 	return {
 		name: '',
 		repoId,
-		sources: '',
-		excludes: '',
+		sourceId,
 		tags: '',
 		retention: {
 			keepLast: '',
@@ -152,30 +157,8 @@ export function buildBackupPayload(form: BackupFormValues): BackupValidation {
 	if (!name) return { ok: false, error: 'Backup name is required.' };
 	const repoId = form.repoId.trim();
 	if (!repoId) return { ok: false, error: 'Choose a repository for this backup.' };
-
-	const sources = parseBackupList(form.sources);
-	if (sources.length === 0) return { ok: false, error: 'Add at least one source path.' };
-	for (const source of sources) {
-		if (CONTROL_CHARS.test(source)) {
-			return { ok: false, error: 'Source paths must not contain control characters.' };
-		}
-		if (!source.startsWith('/')) {
-			return { ok: false, error: `Source path must be absolute: ${source}` };
-		}
-		if (hasParentSegment(source)) {
-			return { ok: false, error: `Source path must not contain "..": ${source}` };
-		}
-	}
-
-	const excludes = parseBackupList(form.excludes);
-	for (const exclude of excludes) {
-		if (CONTROL_CHARS.test(exclude)) {
-			return { ok: false, error: 'Exclude patterns must not contain control characters.' };
-		}
-		if (hasParentSegment(exclude)) {
-			return { ok: false, error: `Exclude pattern must not contain "..": ${exclude}` };
-		}
-	}
+	const sourceId = form.sourceId.trim();
+	if (!sourceId) return { ok: false, error: 'Choose a source for this backup.' };
 
 	const tags = parseBackupList(form.tags);
 	for (const tag of tags) {
@@ -199,8 +182,7 @@ export function buildBackupPayload(form: BackupFormValues): BackupValidation {
 		payload: {
 			name,
 			repo_id: repoId,
-			sources,
-			excludes,
+			source_id: sourceId,
 			tags,
 			retention,
 			schedule: schedule.payload
@@ -235,8 +217,7 @@ export function backupToForm(backup: Backup, defaultTimezone = 'UTC'): BackupFor
 	return {
 		name: backup.name,
 		repoId: backup.repo_id ?? '',
-		sources: (backup.sources ?? []).join('\n'),
-		excludes: (backup.excludes ?? []).join('\n'),
+		sourceId: backup.source_id ?? '',
 		tags: (backup.tags ?? []).join('\n'),
 		retention: fields,
 		schedule: { ...schedule, enabled: true }
@@ -264,15 +245,35 @@ export function repositoryName(repositories: Repository[], repoId: string | unde
 	return repositories.find((repository) => repository.id === repoId)?.name ?? repoId;
 }
 
+export function sourceForBackup(sources: Source[], backup: Backup): Source | undefined {
+	if (!backup.source_id) return undefined;
+	return sources.find((source) => source.id === backup.source_id);
+}
+
+export function sourceName(sources: Source[], sourceId: string | undefined): string {
+	if (!sourceId) return 'Unbound source';
+	return sources.find((source) => source.id === sourceId)?.name ?? sourceId;
+}
+
+/** Bound source paths, falling back to the denormalised backup mirror. */
+export function boundSourcePaths(sources: Source[], backup: Backup): string[] {
+	return sourceForBackup(sources, backup)?.paths ?? backup.sources ?? [];
+}
+
 export async function loadBackups(state: BackupsState, api: BackupApi): Promise<void> {
 	state.loading = true;
 	state.error = null;
 	try {
-		const [backups, repositories] = await Promise.all([api.listBackups(), api.listRepositories()]);
+		const [backups, repositories, sources] = await Promise.all([
+			api.listBackups(),
+			api.listRepositories(),
+			api.listSources ? api.listSources() : Promise.resolve([])
+		]);
 		state.backups = sortBackups(backups);
 		state.repositories = [...repositories].sort((left, right) =>
 			left.name.localeCompare(right.name)
 		);
+		state.sources = [...sources].sort((left, right) => left.name.localeCompare(right.name));
 	} catch (error) {
 		state.error = describeError(error);
 	} finally {
