@@ -565,11 +565,23 @@ func (s *Server) createBackup(ctx context.Context, in *createBackupInput) (*back
 	if _, err := s.store.GetRepository(ctx, repoID); err != nil {
 		return nil, apiError(err)
 	}
-	sources, err := validateBackupSources(in.Body.Sources)
+	requestedSources := in.Body.Sources
+	requestedExcludes := in.Body.Excludes
+	sourceID := strings.TrimSpace(in.Body.SourceID)
+	if sourceID != "" {
+		source, err := s.store.GetSource(ctx, sourceID)
+		if err != nil {
+			return nil, apiError(err)
+		}
+		// A bound source is authoritative for paths and excludes.
+		requestedSources = source.Paths
+		requestedExcludes = source.Excludes
+	}
+	sources, err := validateBackupSources(requestedSources)
 	if err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
 	}
-	excludes, err := validateBackupExcludes(in.Body.Excludes)
+	excludes, err := validateBackupExcludes(requestedExcludes)
 	if err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
 	}
@@ -580,6 +592,7 @@ func (s *Server) createBackup(ctx context.Context, in *createBackupInput) (*back
 	backup, err := s.store.CreateBackup(ctx, store.CreateBackupParams{
 		Name:      name,
 		RepoID:    repoID,
+		SourceID:  sourceID,
 		Sources:   sources,
 		Excludes:  excludes,
 		Tags:      in.Body.Tags,
@@ -613,6 +626,26 @@ func (s *Server) updateBackup(ctx context.Context, in *updateBackupInput) (*back
 			return nil, huma.Error400BadRequest(err.Error())
 		}
 		params.Excludes = &excludes
+	}
+	if in.Body.SourceID != nil {
+		sourceID := strings.TrimSpace(*in.Body.SourceID)
+		params.SourceID = &sourceID
+		if sourceID != "" {
+			source, err := s.store.GetSource(ctx, sourceID)
+			if err != nil {
+				return nil, apiError(err)
+			}
+			sources, err := validateBackupSources(source.Paths)
+			if err != nil {
+				return nil, huma.Error400BadRequest("stored source has invalid paths: " + err.Error())
+			}
+			excludes, err := validateBackupExcludes(source.Excludes)
+			if err != nil {
+				return nil, huma.Error400BadRequest("stored source has invalid excludes: " + err.Error())
+			}
+			params.Sources = &sources
+			params.Excludes = &excludes
+		}
 	}
 	if in.Body.Schedule != nil {
 		current, err := s.store.GetBackup(ctx, in.BackupID)
@@ -658,16 +691,26 @@ func (s *Server) StartBackup(ctx context.Context, backupID string) (*store.Run, 
 	if err != nil {
 		return nil, apiError(err)
 	}
-	if len(backup.Sources) == 0 {
+	rawSources := backup.Sources
+	rawExcludes := backup.Excludes
+	if backup.SourceID != "" {
+		source, err := s.store.GetSource(ctx, backup.SourceID)
+		if err != nil {
+			return nil, apiError(err)
+		}
+		rawSources = source.Paths
+		rawExcludes = source.Excludes
+	}
+	if len(rawSources) == 0 {
 		return nil, huma.Error400BadRequest("backup has no sources to back up")
 	}
 	// Backups can pre-date the validation rules or be inserted directly through the
 	// store, so the stored paths are re-checked before restic runs them.
-	sources, err := validateBackupSources(backup.Sources)
+	sources, err := validateBackupSources(rawSources)
 	if err != nil {
 		return nil, huma.Error400BadRequest("stored backup has invalid sources: " + err.Error())
 	}
-	excludes, err := validateBackupExcludes(backup.Excludes)
+	excludes, err := validateBackupExcludes(rawExcludes)
 	if err != nil {
 		return nil, huma.Error400BadRequest("stored backup has invalid excludes: " + err.Error())
 	}

@@ -74,6 +74,7 @@ type config struct {
 	repoDir         string
 	gitopsDir       string
 	resticPath      string
+	browseRoots     []string
 	logLevel        slog.Level
 	shutdownTimeout time.Duration
 }
@@ -104,6 +105,7 @@ func loadConfig(args []string, getenv func(string) string) (config, error) {
 	if value := strings.TrimSpace(getenv("DREY_RESTIC_PATH")); value != "" {
 		cfg.resticPath = value
 	}
+	cfg.browseRoots = parseBrowseRoots(getenv("DREY_BROWSE_ROOTS"))
 	logLevel := strings.TrimSpace(getenv("DREY_LOG_LEVEL"))
 	if logLevel == "" {
 		logLevel = defaultLogLevel
@@ -198,6 +200,24 @@ func ensureDBDir(path string) error {
 		return fmt.Errorf("create database directory %s: %w", dir, err)
 	}
 	return nil
+}
+
+// parseBrowseRoots parses DREY_BROWSE_ROOTS using comma separation and the
+// platform list separator (filepath.SplitList), accepting either style.
+func parseBrowseRoots(raw string) []string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	var roots []string
+	for _, part := range strings.Split(raw, ",") {
+		for _, item := range filepath.SplitList(part) {
+			if trimmed := strings.TrimSpace(item); trimmed != "" {
+				roots = append(roots, trimmed)
+			}
+		}
+	}
+	return roots
 }
 
 func parseLogLevel(value string) (slog.Level, error) {
@@ -303,7 +323,7 @@ func runServer(ctx context.Context, args []string, getenv func(string) string, o
 	if err != nil {
 		return err
 	}
-	deps, err := newM3DependenciesWithRepoDir(st, runner, bus, restHandler, adminToken, cfg.repoDir, logger)
+	deps, err := newM3DependenciesWithRepoDir(st, runner, bus, restHandler, adminToken, cfg.repoDir, logger, cfg.browseRoots...)
 	if err != nil {
 		return err
 	}

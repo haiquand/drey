@@ -178,7 +178,7 @@ func TestSnapshotCacheInvalidationOnRepositoryLifecycle(t *testing.T) {
 func TestSnapshotCacheInvalidatedOnBackupRestoreUnlockCompletion(t *testing.T) {
 	env := newTestEnv(t)
 	repository := env.createRepositoryViaStore("run-cache", "/srv/restic/run-cache", "pw")
-	backup := env.createBackupViaStore("run-cache-backup", repository, "/data")
+	backup := env.createBackupViaStore("run-cache-backup", repository, t.TempDir())
 	env.restic.snapshotsOut = cachedSnapshotsResult()
 
 	calls := func() int {

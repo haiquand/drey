@@ -90,6 +90,9 @@
           "schedule": {
             "$ref": "#/components/schemas/ScheduleResponse"
           },
+          "source_id": {
+            "type": "string"
+          },
           "sources": {
             "items": {
               "type": "string"
@@ -231,6 +234,9 @@
           "schedule": {
             "$ref": "#/components/schemas/ScheduleRequest"
           },
+          "source_id": {
+            "type": "string"
+          },
           "sources": {
             "items": {
               "type": "string"
@@ -371,6 +377,45 @@
         ],
         "type": "object"
       },
+      "CreateSourceRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/CreateSourceRequest.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "excludes": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "managed_by": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "paths": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
       "CreateTokenRequest": {
         "additionalProperties": false,
         "properties": {
@@ -474,6 +519,65 @@
             "type": "string"
           }
         },
+        "type": "object"
+      },
+      "FsTreeEntry": {
+        "additionalProperties": false,
+        "properties": {
+          "has_children": {
+            "type": "boolean"
+          },
+          "is_dir": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "path",
+          "is_dir",
+          "has_children"
+        ],
+        "type": "object"
+      },
+      "FsTreeResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/FsTreeResponse.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/FsTreeEntry"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "path": {
+            "type": "string"
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "path",
+          "entries",
+          "truncated"
+        ],
         "type": "object"
       },
       "HookListResponse": {
@@ -1328,6 +1432,92 @@
         ],
         "type": "object"
       },
+      "SourceListResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/SourceListResponse.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/SourceResponse"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "sources"
+        ],
+        "type": "object"
+      },
+      "SourceResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/SourceResponse.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "excludes": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "managed_by": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "paths": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "paths",
+          "excludes",
+          "managed_by",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
       "StateCountsResponse": {
         "additionalProperties": false,
         "properties": {
@@ -1783,6 +1973,9 @@
           "schedule": {
             "$ref": "#/components/schemas/ScheduleRequest"
           },
+          "source_id": {
+            "type": "string"
+          },
           "sources": {
             "items": {
               "type": "string"
@@ -1887,6 +2080,39 @@
           },
           "password": {
             "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "UpdateSourceRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/UpdateSourceRequest.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "excludes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "managed_by": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "paths": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "type": "object"
@@ -2276,6 +2502,59 @@
         "summary": "Start an asynchronous backup run",
         "tags": [
           "runs"
+        ]
+      }
+    },
+    "/api/v1/fs/tree": {
+      "get": {
+        "operationId": "browseFilesystemTree",
+        "parameters": [
+          {
+            "description": "Directory to browse (defaults to / or the first allowed root)",
+            "explode": false,
+            "in": "query",
+            "name": "path",
+            "schema": {
+              "description": "Directory to browse (defaults to / or the first allowed root)",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Include regular files in the listing",
+            "explode": false,
+            "in": "query",
+            "name": "include_files",
+            "schema": {
+              "description": "Include regular files in the listing",
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FsTreeResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Browse server directories (read-only, admin only)",
+        "tags": [
+          "filesystem"
         ]
       }
     },
@@ -3834,6 +4113,204 @@
         "summary": "Cancel a running run",
         "tags": [
           "runs"
+        ]
+      }
+    },
+    "/api/v1/sources": {
+      "get": {
+        "operationId": "listSources",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SourceListResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List backup sources",
+        "tags": [
+          "sources"
+        ]
+      },
+      "post": {
+        "operationId": "createSource",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateSourceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SourceResponse"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Create a backup source",
+        "tags": [
+          "sources"
+        ]
+      }
+    },
+    "/api/v1/sources/{id}": {
+      "delete": {
+        "operationId": "deleteSource",
+        "parameters": [
+          {
+            "description": "Source id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Source id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Delete a backup source",
+        "tags": [
+          "sources"
+        ]
+      },
+      "get": {
+        "operationId": "getSource",
+        "parameters": [
+          {
+            "description": "Source id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Source id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SourceResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Get one backup source",
+        "tags": [
+          "sources"
+        ]
+      },
+      "put": {
+        "operationId": "updateSource",
+        "parameters": [
+          {
+            "description": "Source id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Source id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateSourceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SourceResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Update a backup source",
+        "tags": [
+          "sources"
         ]
       }
     },

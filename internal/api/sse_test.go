@@ -64,7 +64,7 @@ func startBackup(t *testing.T, env *testEnv, backupID string) string {
 func TestSSEStreamsProgressToTerminalEvent(t *testing.T) {
 	env := newTestEnv(t)
 	repository := env.createRepositoryViaStore("sse-repo", "/srv/restic/sse", "p")
-	backup := env.createBackupViaStore("sse-backup", repository, "/data")
+	backup := env.createBackupViaStore("sse-backup", repository, t.TempDir())
 
 	started := make(chan struct{})
 	release := make(chan struct{})

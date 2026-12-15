@@ -81,6 +81,9 @@ func TestOpenAPISpec(t *testing.T) {
 		"/api/v1/repos/{repoID}/snapshots/{snapId}/tree": {"get"},
 		"/api/v1/repos/{repoID}/restore":                 {"post"},
 		"/api/v1/repos/{repoID}/unlock":                  {"post"},
+		"/api/v1/sources":                                {"get", "post"},
+		"/api/v1/sources/{id}":                           {"get", "put", "delete"},
+		"/api/v1/fs/tree":                                {"get"},
 	}
 	for path, methods := range wantOperations {
 		item, ok := paths[path].(map[string]any)

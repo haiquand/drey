@@ -19,7 +19,8 @@ import (
 func TestStartBackupCompletes(t *testing.T) {
 	env := newTestEnv(t)
 	repository := env.createRepositoryViaStore("run-complete", "/srv/restic/run", "run-password")
-	backup := env.createBackupViaStore("run-complete-backup", repository, "/data", "/etc")
+	firstSource, secondSource := t.TempDir(), t.TempDir()
+	backup := env.createBackupViaStore("run-complete-backup", repository, firstSource, secondSource)
 
 	env.restic.backupFn = func(_ context.Context, _ core.Repository, opts core.BackupOptions) (*core.BackupResult, error) {
 		return &core.BackupResult{
@@ -75,7 +76,7 @@ func TestStartBackupCompletes(t *testing.T) {
 	if calls[0].RunID != accepted.ID {
 		t.Fatalf("runner run id = %q, want the stored run id %q", calls[0].RunID, accepted.ID)
 	}
-	if strings.Join(calls[0].Paths, ",") != "/data,/etc" {
+	if strings.Join(calls[0].Paths, ",") != firstSource+","+secondSource {
 		t.Fatalf("paths = %v, want backup sources", calls[0].Paths)
 	}
 
@@ -93,7 +94,7 @@ func TestStartBackupCompletes(t *testing.T) {
 func TestStartBackupWarningsExitCode3(t *testing.T) {
 	env := newTestEnv(t)
 	repository := env.createRepositoryViaStore("run-warn", "/srv/restic/warn", "p")
-	backup := env.createBackupViaStore("run-warn-backup", repository, "/data")
+	backup := env.createBackupViaStore("run-warn-backup", repository, t.TempDir())
 
 	env.restic.backupFn = func(_ context.Context, _ core.Repository, opts core.BackupOptions) (*core.BackupResult, error) {
 		return &core.BackupResult{
@@ -128,7 +129,7 @@ func TestStartBackupFailureIsSanitized(t *testing.T) {
 	env := newTestEnv(t)
 	const password = "run-failure-password"
 	repository := env.createRepositoryViaStore("run-fail", "/srv/restic/fail", password)
-	backup := env.createBackupViaStore("run-fail-backup", repository, "/data")
+	backup := env.createBackupViaStore("run-fail-backup", repository, t.TempDir())
 
 	env.restic.backupFn = func(_ context.Context, _ core.Repository, opts core.BackupOptions) (*core.BackupResult, error) {
 		return &core.BackupResult{
@@ -168,7 +169,7 @@ func TestStartBackupFailureIsSanitized(t *testing.T) {
 func TestCancelRun(t *testing.T) {
 	env := newTestEnv(t)
 	repository := env.createRepositoryViaStore("run-cancel", "/srv/restic/cancel", "p")
-	backup := env.createBackupViaStore("run-cancel-backup", repository, "/data")
+	backup := env.createBackupViaStore("run-cancel-backup", repository, t.TempDir())
 
 	started := make(chan struct{})
 	release := make(chan struct{})
@@ -270,7 +271,7 @@ func TestStartBackupValidation(t *testing.T) {
 func TestStartBackupAfterShutdown(t *testing.T) {
 	env := newTestEnv(t)
 	repository := env.createRepositoryViaStore("run-shutdown", "/srv/restic/shutdown", "p")
-	backup := env.createBackupViaStore("run-shutdown-backup", repository, "/data")
+	backup := env.createBackupViaStore("run-shutdown-backup", repository, t.TempDir())
 	env.server.Close()
 
 	if got := env.request(http.MethodPost, "/api/v1/backups/"+backup.ID+"/backup", nil).Code; got != http.StatusServiceUnavailable {
@@ -364,7 +365,7 @@ func TestGetRunNotFound(t *testing.T) {
 func TestConcurrentStartBackupAndClose(t *testing.T) {
 	env := newTestEnv(t)
 	repository := env.createRepositoryViaStore("run-close-race", "/srv/restic/close-race", "p")
-	backup := env.createBackupViaStore("run-close-race-backup", repository, "/data")
+	backup := env.createBackupViaStore("run-close-race-backup", repository, t.TempDir())
 
 	started := make(chan struct{}, 16)
 	env.restic.backupFn = func(ctx context.Context, _ core.Repository, _ core.BackupOptions) (*core.BackupResult, error) {
@@ -447,7 +448,7 @@ func TestBackupPanicDoesNotLeakPasswordToLogs(t *testing.T) {
 	})
 	const password = "panic-repository-password"
 	repository := env.createRepositoryViaStore("run-panic", "/srv/restic/panic", password)
-	backup := env.createBackupViaStore("run-panic-backup", repository, "/data")
+	backup := env.createBackupViaStore("run-panic-backup", repository, t.TempDir())
 
 	env.restic.backupFn = func(_ context.Context, _ core.Repository, _ core.BackupOptions) (*core.BackupResult, error) {
 		panic("restic crashed while using " + password)

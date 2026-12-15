@@ -36,8 +36,8 @@ func TestMigrationV5RenamesSchemaAndPreservesRows(t *testing.T) {
 	}
 	defer s.Close()
 
-	if version, err := s.SchemaVersion(ctx); err != nil || version != 5 {
-		t.Fatalf("SchemaVersion() = %d, %v, want 5", version, err)
+	if version, err := s.SchemaVersion(ctx); err != nil || version != len(migrations) {
+		t.Fatalf("SchemaVersion() = %d, %v, want %d", version, err, len(migrations))
 	}
 
 	// Old tables and indexes must be gone; the new names must exist.

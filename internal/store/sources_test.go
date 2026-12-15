@@ -1,0 +1,207 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"testing"
+)
+
+func TestSourceCRUDRoundTrip(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+
+	created, err := s.CreateSource(ctx, CreateSourceParams{
+		Name:     " docs ",
+		Paths:    []string{"/home/drey/docs", "/srv/docs"},
+		Excludes: []string{"*.tmp"},
+	})
+	if err != nil {
+		t.Fatalf("CreateSource() error = %v", err)
+	}
+	if created.ID == "" || created.Name != "docs" {
+		t.Fatalf("created source = %+v", created)
+	}
+	if created.ManagedBy != DefaultManagedBy {
+		t.Fatalf("ManagedBy = %q, want %q", created.ManagedBy, DefaultManagedBy)
+	}
+	if len(created.Paths) != 2 || created.Paths[0] != "/home/drey/docs" {
+		t.Fatalf("Paths = %v", created.Paths)
+	}
+	if len(created.Excludes) != 1 || created.Excludes[0] != "*.tmp" {
+		t.Fatalf("Excludes = %v", created.Excludes)
+	}
+	if created.CreatedAt.IsZero() || created.UpdatedAt.IsZero() {
+		t.Fatalf("timestamps not set: %+v", created)
+	}
+
+	got, err := s.GetSource(ctx, created.ID)
+	if err != nil {
+		t.Fatalf("GetSource() error = %v", err)
+	}
+	if got.ID != created.ID || got.Name != created.Name || !got.CreatedAt.Equal(created.CreatedAt) {
+		t.Fatalf("GetSource() = %+v, want %+v", got, created)
+	}
+
+	byName, err := s.GetSourceByName(ctx, " docs ")
+	if err != nil || byName.ID != created.ID {
+		t.Fatalf("GetSourceByName() = %+v, %v", byName, err)
+	}
+
+	empty, err := s.CreateSource(ctx, CreateSourceParams{Name: "empty", Paths: []string{"/data"}})
+	if err != nil {
+		t.Fatalf("CreateSource(empty excludes) error = %v", err)
+	}
+	if empty.Excludes == nil || len(empty.Excludes) != 0 {
+		t.Fatalf("Excludes = %v, want empty non-nil", empty.Excludes)
+	}
+
+	listed, err := s.ListSources(ctx)
+	if err != nil {
+		t.Fatalf("ListSources() error = %v", err)
+	}
+	if len(listed) != 2 || listed[0].Name != "docs" || listed[1].Name != "empty" {
+		t.Fatalf("ListSources() = %+v, want docs then empty", listed)
+	}
+
+	name := "documents"
+	paths := []string{"/srv/new", "/srv/other"}
+	excludes := []string{"*.log", "**/cache/**"}
+	managedBy := "gitops"
+	updated, err := s.UpdateSource(ctx, created.ID, UpdateSourceParams{
+		Name: &name, Paths: &paths, Excludes: &excludes, ManagedBy: &managedBy,
+	})
+	if err != nil {
+		t.Fatalf("UpdateSource() error = %v", err)
+	}
+	if updated.Name != name || len(updated.Paths) != 2 || updated.Paths[1] != "/srv/other" ||
+		len(updated.Excludes) != 2 || updated.ManagedBy != managedBy {
+		t.Fatalf("updated source = %+v", updated)
+	}
+
+	if err := s.DeleteSource(ctx, created.ID); err != nil {
+		t.Fatalf("DeleteSource() error = %v", err)
+	}
+	if _, err := s.GetSource(ctx, created.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetSource() after delete error = %v, want ErrNotFound", err)
+	}
+	if err := s.DeleteSource(ctx, created.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("DeleteSource(second) error = %v, want ErrNotFound", err)
+	}
+	if _, err := s.GetSource(ctx, "missing"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetSource(missing) error = %v, want ErrNotFound", err)
+	}
+	if _, err := s.GetSourceByName(ctx, "missing"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetSourceByName(missing) error = %v, want ErrNotFound", err)
+	}
+}
+
+func TestSourceValidationAndConflicts(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	valid := CreateSourceParams{Name: "unique", Paths: []string{"/data"}}
+	if _, err := s.CreateSource(ctx, valid); err != nil {
+		t.Fatalf("CreateSource(valid) error = %v", err)
+	}
+
+	tests := map[string]struct {
+		params CreateSourceParams
+		want   error
+	}{
+		"blank name":    {CreateSourceParams{Name: " ", Paths: []string{"/data"}}, ErrInvalid},
+		"no paths":      {CreateSourceParams{Name: "p", Paths: nil}, ErrInvalid},
+		"blank path":    {CreateSourceParams{Name: "p", Paths: []string{""}}, ErrInvalid},
+		"blank exclude": {CreateSourceParams{Name: "p", Paths: []string{"/data"}, Excludes: []string{" "}}, ErrInvalid},
+		"duplicate":     {CreateSourceParams{Name: "unique", Paths: []string{"/data"}}, ErrConflict},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			if _, err := s.CreateSource(ctx, tc.params); !errors.Is(err, tc.want) {
+				t.Fatalf("CreateSource() error = %v, want %v", err, tc.want)
+			}
+		})
+	}
+
+	created, err := s.GetSourceByName(ctx, "unique")
+	if err != nil {
+		t.Fatalf("GetSourceByName() error = %v", err)
+	}
+	emptyPaths := []string{}
+	if _, err := s.UpdateSource(ctx, created.ID, UpdateSourceParams{Paths: &emptyPaths}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("UpdateSource(empty paths) error = %v, want ErrInvalid", err)
+	}
+	blank := " "
+	if _, err := s.UpdateSource(ctx, created.ID, UpdateSourceParams{Name: &blank}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("UpdateSource(blank name) error = %v, want ErrInvalid", err)
+	}
+	if _, err := s.UpdateSource(ctx, "missing", UpdateSourceParams{}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("UpdateSource(missing) error = %v, want ErrNotFound", err)
+	}
+}
+
+func TestSourceDeleteConflictWhenReferencedByBackup(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	repository := createTestRepo(t, s, "source-ref-repo")
+	source, err := s.CreateSource(ctx, CreateSourceParams{
+		Name: "referenced", Paths: []string{"/home/drey/docs"}, Excludes: []string{"*.tmp"},
+	})
+	if err != nil {
+		t.Fatalf("CreateSource() error = %v", err)
+	}
+	backup, err := s.CreateBackup(ctx, CreateBackupParams{
+		Name: "bound", RepoID: repository.ID, SourceID: source.ID,
+		Sources: source.Paths, Excludes: source.Excludes,
+	})
+	if err != nil {
+		t.Fatalf("CreateBackup(bound) error = %v", err)
+	}
+	if backup.SourceID != source.ID {
+		t.Fatalf("backup.SourceID = %q, want %q", backup.SourceID, source.ID)
+	}
+
+	if err := s.DeleteSource(ctx, source.ID); !errors.Is(err, ErrConflict) {
+		t.Fatalf("DeleteSource(referenced) error = %v, want ErrConflict", err)
+	}
+
+	// Updating the source keeps the bound backup's denormalised lists in sync.
+	updatedPaths := []string{"/home/drey/new"}
+	updatedExcludes := []string{"*.bak"}
+	if _, err := s.UpdateSource(ctx, source.ID, UpdateSourceParams{
+		Paths: &updatedPaths, Excludes: &updatedExcludes,
+	}); err != nil {
+		t.Fatalf("UpdateSource() error = %v", err)
+	}
+	refreshed, err := s.GetBackup(ctx, backup.ID)
+	if err != nil {
+		t.Fatalf("GetBackup(refreshed) error = %v", err)
+	}
+	if len(refreshed.Sources) != 1 || refreshed.Sources[0] != "/home/drey/new" ||
+		len(refreshed.Excludes) != 1 || refreshed.Excludes[0] != "*.bak" {
+		t.Fatalf("refreshed backup = %+v, want source mirror", refreshed)
+	}
+
+	// Even a direct SQL delete must be blocked by ON DELETE RESTRICT.
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM sources WHERE id = ?`, source.ID); err == nil {
+		t.Fatal("direct DELETE of referenced source succeeded, want FK restriction")
+	}
+
+	// Clearing the binding makes the source deletable again.
+	clear := ""
+	if _, err := s.UpdateBackup(ctx, backup.ID, UpdateBackupParams{SourceID: &clear}); err != nil {
+		t.Fatalf("UpdateBackup(clear source) error = %v", err)
+	}
+	if err := s.DeleteSource(ctx, source.ID); err != nil {
+		t.Fatalf("DeleteSource(unreferenced) error = %v", err)
+	}
+}
+
+func TestBackupRejectsUnknownSource(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	repository := createTestRepo(t, s, "source-unknown-repo")
+	if _, err := s.CreateBackup(ctx, CreateBackupParams{
+		Name: "bad-source", RepoID: repository.ID, SourceID: "missing",
+	}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("CreateBackup(unknown source) error = %v, want ErrConflict", err)
+	}
+}

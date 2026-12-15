@@ -386,6 +386,132 @@ var migrations = []migration{
 		},
 		data: migrateV5Data,
 	},
+	{
+		version: 6,
+		name:    "sources table and backup source references",
+		statements: []string{
+			// sources hold reusable backup source paths and excludes. Timestamps
+			// are stored as ISO-8601 text, unlike the legacy millisecond columns.
+			`CREATE TABLE sources (
+				id            TEXT PRIMARY KEY,
+				name          TEXT NOT NULL UNIQUE CHECK (length(trim(name)) > 0),
+				paths_json    TEXT NOT NULL DEFAULT '[]',
+				excludes_json TEXT NOT NULL DEFAULT '[]',
+				managed_by    TEXT NOT NULL DEFAULT 'ui' CHECK (length(trim(managed_by)) > 0),
+				created_at    TEXT NOT NULL,
+				updated_at    TEXT NOT NULL
+			)`,
+
+			// Materialise one source per existing backup before rebuilding the
+			// backups table. The mapping is kept until every row has been copied.
+			`CREATE TABLE _v6_backup_sources (
+				backup_id TEXT PRIMARY KEY,
+				source_id TEXT NOT NULL
+			)`,
+			`INSERT INTO _v6_backup_sources (backup_id, source_id)
+				SELECT id, lower(hex(randomblob(16))) FROM backups`,
+			`INSERT INTO sources (id, name, paths_json, excludes_json, managed_by, created_at, updated_at)
+				SELECT
+					m.source_id,
+					b.name,
+					b.sources,
+					b.excludes,
+					'ui',
+					strftime('%Y-%m-%dT%H:%M:%fZ', b.created_at / 1000.0, 'unixepoch'),
+					strftime('%Y-%m-%dT%H:%M:%fZ', b.updated_at / 1000.0, 'unixepoch')
+				FROM backups b
+				JOIN _v6_backup_sources m ON m.backup_id = b.id`,
+
+			`CREATE TABLE backups_v6 (
+				id            TEXT PRIMARY KEY,
+				name          TEXT NOT NULL UNIQUE CHECK (length(trim(name)) > 0),
+				repo_id       TEXT NOT NULL REFERENCES repositories(id) ON DELETE CASCADE,
+				source_id     TEXT REFERENCES sources(id) ON DELETE RESTRICT,
+				sources       TEXT NOT NULL DEFAULT '[]',
+				excludes      TEXT NOT NULL DEFAULT '[]',
+				tags          TEXT NOT NULL DEFAULT '[]',
+				retention     TEXT NOT NULL DEFAULT '{}',
+				schedule_json TEXT NOT NULL DEFAULT '{}',
+				created_at    INTEGER NOT NULL,
+				updated_at    INTEGER NOT NULL
+			)`,
+			`INSERT INTO backups_v6 (
+				id, name, repo_id, source_id, sources, excludes, tags, retention,
+				schedule_json, created_at, updated_at
+			) SELECT
+				b.id, b.name, b.repo_id, m.source_id, b.sources, b.excludes, b.tags,
+				b.retention, b.schedule_json, b.created_at, b.updated_at
+			FROM backups b
+			LEFT JOIN _v6_backup_sources m ON m.backup_id = b.id`,
+
+			// SQLite cannot add a foreign key column in place. Detach the tables
+			// that reference backups/runs, swap in the rebuilt backups table, then
+			// recreate runs and job_step_runs with their indexes and ON DELETE
+			// semantics intact.
+			`CREATE TABLE job_step_runs_keep AS SELECT * FROM job_step_runs`,
+			`DROP TABLE job_step_runs`,
+			`CREATE TABLE runs_keep AS SELECT * FROM runs`,
+			`DROP TABLE runs`,
+			`DROP TABLE backups`,
+			`ALTER TABLE backups_v6 RENAME TO backups`,
+			`CREATE INDEX idx_backups_repo_id ON backups(repo_id)`,
+			`CREATE INDEX idx_backups_source_id ON backups(source_id)`,
+
+			`CREATE TABLE runs (
+				id           TEXT PRIMARY KEY,
+				backup_id    TEXT REFERENCES backups(id) ON DELETE SET NULL,
+				repo_id      TEXT NOT NULL REFERENCES repositories(id) ON DELETE CASCADE,
+				operation    TEXT NOT NULL CHECK (length(trim(operation)) > 0),
+				status       TEXT NOT NULL CHECK (status IN ('running', 'completed', 'completed_with_warnings', 'failed', 'interrupted', 'canceled')),
+				exit_code    INTEGER,
+				snapshot_id  TEXT NOT NULL DEFAULT '',
+				summary_json TEXT NOT NULL DEFAULT '{}',
+				error_msg    TEXT NOT NULL DEFAULT '',
+				started_at   INTEGER NOT NULL,
+				finished_at  INTEGER
+			)`,
+			`INSERT INTO runs (
+				id, backup_id, repo_id, operation, status, exit_code, snapshot_id,
+				summary_json, error_msg, started_at, finished_at
+			) SELECT
+				id, backup_id, repo_id, operation, status, exit_code, snapshot_id,
+				summary_json, error_msg, started_at, finished_at
+			FROM runs_keep`,
+			`DROP TABLE runs_keep`,
+			`CREATE INDEX idx_runs_backup_id ON runs(backup_id)`,
+			`CREATE INDEX idx_runs_repo_id ON runs(repo_id)`,
+			`CREATE INDEX idx_runs_status ON runs(status)`,
+
+			`CREATE TABLE job_step_runs (
+				id                TEXT PRIMARY KEY,
+				job_run_id        TEXT NOT NULL REFERENCES job_runs(id) ON DELETE CASCADE,
+				step_id           TEXT NOT NULL CHECK (length(trim(step_id)) > 0),
+				action            TEXT NOT NULL CHECK (action IN ('plan', 'backup', 'check', 'forget', 'approval')),
+				status            TEXT NOT NULL CHECK (status IN ('pending', 'running', 'waiting_approval', 'completed', 'completed_with_warnings', 'failed', 'skipped', 'timed_out', 'canceled', 'interrupted')),
+				attempt           INTEGER NOT NULL DEFAULT 1 CHECK (attempt > 0),
+				run_id            TEXT REFERENCES runs(id) ON DELETE SET NULL,
+				output_json       TEXT NOT NULL DEFAULT '{}',
+				approval_deadline INTEGER,
+				approved_by       TEXT NOT NULL DEFAULT '',
+				error_msg         TEXT NOT NULL DEFAULT '',
+				started_at        INTEGER,
+				finished_at       INTEGER,
+				UNIQUE (job_run_id, step_id)
+			)`,
+			`INSERT INTO job_step_runs (
+				id, job_run_id, step_id, action, status, attempt, run_id,
+				output_json, approval_deadline, approved_by, error_msg, started_at, finished_at
+			) SELECT
+				id, job_run_id, step_id, action, status, attempt, run_id,
+				output_json, approval_deadline, approved_by, error_msg, started_at, finished_at
+			FROM job_step_runs_keep`,
+			`DROP TABLE job_step_runs_keep`,
+			`CREATE INDEX idx_job_step_runs_status ON job_step_runs(status)`,
+			`CREATE INDEX idx_job_step_runs_run_id ON job_step_runs(run_id)`,
+
+			`DROP TABLE _v6_backup_sources`,
+		},
+	},
 }
 
 // legacyProcedureNamePlaceholder matches the v4 hook placeholder, including
