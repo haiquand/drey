@@ -85,6 +85,9 @@ export const test = base.extend<Record<string, never>, { server: DreyServer }>({
 					DREY_MASTER_KEY: MASTER_KEY,
 					DREY_ADMIN_TOKEN: ADMIN_TOKEN,
 					DREY_RESTIC_PATH: process.env.DREY_RESTIC_PATH || 'restic',
+					// Keep the directory picker rooted inside this test's temp tree so
+					// /sources FileTree assertions never depend on host directories.
+					DREY_BROWSE_ROOTS: tempDir,
 					DREY_LOG_LEVEL: process.env.DREY_E2E_LOG_LEVEL || 'warn',
 					RESTIC_CACHE_DIR: cacheDir
 				},
