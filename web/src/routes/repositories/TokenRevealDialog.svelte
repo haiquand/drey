@@ -1,4 +1,5 @@
 <script lang="ts">
+	// svelte-guard-ignore: $effect only resets local copy state when the dialog opens; it never re-reads the state it writes.
 	import Alert from '$lib/components/Alert.svelte';
 	import Button from '$lib/components/Button.svelte';
 	import Dialog from '$lib/components/Dialog.svelte';

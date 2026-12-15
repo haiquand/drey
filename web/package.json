@@ -7,7 +7,7 @@
 		"dev": "vite dev",
 		"build": "vite build && node -e \"require('fs').writeFileSync('../internal/assets/dist/.gitkeep', '')\"",
 		"preview": "vite preview",
-		"check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
+		"check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json && node scripts/check-svelte-guards.mjs",
 		"api:gen": "openapi-typescript ../internal/api/openapi.json -o src/lib/api/schema.d.ts",
 		"test": "vitest run",
 		"e2e": "playwright test"
