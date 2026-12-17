@@ -1185,6 +1185,237 @@ steps:
 				previewAfterBody.YAML, wantRenamed)
 		}
 	})
+
+	t.Run("job YAML all actions round-trip update and repository rename", func(t *testing.T) {
+		requireID(t, "repository", repo.ID)
+		allActionsSourceDir := filepath.Join(t.TempDir(), "all-actions-source")
+		writeFile(t, filepath.Join(allActionsSourceDir, "payload.txt"), "all actions payload\n")
+
+		const allActionsBackupName = "smoke-all-actions-backup"
+		allActionsBackupRes := server.api(t, http.MethodPost, "/api/v1/backups", map[string]any{
+			"name":    allActionsBackupName,
+			"repo_id": repo.ID,
+			"sources": []string{allActionsSourceDir},
+		})
+		requireStatus(t, allActionsBackupRes, http.StatusCreated)
+		var allActionsBackup backup
+		allActionsBackupRes.decode(t, &allActionsBackup)
+		requireID(t, "all-actions backup", allActionsBackup.ID)
+
+		document := fmt.Sprintf(`version: 1
+name: smoke-all-actions-job
+on:
+  cron: "15 4 * * *"
+  timezone: Europe/Berlin
+  overlap: skip
+steps:
+  - id: run_backup
+    uses: backup
+    with:
+      backup_name: %s
+    timeout: 1h
+  - id: approve_cleanup
+    uses: approval
+    with:
+      timeout: 24h
+      message: Approve retention cleanup
+  - id: verify_repo
+    uses: check
+    with:
+      repo_name: %s
+      read_data_subset: 1/10
+  - id: prune_repo
+    uses: forget
+    with:
+      repo_name: %s
+      keep_daily: 7
+      keep_last: 5
+      keep_monthly: 6
+      keep_weekly: 4
+      prune: true
+`, allActionsBackupName, repo.Name, repo.Name)
+
+		imported := server.api(t, http.MethodPost, "/api/v1/jobs/import-yaml", map[string]any{
+			"yaml": document,
+		})
+		requireStatus(t, imported, http.StatusCreated)
+		var importedJob job
+		imported.decode(t, &importedJob)
+		requireID(t, "all-actions imported job", importedJob.ID)
+		if importedJob.Name != "smoke-all-actions-job" || importedJob.Mode != "graph" {
+			t.Fatalf("all-actions imported job = %+v", importedJob)
+		}
+		if importedJob.Schedule == nil || !importedJob.Schedule.Enabled ||
+			importedJob.Schedule.CronExpr != "15 4 * * *" ||
+			importedJob.Schedule.Timezone != "Europe/Berlin" ||
+			importedJob.Schedule.OverlapPolicy != "skip" {
+			t.Fatalf("all-actions imported schedule = %+v", importedJob.Schedule)
+		}
+		steps, _ := importedJob.Definition["steps"].([]any)
+		if len(steps) != 4 {
+			t.Fatalf("all-actions imported steps = %+v, want 4", importedJob.Definition)
+		}
+		wantActions := []string{"backup", "approval", "check", "forget"}
+		for index, wantAction := range wantActions {
+			stepMap, _ := steps[index].(map[string]any)
+			if got, _ := stepMap["action"].(string); got != wantAction {
+				t.Fatalf("all-actions step[%d] action = %q, want %q (step: %+v)",
+					index, got, wantAction, stepMap)
+			}
+		}
+		backupStep, _ := steps[0].(map[string]any)
+		backupParams, _ := backupStep["params"].(map[string]any)
+		if backupParams["backup_id"] != allActionsBackup.ID {
+			t.Fatalf("backup step params = %+v, want backup_id %q", backupParams, allActionsBackup.ID)
+		}
+		checkStep, _ := steps[2].(map[string]any)
+		checkParams, _ := checkStep["params"].(map[string]any)
+		if checkParams["repo_id"] != repo.ID || checkParams["read_data_subset"] != "1/10" {
+			t.Fatalf("check step params = %+v, want repo_id %q and read_data_subset 1/10",
+				checkParams, repo.ID)
+		}
+		forgetStep, _ := steps[3].(map[string]any)
+		forgetParams, _ := forgetStep["params"].(map[string]any)
+		if forgetParams["repo_id"] != repo.ID ||
+			forgetParams["keep_daily"] != float64(7) ||
+			forgetParams["keep_last"] != float64(5) ||
+			forgetParams["keep_monthly"] != float64(6) ||
+			forgetParams["keep_weekly"] != float64(4) ||
+			forgetParams["prune"] != true {
+			t.Fatalf("forget step params = %+v, want repo_id %q and retention policy", forgetParams, repo.ID)
+		}
+
+		preview := server.api(t, http.MethodGet, "/api/v1/jobs/"+url.PathEscape(importedJob.ID)+"/yaml", nil)
+		requireStatus(t, preview, http.StatusOK)
+		var previewBody jobYAMLResponse
+		preview.decode(t, &previewBody)
+		if previewBody.YAML != document {
+			t.Fatalf("all-actions GET job yaml round-trip mismatch:\n--- got ---\n%s\n--- want ---\n%s",
+				previewBody.YAML, document)
+		}
+		if strings.Contains(previewBody.YAML, repo.ID) || strings.Contains(previewBody.YAML, allActionsBackup.ID) {
+			t.Fatalf("GET job yaml leaked a raw id instead of resolved names:\n%s", previewBody.YAML)
+		}
+
+		// The offline formatter canonicalizes key ordering and quoted fields
+		// without touching the database.
+		unformatted := strings.Replace(document,
+			`on:
+  cron: "15 4 * * *"
+  timezone: Europe/Berlin
+  overlap: skip`,
+			`on:
+  overlap: skip
+  timezone: Europe/Berlin
+  cron: '15 4 * * *'`, 1)
+		formatted := server.api(t, http.MethodPost, "/api/v1/jobs/format-yaml", map[string]any{
+			"yaml": unformatted,
+		})
+		requireStatus(t, formatted, http.StatusOK)
+		var formattedBody jobYAMLResponse
+		formatted.decode(t, &formattedBody)
+		if formattedBody.YAML != document {
+			t.Fatalf("POST format-yaml mismatch:\n--- got ---\n%s\n--- want ---\n%s",
+				formattedBody.YAML, document)
+		}
+		invalidFormat := server.api(t, http.MethodPost, "/api/v1/jobs/format-yaml", map[string]any{
+			"yaml": "version: 1\nname: bad\nsteps:\n  - id: bad\n    uses: shell\n",
+		})
+		requireStatus(t, invalidFormat, http.StatusBadRequest)
+		requireBodyContains(t, invalidFormat, "shell")
+
+		updatedDocument := fmt.Sprintf(`version: 1
+name: smoke-all-actions-job
+on:
+  cron: "45 5 * * 1"
+  timezone: UTC
+  overlap: queue
+steps:
+  - id: run_backup
+    uses: backup
+    with:
+      backup_name: %s
+    timeout: 2h
+  - id: approve_cleanup
+    uses: approval
+    with:
+      timeout: 45m
+      message: Approve updated retention cleanup
+  - id: verify_repo
+    uses: check
+    with:
+      repo_name: %s
+      read_data_subset: 1/5
+  - id: prune_repo
+    uses: forget
+    with:
+      repo_name: %s
+      keep_daily: 14
+      keep_last: 10
+      keep_monthly: 6
+      keep_weekly: 8
+      prune: false
+`, allActionsBackupName, repo.Name, repo.Name)
+
+		updated := server.api(t, http.MethodPut, "/api/v1/jobs/"+url.PathEscape(importedJob.ID)+"/yaml", map[string]any{
+			"yaml": updatedDocument,
+		})
+		requireStatus(t, updated, http.StatusOK)
+		var updatedJob job
+		updated.decode(t, &updatedJob)
+		if updatedJob.ID != importedJob.ID || updatedJob.Name != "smoke-all-actions-job" ||
+			updatedJob.Mode != "graph" {
+			t.Fatalf("updated job = %+v", updatedJob)
+		}
+		if updatedJob.Schedule == nil || !updatedJob.Schedule.Enabled ||
+			updatedJob.Schedule.CronExpr != "45 5 * * 1" ||
+			updatedJob.Schedule.Timezone != "UTC" ||
+			updatedJob.Schedule.OverlapPolicy != "queue" {
+			t.Fatalf("updated job schedule = %+v", updatedJob.Schedule)
+		}
+		updatedSteps, _ := updatedJob.Definition["steps"].([]any)
+		if len(updatedSteps) != 4 {
+			t.Fatalf("updated job steps = %+v, want 4", updatedJob.Definition)
+		}
+
+		previewUpdated := server.api(t, http.MethodGet, "/api/v1/jobs/"+url.PathEscape(importedJob.ID)+"/yaml", nil)
+		requireStatus(t, previewUpdated, http.StatusOK)
+		var previewUpdatedBody jobYAMLResponse
+		previewUpdated.decode(t, &previewUpdatedBody)
+		if previewUpdatedBody.YAML != updatedDocument {
+			t.Fatalf("GET job yaml after PUT mismatch:\n--- got ---\n%s\n--- want ---\n%s",
+				previewUpdatedBody.YAML, updatedDocument)
+		}
+
+		const renamedRepoName = "smoke-repo-renamed"
+		renamedRepo := server.api(t, http.MethodPatch, "/api/v1/repos/"+url.PathEscape(repo.ID), map[string]any{
+			"name": renamedRepoName,
+		})
+		requireStatus(t, renamedRepo, http.StatusOK)
+		var renamedRepoBody repository
+		renamedRepo.decode(t, &renamedRepoBody)
+		if renamedRepoBody.ID != repo.ID || renamedRepoBody.Name != renamedRepoName {
+			t.Fatalf("renamed repository = %+v", renamedRepoBody)
+		}
+
+		previewAfterRepoRename := server.api(t, http.MethodGet, "/api/v1/jobs/"+url.PathEscape(importedJob.ID)+"/yaml", nil)
+		requireStatus(t, previewAfterRepoRename, http.StatusOK)
+		var previewAfterRepoRenameBody jobYAMLResponse
+		previewAfterRepoRename.decode(t, &previewAfterRepoRenameBody)
+		wantAfterRepoRename := strings.ReplaceAll(updatedDocument, "repo_name: "+repo.Name, "repo_name: "+renamedRepoName)
+		if previewAfterRepoRenameBody.YAML != wantAfterRepoRename {
+			t.Fatalf("GET job yaml after repository rename mismatch:\n--- got ---\n%s\n--- want ---\n%s",
+				previewAfterRepoRenameBody.YAML, wantAfterRepoRename)
+		}
+		if strings.Contains(previewAfterRepoRenameBody.YAML, "repo_name: "+repo.Name+"\n") {
+			t.Fatalf("GET job yaml still contains stale repo_name %q:\n%s",
+				repo.Name, previewAfterRepoRenameBody.YAML)
+		}
+		if strings.Count(previewAfterRepoRenameBody.YAML, "repo_name: "+renamedRepoName) != 2 {
+			t.Fatalf("GET job yaml should render the renamed repo_name for check and forget:\n%s",
+				previewAfterRepoRenameBody.YAML)
+		}
+	})
 }
 
 func findFSEntry(entries []fsTreeEntry, name string) *fsTreeEntry {
