@@ -3,7 +3,7 @@
 	import CheckIcon from '@lucide/svelte/icons/check';
 	import XIcon from '@lucide/svelte/icons/x';
 	import FileTree from '$lib/components/FileTree.svelte';
-	import type { FileTreeEntry } from '$lib/components/file-tree';
+	import { canonicalTreePath, entryKey, type FileTreeEntry } from '$lib/components/file-tree';
 	import * as Alert from '$lib/components/ui/alert';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
@@ -15,8 +15,11 @@
 		buildSourcePayload,
 		describeError,
 		emptySourceForm,
+		normalizeTreeSelection,
+		selectTreePath,
 		sourcePathError,
 		sourceToForm,
+		unselectTreePath,
 		type FsTreeResponse,
 		type Source,
 		type SourceFormValues
@@ -51,6 +54,7 @@
 	let lastLoadedKey = '';
 
 	let rootNodes = $state<FileTreeEntry[]>([]);
+	let browseRootPath = $state('/');
 	let childrenByPath = $state<Record<string, FileTreeEntry[]>>({});
 	let expandedPaths = $state<Set<string>>(new Set());
 	let loadingRoot = $state(false);
@@ -70,12 +74,13 @@
 		lastLoadedKey = key;
 		const values = untrack(() => (source ? sourceToForm(source) : emptySourceForm()));
 		name = values.name;
-		selectedPaths = [...values.paths];
+		selectedPaths = normalizeTreeSelection(values.paths);
 		manualPath = '';
 		excludes = values.excludes;
 		managedBy = values.managedBy;
 		localError = null;
 		rootNodes = [];
+		browseRootPath = '/';
 		childrenByPath = {};
 		expandedPaths = new Set();
 		treeError = null;
@@ -92,9 +97,12 @@
 		try {
 			const tree = await browseTree?.(undefined, true);
 			if (requestSeq !== rootRequestSeq) return;
-			rootNodes = (tree?.entries ?? []).map(toEntry);
+			const rootPath = canonicalTreePath(tree?.path || '/');
+			const mapped = (tree?.entries ?? []).map(toEntry);
+			rootNodes = mapped;
+			browseRootPath = rootPath;
 			treeTruncated = tree?.truncated ?? false;
-			childrenByPath = {};
+			childrenByPath = { [rootPath]: mapped };
 			expandedPaths = new Set();
 		} catch (caught) {
 			if (requestSeq !== rootRequestSeq) return;
@@ -149,17 +157,19 @@
 	}
 
 	function toggleSelected(entry: FileTreeEntry, selected: boolean): void {
-		const path = entry.path || entry.name;
-		if (selected) {
-			if (!selectedPaths.includes(path)) selectedPaths = [...selectedPaths, path];
-		} else {
-			selectedPaths = selectedPaths.filter((item) => item !== path);
-		}
+		const path = entryKey(entry);
+		const options = { nonCollapsiblePaths: [browseRootPath] };
+		selectedPaths = selected
+			? selectTreePath(selectedPaths, path, childrenByPath, options)
+			: unselectTreePath(selectedPaths, path, childrenByPath, options);
 		localError = null;
 	}
 
 	function removePath(path: string): void {
-		selectedPaths = selectedPaths.filter((item) => item !== path);
+		selectedPaths = unselectTreePath(selectedPaths, path, childrenByPath, {
+			nonCollapsiblePaths: [browseRootPath]
+		});
+		localError = null;
 	}
 
 	function addManualPath(): void {
@@ -170,16 +180,16 @@
 			localError = validationError;
 			return;
 		}
-		if (!selectedPaths.includes(candidate)) {
-			selectedPaths = [...selectedPaths, candidate];
-		}
+		selectedPaths = selectTreePath(selectedPaths, candidate, childrenByPath, {
+			nonCollapsiblePaths: [browseRootPath]
+		});
 		manualPath = '';
 		localError = null;
 	}
 
 	async function submit(event: SubmitEvent): Promise<void> {
 		event.preventDefault();
-		const paths = [...selectedPaths];
+		let paths = [...selectedPaths];
 		const pending = manualPath.trim();
 		if (pending) {
 			const validationError = sourcePathError(pending);
@@ -187,7 +197,9 @@
 				localError = validationError;
 				return;
 			}
-			if (!paths.includes(pending)) paths.push(pending);
+			paths = selectTreePath(paths, pending, childrenByPath, {
+				nonCollapsiblePaths: [browseRootPath]
+			});
 		}
 		const candidate: SourceFormValues = { name, paths, excludes, managedBy };
 		const validation = buildSourcePayload(candidate, { requireManagedBy: mode === 'edit' });

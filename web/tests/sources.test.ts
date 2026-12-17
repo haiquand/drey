@@ -9,6 +9,10 @@ import {
 	entryKey,
 	entryTypeLabel,
 	flattenFileTree,
+	normalizeTreeSelection,
+	selectTreePath,
+	selectionStateForPath,
+	unselectTreePath,
 	type FileTreeEntry
 } from '../src/lib/components/file-tree';
 import {
@@ -322,6 +326,215 @@ describe('shared FileTree helpers', () => {
 	});
 });
 
+const selectionTree: Record<string, FileTreeEntry[]> = {
+	'/a': [
+		{ name: 'b', path: '/a/b', isDir: true, hasChildren: true },
+		{ name: 'c', path: '/a/c', isDir: true, hasChildren: true },
+		{ name: 'note.txt', path: '/a/note.txt' }
+	],
+	'/a/b': [
+		{ name: 'x', path: '/a/b/x', isDir: true, hasChildren: true },
+		{ name: 'y', path: '/a/b/y' }
+	],
+	'/a/b/x': [
+		{ name: 'deep1', path: '/a/b/x/deep1' },
+		{ name: 'deep2', path: '/a/b/x/deep2' }
+	],
+	'/a/c': [{ name: 'z', path: '/a/c/z' }]
+};
+
+describe('Source FileTree cascading selection', () => {
+	it.each([
+		{
+			name: 'selecting a parent stores only the parent path',
+			initial: [],
+			path: '/a',
+			checked: true,
+			expected: ['/a']
+		},
+		{
+			name: 'selecting a parent collapses selected descendants',
+			initial: ['/a/b/x/deep1', '/a/b/y', '/a/c'],
+			path: '/a',
+			checked: true,
+			expected: ['/a']
+		},
+		{
+			name: 'selecting a child already covered by an ancestor is a no-op',
+			initial: ['/a'],
+			path: '/a/b/x/deep1',
+			checked: true,
+			expected: ['/a']
+		},
+		{
+			name: 'selecting a directory with all children selected collapses to that directory',
+			initial: ['/a/b/x/deep1', '/a/b/x/deep2', '/a/c/z'],
+			path: '/a/b/x',
+			checked: true,
+			expected: ['/a/b/x', '/a/c']
+		},
+		{
+			name: 'unchecking a nested child recursively splits its selected ancestors',
+			initial: ['/a'],
+			path: '/a/b/x/deep1',
+			checked: false,
+			expected: ['/a/b/x/deep2', '/a/b/y', '/a/c', '/a/note.txt']
+		},
+		{
+			name: 'unchecking the only child of a nested directory drops that empty split branch',
+			initial: ['/a'],
+			path: '/a/c/z',
+			checked: false,
+			expected: ['/a/b', '/a/note.txt']
+		},
+		{
+			name: 're-checking a split child restores the fully selected ancestor',
+			initial: ['/a/b/x/deep2', '/a/b/y', '/a/c', '/a/note.txt'],
+			path: '/a/b/x/deep1',
+			checked: true,
+			expected: ['/a']
+		},
+		{
+			name: 're-checking a dropped sibling restores the fully selected ancestor',
+			initial: ['/a/b', '/a/note.txt'],
+			path: '/a/c/z',
+			checked: true,
+			expected: ['/a']
+		},
+		{
+			name: 'unchecking a sibling leaves the remaining siblings selected',
+			initial: ['/a'],
+			path: '/a/note.txt',
+			checked: false,
+			expected: ['/a/b', '/a/c']
+		}
+	])('$name', ({ initial, path, checked, expected }) => {
+		const result = checked
+			? selectTreePath(initial, path, selectionTree)
+			: unselectTreePath(initial, path, selectionTree);
+		expect(result).toEqual(expected);
+		expect(normalizeTreeSelection(result, selectionTree)).toEqual(result);
+	});
+
+	it('normalizes stacked descendant paths and emits canonical paths', () => {
+		expect(normalizeTreeSelection(['/a', '/a/b', '/a/b/x/deep1', '/a', '/other'])).toEqual([
+			'/a',
+			'/other'
+		]);
+		expect(normalizeTreeSelection(['/data/', '/data'])).toEqual(['/data']);
+		expect(normalizeTreeSelection(['//'])).toEqual(['/']);
+		expect(normalizeTreeSelection(['//a//b/', '/a/b'])).toEqual(['/a/b']);
+		expect(normalizeTreeSelection(['', '/'])).toEqual(['/']);
+		expect(selectTreePath([], '//a//b/', {})).toEqual(['/a/b']);
+	});
+
+	it('splits a selected root using the known root children', () => {
+		const rootTree: Record<string, FileTreeEntry[]> = {
+			'/': [{ name: 'a', path: '/a', isDir: true, hasChildren: true }],
+			...selectionTree
+		};
+		expect(unselectTreePath(['/'], '/a/c/z', rootTree)).toEqual(['/a/b', '/a/note.txt']);
+		expect(unselectTreePath(['/'], '/a/b/x/deep1', rootTree)).toEqual([
+			'/a/b/x/deep2',
+			'/a/b/y',
+			'/a/c',
+			'/a/note.txt'
+		]);
+	});
+
+	it('preserves selected ancestors when unchecking requires unknown children', () => {
+		expect(unselectTreePath(['/a'], '/a/b/x/deep1', {})).toEqual(['/a']);
+		const partialTree: Record<string, FileTreeEntry[]> = {
+			'/a': selectionTree['/a']
+		};
+		expect(unselectTreePath(['/a'], '/a/b/x/deep1', partialTree)).toEqual(['/a']);
+	});
+
+	it('never auto-collapses root children into the filesystem root', () => {
+		const rootTree: Record<string, FileTreeEntry[]> = {
+			'/': [
+				{ name: 'data', path: '/data', isDir: true, hasChildren: true },
+				{ name: 'other', path: '/other', isDir: true, hasChildren: true }
+			]
+		};
+		expect(selectTreePath([], '/data', rootTree)).toEqual(['/data']);
+		expect(selectTreePath(['/data'], '/other', rootTree)).toEqual(['/data', '/other']);
+		expect(normalizeTreeSelection(['/data', '/other'], rootTree)).toEqual(['/data', '/other']);
+		expect(selectTreePath(['/data', '/other'], '/data', rootTree)).toEqual(['/data', '/other']);
+		expect(unselectTreePath(['/'], '/other', rootTree)).toEqual(['/data']);
+	});
+
+	it('keys a non-root browse root under its actual path without auto-collapsing it', () => {
+		const browseTree: Record<string, FileTreeEntry[]> = {
+			'/data': [
+				{ name: 'foo', path: '/data/foo', isDir: true, hasChildren: true },
+				{ name: 'bar', path: '/data/bar', isDir: true, hasChildren: true }
+			]
+		};
+		const options = { nonCollapsiblePaths: ['/data'] };
+		expect(selectTreePath([], '/data/foo', browseTree, options)).toEqual(['/data/foo']);
+		expect(selectTreePath(['/data/foo'], '/data/bar', browseTree, options)).toEqual([
+			'/data/foo',
+			'/data/bar'
+		]);
+		expect(normalizeTreeSelection(['/data/foo', '/data/bar'], browseTree, options)).toEqual([
+			'/data/foo',
+			'/data/bar'
+		]);
+		expect(unselectTreePath(['/data'], '/data/foo', browseTree, options)).toEqual(['/data/bar']);
+		expect(unselectTreePath(['/'], '/data/foo', browseTree)).toEqual(['/']);
+	});
+
+	it.each([
+		{
+			name: 'parent selected checks every loaded descendant',
+			selected: ['/a'],
+			states: [
+				['/a', true, 'checked'],
+				['/a/b', true, 'checked'],
+				['/a/b/x/deep1', false, 'checked'],
+				['/a/note.txt', false, 'checked']
+			] as const
+		},
+		{
+			name: 'split ancestors become indeterminate while selected siblings stay checked',
+			selected: ['/a/b/x/deep2', '/a/b/y', '/a/c', '/a/note.txt'],
+			states: [
+				['/a', true, 'indeterminate'],
+				['/a/b', true, 'indeterminate'],
+				['/a/b/x', true, 'indeterminate'],
+				['/a/b/x/deep1', false, 'unchecked'],
+				['/a/b/x/deep2', false, 'checked'],
+				['/a/b/y', false, 'checked'],
+				['/a/c', true, 'checked'],
+				['/a/note.txt', false, 'checked']
+			] as const
+		},
+		{
+			name: 'empty selection leaves every row unchecked',
+			selected: [],
+			states: [
+				['/a', true, 'unchecked'],
+				['/a/b/x/deep1', false, 'unchecked']
+			] as const
+		},
+		{
+			name: 'a path selected through its ancestor is not indeterminate',
+			selected: ['/a/b'],
+			states: [
+				['/a', true, 'indeterminate'],
+				['/a/b', true, 'checked'],
+				['/a/b/x/deep1', false, 'checked'],
+				['/a/c', true, 'unchecked']
+			] as const
+		}
+	])('$name', ({ selected, states }) => {
+		for (const [path, directory, expected] of states) {
+			expect([path, selectionStateForPath(path, selected, directory)]).toEqual([path, expected]);
+		}
+	});
+});
+
 describe('sources UI source contracts', () => {
 	it('adds Sources to AppShell navigation', () => {
 		expect(appShellSource).toContain("{ href: '/sources', label: 'Sources' }");
@@ -347,6 +560,16 @@ describe('sources UI source contracts', () => {
 		expect(fileTreeSource).toContain('$lib/components/ui/button');
 		expect(fileTreeSource).toContain('$lib/components/ui/checkbox');
 		expect(fileTreeSource).toContain('flattenFileTree');
+		expect(sourceFormSource).toContain('normalizeTreeSelection');
+		expect(sourceFormSource).toContain('selectTreePath');
+		expect(sourceFormSource).toContain('unselectTreePath');
+		expect(sourceFormSource).toContain("canonicalTreePath(tree?.path || '/')");
+		expect(sourceFormSource).toContain('browseRootPath');
+		expect(sourceFormSource).toContain('childrenByPath = { [rootPath]: mapped }');
+		expect(sourceFormSource).toContain('paths = selectTreePath(paths, pending, childrenByPath');
+		expect(sourceFormSource).toContain('nonCollapsiblePaths');
+		expect(fileTreeSource).toContain('selectionStateForPath');
+		expect(fileTreeSource).toContain('indeterminate');
 	});
 });
 
