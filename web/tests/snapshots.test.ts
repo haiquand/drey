@@ -25,6 +25,11 @@ import {
 	type DownloadDeps
 } from '../src/lib/snapshots/download';
 import {
+	compactSnapshotTree,
+	unaryChildDirectory,
+	type CompactFolderNode
+} from '../src/lib/snapshots/compact';
+import {
 	apiErrorMessage,
 	planRestore,
 	restoreTargetError,
@@ -35,6 +40,143 @@ import {
 
 const FILE = '/home/drey/docs/notes.txt';
 const TARGET = { repoID: 'repo 1', snapID: 'abc123', path: FILE };
+
+function snapshotNode(name: string, path: string, type: 'dir' | 'file' = 'dir'): CompactFolderNode {
+	return { name, path, type };
+}
+
+interface CompactCase {
+	name: string;
+	nodes: CompactFolderNode[];
+	children: Record<string, CompactFolderNode[]>;
+	expectedNames: string[];
+	expectedPaths: string[];
+	childKeys: string[];
+}
+
+describe('snapshot compact folders', () => {
+	const compactCases: CompactCase[] = [
+		{
+			name: 'compacts a single-subdirectory chain with no files',
+			nodes: [snapshotNode('home', '/home')],
+			children: {
+				'/home': [snapshotNode('dhq', '/home/dhq')],
+				'/home/dhq': [snapshotNode('source', '/home/dhq/source')],
+				'/home/dhq/source': [snapshotNode('notes.txt', '/home/dhq/source/notes.txt', 'file')]
+			},
+			expectedNames: ['home/dhq/source'],
+			expectedPaths: ['/home/dhq/source'],
+			childKeys: ['/home/dhq/source']
+		},
+		{
+			name: 'stops compacting when a directory branches into two subdirectories',
+			nodes: [snapshotNode('home', '/home')],
+			children: {
+				'/home': [snapshotNode('dhq', '/home/dhq')],
+				'/home/dhq': [
+					snapshotNode('docs', '/home/dhq/docs'),
+					snapshotNode('photos', '/home/dhq/photos')
+				]
+			},
+			expectedNames: ['home/dhq'],
+			expectedPaths: ['/home/dhq'],
+			childKeys: ['/home/dhq']
+		},
+		{
+			name: 'does not compact a directory with one subdirectory and one file',
+			nodes: [snapshotNode('home', '/home')],
+			children: {
+				'/home': [
+					snapshotNode('dhq', '/home/dhq'),
+					snapshotNode('readme.txt', '/home/readme.txt', 'file')
+				]
+			},
+			expectedNames: ['home'],
+			expectedPaths: ['/home'],
+			childKeys: ['/home']
+		},
+		{
+			name: 'does not compact a directory containing only files',
+			nodes: [snapshotNode('home', '/home')],
+			children: {
+				'/home': [snapshotNode('notes.txt', '/home/notes.txt', 'file')]
+			},
+			expectedNames: ['home'],
+			expectedPaths: ['/home'],
+			childKeys: ['/home']
+		},
+		{
+			name: 'leaves an empty leaf directory unchanged',
+			nodes: [snapshotNode('empty', '/empty')],
+			children: { '/empty': [] },
+			expectedNames: ['empty'],
+			expectedPaths: ['/empty'],
+			childKeys: ['/empty']
+		},
+		{
+			name: 'leaves root files and directories mixed without compacting the root itself',
+			nodes: [
+				snapshotNode('home', '/home'),
+				snapshotNode('etc', '/etc'),
+				snapshotNode('root.txt', '/root.txt', 'file')
+			],
+			children: {
+				'/home': [snapshotNode('dhq', '/home/dhq')],
+				'/home/dhq': [snapshotNode('notes.txt', '/home/dhq/notes.txt', 'file')],
+				'/etc': [snapshotNode('hosts', '/etc/hosts', 'file')]
+			},
+			expectedNames: ['home/dhq', 'etc', 'root.txt'],
+			expectedPaths: ['/home/dhq', '/etc', '/root.txt'],
+			childKeys: ['/home/dhq', '/etc']
+		},
+		{
+			name: 'compacts a parent through a branch point and keeps nested children expandable',
+			nodes: [snapshotNode('home', '/home')],
+			children: {
+				'/home': [snapshotNode('dhq', '/home/dhq')],
+				'/home/dhq': [
+					snapshotNode('docs', '/home/dhq/docs'),
+					snapshotNode('photos', '/home/dhq/photos')
+				]
+			},
+			expectedNames: ['home/dhq'],
+			expectedPaths: ['/home/dhq'],
+			childKeys: ['/home/dhq']
+		}
+	];
+
+	it.each(compactCases)('$name', ({ nodes, children, expectedNames, expectedPaths, childKeys }) => {
+		const compacted = compactSnapshotTree(nodes, children);
+		expect(compacted.nodes.map((node) => node.name)).toEqual(expectedNames);
+		expect(compacted.nodes.map((node) => node.path)).toEqual(expectedPaths);
+		expect(Object.keys(compacted.children).sort()).toEqual([...childKeys].sort());
+	});
+
+	it('resolves only single-subdirectory folders as unary chains', () => {
+		expect(unaryChildDirectory(undefined)).toBeNull();
+		expect(unaryChildDirectory([])).toBeNull();
+		expect(unaryChildDirectory([snapshotNode('only.txt', '/only.txt', 'file')])).toBeNull();
+		expect(
+		unaryChildDirectory([
+			snapshotNode('a', '/a'),
+			snapshotNode('b', '/b')
+		])
+	).toBeNull();
+		expect(unaryChildDirectory([snapshotNode('a', '/a')])?.path).toBe('/a');
+	});
+
+	it('does not mutate input nodes or children', () => {
+		const nodes = [snapshotNode('home', '/home')];
+		const children = {
+			'/home': [snapshotNode('dhq', '/home/dhq')],
+			'/home/dhq': [snapshotNode('notes.txt', '/home/dhq/notes.txt', 'file')]
+		};
+		const snapshot = JSON.stringify({ nodes, children });
+		const compacted = compactSnapshotTree(nodes, children);
+		expect(JSON.stringify({ nodes, children })).toBe(snapshot);
+		expect(compacted.nodes[0]).not.toBe(nodes[0]);
+	});
+});
 
 describe('snapshot path helpers', () => {
 	it('normalizes separators, duplicate slashes and trailing slashes', () => {
@@ -319,6 +461,8 @@ describe('restore dialog UX', () => {
 		expect(snapshotsPageSource).toContain('showModified');
 		expect(fileTreeSource).toContain('Download .zip');
 		expect(fileTreeSource).toContain('onDownload');
+		expect(snapshotsPageSource).toContain('compactSnapshotTree');
+		expect(snapshotsPageSource).toContain('unaryChildDirectory');
 	});
 });
 

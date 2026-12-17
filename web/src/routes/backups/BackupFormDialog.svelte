@@ -199,7 +199,12 @@
 					aria-required="true"
 					disabled={sources.length === 0}
 				>
-					<Select.Value placeholder="Select a source" />
+					<span
+						data-slot="select-value"
+						class={selectedSource ? '' : 'text-muted-foreground'}
+					>
+						{selectedSource?.name ?? 'Select a source'}
+					</span>
 				</Select.Trigger>
 				<Select.Content>
 					{#each sources as source (source.id)}

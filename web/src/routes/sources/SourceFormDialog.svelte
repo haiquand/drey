@@ -3,7 +3,7 @@
 	import CheckIcon from '@lucide/svelte/icons/check';
 	import XIcon from '@lucide/svelte/icons/x';
 	import FileTree from '$lib/components/FileTree.svelte';
-	import type { FileTreeEntry } from '$lib/components/file-tree';
+	import { entryKey, type FileTreeEntry } from '$lib/components/file-tree';
 	import * as Alert from '$lib/components/ui/alert';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
@@ -15,8 +15,11 @@
 		buildSourcePayload,
 		describeError,
 		emptySourceForm,
+		normalizeTreeSelection,
+		selectTreePath,
 		sourcePathError,
 		sourceToForm,
+		unselectTreePath,
 		type FsTreeResponse,
 		type Source,
 		type SourceFormValues
@@ -70,7 +73,7 @@
 		lastLoadedKey = key;
 		const values = untrack(() => (source ? sourceToForm(source) : emptySourceForm()));
 		name = values.name;
-		selectedPaths = [...values.paths];
+		selectedPaths = normalizeTreeSelection(values.paths);
 		manualPath = '';
 		excludes = values.excludes;
 		managedBy = values.managedBy;
@@ -149,17 +152,16 @@
 	}
 
 	function toggleSelected(entry: FileTreeEntry, selected: boolean): void {
-		const path = entry.path || entry.name;
-		if (selected) {
-			if (!selectedPaths.includes(path)) selectedPaths = [...selectedPaths, path];
-		} else {
-			selectedPaths = selectedPaths.filter((item) => item !== path);
-		}
+		const path = entryKey(entry);
+		selectedPaths = selected
+			? selectTreePath(selectedPaths, path, childrenByPath)
+			: unselectTreePath(selectedPaths, path, childrenByPath);
 		localError = null;
 	}
 
 	function removePath(path: string): void {
-		selectedPaths = selectedPaths.filter((item) => item !== path);
+		selectedPaths = unselectTreePath(selectedPaths, path, childrenByPath);
+		localError = null;
 	}
 
 	function addManualPath(): void {
@@ -170,9 +172,7 @@
 			localError = validationError;
 			return;
 		}
-		if (!selectedPaths.includes(candidate)) {
-			selectedPaths = [...selectedPaths, candidate];
-		}
+		selectedPaths = selectTreePath(selectedPaths, candidate, childrenByPath);
 		manualPath = '';
 		localError = null;
 	}

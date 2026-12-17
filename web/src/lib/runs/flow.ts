@@ -197,6 +197,37 @@ export function isTerminalEvent(event: RunEvent): boolean {
 	return typeof event.status === 'string' && isTerminalStatus(event.status);
 }
 
+export function clampProgressPercent(value: number): number {
+	if (!Number.isFinite(value)) return 0;
+	return Math.max(0, Math.min(100, Math.round(value)));
+}
+
+/** Computes a progress event's displayed percentage from restic progress fields. */
+export function runEventProgressPercent(event: RunEvent): number {
+	const percent = event.progress?.percent_done;
+	if (typeof percent === 'number' && Number.isFinite(percent)) {
+		return clampProgressPercent(percent * 100);
+	}
+	const done = event.progress?.bytes_done ?? 0;
+	const total = event.progress?.total_bytes ?? 0;
+	return total > 0 ? clampProgressPercent((done / total) * 100) : 0;
+}
+
+/**
+ * Resolves the displayed progress once a run reaches a terminal state. Completed
+ * runs converge on 100%; failed/canceled/interrupted runs also leave their last
+ * mid-progress percentage behind and render as a finished terminal bar.
+ */
+export function finalizeRunProgress(status: string, currentPercent: number): number {
+	const clamped = clampProgressPercent(currentPercent);
+	return isTerminalStatus(status) ? 100 : clamped;
+}
+
+/** Cancel is only available while a run is non-terminal and cancelable. */
+export function canRequestCancel(run: { status: string; cancelable?: boolean }): boolean {
+	return !isTerminalStatus(run.status) && run.cancelable !== false;
+}
+
 export function selectedRun(state: RunsState): Run | undefined {
 	return state.runs.find((run) => run.id === state.selectedId);
 }

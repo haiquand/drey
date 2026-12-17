@@ -9,21 +9,24 @@
 	import { createRunsApi } from '$lib/runs/client';
 	import {
 		applyRunEvent,
+		canRequestCancel,
 		cancelRun,
 		createRunsState,
+		finalizeRunProgress,
 		formatDuration,
 		formatRunTime,
 		hasMissingPathWarning,
+		isTerminalStatus,
 		loadRuns,
 		backupName,
 		repositoryName,
 		refreshRun,
+		runEventProgressPercent,
 		runStatusMeta,
 		runWarnings,
 		selectRun,
 		selectedRun,
 		type Run,
-		type RunEvent,
 		type RunsState,
 		type StreamState
 	} from '$lib/runs/flow';
@@ -38,7 +41,37 @@
 
 	const selected = $derived(selectedRun(runsState));
 	const selectedStatus = $derived(selected ? runStatusMeta(selected.status) : null);
+	const selectedTerminal = $derived(selected ? isTerminalStatus(selected.status) : false);
 	const selectedWarnings = $derived(selected ? runWarnings(selected) : []);
+	const lastProgressIndex = $derived.by(() => {
+		for (let index = runsState.events.length - 1; index >= 0; index -= 1) {
+			if (runsState.events[index]?.progress) return index;
+		}
+		return -1;
+	});
+	const liveProgressPercent = $derived.by(() => {
+		if (!selected) return null;
+		if (lastProgressIndex < 0) return selectedTerminal ? 100 : null;
+		const event = runsState.events[lastProgressIndex];
+		const raw = event ? runEventProgressPercent(event) : 0;
+		return finalizeRunProgress(selected.status, raw);
+	});
+	const liveProgressLabel = $derived(
+		selectedTerminal && selectedStatus ? `Final status: ${selectedStatus.label}` : 'Live progress'
+	);
+	const liveProgressBarClass = $derived.by(() => {
+		switch (selected?.status) {
+			case 'failed':
+				return 'bg-rose-400';
+			case 'canceled':
+			case 'interrupted':
+				return 'bg-slate-400';
+			case 'completed_with_warnings':
+				return 'bg-amber-400';
+			default:
+				return 'bg-indigo-400';
+		}
+	});
 
 	onMount(() => {
 		let disposed = false;
@@ -177,16 +210,6 @@
 		return type.replace(/^run\./, '').replace(/_/g, ' ');
 	}
 
-	function progressPercent(event: RunEvent): number {
-		const percent = event.progress?.percent_done;
-		if (typeof percent === 'number' && Number.isFinite(percent)) {
-			return Math.max(0, Math.min(100, Math.round(percent * 100)));
-		}
-		const done = event.progress?.bytes_done ?? 0;
-		const total = event.progress?.total_bytes ?? 0;
-		return total > 0 ? Math.max(0, Math.min(100, Math.round((done / total) * 100))) : 0;
-	}
-
 	function formatBytes(value: number | undefined): string {
 		if (typeof value !== 'number' || !Number.isFinite(value)) return '—';
 		const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
@@ -289,14 +312,16 @@
 								{selected.id}
 							</p>
 						</div>
-						<Button
-							variant="danger"
-							size="sm"
-							disabled={!selected.cancelable || runsState.canceling}
-							onclick={cancelCurrent}
-						>
-							{runsState.canceling ? 'Canceling…' : 'Cancel run'}
-						</Button>
+						{#if !selectedTerminal}
+							<Button
+								variant="danger"
+								size="sm"
+								disabled={!canRequestCancel(selected) || runsState.canceling}
+								onclick={cancelCurrent}
+							>
+								{runsState.canceling ? 'Canceling…' : 'Cancel run'}
+							</Button>
+						{/if}
 					</div>
 
 					<dl class="mt-6 grid gap-4 sm:grid-cols-2">
@@ -374,6 +399,21 @@
 						<Badge variant="muted">{runsState.events.length} event{runsState.events.length === 1 ? '' : 's'}</Badge>
 					</div>
 
+					{#if liveProgressPercent !== null}
+						<div class="border-b border-slate-200 px-5 py-3 dark:border-slate-800">
+							<div class="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+								<span>{liveProgressLabel}</span>
+								<span>{liveProgressPercent}%</span>
+							</div>
+							<div class="mt-1 h-1.5 overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
+								<div
+									class={`h-full rounded-full transition-all ${liveProgressBarClass}`}
+									style={`width: ${liveProgressPercent}%`}
+								></div>
+							</div>
+						</div>
+					{/if}
+
 					<div
 						class="max-h-[32rem] overflow-y-auto bg-slate-950 p-4 font-mono text-xs text-slate-200"
 						bind:this={logElement}
@@ -385,6 +425,10 @@
 						{:else}
 							<ul class="space-y-3">
 								{#each runsState.events as event, index (event.sequence ?? `${event.type}-${index}`)}
+									{@const eventPercent =
+										selected && index === lastProgressIndex && liveProgressPercent !== null
+											? liveProgressPercent
+											: runEventProgressPercent(event)}
 									<li>
 										<div class="flex flex-wrap items-center gap-2">
 											<Badge variant={eventVariant(event.type)}>{eventLabel(event.type)}</Badge>
@@ -403,12 +447,12 @@
 														{event.progress.files_done ?? 0}/{event.progress.total_files ?? '?'} files ·
 														{formatBytes(event.progress.bytes_done)} / {formatBytes(event.progress.total_bytes)}
 													</span>
-													<span>{progressPercent(event)}%</span>
+													<span>{eventPercent}%</span>
 												</div>
 												<div class="mt-1 h-1.5 overflow-hidden rounded-full bg-slate-800">
 													<div
-														class="h-full rounded-full bg-indigo-400 transition-all"
-														style={`width: ${progressPercent(event)}%`}
+														class={`h-full rounded-full transition-all ${selected && index === lastProgressIndex ? liveProgressBarClass : 'bg-indigo-400'}`}
+														style={`width: ${eventPercent}%`}
 													></div>
 												</div>
 											</div>

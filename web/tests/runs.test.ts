@@ -2,8 +2,11 @@ import { describe, expect, it, vi } from 'vitest';
 import runsPageSource from '../src/routes/runs/+page.svelte?raw';
 import {
 	applyRunEvent,
+	canRequestCancel,
 	cancelRun,
+	clampProgressPercent,
 	createRunsState,
+	finalizeRunProgress,
 	formatDuration,
 	hasMissingPathWarning,
 	isTerminalEvent,
@@ -12,6 +15,7 @@ import {
 	backupName,
 	refreshRun,
 	repositoryName,
+	runEventProgressPercent,
 	runStatusMeta,
 	runWarnings,
 	selectRun,
@@ -460,6 +464,49 @@ describe('runs state and status handling', () => {
 		expect(runsPageSource).toContain("from '$lib/runs/sse'");
 		expect(runsPageSource).toContain('sawTerminalEvent = true');
 		expect(runsPageSource).toContain('await refreshRun(runsState, api, runId)');
+	});
+
+	it('computes event progress from percent_done or byte counts', () => {
+		expect(clampProgressPercent(Number.NaN)).toBe(0);
+		expect(clampProgressPercent(-5)).toBe(0);
+		expect(clampProgressPercent(150)).toBe(100);
+		expect(runEventProgressPercent({ type: 'run.progress', progress: { percent_done: 0.344 } })).toBe(34);
+		expect(
+			runEventProgressPercent({
+				type: 'run.progress',
+				progress: { bytes_done: 50, total_bytes: 200 }
+			})
+		).toBe(25);
+		expect(runEventProgressPercent({ type: 'run.progress', progress: {} })).toBe(0);
+	});
+
+	it.each([
+		['running', 34, 34],
+		['completed', 34, 100],
+		['completed_with_warnings', 34, 100],
+		['failed', 34, 100],
+		['canceled', 34, 100],
+		['interrupted', 34, 100]
+	])('finalizes %s progress from %i%% to %i%%', (status, current, expected) => {
+		expect(finalizeRunProgress(status, current)).toBe(expected);
+	});
+
+	it('only allows canceling non-terminal, cancelable runs', () => {
+		expect(canRequestCancel({ status: 'running', cancelable: true })).toBe(true);
+		expect(canRequestCancel({ status: 'running', cancelable: false })).toBe(false);
+		expect(canRequestCancel({ status: 'completed', cancelable: true })).toBe(false);
+		expect(canRequestCancel({ status: 'completed_with_warnings', cancelable: true })).toBe(false);
+		expect(canRequestCancel({ status: 'failed', cancelable: true })).toBe(false);
+		expect(canRequestCancel({ status: 'canceled', cancelable: true })).toBe(false);
+		expect(canRequestCancel({ status: 'interrupted', cancelable: true })).toBe(false);
+	});
+
+	it('renders terminal progress at 100% and hides Cancel run for terminal runs', () => {
+		expect(runsPageSource).toContain('finalizeRunProgress');
+		expect(runsPageSource).toContain('selectedTerminal');
+		expect(runsPageSource).toContain('{#if !selectedTerminal}');
+		expect(runsPageSource).toContain('canRequestCancel(selected)');
+		expect(runsPageSource).toContain('liveProgressPercent');
 	});
 
 	it('formats durations defensively', () => {

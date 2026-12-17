@@ -292,6 +292,8 @@ describe('backup form UX source contracts', () => {
 
 	it('defaults to the first repository and removes the placeholder option', () => {
 		expect(backupFormSource).not.toContain('Select a repository');
+		expect(backupFormSource).toContain('selectedSource?.name');
+		expect(backupFormSource).not.toContain('<Select.Value');
 		expect(backupFormSource).toContain('repositories[0]?.id');
 		expect(backupFormSource).toContain('No repositories available');
 		expect(backupFormSource).toContain('repositories.length === 0 || sources.length === 0');

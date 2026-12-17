@@ -20,6 +20,8 @@ export interface FlatFileTreeRow {
 	depth: number;
 }
 
+export type TreeSelectionState = 'checked' | 'indeterminate' | 'unchecked';
+
 export function entryIsDirectory(entry: FileTreeEntry): boolean {
 	if (typeof entry.isDir === 'boolean') return entry.isDir;
 	if (typeof entry.is_dir === 'boolean') return entry.is_dir;
@@ -40,6 +42,178 @@ export function entryTypeLabel(entry: FileTreeEntry): string {
 
 export function entryKey(entry: FileTreeEntry): string {
 	return entry.path || entry.name;
+}
+
+function canonicalTreePath(path: string): string {
+	if (!path) return path;
+	if (path.length > 1 && path.endsWith('/')) return path.replace(/\/+$/, '') || '/';
+	return path;
+}
+
+/** True when `path` is `ancestor` itself or lives below it. */
+export function isPathInside(path: string, ancestor: string): boolean {
+	const child = canonicalTreePath(path);
+	const parent = canonicalTreePath(ancestor);
+	if (child === parent) return true;
+	if (parent === '/') return child.startsWith('/');
+	return child.startsWith(`${parent}/`);
+}
+
+/** True when `path` lives strictly below `ancestor`. */
+export function isPathStrictlyInside(path: string, ancestor: string): boolean {
+	return canonicalTreePath(path) !== canonicalTreePath(ancestor) && isPathInside(path, ancestor);
+}
+
+/**
+ * Resolves a path's selection state relative to the normalized selection list.
+ * A selected ancestor covers the whole subtree; a selected descendant makes an
+ * otherwise unselected directory indeterminate.
+ */
+export function selectionStateForPath(
+	path: string,
+	selectedPaths: readonly string[],
+	directory = true
+): TreeSelectionState {
+	if (selectedPaths.some((selected) => isPathInside(path, selected))) return 'checked';
+	if (directory && selectedPaths.some((selected) => isPathStrictlyInside(selected, path))) {
+		return 'indeterminate';
+	}
+	return 'unchecked';
+}
+
+export function isTreePathChecked(path: string, selectedPaths: readonly string[]): boolean {
+	return selectedPaths.some((selected) => isPathInside(path, selected));
+}
+
+function uniqueCanonicalPaths(paths: readonly string[]): string[] {
+	const seen = new Set<string>();
+	const unique: string[] = [];
+	for (const path of paths) {
+		if (!path) continue;
+		const key = canonicalTreePath(path);
+		if (seen.has(key)) continue;
+		seen.add(key);
+		unique.push(path);
+	}
+	return unique;
+}
+
+function pruneCoveredPaths(paths: readonly string[]): string[] {
+	const unique = uniqueCanonicalPaths(paths);
+	return unique.filter(
+		(path) =>
+			!unique.some(
+				(other) =>
+					canonicalTreePath(other) !== canonicalTreePath(path) && isPathInside(path, other)
+			)
+	);
+}
+
+function entryFullySelected(
+	entry: FileTreeEntry,
+	selected: readonly string[],
+	childrenByPath: Record<string, FileTreeEntry[]>
+): boolean {
+	const path = entryKey(entry);
+	if (isTreePathChecked(path, selected)) return true;
+	if (!entryIsDirectory(entry)) return false;
+	const children = childrenByPath[path];
+	if (!children || children.length === 0) return false;
+	return children.every((child) => entryFullySelected(child, selected, childrenByPath));
+}
+
+/**
+ * Canonicalizes a source selection:
+ * - descendants covered by a selected ancestor are dropped;
+ * - a directory whose complete loaded child list is selected collapses back to
+ *   the directory path, recursively from the deepest level up.
+ */
+export function normalizeTreeSelection(
+	selectedPaths: readonly string[],
+	childrenByPath: Record<string, FileTreeEntry[]> = {}
+): string[] {
+	let selected = pruneCoveredPaths(selectedPaths);
+	const directories = Object.keys(childrenByPath).sort(
+		(left, right) => right.split('/').length - left.split('/').length
+	);
+
+	let changed = true;
+	while (changed) {
+		changed = false;
+		for (const directory of directories) {
+			if (isTreePathChecked(directory, selected)) continue;
+			const children = childrenByPath[directory] ?? [];
+			if (children.length === 0) continue;
+			if (!children.every((child) => entryFullySelected(child, selected, childrenByPath))) {
+				continue;
+			}
+			selected = pruneCoveredPaths([
+				...selected.filter((path) => !isPathStrictlyInside(path, directory)),
+				directory
+			]);
+			changed = true;
+		}
+	}
+	return pruneCoveredPaths(selected);
+}
+
+/**
+ * Checks a tree node. Selecting a directory stores only that directory path and
+ * drops any stacked descendants; selecting a child already covered by an
+ * ancestor leaves the normalized selection unchanged.
+ */
+export function selectTreePath(
+	selectedPaths: readonly string[],
+	path: string,
+	childrenByPath: Record<string, FileTreeEntry[]> = {}
+): string[] {
+	const normalized = normalizeTreeSelection(selectedPaths, childrenByPath);
+	if (isTreePathChecked(path, normalized)) return normalized;
+	const remaining = normalized.filter((selected) => !isPathStrictlyInside(selected, path));
+	return normalizeTreeSelection([...remaining, path], childrenByPath);
+}
+
+function splitSelectedDirectory(
+	directory: string,
+	excludedPath: string,
+	childrenByPath: Record<string, FileTreeEntry[]>
+): string[] {
+	const children = childrenByPath[directory];
+	if (!children || children.length === 0) return [];
+	const remaining: string[] = [];
+	for (const child of children) {
+		const childPath = entryKey(child);
+		if (isPathInside(childPath, excludedPath)) continue;
+		if (isPathStrictlyInside(excludedPath, childPath)) {
+			remaining.push(...splitSelectedDirectory(childPath, excludedPath, childrenByPath));
+		} else {
+			remaining.push(childPath);
+		}
+	}
+	return remaining;
+}
+
+/**
+ * Unchecks a tree node. If a selected ancestor covered the node, the ancestor
+ * is recursively split into all remaining checked sibling paths, leaving
+ * ancestors indeterminate until every sibling is checked again.
+ */
+export function unselectTreePath(
+	selectedPaths: readonly string[],
+	path: string,
+	childrenByPath: Record<string, FileTreeEntry[]> = {}
+): string[] {
+	const normalized = normalizeTreeSelection(selectedPaths, childrenByPath);
+	const next: string[] = [];
+	for (const selected of normalized) {
+		if (isPathInside(selected, path)) continue;
+		if (isPathStrictlyInside(path, selected)) {
+			next.push(...splitSelectedDirectory(selected, path, childrenByPath));
+		} else {
+			next.push(selected);
+		}
+	}
+	return normalizeTreeSelection(next, childrenByPath);
 }
 
 export function flattenFileTree(

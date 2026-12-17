@@ -27,6 +27,7 @@
 		SnapshotDownloadError,
 		type DownloadDeps
 	} from '$lib/snapshots/download';
+	import { compactSnapshotTree, unaryChildDirectory } from '$lib/snapshots/compact';
 	import {
 		filterTreeNodes,
 		formatBytes,
@@ -54,6 +55,7 @@
 	let childrenByPath = $state<Record<string, TreeNode[]>>({});
 	let expandedPaths = $state<Set<string>>(new Set());
 	let expandingPath = $state<string | null>(null);
+	let treeRequestSeq = 0;
 
 	let downloading = $state<string | null>(null);
 	let unlockBusy = $state(false);
@@ -64,6 +66,7 @@
 	let restoreSnapshot = $state<Snapshot | null>(null);
 
 	const selected = $derived(snapshots.find((snapshot) => snapshot.id === selectedID) ?? null);
+	const compactedTree = $derived(compactSnapshotTree(nodes, childrenByPath));
 	const breadcrumbs = $derived.by((): Breadcrumb[] => {
 		try {
 			return snapshotBreadcrumbs(treePath);
@@ -138,6 +141,7 @@
 
 	function clearSelection(): void {
 		selectedID = null;
+		treeRequestSeq += 1;
 		nodes = [];
 		treePath = '/';
 		treeError = null;
@@ -153,25 +157,81 @@
 		await loadTree(snapshot.id, '/');
 	}
 
+	async function loadChildren(
+		snapID: string,
+		path: string,
+		cache: Record<string, TreeNode[]>,
+		requestSeq: number
+	): Promise<TreeNode[] | null> {
+		if (cache[path] !== undefined) return cache[path];
+		const tree = await listSnapshotTree(repoID, snapID, path);
+		if (selectedID !== snapID || requestSeq !== treeRequestSeq) return null;
+		const filtered = filterTreeNodes(tree.nodes, path);
+		cache[path] = filtered;
+		return filtered;
+	}
+
+	async function resolveCompactChains(
+		snapID: string,
+		entries: TreeNode[],
+		basePath: string,
+		cache: Record<string, TreeNode[]>,
+		requestSeq: number
+	): Promise<boolean> {
+		const probed = new Set<string>();
+
+		async function probe(directoryPath: string): Promise<boolean> {
+			if (probed.has(directoryPath)) return true;
+			probed.add(directoryPath);
+			let path = directoryPath;
+			let children = await loadChildren(snapID, path, cache, requestSeq);
+			if (!children) return false;
+			let next = unaryChildDirectory(children);
+			while (next) {
+				const nextPath = next.path || joinSnapshotPath(path, next.name);
+				if (probed.has(nextPath)) break;
+				probed.add(nextPath);
+				const nextChildren = await loadChildren(snapID, nextPath, cache, requestSeq);
+				if (!nextChildren) return false;
+				path = nextPath;
+				children = nextChildren;
+				next = unaryChildDirectory(children);
+			}
+			return true;
+		}
+
+		const directories = entries
+			.filter((entry) => isDirectoryNode(entry))
+			.map((entry) => entry.path || joinSnapshotPath(basePath, entry.name));
+		const results = await Promise.all(directories.map((path) => probe(path)));
+		return results.every(Boolean);
+	}
+
 	async function loadTree(snapID: string, path: string): Promise<void> {
+		const requestSeq = ++treeRequestSeq;
 		treeLoading = true;
 		treeError = null;
 		actionError = null;
 		try {
 			const tree = await listSnapshotTree(repoID, snapID, path);
-			if (selectedID !== snapID) return;
-			treePath = tree.path || path;
-			nodes = filterTreeNodes(tree.nodes, treePath);
-			childrenByPath = {};
+			if (selectedID !== snapID || requestSeq !== treeRequestSeq) return;
+			const resolvedPath = tree.path || path;
+			const loadedNodes = filterTreeNodes(tree.nodes, resolvedPath);
+			const cache: Record<string, TreeNode[]> = {};
+			await resolveCompactChains(snapID, loadedNodes, resolvedPath, cache, requestSeq);
+			if (selectedID !== snapID || requestSeq !== treeRequestSeq) return;
+			treePath = resolvedPath;
+			nodes = loadedNodes;
+			childrenByPath = cache;
 			expandedPaths = new Set();
 			expandingPath = null;
 		} catch (error) {
-			if (selectedID === snapID) {
+			if (selectedID === snapID && requestSeq === treeRequestSeq) {
 				treeError = actionErrorMessage(error);
 				nodes = [];
 			}
 		} finally {
-			if (selectedID === snapID) treeLoading = false;
+			if (selectedID === snapID && requestSeq === treeRequestSeq) treeLoading = false;
 		}
 	}
 
@@ -195,22 +255,32 @@
 			return;
 		}
 		const snapID = selectedID;
+		const requestSeq = treeRequestSeq;
 		expandingPath = path;
 		treeError = null;
 		try {
-			if (!childrenByPath[path]) {
+			const cache = { ...childrenByPath };
+			if (cache[path] === undefined) {
 				const tree = await listSnapshotTree(repoID, snapID, path);
-				if (selectedID !== snapID) return;
-				childrenByPath = {
-					...childrenByPath,
-					[path]: filterTreeNodes(tree.nodes, path)
-				};
+				if (selectedID !== snapID || requestSeq !== treeRequestSeq) return;
+				cache[path] = filterTreeNodes(tree.nodes, path);
 			}
+			const resolved = await resolveCompactChains(
+				snapID,
+				cache[path],
+				path,
+				cache,
+				requestSeq
+			);
+			if (!resolved || selectedID !== snapID || requestSeq !== treeRequestSeq) return;
+			childrenByPath = cache;
 			expandedPaths = new Set([...expandedPaths, path]);
 		} catch (error) {
-			if (selectedID === snapID) treeError = actionErrorMessage(error);
+			if (selectedID === snapID && requestSeq === treeRequestSeq) {
+				treeError = actionErrorMessage(error);
+			}
 		} finally {
-			if (selectedID === snapID) expandingPath = null;
+			if (selectedID === snapID && requestSeq === treeRequestSeq) expandingPath = null;
 		}
 	}
 
@@ -470,8 +540,8 @@
 			{:else}
 				<div class="mt-4">
 					<FileTree
-						{nodes}
-						children={childrenByPath}
+						nodes={compactedTree.nodes}
+						children={compactedTree.children}
 						expanded={expandedPaths}
 						loadingPath={expandingPath}
 						{downloading}
