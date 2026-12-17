@@ -5,6 +5,7 @@
 	import Dialog from '$lib/components/Dialog.svelte';
 	import { Label } from '$lib/components/ui/label';
 	import { Textarea } from '$lib/components/ui/textarea';
+	import { createLatestRequestGuard } from '$lib/async/latest-request';
 	import { createJobsApi } from '$lib/jobs/client';
 	import {
 		createJobYamlState,
@@ -38,6 +39,7 @@
 
 	const api = createJobsApi();
 	const yamlState = createJobYamlState();
+	const formatGuard = createLatestRequestGuard();
 
 	let yaml = $state('');
 	let localError = $state<string | null>(null);
@@ -54,6 +56,8 @@
 			untrack(() => {
 				lastKey = '';
 				loading = false;
+				formatting = false;
+				formatGuard.reset();
 			});
 			return;
 		}
@@ -63,6 +67,8 @@
 		untrack(() => {
 			localError = null;
 			formatNotice = null;
+			formatting = false;
+			formatGuard.reset();
 			if (currentMode === 'edit' && targetId) {
 				loading = true;
 				yaml = '';
@@ -102,27 +108,34 @@
 	}
 
 	function useTemplate(): void {
+		if (loading || saving || formatting) return;
 		yaml = jobYamlTemplate();
 		localError = null;
 		formatNotice = null;
 	}
 
 	async function formatYaml(): Promise<void> {
-		if (loading || yaml.trim() === '') {
+		if (loading || formatting) return;
+		if (yaml.trim() === '') {
 			localError = 'Paste a Job YAML document first.';
 			formatNotice = null;
 			return;
 		}
+		const submitted = yaml;
 		formatting = true;
 		localError = null;
 		formatNotice = null;
+		const { token } = formatGuard.next();
 		try {
-			yaml = await onFormat(yaml);
+			const formatted = await onFormat(submitted);
+			if (!formatGuard.isLatest(token) || !open || yaml !== submitted) return;
+			yaml = formatted;
 			formatNotice = 'YAML is valid and formatted.';
 		} catch (formatError) {
+			if (!formatGuard.isLatest(token) || !open || yaml !== submitted) return;
 			localError = describeError(formatError);
 		} finally {
-			formatting = false;
+			if (formatGuard.isLatest(token)) formatting = false;
 		}
 	}
 
@@ -157,15 +170,26 @@
 					{#if mode === 'create'}
 						<button
 							type="button"
-							class="text-xs font-medium text-indigo-600 hover:underline dark:text-indigo-300"
+							class="text-xs font-medium text-indigo-600 hover:underline disabled:pointer-events-none disabled:opacity-50 dark:text-indigo-300"
+							disabled={loading || saving || formatting}
 							onclick={useTemplate}
 						>
 							Use template
 						</button>
 					{/if}
-					<label class="cursor-pointer text-xs font-medium text-indigo-600 hover:underline dark:text-indigo-300">
+					<label
+						class="cursor-pointer text-xs font-medium text-indigo-600 hover:underline dark:text-indigo-300"
+						class:pointer-events-none={loading || saving || formatting}
+						class:opacity-50={loading || saving || formatting}
+					>
 						Load from file
-						<input class="sr-only" type="file" accept=".yaml,.yml,text/yaml" onchange={loadFile} />
+						<input
+							class="sr-only"
+							type="file"
+							accept=".yaml,.yml,text/yaml"
+							disabled={loading || saving || formatting}
+							onchange={loadFile}
+						/>
 					</label>
 				</div>
 			</div>
@@ -175,7 +199,7 @@
 				placeholder={jobYamlTemplate()}
 				bind:value={yaml}
 				spellcheck={false}
-				disabled={loading || saving}
+				disabled={loading || saving || formatting}
 				required
 			/>
 			{#if loading}

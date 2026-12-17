@@ -61,7 +61,15 @@
 	let loadingPath = $state<string | null>(null);
 	let treeError = $state<string | null>(null);
 	let treeTruncated = $state(false);
+	let truncatedPaths = $state<Set<string>>(new Set());
 	let rootRequestSeq = 0;
+
+	function treeSelectionOptions() {
+		return {
+			nonCollapsiblePaths: [browseRootPath],
+			incompletePaths: truncatedPaths
+		};
+	}
 
 	$effect(() => {
 		const key = open ? `${mode}:${source?.id ?? 'new'}` : '';
@@ -74,7 +82,6 @@
 		lastLoadedKey = key;
 		const values = untrack(() => (source ? sourceToForm(source) : emptySourceForm()));
 		name = values.name;
-		selectedPaths = normalizeTreeSelection(values.paths);
 		manualPath = '';
 		excludes = values.excludes;
 		managedBy = values.managedBy;
@@ -85,6 +92,8 @@
 		expandedPaths = new Set();
 		treeError = null;
 		treeTruncated = false;
+		truncatedPaths = new Set();
+		selectedPaths = normalizeTreeSelection(values.paths, childrenByPath, treeSelectionOptions());
 		untrack(() => {
 			void loadRoot();
 		});
@@ -99,9 +108,11 @@
 			if (requestSeq !== rootRequestSeq) return;
 			const rootPath = canonicalTreePath(tree?.path || '/');
 			const mapped = (tree?.entries ?? []).map(toEntry);
+			const truncated = tree?.truncated ?? false;
 			rootNodes = mapped;
 			browseRootPath = rootPath;
-			treeTruncated = tree?.truncated ?? false;
+			treeTruncated = truncated;
+			truncatedPaths = new Set(truncated ? [rootPath] : []);
 			childrenByPath = { [rootPath]: mapped };
 			expandedPaths = new Set();
 		} catch (caught) {
@@ -147,7 +158,15 @@
 				...childrenByPath,
 				[path]: (tree?.entries ?? []).map(toEntry)
 			};
-			if (tree?.truncated) treeTruncated = true;
+			const canonicalPath = canonicalTreePath(path);
+			const nextTruncated = new Set(truncatedPaths);
+			if (tree?.truncated) {
+				nextTruncated.add(canonicalPath);
+			} else {
+				nextTruncated.delete(canonicalPath);
+			}
+			truncatedPaths = nextTruncated;
+			treeTruncated = nextTruncated.size > 0;
 			expandedPaths = new Set([...expandedPaths, path]);
 		} catch (caught) {
 			treeError = describeError(caught);
@@ -158,7 +177,7 @@
 
 	function toggleSelected(entry: FileTreeEntry, selected: boolean): void {
 		const path = entryKey(entry);
-		const options = { nonCollapsiblePaths: [browseRootPath] };
+		const options = treeSelectionOptions();
 		selectedPaths = selected
 			? selectTreePath(selectedPaths, path, childrenByPath, options)
 			: unselectTreePath(selectedPaths, path, childrenByPath, options);
@@ -166,9 +185,12 @@
 	}
 
 	function removePath(path: string): void {
-		selectedPaths = unselectTreePath(selectedPaths, path, childrenByPath, {
-			nonCollapsiblePaths: [browseRootPath]
-		});
+		selectedPaths = unselectTreePath(
+			selectedPaths,
+			path,
+			childrenByPath,
+			treeSelectionOptions()
+		);
 		localError = null;
 	}
 
@@ -180,9 +202,12 @@
 			localError = validationError;
 			return;
 		}
-		selectedPaths = selectTreePath(selectedPaths, candidate, childrenByPath, {
-			nonCollapsiblePaths: [browseRootPath]
-		});
+		selectedPaths = selectTreePath(
+			selectedPaths,
+			candidate,
+			childrenByPath,
+			treeSelectionOptions()
+		);
 		manualPath = '';
 		localError = null;
 	}
@@ -197,9 +222,7 @@
 				localError = validationError;
 				return;
 			}
-			paths = selectTreePath(paths, pending, childrenByPath, {
-				nonCollapsiblePaths: [browseRootPath]
-			});
+			paths = selectTreePath(paths, pending, childrenByPath, treeSelectionOptions());
 		}
 		const candidate: SourceFormValues = { name, paths, excludes, managedBy };
 		const validation = buildSourcePayload(candidate, { requireManagedBy: mode === 'edit' });

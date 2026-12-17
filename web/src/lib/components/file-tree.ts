@@ -25,6 +25,12 @@ export type TreeSelectionState = 'checked' | 'indeterminate' | 'unchecked';
 export interface TreeSelectionOptions {
 	/** Paths that must never be created by auto-collapsing child selections. */
 	nonCollapsiblePaths?: Iterable<string>;
+	/**
+	 * Directories whose child listing is incomplete/truncated. They are never
+	 * auto-collapsed, and splitting a selected ancestor through them is refused
+	 * so unseen children are not silently dropped.
+	 */
+	incompletePaths?: Iterable<string>;
 }
 
 export function entryIsDirectory(entry: FileTreeEntry): boolean {
@@ -117,6 +123,15 @@ function pruneCoveredPaths(paths: readonly string[]): string[] {
 	);
 }
 
+function incompletePathSet(options: TreeSelectionOptions): Set<string> {
+	const incomplete = new Set<string>();
+	for (const path of options.incompletePaths ?? []) {
+		if (!path) continue;
+		incomplete.add(canonicalTreePath(path));
+	}
+	return incomplete;
+}
+
 function entryFullySelected(
 	entry: FileTreeEntry,
 	selected: readonly string[],
@@ -149,12 +164,14 @@ export function normalizeTreeSelection(
 	for (const path of options.nonCollapsiblePaths ?? []) {
 		nonCollapsible.add(canonicalTreePath(path));
 	}
+	const incomplete = incompletePathSet(options);
 
 	let changed = true;
 	while (changed) {
 		changed = false;
 		for (const directory of directories) {
-			if (nonCollapsible.has(canonicalTreePath(directory))) continue;
+			const canonicalDirectory = canonicalTreePath(directory);
+			if (nonCollapsible.has(canonicalDirectory) || incomplete.has(canonicalDirectory)) continue;
 			if (isTreePathChecked(directory, selected)) continue;
 			const children = childrenByPath[directory] ?? [];
 			if (children.length === 0) continue;
@@ -191,8 +208,10 @@ export function selectTreePath(
 function splitSelectedDirectory(
 	directory: string,
 	excludedPath: string,
-	childrenByPath: Record<string, FileTreeEntry[]>
+	childrenByPath: Record<string, FileTreeEntry[]>,
+	incomplete: ReadonlySet<string>
 ): string[] | null {
+	if (incomplete.has(canonicalTreePath(directory))) return null;
 	const children = childrenByPath[directory];
 	if (!children || children.length === 0) return null;
 	const remaining: string[] = [];
@@ -200,7 +219,7 @@ function splitSelectedDirectory(
 		const childPath = entryKey(child);
 		if (isPathInside(childPath, excludedPath)) continue;
 		if (isPathStrictlyInside(excludedPath, childPath)) {
-			const nested = splitSelectedDirectory(childPath, excludedPath, childrenByPath);
+			const nested = splitSelectedDirectory(childPath, excludedPath, childrenByPath, incomplete);
 			if (nested === null) return null;
 			remaining.push(...nested);
 		} else {
@@ -222,11 +241,12 @@ export function unselectTreePath(
 	options: TreeSelectionOptions = {}
 ): string[] {
 	const normalized = normalizeTreeSelection(selectedPaths, childrenByPath, options);
+	const incomplete = incompletePathSet(options);
 	const next: string[] = [];
 	for (const selected of normalized) {
 		if (isPathInside(selected, path)) continue;
 		if (isPathStrictlyInside(path, selected)) {
-			const split = splitSelectedDirectory(selected, path, childrenByPath);
+			const split = splitSelectedDirectory(selected, path, childrenByPath, incomplete);
 			if (split === null) {
 				next.push(selected);
 			} else {

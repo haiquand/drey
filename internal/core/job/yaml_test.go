@@ -1106,6 +1106,95 @@ steps:
 	})
 }
 
+func TestYAMLRoundTripPaddedStringParams(t *testing.T) {
+	resolver := newFakeResolver()
+	resolver.addBackup("backup-a", "bkp-a")
+	resolver.addRepo("repo-daily", "repo-1")
+
+	const input = `version: 1
+name: padded-params
+steps:
+  - id: run_photos
+    uses: backup
+    with:
+      backup_name: " backup-a "
+  - id: verify
+    uses: check
+    with:
+      repo_name: " repo-daily "
+      read_data_subset: " 10% "
+  - id: prune
+    uses: forget
+    with:
+      repo_name: " repo-daily "
+      keep_last: 3
+`
+
+	formatted, err := job.FormatYAML(input)
+	if err != nil {
+		t.Fatalf("FormatYAML(input) error = %v", err)
+	}
+	text := string(formatted)
+	for _, padded := range []string{`" backup-a "`, `" repo-daily "`, `" 10% "`} {
+		if strings.Contains(text, padded) {
+			t.Fatalf("FormatYAML did not trim %s:\n%s", padded, text)
+		}
+	}
+
+	compiled, err := job.CompileYAML(context.Background(), input, resolver)
+	if err != nil {
+		t.Fatalf("CompileYAML() error = %v", err)
+	}
+	stored := simulateDB(t, compiled)
+	rendered, err := job.RenderYAML(context.Background(), stored, resolver)
+	if err != nil {
+		t.Fatalf("RenderYAML() error = %v", err)
+	}
+	reformatted, err := job.FormatYAML(rendered)
+	if err != nil {
+		t.Fatalf("FormatYAML(RenderYAML(DB(CompileYAML(input)))) error = %v", err)
+	}
+	if string(formatted) != string(reformatted) {
+		t.Fatalf("padded params round-trip mismatch:\n--- FormatYAML(input) ---\n%s\n--- FormatYAML(RenderYAML(DB(CompileYAML(input)))) ---\n%s", formatted, reformatted)
+	}
+}
+
+func TestFormatYAMLTrimsIDStringParams(t *testing.T) {
+	const input = `version: 1
+name: padded-ids
+steps:
+  - id: run_photos
+    uses: backup
+    with:
+      backup_id: " bkp-a "
+  - id: verify
+    uses: check
+    with:
+      repo_id: " repo-1 "
+      read_data_subset: " 10% "
+  - id: prune
+    uses: forget
+    with:
+      repo_id: " repo-1 "
+      prune: true
+`
+	formatted, err := job.FormatYAML(input)
+	if err != nil {
+		t.Fatalf("FormatYAML(input) error = %v", err)
+	}
+	text := string(formatted)
+	for _, want := range []string{"backup_id: bkp-a", "repo_id: repo-1", "read_data_subset: 10%"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("FormatYAML output missing %q:\n%s", want, text)
+		}
+	}
+	for _, padded := range []string{`" bkp-a "`, `" repo-1 "`, `" 10% "`} {
+		if strings.Contains(text, padded) {
+			t.Fatalf("FormatYAML did not trim %s:\n%s", padded, text)
+		}
+	}
+}
+
 func TestYAMLRoundTripCombinedDAGPipeline(t *testing.T) {
 	resolver := newFakeResolver()
 	resolver.addBackup("photos-daily", "bkp-photos")

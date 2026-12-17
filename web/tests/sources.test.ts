@@ -464,6 +464,60 @@ describe('Source FileTree cascading selection', () => {
 		expect(unselectTreePath(['/'], '/other', rootTree)).toEqual(['/data']);
 	});
 
+	it('never auto-collapses truncated directories', () => {
+		expect(
+			normalizeTreeSelection(['/a/b/x/deep1', '/a/b/x/deep2'], selectionTree, {
+				incompletePaths: ['/a/b/x']
+			})
+		).toEqual(['/a/b/x/deep1', '/a/b/x/deep2']);
+
+		const truncatedRoot = normalizeTreeSelection(
+			['/a/b/x/deep1', '/a/b/x/deep2', '/a/b/y', '/a/c/z', '/a/note.txt'],
+			selectionTree,
+			{ incompletePaths: ['/a'] }
+		);
+		expect([...truncatedRoot].sort()).toEqual(['/a/b', '/a/c', '/a/note.txt']);
+
+		// The same selection still collapses normally when the directory is complete.
+		expect(
+			normalizeTreeSelection(['/a/b/x/deep1', '/a/b/x/deep2'], selectionTree)
+		).toEqual(['/a/b/x']);
+
+		expect(
+			selectTreePath(['/a/b/x/deep1'], '/a/b/x/deep2', selectionTree, {
+				incompletePaths: ['/a/b/x']
+			})
+		).toEqual(['/a/b/x/deep1', '/a/b/x/deep2']);
+	});
+
+	it('conservatively preserves selected ancestors when splitting a truncated directory', () => {
+		// The selected ancestor itself is truncated: unchecking a child must keep the ancestor.
+		expect(
+			unselectTreePath(['/a'], '/a/note.txt', selectionTree, {
+				incompletePaths: ['/a']
+			})
+		).toEqual(['/a']);
+
+		// A traversed intermediate directory is truncated: split must bail out and keep '/a'.
+		expect(
+			unselectTreePath(['/a'], '/a/b/x/deep1', selectionTree, {
+				incompletePaths: ['/a/b']
+			})
+		).toEqual(['/a']);
+		expect(
+			unselectTreePath(['/a'], '/a/c/z', selectionTree, {
+				incompletePaths: ['/a/c']
+			})
+		).toEqual(['/a']);
+
+		// A truncated sibling that is not traversed does not block the split.
+		expect(
+			unselectTreePath(['/a'], '/a/c/z', selectionTree, {
+				incompletePaths: ['/a/b']
+			})
+		).toEqual(['/a/b', '/a/note.txt']);
+	});
+
 	it('keys a non-root browse root under its actual path without auto-collapsing it', () => {
 		const browseTree: Record<string, FileTreeEntry[]> = {
 			'/data': [
@@ -568,6 +622,8 @@ describe('sources UI source contracts', () => {
 		expect(sourceFormSource).toContain('childrenByPath = { [rootPath]: mapped }');
 		expect(sourceFormSource).toContain('paths = selectTreePath(paths, pending, childrenByPath');
 		expect(sourceFormSource).toContain('nonCollapsiblePaths');
+		expect(sourceFormSource).toContain('incompletePaths');
+		expect(sourceFormSource).toContain('truncatedPaths');
 		expect(fileTreeSource).toContain('selectionStateForPath');
 		expect(fileTreeSource).toContain('indeterminate');
 	});

@@ -733,6 +733,17 @@ describe('unified job YAML editor flow', () => {
 		});
 		await expect(formatJobYaml(api, 'uses: sh')).rejects.toThrow('unknown action');
 	});
+
+	it('guards formatting against stale responses and disables edits while formatting', () => {
+		expect(jobYamlDialogSource).toContain('createLatestRequestGuard');
+		expect(jobYamlDialogSource).toContain('const submitted = yaml;');
+		expect(jobYamlDialogSource).toContain(
+			'!formatGuard.isLatest(token) || !open || yaml !== submitted'
+		);
+		expect(jobYamlDialogSource).toContain('if (formatGuard.isLatest(token)) formatting = false;');
+		expect(jobYamlDialogSource).toContain('formatGuard.reset()');
+		expect(jobYamlDialogSource).toContain('disabled={loading || saving || formatting}');
+	});
 });
 
 describe('job run auto-refresh polling', () => {

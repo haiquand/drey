@@ -95,6 +95,12 @@ func (BackupActionSpec) ValidateParams(with map[string]any) error {
 	return nil
 }
 
+// NormalizeParams trims backup_name and backup_id so formatted and rendered
+// YAML agree byte-for-byte with name resolution.
+func (BackupActionSpec) NormalizeParams(with map[string]any) (map[string]any, error) {
+	return normalizeTrimmedStringParams(with, "backup_name", "backup_id")
+}
+
 func stringParam(with map[string]any, key string) (string, bool, error) {
 	if with == nil {
 		return "", false, nil
@@ -181,6 +187,32 @@ func boolParam(with map[string]any, key string) (bool, bool, error) {
 		return false, true, fmt.Errorf("%w: with.%s must be a boolean", ErrInvalidDefinition, key)
 	}
 	return value, true, nil
+}
+
+// normalizeTrimmedStringParams clones with and trims each present string key,
+// matching stringParam's trimming. nil values for trimmed keys are treated as
+// absent, exactly as stringParam does.
+func normalizeTrimmedStringParams(with map[string]any, keys ...string) (map[string]any, error) {
+	if with == nil {
+		return nil, nil
+	}
+	out := cloneAnyMap(with)
+	for _, key := range keys {
+		raw, ok := out[key]
+		if !ok {
+			continue
+		}
+		if raw == nil {
+			delete(out, key)
+			continue
+		}
+		text, ok := raw.(string)
+		if !ok {
+			return nil, fmt.Errorf("%w: with.%s must be a string", ErrInvalidDefinition, key)
+		}
+		out[key] = strings.TrimSpace(text)
+	}
+	return out, nil
 }
 
 func approvalTimeoutValue(raw any, key string) (time.Duration, error) {
@@ -373,6 +405,12 @@ func (CheckActionSpec) ValidateParams(with map[string]any) error {
 	return nil
 }
 
+// NormalizeParams trims repo_name, repo_id and read_data_subset so formatted
+// and rendered YAML agree byte-for-byte with name resolution.
+func (CheckActionSpec) NormalizeParams(with map[string]any) (map[string]any, error) {
+	return normalizeTrimmedStringParams(with, "repo_name", "repo_id", "read_data_subset")
+}
+
 func (CheckActionSpec) ResolveParams(ctx context.Context, with map[string]any, r Resolver) (ResolvedStep, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -439,6 +477,12 @@ func (ForgetActionSpec) ValidateParams(with map[string]any) error {
 		return err
 	}
 	return nil
+}
+
+// NormalizeParams trims repo_name and repo_id so formatted and rendered YAML
+// agree byte-for-byte with name resolution.
+func (ForgetActionSpec) NormalizeParams(with map[string]any) (map[string]any, error) {
+	return normalizeTrimmedStringParams(with, "repo_name", "repo_id")
 }
 
 func (ForgetActionSpec) ResolveParams(ctx context.Context, with map[string]any, r Resolver) (ResolvedStep, error) {
