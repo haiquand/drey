@@ -19,6 +19,21 @@ type importJobYAMLRequest struct {
 
 type importJobYAMLInput struct{ Body importJobYAMLRequest }
 
+type updateJobYAMLRequest struct {
+	YAML string `json:"yaml" doc:"Job YAML document (schema version 1)"`
+}
+
+type updateJobYAMLInput struct {
+	ID   string `path:"id" doc:"Job id"`
+	Body updateJobYAMLRequest
+}
+
+type formatJobYAMLRequest struct {
+	YAML string `json:"yaml" doc:"Job YAML document (schema version 1)"`
+}
+
+type formatJobYAMLInput struct{ Body formatJobYAMLRequest }
+
 type jobYAMLResponse struct {
 	YAML string `json:"yaml"`
 }
@@ -68,6 +83,22 @@ func (r storeJobResolver) ResolveHookNameByID(ctx context.Context, id string) (s
 	return hook.Name, nil
 }
 
+func (r storeJobResolver) ResolveRepoByName(ctx context.Context, name string) (string, error) {
+	repo, err := r.store.GetRepositoryByName(ctx, name)
+	if err != nil {
+		return "", err
+	}
+	return repo.ID, nil
+}
+
+func (r storeJobResolver) ResolveRepoNameByID(ctx context.Context, id string) (string, error) {
+	repo, err := r.store.GetRepository(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	return repo.Name, nil
+}
+
 func registerJobYAMLOperations(api huma.API, s *Server) {
 	huma.Register(api, huma.Operation{
 		OperationID:   "importJobYAML",
@@ -85,6 +116,22 @@ func registerJobYAMLOperations(api huma.API, s *Server) {
 		Summary:     "Render a stored job as canonical YAML",
 		Tags:        []string{"jobs"},
 	}, s.getJobYAML)
+	huma.Register(api, huma.Operation{
+		OperationID:  "updateJobYAML",
+		Method:       http.MethodPut,
+		Path:         apiPrefix + "/jobs/{id}/yaml",
+		Summary:      "Update a stored job from a Job YAML document",
+		Tags:         []string{"jobs"},
+		MaxBodyBytes: MaxRequestBodyBytes,
+	}, s.updateJobYAML)
+	huma.Register(api, huma.Operation{
+		OperationID:  "formatJobYAML",
+		Method:       http.MethodPost,
+		Path:         apiPrefix + "/jobs/format-yaml",
+		Summary:      "Validate and format a Job YAML document offline",
+		Tags:         []string{"jobs"},
+		MaxBodyBytes: MaxRequestBodyBytes,
+	}, s.formatJobYAML)
 }
 
 func (s *Server) importJobYAML(ctx context.Context, in *importJobYAMLInput) (*jobOutput, error) {
@@ -93,11 +140,7 @@ func (s *Server) importJobYAML(ctx context.Context, in *importJobYAMLInput) (*jo
 	}
 	compiled, err := job.CompileYAML(ctx, in.Body.YAML, storeJobResolver{store: s.store})
 	if err != nil {
-		message := "invalid job YAML: " + err.Error()
-		if errors.Is(err, store.ErrNotFound) {
-			message = "job YAML references an unknown backup or hook: " + err.Error()
-		}
-		return nil, huma.Error400BadRequest(message)
+		return nil, jobYAMLCompileError(err)
 	}
 	schedule := scheduleFromJobOn(compiled.On)
 	created, err := s.store.CreateJob(ctx, store.CreateJobParams{
@@ -112,6 +155,58 @@ func (s *Server) importJobYAML(ctx context.Context, in *importJobYAMLInput) (*jo
 	}
 	s.notifyScheduleReload(ctx)
 	return &jobOutput{Body: toJobResponse(created)}, nil
+}
+
+func (s *Server) updateJobYAML(ctx context.Context, in *updateJobYAMLInput) (*jobOutput, error) {
+	if _, err := s.store.GetJob(ctx, in.ID); err != nil {
+		return nil, apiError(err)
+	}
+	if strings.TrimSpace(in.Body.YAML) == "" {
+		return nil, huma.Error400BadRequest("yaml must not be empty")
+	}
+	compiled, err := job.CompileYAML(ctx, in.Body.YAML, storeJobResolver{store: s.store})
+	if err != nil {
+		return nil, jobYAMLCompileError(err)
+	}
+	schedule := scheduleFromJobOn(compiled.On)
+	if schedule == nil {
+		schedule = &store.Schedule{Enabled: false}
+	}
+	name := compiled.Name
+	mode := store.JobModeGraph
+	definition := compiled.DefinitionMap()
+	hooks := compiled.HooksMap()
+	updated, err := s.store.UpdateJob(ctx, in.ID, store.UpdateJobParams{
+		Name:       &name,
+		Mode:       &mode,
+		Definition: &definition,
+		Hooks:      &hooks,
+		Schedule:   schedule,
+	})
+	if err != nil {
+		return nil, apiError(err)
+	}
+	s.notifyScheduleReload(ctx)
+	return &jobOutput{Body: toJobResponse(updated)}, nil
+}
+
+func (s *Server) formatJobYAML(_ context.Context, in *formatJobYAMLInput) (*jobYAMLOutput, error) {
+	if strings.TrimSpace(in.Body.YAML) == "" {
+		return nil, huma.Error400BadRequest("yaml must not be empty")
+	}
+	formatted, err := job.FormatYAML(in.Body.YAML)
+	if err != nil {
+		return nil, huma.Error400BadRequest("invalid job YAML: " + err.Error())
+	}
+	return &jobYAMLOutput{Body: jobYAMLResponse{YAML: string(formatted)}}, nil
+}
+
+func jobYAMLCompileError(err error) error {
+	message := "invalid job YAML: " + err.Error()
+	if errors.Is(err, store.ErrNotFound) {
+		message = "job YAML references an unknown backup, repository or hook: " + err.Error()
+	}
+	return huma.Error400BadRequest(message)
 }
 
 func (s *Server) getJobYAML(ctx context.Context, in *jobIDInput) (*jobYAMLOutput, error) {

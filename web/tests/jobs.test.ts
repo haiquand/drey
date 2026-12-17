@@ -1,9 +1,9 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import codeBlockSource from '../src/lib/components/ui/code-block/code-block.svelte?raw';
-import importYamlDialogSource from '../src/routes/jobs/ImportYamlDialog.svelte?raw';
 import jobDetailSource from '../src/routes/jobs/[id]/+page.svelte?raw';
-import jobFormSource from '../src/routes/jobs/JobFormDialog.svelte?raw';
+import jobsPageSource from '../src/routes/jobs/+page.svelte?raw';
 import jobRunSource from '../src/routes/jobs/runs/[id]/+page.svelte?raw';
+import jobYamlDialogSource from '../src/routes/jobs/JobYamlDialog.svelte?raw';
 import {
 	approveJobStep,
 	buildHooksMap,
@@ -11,6 +11,7 @@ import {
 	cancelJobRun,
 	canCancelRun,
 	createJob,
+	createJobRunPoller,
 	createJobRunState,
 	createJobYamlState,
 	createJobsState,
@@ -18,25 +19,31 @@ import {
 	emptyHookSelection,
 	emptyJobForm,
 	fetchJobYaml,
+	formatJobYaml,
+	hasActiveJobRuns,
 	hooksFromJob,
 	importJobYaml,
+	isActiveJobStatus,
+	JOB_POLL_INTERVAL_MS,
+	jobHookCount,
+	jobSteps,
+	jobSummary,
+	jobTemplate,
+	jobToForm,
+	jobYamlTemplate,
 	loadJobRuns,
 	loadJobs,
 	loadJobYaml,
 	needsApproval,
 	outputJSON,
 	parseJobDefinition,
-	jobHookCount,
-	jobSteps,
-	jobSummary,
-	jobTemplate,
-	jobToForm,
 	rejectJobStep,
 	runJob,
 	runStatusMeta,
 	selectJobRun,
 	stepStatusMeta,
 	updateJob,
+	updateJobYaml,
 	type Job,
 	type JobApi,
 	type JobRun,
@@ -148,6 +155,19 @@ function createFakeApi(initial: Job[] = [job()]): JobApi {
 			jobs.push(created);
 			return created;
 		}),
+		updateJobYaml: vi.fn(async (id: string, yaml: string) => {
+			const existing = jobs.find((item) => item.id === id) ?? job({ id });
+			const nameMatch = /^name:\s*(.+)$/m.exec(yaml);
+			const updated = job({
+				...existing,
+				name: nameMatch?.[1]?.trim() || existing.name
+			});
+			const index = jobs.findIndex((item) => item.id === id);
+			if (index >= 0) jobs[index] = updated;
+			else jobs.push(updated);
+			return updated;
+		}),
+		formatJobYaml: vi.fn(async (yaml: string) => `${yaml.trim()}\n`),
 		getJobYaml: vi.fn(async (id: string) => `version: 1\nname: ${id}\n`),
 		listRuns: vi.fn(async () => runs.map((item) => ({ ...item }))),
 		getRun: vi.fn(async (id) => ({ ...(runs.find((item) => item.id === id) ?? run()), id })),
@@ -168,23 +188,38 @@ function createFakeApi(initial: Job[] = [job()]): JobApi {
 }
 
 describe('job UX source contracts', () => {
-	it('embeds cron fields in the job form', () => {
-		expect(jobFormSource).toContain('ScheduleFields');
-	});
-
 	it('renders hook warnings prominently on the run detail page', () => {
 		expect(jobRunSource).toContain('Hook warnings');
 		expect(jobRunSource).toContain('runState.selected.warnings');
 		expect(jobRunSource).toContain('warning.message');
 	});
 
-	it('provides a YAML import dialog and readonly CodeBlock preview', () => {
-		expect(importYamlDialogSource).toContain('Job YAML');
-		expect(importYamlDialogSource).toContain('Textarea');
+	it('unifies job create/edit under the editable YAML editor dialog', () => {
+		expect(jobYamlDialogSource).toContain('Job YAML');
+		expect(jobYamlDialogSource).toContain('Textarea');
+		expect(jobYamlDialogSource).toContain('Format / Validate');
+		expect(jobYamlDialogSource).toContain('loadJobYaml');
+		expect(jobYamlDialogSource).toContain('jobYamlTemplate');
+		expect(jobsPageSource).toContain('JobYamlDialog');
+		expect(jobsPageSource).not.toContain('JobFormDialog');
+		expect(jobsPageSource).not.toContain('ImportYamlDialog');
+		expect(jobDetailSource).toContain('Edit YAML');
+		expect(jobDetailSource).toContain('JobYamlDialog');
+	});
+
+	it('keeps the readonly CodeBlock preview on the job detail page', () => {
 		expect(jobDetailSource).toContain('CodeBlock');
 		expect(jobDetailSource).toContain('loadJobYaml');
 		expect(codeBlockSource).toContain('navigator.clipboard');
 		expect(codeBlockSource).toContain('Copy code');
+	});
+
+	it('auto-refreshes active job runs with a 2s guarded poller and cleanup', () => {
+		expect(jobsPageSource).toContain('createJobRunPoller');
+		expect(jobsPageSource).toContain('hasActiveJobRuns');
+		expect(jobsPageSource).toContain('onDestroy');
+		expect(jobsPageSource).toContain('stopPoller');
+		expect(jobsPageSource).toContain('ensurePoller');
 	});
 });
 
@@ -633,3 +668,168 @@ describe('job YAML preview state isolation', () => {
 		expect(jobDetailSource).toContain('yamlState.jobId === jobId');
 	});
 });
+
+describe('unified job YAML editor flow', () => {
+	it('provides a helpful valid version 1 YAML template with all built-in actions', () => {
+		const template = jobYamlTemplate();
+		expect(template).toContain('version: 1');
+		expect(template).toContain('uses: approval');
+		expect(template).toContain('uses: check');
+		expect(template).toContain('repo_name');
+		expect(template.endsWith('\n')).toBe(true);
+	});
+
+	it('updates an existing job from YAML and merges the result into state', async () => {
+		const state = createJobsState();
+		const api = createFakeApi();
+		await loadJobs(state, api);
+		const updated = await updateJobYaml(
+			state,
+			api,
+			'proc-1',
+			'version: 1\nname: renamed-via-yaml\nsteps:\n  - id: a\n    uses: approval\n'
+		);
+		expect(updated).not.toBeNull();
+		expect(api.updateJobYaml).toHaveBeenCalledWith(
+			'proc-1',
+			'version: 1\nname: renamed-via-yaml\nsteps:\n  - id: a\n    uses: approval\n'
+		);
+		expect(state.mutating).toBe(false);
+		expect(state.notice).toContain('renamed-via-yaml');
+		expect(state.jobs.find((item) => item.id === 'proc-1')?.name).toBe('renamed-via-yaml');
+		expect(state.jobs).toHaveLength(1);
+	});
+
+	it('rejects blank YAML and unwinds mutating state on API failure', async () => {
+		const state = createJobsState();
+		const api = createFakeApi();
+		expect(await updateJobYaml(state, api, 'proc-1', '   ')).toBeNull();
+		expect(state.error).toContain('Paste');
+		expect(api.updateJobYaml).not.toHaveBeenCalled();
+		expect(state.mutating).toBe(false);
+
+		api.updateJobYaml = vi.fn(async () => {
+			throw new Error('invalid job YAML: missing repo_name');
+		});
+		expect(await updateJobYaml(state, api, 'proc-1', 'version: 1\nname: bad\n')).toBeNull();
+		expect(state.error).toBe('invalid job YAML: missing repo_name');
+		expect(state.mutating).toBe(false);
+	});
+
+	it('formats and validates YAML offline before saving', async () => {
+		const api = createFakeApi();
+		await expect(formatJobYaml(api, 'version: 1\nname: x\n')).resolves.toBe(
+			'version: 1\nname: x\n'
+		);
+		expect(api.formatJobYaml).toHaveBeenCalledWith('version: 1\nname: x\n');
+		await expect(formatJobYaml(api, '  ')).rejects.toThrow('Paste');
+
+		api.formatJobYaml = vi.fn(async () => {
+			throw new Error('invalid job YAML: unknown action');
+		});
+		await expect(formatJobYaml(api, 'uses: sh')).rejects.toThrow('unknown action');
+	});
+});
+
+describe('job run auto-refresh polling', () => {
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	it('detects pending, running and waiting_approval statuses in runs and steps', () => {
+		expect(JOB_POLL_INTERVAL_MS).toBe(2000);
+		expect(isActiveJobStatus('pending')).toBe(true);
+		expect(isActiveJobStatus('running')).toBe(true);
+		expect(isActiveJobStatus('waiting_approval')).toBe(true);
+		expect(isActiveJobStatus('completed')).toBe(false);
+		expect(hasActiveJobRuns([run({ status: 'completed', steps: [] })])).toBe(false);
+		expect(hasActiveJobRuns([run({ status: 'failed', steps: [] })])).toBe(false);
+		expect(hasActiveJobRuns([run({ status: 'running' })])).toBe(true);
+		expect(hasActiveJobRuns([run({ status: 'completed', steps: [step({ status: 'pending' })] })])).toBe(true);
+		expect(hasActiveJobRuns([run({ status: 'waiting_approval' })])).toBe(true);
+	});
+
+	it('polls every 2000ms, stops on stop(), and clears the timer', async () => {
+		vi.useFakeTimers();
+		const poll = vi.fn(async () => {});
+		const poller = createJobRunPoller({ poll });
+		expect(poller.isActive()).toBe(false);
+		poller.start();
+		expect(poller.isActive()).toBe(true);
+		expect(vi.getTimerCount()).toBe(1);
+		expect(poll).not.toHaveBeenCalled();
+
+		await vi.advanceTimersByTimeAsync(2000);
+		expect(poll).toHaveBeenCalledTimes(1);
+		await vi.advanceTimersByTimeAsync(2000);
+		expect(poll).toHaveBeenCalledTimes(2);
+
+		poller.stop();
+		expect(poller.isActive()).toBe(false);
+		expect(vi.getTimerCount()).toBe(0);
+		await vi.advanceTimersByTimeAsync(8000);
+		expect(poll).toHaveBeenCalledTimes(2);
+	});
+
+	it('uses a latest-request guard so stale poll completions do not re-arm the timer', async () => {
+		vi.useFakeTimers();
+		const first = deferred<void>();
+		const second = deferred<void>();
+		const poll = vi
+			.fn()
+			.mockImplementationOnce(() => first.promise)
+			.mockImplementationOnce(() => second.promise);
+		const poller = createJobRunPoller({ poll });
+		poller.start();
+		const firstPoll = poller.pollNow();
+		const secondPoll = poller.pollNow();
+		expect(poll).toHaveBeenCalledTimes(2);
+		second.resolve();
+		await secondPoll;
+		expect(vi.getTimerCount()).toBe(1);
+		first.resolve();
+		await firstPoll;
+		expect(vi.getTimerCount()).toBe(1);
+		poller.stop();
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	it('guards job run list fetches against out-of-order responses', async () => {
+		const state = createJobRunState();
+		const api = createFakeApi();
+		const first = deferred<JobRun[]>();
+		const second = deferred<JobRun[]>();
+		api.listRuns = vi
+			.fn()
+			.mockImplementationOnce(() => first.promise)
+			.mockImplementationOnce(() => second.promise);
+		const stale = loadJobRuns(state, api);
+		const latest = loadJobRuns(state, api);
+		second.resolve([run({ id: 'newer', status: 'completed' })]);
+		await latest;
+		first.resolve([run({ id: 'older', status: 'running' })]);
+		await stale;
+		expect(state.runs.map((item) => item.id)).toEqual(['newer']);
+		expect(state.loading).toBe(false);
+	});
+
+	it('poller stops scheduling after the polling callback reports terminal state', async () => {
+		vi.useFakeTimers();
+		const state = createJobRunState();
+		const api = createFakeApi();
+		api.listRuns = vi.fn(async () => [run({ status: 'completed', steps: [] })]);
+		let poller: ReturnType<typeof createJobRunPoller> | null = null;
+		poller = createJobRunPoller({
+			poll: async () => {
+				await loadJobRuns(state, api);
+				if (!hasActiveJobRuns(state.runs)) poller?.stop();
+			}
+		});
+		poller.start();
+		await vi.advanceTimersByTimeAsync(2000);
+		expect(api.listRuns).toHaveBeenCalledTimes(1);
+		expect(poller.isActive()).toBe(false);
+		expect(vi.getTimerCount()).toBe(0);
+	});
+});
+

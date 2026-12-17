@@ -76,16 +76,17 @@ type (
 // backup_id). Needs always contains the effective dependency list, even when
 // the source YAML omitted it and relied on implicit linear chaining.
 type CompiledStep struct {
-	ID            string
-	Uses          string
-	Action        Action
-	Needs         []string
-	NeedsExplicit bool
-	With          map[string]any
-	Params        map[string]any
-	Timeout       time.Duration
-	Retry         *RetryPolicy
-	ContinueOn    []ContinueCondition
+	ID              string
+	Uses            string
+	Action          Action
+	Needs           []string
+	NeedsExplicit   bool
+	With            map[string]any
+	Params          map[string]any
+	Timeout         time.Duration
+	ApprovalTimeout time.Duration
+	Retry           *RetryPolicy
+	ContinueOn      []ContinueCondition
 }
 
 // CompiledJob is the YAML -> DB representation of a job. Hooks carries hook ids
@@ -569,11 +570,21 @@ func validateJobYAML(job *JobYAML, registry *Registry) (*preparedJob, error) {
 		if err := spec.ValidateParams(step.With); err != nil {
 			return nil, fmt.Errorf("step %q: %w", id, err)
 		}
+		normalizedWith := cloneAnyMap(step.With)
+		if normalizer, ok := spec.(interface {
+			NormalizeParams(map[string]any) (map[string]any, error)
+		}); ok {
+			normalized, err := normalizer.NormalizeParams(step.With)
+			if err != nil {
+				return nil, fmt.Errorf("step %q: %w", id, err)
+			}
+			normalizedWith = normalized
+		}
 		pstep := preparedStep{
 			ID:            id,
 			Uses:          uses,
 			NeedsExplicit: hasExplicitNeeds(step),
-			With:          cloneAnyMap(step.With),
+			With:          normalizedWith,
 		}
 		if strings.TrimSpace(step.Timeout) != "" {
 			duration, err := time.ParseDuration(strings.TrimSpace(step.Timeout))
@@ -837,16 +848,17 @@ func CompileJobYAMLWithRegistry(ctx context.Context, def *JobYAML, resolver Reso
 			params = map[string]any{}
 		}
 		compiled.Steps = append(compiled.Steps, CompiledStep{
-			ID:            step.ID,
-			Uses:          step.Uses,
-			Action:        Action(step.Uses),
-			Needs:         append([]string(nil), step.Needs...),
-			NeedsExplicit: step.NeedsExplicit,
-			With:          params,
-			Params:        params,
-			Timeout:       step.Timeout,
-			Retry:         cloneRetryPolicy(step.Retry),
-			ContinueOn:    append([]ContinueCondition(nil), step.ContinueOn...),
+			ID:              step.ID,
+			Uses:            step.Uses,
+			Action:          Action(step.Uses),
+			Needs:           append([]string(nil), step.Needs...),
+			NeedsExplicit:   step.NeedsExplicit,
+			With:            params,
+			Params:          params,
+			Timeout:         step.Timeout,
+			ApprovalTimeout: resolved.ApprovalTimeout,
+			Retry:           cloneRetryPolicy(step.Retry),
+			ContinueOn:      append([]ContinueCondition(nil), step.ContinueOn...),
 		})
 	}
 	return compiled, nil
@@ -926,7 +938,8 @@ func (c *CompiledJob) Definition() Definition {
 			Timeout:            step.Timeout,
 			TimeoutSec:         int(step.Timeout / time.Second),
 			RetryPolicy:        cloneRetryPolicy(step.Retry),
-			ApprovalTimeoutSec: 0,
+			ApprovalTimeout:    step.ApprovalTimeout,
+			ApprovalTimeoutSec: int(step.ApprovalTimeout / time.Second),
 		})
 	}
 	return Definition{Steps: steps}
@@ -1027,18 +1040,23 @@ func NewCompiledJobFromDefinition(name string, def Definition) (*CompiledJob, er
 		if timeout == 0 && step.TimeoutSec > 0 {
 			timeout = time.Duration(step.TimeoutSec) * time.Second
 		}
+		approvalTimeout := step.ApprovalTimeout
+		if approvalTimeout == 0 && step.ApprovalTimeoutSec > 0 {
+			approvalTimeout = time.Duration(step.ApprovalTimeoutSec) * time.Second
+		}
 		params := cloneAnyMap(step.Params)
 		compiled.Steps = append(compiled.Steps, CompiledStep{
-			ID:            step.ID,
-			Uses:          string(step.Action),
-			Action:        step.Action,
-			Needs:         append([]string(nil), step.Depends...),
-			NeedsExplicit: step.Depends != nil,
-			With:          params,
-			Params:        params,
-			Timeout:       timeout,
-			Retry:         cloneRetryPolicy(step.RetryPolicy),
-			ContinueOn:    append([]ContinueCondition(nil), step.ContinueOn...),
+			ID:              step.ID,
+			Uses:            string(step.Action),
+			Action:          step.Action,
+			Needs:           append([]string(nil), step.Depends...),
+			NeedsExplicit:   step.Depends != nil,
+			With:            params,
+			Params:          params,
+			Timeout:         timeout,
+			ApprovalTimeout: approvalTimeout,
+			Retry:           cloneRetryPolicy(step.RetryPolicy),
+			ContinueOn:      append([]ContinueCondition(nil), step.ContinueOn...),
 		})
 	}
 	return compiled, nil

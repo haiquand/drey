@@ -598,7 +598,10 @@ func (r *jobStepRunner) RunStep(ctx context.Context, invocation job.StepInvocati
 		if err != nil {
 			return job.StepResult{Status: job.StepFailed, Error: err.Error(), Err: err}, err
 		}
-		result, err := r.runner.Check(ctx, core.Repository{Location: repo.Location, Password: string(password)}, core.CheckOptions{RunID: legacyRun.ID})
+		result, err := r.runner.Check(ctx, core.Repository{Location: repo.Location, Password: string(password)}, core.CheckOptions{
+			RunID:          legacyRun.ID,
+			ReadDataSubset: paramString(params, "read_data_subset"),
+		})
 		r.finishLegacyRun(ctx, legacyRun.ID, repo.ID, false, result, err)
 		if err != nil {
 			return job.StepResult{Status: job.StepFailed, Error: err.Error(), Err: err,

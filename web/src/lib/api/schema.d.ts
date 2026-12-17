@@ -250,6 +250,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/jobs/format-yaml": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Validate and format a Job YAML document offline */
+        post: operations["formatJobYAML"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/jobs/import-yaml": {
         parameters: {
             query?: never;
@@ -312,7 +329,8 @@ export interface paths {
         };
         /** Render a stored job as canonical YAML */
         get: operations["getJobYAML"];
-        put?: never;
+        /** Update a stored job from a Job YAML document */
+        put: operations["updateJobYAML"];
         post?: never;
         delete?: never;
         options?: never;
@@ -811,6 +829,16 @@ export interface components {
              * @example https://example.com/errors/example
              */
             type: string;
+        };
+        FormatJobYAMLRequest: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/FormatJobYAMLRequest.json
+             */
+            readonly $schema?: string;
+            /** @description Job YAML document (schema version 1) */
+            yaml: string;
         };
         FsTreeEntry: {
             has_children: boolean;
@@ -1368,6 +1396,16 @@ export interface components {
             mode?: string;
             name?: string;
             schedule?: components["schemas"]["ScheduleRequest"];
+        };
+        UpdateJobYAMLRequest: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/UpdateJobYAMLRequest.json
+             */
+            readonly $schema?: string;
+            /** @description Job YAML document (schema version 1) */
+            yaml: string;
         };
         UpdateRepositoryRequest: {
             /**
@@ -2178,6 +2216,39 @@ export interface operations {
             };
         };
     };
+    formatJobYAML: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FormatJobYAMLRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobYAMLResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     importJobYAML: {
         parameters: {
             query?: never;
@@ -2360,6 +2431,42 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["JobYAMLResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    updateJobYAML: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Job id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateJobYAMLRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobResponse"];
                 };
             };
             /** @description Error */
