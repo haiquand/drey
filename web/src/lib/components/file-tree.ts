@@ -135,14 +135,18 @@ function incompletePathSet(options: TreeSelectionOptions): Set<string> {
 function entryFullySelected(
 	entry: FileTreeEntry,
 	selected: readonly string[],
-	childrenByPath: Record<string, FileTreeEntry[]>
+	childrenByPath: Record<string, FileTreeEntry[]>,
+	incomplete: ReadonlySet<string>
 ): boolean {
 	const path = entryKey(entry);
 	if (isTreePathChecked(path, selected)) return true;
 	if (!entryIsDirectory(entry)) return false;
+	if (incomplete.has(canonicalTreePath(path))) return false;
 	const children = childrenByPath[path];
 	if (!children || children.length === 0) return false;
-	return children.every((child) => entryFullySelected(child, selected, childrenByPath));
+	return children.every((child) =>
+		entryFullySelected(child, selected, childrenByPath, incomplete)
+	);
 }
 
 /**
@@ -175,7 +179,11 @@ export function normalizeTreeSelection(
 			if (isTreePathChecked(directory, selected)) continue;
 			const children = childrenByPath[directory] ?? [];
 			if (children.length === 0) continue;
-			if (!children.every((child) => entryFullySelected(child, selected, childrenByPath))) {
+			if (
+				!children.every((child) =>
+					entryFullySelected(child, selected, childrenByPath, incomplete)
+				)
+			) {
 				continue;
 			}
 			selected = pruneCoveredPaths([

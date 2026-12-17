@@ -490,6 +490,15 @@ describe('Source FileTree cascading selection', () => {
 		).toEqual(['/a/b/x/deep1', '/a/b/x/deep2']);
 	});
 
+	it('does not auto-collapse a complete parent over a truncated child directory', () => {
+		const result = normalizeTreeSelection(
+			['/a/b/x/deep1', '/a/b/x/deep2', '/a/b/y', '/a/c/z', '/a/note.txt'],
+			selectionTree,
+			{ incompletePaths: ['/a/b'] }
+		);
+		expect([...result].sort()).toEqual(['/a/b/x', '/a/b/y', '/a/c', '/a/note.txt']);
+	});
+
 	it('conservatively preserves selected ancestors when splitting a truncated directory', () => {
 		// The selected ancestor itself is truncated: unchecking a child must keep the ancestor.
 		expect(
