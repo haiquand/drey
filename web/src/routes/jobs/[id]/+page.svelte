@@ -7,14 +7,21 @@
 	import { createJobsApi } from '$lib/jobs/client';
 	import {
 		createJobYamlState,
+		createJobsState,
+		formatJobYaml,
 		loadJobYaml,
+		updateJobYaml,
+		type JobsState,
 		type JobYamlState
 	} from '$lib/jobs/flow';
+	import JobYamlDialog from '../JobYamlDialog.svelte';
 
 	const api = createJobsApi();
 	const yamlState = $state<JobYamlState>(createJobYamlState());
+	const jobsState = $state<JobsState>(createJobsState());
 	const jobId = $derived(page.params.id ?? '');
 	let loadedId = $state('');
+	let editOpen = $state(false);
 
 	$effect(() => {
 		const id = jobId;
@@ -32,6 +39,24 @@
 		if (!jobId) return;
 		await loadJobYaml(yamlState, api, jobId);
 	}
+
+	function openEdit(): void {
+		jobsState.error = null;
+		jobsState.notice = null;
+		editOpen = true;
+	}
+
+	async function submitYaml(yaml: string): Promise<boolean> {
+		if (!jobId) return false;
+		const saved = await updateJobYaml(jobsState, api, jobId, yaml);
+		if (!saved) return false;
+		await loadJobYaml(yamlState, api, jobId);
+		return true;
+	}
+
+	async function validateYaml(yaml: string): Promise<string> {
+		return formatJobYaml(api, yaml);
+	}
 </script>
 
 <div class="space-y-6">
@@ -43,9 +68,12 @@
 			<h1 class="mt-2 text-2xl font-semibold tracking-tight">Job YAML</h1>
 			<p class="mt-1 break-all font-mono text-xs text-slate-500 dark:text-slate-400">{jobId || 'unknown job'}</p>
 		</div>
-		<Button variant="outline" onclick={refresh} disabled={yamlState.loading}>
-			{yamlState.loading ? 'Refreshing…' : 'Refresh'}
-		</Button>
+		<div class="flex flex-wrap gap-2">
+			<Button onclick={openEdit}>Edit YAML</Button>
+			<Button variant="outline" onclick={refresh} disabled={yamlState.loading}>
+				{yamlState.loading ? 'Refreshing…' : 'Refresh'}
+			</Button>
+		</div>
 	</div>
 
 	{#if yamlState.error && yamlState.jobId === jobId}
@@ -68,3 +96,13 @@
 		</div>
 	</Card>
 </div>
+
+<JobYamlDialog
+	bind:open={editOpen}
+	mode="edit"
+	{jobId}
+	saving={jobsState.mutating}
+	error={jobsState.error}
+	onSave={submitYaml}
+	onFormat={validateYaml}
+/>

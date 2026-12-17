@@ -163,15 +163,16 @@ func RenderYAML(ctx context.Context, def any, reverse ReverseResolver) ([]byte, 
 			params = step.With
 		}
 		resolvedInput := ResolvedStep{
-			ID:         step.ID,
-			Uses:       uses,
-			Action:     Action(uses),
-			Needs:      append([]string(nil), step.Needs...),
-			With:       cloneAnyMap(params),
-			Params:     cloneAnyMap(params),
-			Timeout:    step.Timeout,
-			Retry:      cloneRetryPolicy(step.Retry),
-			ContinueOn: append([]ContinueCondition(nil), step.ContinueOn...),
+			ID:              step.ID,
+			Uses:            uses,
+			Action:          Action(uses),
+			Needs:           append([]string(nil), step.Needs...),
+			With:            cloneAnyMap(params),
+			Params:          cloneAnyMap(params),
+			Timeout:         step.Timeout,
+			ApprovalTimeout: step.ApprovalTimeout,
+			Retry:           cloneRetryPolicy(step.Retry),
+			ContinueOn:      append([]ContinueCondition(nil), step.ContinueOn...),
 		}
 		renderedWith, err := spec.RenderParams(ctx, resolvedInput, reverse)
 		if err != nil {
@@ -369,7 +370,7 @@ func flowStringListNode(values []string) *yaml.Node {
 }
 
 func renderWithNode(with map[string]any) (*yaml.Node, error) {
-	preferred := []string{"backup_name", "backup_id"}
+	preferred := []string{"backup_name", "backup_id", "repo_name", "repo_id", "timeout"}
 	seen := make(map[string]bool, len(with))
 	keys := make([]string, 0, len(with))
 	for _, key := range preferred {

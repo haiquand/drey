@@ -18,6 +18,8 @@ export type JobTriggerResult = components['schemas']['JobRunTriggerResponse'];
 export type CreateJobRequest = components['schemas']['CreateJobRequest'];
 export type UpdateJobRequest = components['schemas']['UpdateJobRequest'];
 export type ImportJobYAMLRequest = components['schemas']['ImportJobYAMLRequest'];
+export type UpdateJobYAMLRequest = components['schemas']['UpdateJobYAMLRequest'];
+export type FormatJobYAMLRequest = components['schemas']['FormatJobYAMLRequest'];
 export type JobYAMLResponse = components['schemas']['JobYAMLResponse'];
 
 export type JobMode = 'graph' | 'stages';
@@ -56,6 +58,10 @@ export type JobApi = {
 	runJob(id: string): Promise<JobTriggerResult>;
 	importJobYaml?(yaml: string): Promise<Job>;
 	importJobYAML?(yaml: string): Promise<Job>;
+	updateJobYaml?(id: string, yaml: string): Promise<Job>;
+	updateJobYAML?(id: string, yaml: string): Promise<Job>;
+	formatJobYaml?(yaml: string): Promise<string>;
+	formatJobYAML?(yaml: string): Promise<string>;
 	getJobYaml?(id: string): Promise<string>;
 	getJobYAML?(id: string): Promise<string>;
 	listRuns(): Promise<JobRun[]>;
@@ -154,6 +160,108 @@ export function jobTemplate(mode: JobMode): string {
 					]
 				};
 	return JSON.stringify(definition, null, 2);
+}
+
+export function jobYamlTemplate(): string {
+	return `version: 1
+name: nightly-verify
+on:
+  cron: "0 3 * * *"
+  timezone: UTC
+  overlap: skip
+steps:
+  - id: approve
+    uses: approval
+    with:
+      timeout: 24h
+      message: Start nightly verification
+  - id: verify
+    uses: check
+    with:
+      repo_name: main-repo
+      read_data_subset: 10%
+`;
+}
+
+export const JOB_POLL_INTERVAL_MS = 2000;
+
+export function isActiveJobStatus(status: string): boolean {
+	return status === 'pending' || status === 'running' || status === 'waiting_approval';
+}
+
+export function hasActiveJobRuns(runs: JobRun[]): boolean {
+	return runs.some(
+		(run) =>
+			isActiveJobStatus(run.status) ||
+			(run.steps ?? []).some((step) => isActiveJobStatus(step.status))
+	);
+}
+
+export interface JobRunPollerOptions {
+	intervalMs?: number;
+	poll: () => Promise<void> | void;
+}
+
+export interface JobRunPoller {
+	start(): void;
+	stop(): void;
+	isActive(): boolean;
+	pollNow(): Promise<void>;
+}
+
+/**
+ * Creates a guarded timer that polls at a fixed interval (2s by default).
+ * Only the newest poll may re-arm the timer, stop() aborts pending results and
+ * clears the timer, and polling never overlaps itself.
+ */
+export function createJobRunPoller(options: JobRunPollerOptions): JobRunPoller {
+	const intervalMs = options.intervalMs ?? JOB_POLL_INTERVAL_MS;
+	const guard = createLatestRequestGuard();
+	let timer: ReturnType<typeof setTimeout> | null = null;
+	let active = false;
+
+	function clearTimer(): void {
+		if (timer === null) return;
+		clearTimeout(timer);
+		timer = null;
+	}
+
+	function arm(): void {
+		if (!active || timer !== null) return;
+		timer = setTimeout(() => {
+			timer = null;
+			void pollNow();
+		}, intervalMs);
+	}
+
+	async function pollNow(): Promise<void> {
+		if (!active) return;
+		const { token } = guard.next();
+		try {
+			await options.poll();
+		} catch {
+			// Loaders persist their own error state; keep polling until stopped.
+		} finally {
+			if (active && guard.isLatest(token)) arm();
+		}
+	}
+
+	return {
+		start(): void {
+			if (active) return;
+			active = true;
+			arm();
+		},
+		stop(): void {
+			active = false;
+			guard.reset();
+			clearTimer();
+		},
+		isActive(): boolean {
+			return active;
+		},
+		pollNow
+	};
 }
 
 export function emptyHookSelection(): HookSelection {
@@ -473,15 +581,32 @@ function sortJobs(jobs: Job[]): Job[] {
 	return [...jobs].sort((left, right) => left.name.localeCompare(right.name));
 }
 
+const jobListGuards = new WeakMap<JobsState, LatestRequestGuard>();
+
+function jobListGuard(state: JobsState): LatestRequestGuard {
+	let guard = jobListGuards.get(state);
+	if (!guard) {
+		guard = createLatestRequestGuard();
+		jobListGuards.set(state, guard);
+	}
+	return guard;
+}
+
 export async function loadJobs(state: JobsState, api: JobApi): Promise<void> {
+	const guard = jobListGuard(state);
+	const { token } = guard.next();
+	const isCurrent = () => guard.isLatest(token);
 	state.loading = true;
 	state.error = null;
 	try {
-		state.jobs = sortJobs(await api.listJobs());
+		const jobs = await api.listJobs();
+		if (!isCurrent()) return;
+		state.jobs = sortJobs(jobs);
 	} catch (error) {
+		if (!isCurrent()) return;
 		state.error = describeError(error);
 	} finally {
-		state.loading = false;
+		if (isCurrent()) state.loading = false;
 	}
 }
 
@@ -629,6 +754,59 @@ export async function fetchJobYaml(api: JobApi, id: string): Promise<string> {
 	return yamlLoader(api)(id);
 }
 
+function yamlUpdater(api: JobApi): (id: string, yaml: string) => Promise<Job> {
+	const updater = api.updateJobYaml ?? api.updateJobYAML;
+	if (!updater) {
+		throw new Error('Job YAML update is not available in this client.');
+	}
+	return (id: string, yaml: string) => updater.call(api, id, yaml);
+}
+
+function yamlFormatter(api: JobApi): (yaml: string) => Promise<string> {
+	const formatter = api.formatJobYaml ?? api.formatJobYAML;
+	if (!formatter) {
+		throw new Error('Job YAML formatting is not available in this client.');
+	}
+	return (yaml: string) => formatter.call(api, yaml);
+}
+
+export async function updateJobYaml(
+	state: JobsState,
+	api: JobApi,
+	id: string,
+	yaml: string
+): Promise<Job | null> {
+	if (!yaml || yaml.trim() === '') {
+		state.error = 'Paste a Job YAML document first.';
+		return null;
+	}
+	state.mutating = true;
+	state.error = null;
+	state.notice = null;
+	try {
+		const updated = await yamlUpdater(api)(id, yaml);
+		state.jobs = sortJobs(
+			state.jobs.some((job) => job.id === id)
+				? state.jobs.map((job) => (job.id === id ? updated : job))
+				: [...state.jobs, updated]
+		);
+		state.notice = `Job ${updated.name} updated from YAML.`;
+		return updated;
+	} catch (error) {
+		state.error = describeError(error);
+		return null;
+	} finally {
+		state.mutating = false;
+	}
+}
+
+export async function formatJobYaml(api: JobApi, yaml: string): Promise<string> {
+	if (!yaml || yaml.trim() === '') {
+		throw new Error('Paste a Job YAML document first.');
+	}
+	return yamlFormatter(api)(yaml);
+}
+
 const jobYamlGuards = new WeakMap<JobYamlState, LatestRequestGuard>();
 
 function jobYamlGuard(state: JobYamlState): LatestRequestGuard {
@@ -670,18 +848,35 @@ export async function loadJobYaml(
 	}
 }
 
+const jobRunGuards = new WeakMap<JobRunState, LatestRequestGuard>();
+
+function jobRunGuard(state: JobRunState): LatestRequestGuard {
+	let guard = jobRunGuards.get(state);
+	if (!guard) {
+		guard = createLatestRequestGuard();
+		jobRunGuards.set(state, guard);
+	}
+	return guard;
+}
+
 export async function loadJobRuns(
 	state: JobRunState,
 	api: JobApi
 ): Promise<void> {
+	const guard = jobRunGuard(state);
+	const { token } = guard.next();
+	const isCurrent = () => guard.isLatest(token);
 	state.loading = true;
 	state.error = null;
 	try {
-		state.runs = await api.listRuns();
+		const runs = await api.listRuns();
+		if (!isCurrent()) return;
+		state.runs = runs;
 	} catch (error) {
+		if (!isCurrent()) return;
 		state.error = describeError(error);
 	} finally {
-		state.loading = false;
+		if (isCurrent()) state.loading = false;
 	}
 }
 
@@ -804,5 +999,7 @@ export async function rejectJobStep(
 
 // Acronym-friendly aliases kept for callers that spell YAML in upper case.
 export const importJobYAML = importJobYaml;
+export const updateJobYAML = updateJobYaml;
+export const formatJobYAML = formatJobYaml;
 export const loadJobYAML = loadJobYaml;
 export const fetchJobYAML = fetchJobYaml;
