@@ -161,13 +161,15 @@
 		snapID: string,
 		path: string,
 		cache: Record<string, TreeNode[]>,
-		requestSeq: number
+		requestSeq: number,
+		loaded?: Record<string, TreeNode[]>
 	): Promise<TreeNode[] | null> {
 		if (cache[path] !== undefined) return cache[path];
 		const tree = await listSnapshotTree(repoID, snapID, path);
 		if (selectedID !== snapID || requestSeq !== treeRequestSeq) return null;
 		const filtered = filterTreeNodes(tree.nodes, path);
 		cache[path] = filtered;
+		if (loaded) loaded[path] = filtered;
 		return filtered;
 	}
 
@@ -176,28 +178,41 @@
 		entries: TreeNode[],
 		basePath: string,
 		cache: Record<string, TreeNode[]>,
-		requestSeq: number
+		requestSeq: number,
+		loaded?: Record<string, TreeNode[]>
 	): Promise<boolean> {
 		const probed = new Set<string>();
 
 		async function probe(directoryPath: string): Promise<boolean> {
 			if (probed.has(directoryPath)) return true;
 			probed.add(directoryPath);
-			let path = directoryPath;
-			let children = await loadChildren(snapID, path, cache, requestSeq);
-			if (!children) return false;
-			let next = unaryChildDirectory(children);
-			while (next) {
-				const nextPath = next.path || joinSnapshotPath(path, next.name);
-				if (probed.has(nextPath)) break;
-				probed.add(nextPath);
-				const nextChildren = await loadChildren(snapID, nextPath, cache, requestSeq);
-				if (!nextChildren) return false;
-				path = nextPath;
-				children = nextChildren;
-				next = unaryChildDirectory(children);
+			try {
+				let path = directoryPath;
+				let children = await loadChildren(snapID, path, cache, requestSeq, loaded);
+				if (children === null) return false;
+				let next = unaryChildDirectory(children);
+				while (next) {
+					const nextPath = next.path || joinSnapshotPath(path, next.name);
+					if (probed.has(nextPath)) break;
+					probed.add(nextPath);
+					const nextChildren = await loadChildren(
+						snapID,
+						nextPath,
+						cache,
+						requestSeq,
+						loaded
+					);
+					if (nextChildren === null) return false;
+					path = nextPath;
+					children = nextChildren;
+					next = unaryChildDirectory(children);
+				}
+				return true;
+			} catch {
+				// A child listing failure only disables compaction for this branch;
+				// the folder still renders normally in the tree.
+				return true;
 			}
-			return true;
 		}
 
 		const directories = entries
@@ -260,20 +275,24 @@
 		treeError = null;
 		try {
 			const cache = { ...childrenByPath };
+			const newEntries: Record<string, TreeNode[]> = {};
 			if (cache[path] === undefined) {
 				const tree = await listSnapshotTree(repoID, snapID, path);
 				if (selectedID !== snapID || requestSeq !== treeRequestSeq) return;
-				cache[path] = filterTreeNodes(tree.nodes, path);
+				const filtered = filterTreeNodes(tree.nodes, path);
+				cache[path] = filtered;
+				newEntries[path] = filtered;
 			}
 			const resolved = await resolveCompactChains(
 				snapID,
 				cache[path],
 				path,
 				cache,
-				requestSeq
+				requestSeq,
+				newEntries
 			);
 			if (!resolved || selectedID !== snapID || requestSeq !== treeRequestSeq) return;
-			childrenByPath = cache;
+			childrenByPath = { ...childrenByPath, ...newEntries };
 			expandedPaths = new Set([...expandedPaths, path]);
 		} catch (error) {
 			if (selectedID === snapID && requestSeq === treeRequestSeq) {

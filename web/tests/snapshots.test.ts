@@ -463,6 +463,7 @@ describe('restore dialog UX', () => {
 		expect(fileTreeSource).toContain('onDownload');
 		expect(snapshotsPageSource).toContain('compactSnapshotTree');
 		expect(snapshotsPageSource).toContain('unaryChildDirectory');
+		expect(snapshotsPageSource).toContain('childrenByPath = { ...childrenByPath, ...newEntries }');
 	});
 });
 

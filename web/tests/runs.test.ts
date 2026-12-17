@@ -484,9 +484,9 @@ describe('runs state and status handling', () => {
 		['running', 34, 34],
 		['completed', 34, 100],
 		['completed_with_warnings', 34, 100],
-		['failed', 34, 100],
-		['canceled', 34, 100],
-		['interrupted', 34, 100]
+		['failed', 34, 34],
+		['canceled', 34, 34],
+		['interrupted', 34, 34]
 	])('finalizes %s progress from %i%% to %i%%', (status, current, expected) => {
 		expect(finalizeRunProgress(status, current)).toBe(expected);
 	});
@@ -504,6 +504,7 @@ describe('runs state and status handling', () => {
 	it('renders terminal progress at 100% and hides Cancel run for terminal runs', () => {
 		expect(runsPageSource).toContain('finalizeRunProgress');
 		expect(runsPageSource).toContain('selectedTerminal');
+		expect(runsPageSource).toContain('selectedSuccessTerminal');
 		expect(runsPageSource).toContain('{#if !selectedTerminal}');
 		expect(runsPageSource).toContain('canRequestCancel(selected)');
 		expect(runsPageSource).toContain('liveProgressPercent');

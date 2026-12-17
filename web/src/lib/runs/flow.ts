@@ -214,13 +214,14 @@ export function runEventProgressPercent(event: RunEvent): number {
 }
 
 /**
- * Resolves the displayed progress once a run reaches a terminal state. Completed
- * runs converge on 100%; failed/canceled/interrupted runs also leave their last
- * mid-progress percentage behind and render as a finished terminal bar.
+ * Resolves the displayed progress once a run reaches a terminal state. Only
+ * successful terminal runs converge on 100%; failed/canceled/interrupted runs
+ * keep their last recorded percentage instead of pretending they finished.
  */
 export function finalizeRunProgress(status: string, currentPercent: number): number {
 	const clamped = clampProgressPercent(currentPercent);
-	return isTerminalStatus(status) ? 100 : clamped;
+	if (status === 'completed' || status === 'completed_with_warnings') return 100;
+	return clamped;
 }
 
 /** Cancel is only available while a run is non-terminal and cancelable. */

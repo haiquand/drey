@@ -42,6 +42,10 @@
 	const selected = $derived(selectedRun(runsState));
 	const selectedStatus = $derived(selected ? runStatusMeta(selected.status) : null);
 	const selectedTerminal = $derived(selected ? isTerminalStatus(selected.status) : false);
+	const selectedSuccessTerminal = $derived(
+		selected !== undefined &&
+			(selected.status === 'completed' || selected.status === 'completed_with_warnings')
+	);
 	const selectedWarnings = $derived(selected ? runWarnings(selected) : []);
 	const lastProgressIndex = $derived.by(() => {
 		for (let index = runsState.events.length - 1; index >= 0; index -= 1) {
@@ -51,7 +55,10 @@
 	});
 	const liveProgressPercent = $derived.by(() => {
 		if (!selected) return null;
-		if (lastProgressIndex < 0) return selectedTerminal ? 100 : null;
+		if (lastProgressIndex < 0) {
+			if (selectedSuccessTerminal) return 100;
+			return selectedTerminal ? 0 : null;
+		}
 		const event = runsState.events[lastProgressIndex];
 		const raw = event ? runEventProgressPercent(event) : 0;
 		return finalizeRunProgress(selected.status, raw);

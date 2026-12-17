@@ -46,8 +46,11 @@ export function entryKey(entry: FileTreeEntry): string {
 
 function canonicalTreePath(path: string): string {
 	if (!path) return path;
-	if (path.length > 1 && path.endsWith('/')) return path.replace(/\/+$/, '') || '/';
-	return path;
+	let canonical = path.replace(/\/+/g, '/');
+	if (canonical.length > 1 && canonical.endsWith('/')) {
+		canonical = canonical.replace(/\/+$/, '') || '/';
+	}
+	return canonical;
 }
 
 /** True when `path` is `ancestor` itself or lives below it. */
@@ -90,10 +93,10 @@ function uniqueCanonicalPaths(paths: readonly string[]): string[] {
 	const unique: string[] = [];
 	for (const path of paths) {
 		if (!path) continue;
-		const key = canonicalTreePath(path);
-		if (seen.has(key)) continue;
-		seen.add(key);
-		unique.push(path);
+		const canonical = canonicalTreePath(path);
+		if (!canonical || seen.has(canonical)) continue;
+		seen.add(canonical);
+		unique.push(canonical);
 	}
 	return unique;
 }
@@ -177,15 +180,17 @@ function splitSelectedDirectory(
 	directory: string,
 	excludedPath: string,
 	childrenByPath: Record<string, FileTreeEntry[]>
-): string[] {
+): string[] | null {
 	const children = childrenByPath[directory];
-	if (!children || children.length === 0) return [];
+	if (!children || children.length === 0) return null;
 	const remaining: string[] = [];
 	for (const child of children) {
 		const childPath = entryKey(child);
 		if (isPathInside(childPath, excludedPath)) continue;
 		if (isPathStrictlyInside(excludedPath, childPath)) {
-			remaining.push(...splitSelectedDirectory(childPath, excludedPath, childrenByPath));
+			const nested = splitSelectedDirectory(childPath, excludedPath, childrenByPath);
+			if (nested === null) return null;
+			remaining.push(...nested);
 		} else {
 			remaining.push(childPath);
 		}
@@ -208,7 +213,12 @@ export function unselectTreePath(
 	for (const selected of normalized) {
 		if (isPathInside(selected, path)) continue;
 		if (isPathStrictlyInside(path, selected)) {
-			next.push(...splitSelectedDirectory(selected, path, childrenByPath));
+			const split = splitSelectedDirectory(selected, path, childrenByPath);
+			if (split === null) {
+				next.push(selected);
+			} else {
+				next.push(...split);
+			}
 		} else {
 			next.push(selected);
 		}

@@ -416,12 +416,38 @@ describe('Source FileTree cascading selection', () => {
 		expect(normalizeTreeSelection(result, selectionTree)).toEqual(result);
 	});
 
-	it('normalizes stacked descendant paths without requiring loaded children', () => {
+	it('normalizes stacked descendant paths and emits canonical paths', () => {
 		expect(normalizeTreeSelection(['/a', '/a/b', '/a/b/x/deep1', '/a', '/other'])).toEqual([
 			'/a',
 			'/other'
 		]);
-		expect(normalizeTreeSelection(['/data/', '/data'])).toEqual(['/data/']);
+		expect(normalizeTreeSelection(['/data/', '/data'])).toEqual(['/data']);
+		expect(normalizeTreeSelection(['//'])).toEqual(['/']);
+		expect(normalizeTreeSelection(['//a//b/', '/a/b'])).toEqual(['/a/b']);
+		expect(normalizeTreeSelection(['', '/'])).toEqual(['/']);
+		expect(selectTreePath([], '//a//b/', {})).toEqual(['/a/b']);
+	});
+
+	it('splits a selected root using the known root children', () => {
+		const rootTree: Record<string, FileTreeEntry[]> = {
+			'/': [{ name: 'a', path: '/a', isDir: true, hasChildren: true }],
+			...selectionTree
+		};
+		expect(unselectTreePath(['/'], '/a/c/z', rootTree)).toEqual(['/a/b', '/a/note.txt']);
+		expect(unselectTreePath(['/'], '/a/b/x/deep1', rootTree)).toEqual([
+			'/a/b/x/deep2',
+			'/a/b/y',
+			'/a/c',
+			'/a/note.txt'
+		]);
+	});
+
+	it('preserves selected ancestors when unchecking requires unknown children', () => {
+		expect(unselectTreePath(['/a'], '/a/b/x/deep1', {})).toEqual(['/a']);
+		const partialTree: Record<string, FileTreeEntry[]> = {
+			'/a': selectionTree['/a']
+		};
+		expect(unselectTreePath(['/a'], '/a/b/x/deep1', partialTree)).toEqual(['/a']);
 	});
 
 	it.each([
@@ -502,6 +528,8 @@ describe('sources UI source contracts', () => {
 		expect(sourceFormSource).toContain('normalizeTreeSelection');
 		expect(sourceFormSource).toContain('selectTreePath');
 		expect(sourceFormSource).toContain('unselectTreePath');
+		expect(sourceFormSource).toContain("childrenByPath = { '/': mapped }");
+		expect(sourceFormSource).toContain('paths = selectTreePath(paths, pending, childrenByPath)');
 		expect(fileTreeSource).toContain('selectionStateForPath');
 		expect(fileTreeSource).toContain('indeterminate');
 	});

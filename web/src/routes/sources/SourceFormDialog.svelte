@@ -95,9 +95,10 @@
 		try {
 			const tree = await browseTree?.(undefined, true);
 			if (requestSeq !== rootRequestSeq) return;
-			rootNodes = (tree?.entries ?? []).map(toEntry);
+			const mapped = (tree?.entries ?? []).map(toEntry);
+			rootNodes = mapped;
 			treeTruncated = tree?.truncated ?? false;
-			childrenByPath = {};
+			childrenByPath = { '/': mapped };
 			expandedPaths = new Set();
 		} catch (caught) {
 			if (requestSeq !== rootRequestSeq) return;
@@ -179,7 +180,7 @@
 
 	async function submit(event: SubmitEvent): Promise<void> {
 		event.preventDefault();
-		const paths = [...selectedPaths];
+		let paths = [...selectedPaths];
 		const pending = manualPath.trim();
 		if (pending) {
 			const validationError = sourcePathError(pending);
@@ -187,7 +188,7 @@
 				localError = validationError;
 				return;
 			}
-			if (!paths.includes(pending)) paths.push(pending);
+			paths = selectTreePath(paths, pending, childrenByPath);
 		}
 		const candidate: SourceFormValues = { name, paths, excludes, managedBy };
 		const validation = buildSourcePayload(candidate, { requireManagedBy: mode === 'edit' });
