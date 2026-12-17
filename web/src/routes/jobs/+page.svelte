@@ -40,6 +40,7 @@
 	let deleteOpen = $state(false);
 	let deleteTarget = $state<Job | null>(null);
 	let poller: JobRunPoller | null = null;
+	let destroyed = false;
 
 	onMount(() => {
 		void (async () => {
@@ -49,11 +50,12 @@
 	});
 
 	onDestroy(() => {
+		destroyed = true;
 		stopPoller();
 	});
 
 	function ensurePoller(): void {
-		if (poller) return;
+		if (destroyed || poller) return;
 		poller = createJobRunPoller({
 			poll: async () => {
 				await Promise.all([loadJobs(jobsState, api), loadJobRuns(runsState, api)]);
@@ -69,6 +71,7 @@
 	}
 
 	function syncPoller(force = false): void {
+		if (destroyed) return;
 		if (force || hasActiveJobRuns(runsState.runs)) {
 			ensurePoller();
 		} else {

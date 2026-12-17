@@ -220,6 +220,10 @@ describe('job UX source contracts', () => {
 		expect(jobsPageSource).toContain('onDestroy');
 		expect(jobsPageSource).toContain('stopPoller');
 		expect(jobsPageSource).toContain('ensurePoller');
+		expect(jobsPageSource).toContain('let destroyed = false;');
+		expect(jobsPageSource).toContain('destroyed = true;');
+		expect(jobsPageSource).toContain('if (destroyed || poller) return;');
+		expect(jobsPageSource).toContain('if (destroyed) return;');
 	});
 });
 
@@ -811,6 +815,23 @@ describe('job run auto-refresh polling', () => {
 		await stale;
 		expect(state.runs.map((item) => item.id)).toEqual(['newer']);
 		expect(state.loading).toBe(false);
+	});
+
+	it('does not schedule timers when a poll finishes after stop or pollNow is called after teardown', async () => {
+		vi.useFakeTimers();
+		const pending = deferred<void>();
+		const poll = vi.fn(() => pending.promise);
+		const poller = createJobRunPoller({ poll });
+		poller.start();
+		const inFlight = poller.pollNow();
+		poller.stop();
+		pending.resolve();
+		await inFlight;
+		expect(vi.getTimerCount()).toBe(0);
+		await poller.pollNow();
+		expect(poll).toHaveBeenCalledTimes(1);
+		expect(poller.isActive()).toBe(false);
+		expect(vi.getTimerCount()).toBe(0);
 	});
 
 	it('poller stops scheduling after the polling callback reports terminal state', async () => {
