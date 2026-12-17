@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/haiquand/drey/internal/core/job"
 )
 
 const canonicalCLIYAML = `version: 1
@@ -89,7 +91,21 @@ func TestLintCommandAcceptsValidAndRejectsInvalid(t *testing.T) {
 name: broken
 steps:
   - id: a
+    uses: restore
+`,
+		"check missing repo": `version: 1
+name: broken
+steps:
+  - id: a
     uses: check
+`,
+		"approval subsecond": `version: 1
+name: broken
+steps:
+  - id: a
+    uses: approval
+    with:
+      timeout: 500ms
 `,
 		"cycle": `version: 1
 name: broken
@@ -144,5 +160,57 @@ func TestRunDispatchesCLIWithoutOpeningStore(t *testing.T) {
 	}
 	if err := runWithIO(t.Context(), []string{"lint", "-"}, envMap(nil), strings.NewReader(canonicalCLIYAML), &bytes.Buffer{}); err != nil {
 		t.Fatalf("runWithIO(lint) error = %v", err)
+	}
+}
+
+const allActionsCLIYAML = `version: 1
+name: all-actions
+on:
+  cron: "0 3 * * *"
+  timezone: UTC
+  overlap: skip
+steps:
+  - id: backup
+    uses: backup
+    with:
+      backup_name: photos-daily
+  - id: approve
+    uses: approval
+    with:
+      timeout: 1h
+      message: Continue cleanup
+  - id: verify
+    uses: check
+    with:
+      repo_name: repo-daily
+      read_data_subset: 10%
+  - id: prune
+    uses: forget
+    with:
+      repo_name: repo-daily
+      keep_daily: 7
+      keep_last: 5
+      keep_monthly: 6
+      keep_weekly: 4
+      prune: true
+`
+
+func TestCLIFmtAndLintAllBuiltInActions(t *testing.T) {
+	if err := runLintCommand([]string{"-"}, strings.NewReader(allActionsCLIYAML), &bytes.Buffer{}); err != nil {
+		t.Fatalf("runLintCommand(all actions) error = %v", err)
+	}
+	var out bytes.Buffer
+	if err := runFmtCommand([]string{"-"}, strings.NewReader(allActionsCLIYAML), &out); err != nil {
+		t.Fatalf("runFmtCommand(all actions) error = %v", err)
+	}
+	if out.String() != allActionsCLIYAML {
+		t.Fatalf("fmt all-actions output mismatch:\n--- got ---\n%s\n--- want ---\n%s", out.String(), allActionsCLIYAML)
+	}
+	again, err := job.FormatYAML(out.Bytes())
+	if err != nil {
+		t.Fatalf("FormatYAML(second pass) error = %v", err)
+	}
+	if string(again) != allActionsCLIYAML {
+		t.Fatalf("fmt is not idempotent:\n%s", again)
 	}
 }

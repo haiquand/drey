@@ -1,87 +1,112 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onDestroy, onMount } from 'svelte';
 	import Alert from '$lib/components/Alert.svelte';
 	import Badge from '$lib/components/Badge.svelte';
 	import Button from '$lib/components/Button.svelte';
 	import Card from '$lib/components/Card.svelte';
-	import { createHooksApi } from '$lib/hooks/client';
-	import { createHooksState, loadHooks, type HooksState } from '$lib/hooks/flow';
 	import { createJobsApi } from '$lib/jobs/client';
 	import {
-		createJob,
+		createJobRunPoller,
 		createJobRunState,
 		createJobsState,
 		deleteJob,
 		formatDuration,
+		formatJobYaml,
 		formatTimestamp,
+		hasActiveJobRuns,
 		importJobYaml,
+		jobSummary,
 		loadJobRuns,
 		loadJobs,
-		jobSummary,
 		runJob,
 		runStatusMeta,
 		shortRunID,
-		updateJob,
+		updateJobYaml,
 		type Job,
-		type JobFormValues,
+		type JobRunPoller,
 		type JobRunState,
 		type JobsState
 	} from '$lib/jobs/flow';
 	import ConfirmDialog from './ConfirmDialog.svelte';
-	import ImportYamlDialog from './ImportYamlDialog.svelte';
-	import JobFormDialog from './JobFormDialog.svelte';
+	import JobYamlDialog from './JobYamlDialog.svelte';
 
 	const api = createJobsApi();
-	const hooksApi = createHooksApi();
 	const jobsState = $state<JobsState>(createJobsState());
 	const runsState = $state<JobRunState>(createJobRunState());
-	const hooksState = $state<HooksState>(createHooksState());
 
-	let formOpen = $state(false);
-	let formMode = $state<'create' | 'edit'>('create');
-	let formTarget = $state<Job | null>(null);
+	let yamlOpen = $state(false);
+	let yamlMode = $state<'create' | 'edit'>('create');
+	let yamlTarget = $state<Job | null>(null);
 	let deleteOpen = $state(false);
 	let deleteTarget = $state<Job | null>(null);
-	let importOpen = $state(false);
+	let poller: JobRunPoller | null = null;
+	let destroyed = false;
 
 	onMount(() => {
-		void loadJobs(jobsState, api);
-		void loadJobRuns(runsState, api);
-		void loadHooks(hooksState, hooksApi);
+		void (async () => {
+			await Promise.all([loadJobs(jobsState, api), loadJobRuns(runsState, api)]);
+			syncPoller();
+		})();
 	});
+
+	onDestroy(() => {
+		destroyed = true;
+		stopPoller();
+	});
+
+	function ensurePoller(): void {
+		if (destroyed || poller) return;
+		poller = createJobRunPoller({
+			poll: async () => {
+				await Promise.all([loadJobs(jobsState, api), loadJobRuns(runsState, api)]);
+				syncPoller();
+			}
+		});
+		poller.start();
+	}
+
+	function stopPoller(): void {
+		poller?.stop();
+		poller = null;
+	}
+
+	function syncPoller(force = false): void {
+		if (destroyed) return;
+		if (force || hasActiveJobRuns(runsState.runs)) {
+			ensurePoller();
+		} else {
+			stopPoller();
+		}
+	}
 
 	function openCreate(): void {
 		jobsState.error = null;
-		formTarget = null;
-		formMode = 'create';
-		formOpen = true;
-	}
-
-	function openImport(): void {
-		jobsState.error = null;
-		importOpen = true;
-	}
-
-	async function submitYamlImport(yaml: string): Promise<boolean> {
-		const imported = await importJobYaml(jobsState, api, yaml);
-		return imported !== null;
+		jobsState.notice = null;
+		yamlTarget = null;
+		yamlMode = 'create';
+		yamlOpen = true;
 	}
 
 	function openEdit(job: Job): void {
 		jobsState.error = null;
-		formTarget = job;
-		formMode = 'edit';
-		formOpen = true;
+		jobsState.notice = null;
+		yamlTarget = job;
+		yamlMode = 'edit';
+		yamlOpen = true;
 	}
 
-	async function submitJob(values: JobFormValues): Promise<boolean> {
+	async function submitYaml(yaml: string): Promise<boolean> {
 		const saved =
-			formMode === 'create'
-				? await createJob(jobsState, api, values)
-				: formTarget
-					? await updateJob(jobsState, api, formTarget.id, values)
+			yamlMode === 'create'
+				? await importJobYaml(jobsState, api, yaml)
+				: yamlTarget
+					? await updateJobYaml(jobsState, api, yamlTarget.id, yaml)
 					: null;
 		return saved !== null;
+	}
+
+	async function validateYaml(yaml: string): Promise<string> {
+		return formatJobYaml(api, yaml);
 	}
 
 	function requestDelete(job: Job): void {
@@ -101,11 +126,16 @@
 
 	async function runNow(job: Job): Promise<void> {
 		const result = await runJob(jobsState, api, job.id);
-		if (result) await loadJobRuns(runsState, api);
+		if (result) {
+			ensurePoller();
+			await loadJobRuns(runsState, api);
+			syncPoller();
+		}
 	}
 
 	async function refreshRuns(): Promise<void> {
 		await loadJobRuns(runsState, api);
+		syncPoller();
 	}
 
 	async function refreshJobs(): Promise<void> {
@@ -123,7 +153,6 @@
 			</p>
 		</div>
 		<div class="flex flex-wrap gap-2">
-			<Button variant="outline" onclick={openImport}>Import YAML</Button>
 			<Button onclick={openCreate}>Create job</Button>
 		</div>
 	</div>
@@ -134,12 +163,6 @@
 	{#if jobsState.notice}
 		<Alert variant="success" title="Done">{jobsState.notice}</Alert>
 	{/if}
-	{#if hooksState.error}
-		<Alert variant="warning" title="Lifecycle hooks unavailable">
-			{hooksState.error} Jobs can still be edited without hook selections.
-		</Alert>
-	{/if}
-
 	<Card class="p-6">
 		<div class="flex flex-wrap items-center justify-between gap-3">
 			<h2 class="text-sm font-semibold">Workflow definitions</h2>
@@ -276,21 +299,14 @@
 	</Card>
 </div>
 
-<JobFormDialog
-	bind:open={formOpen}
-	mode={formMode}
-	job={formTarget}
-	availableHooks={hooksState.hooks}
+<JobYamlDialog
+	bind:open={yamlOpen}
+	mode={yamlMode}
+	job={yamlTarget}
 	saving={jobsState.mutating}
 	error={jobsState.error}
-	onSubmit={submitJob}
-/>
-
-<ImportYamlDialog
-	bind:open={importOpen}
-	busy={jobsState.mutating}
-	error={jobsState.error}
-	onImport={submitYamlImport}
+	onSave={submitYaml}
+	onFormat={validateYaml}
 />
 
 <ConfirmDialog

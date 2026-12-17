@@ -184,14 +184,7 @@ func TestMVPEdgeToEndWithRestic(t *testing.T) {
 		t.Fatalf("terminal frame run_id = %v, want %q", last.data["run_id"], accepted.ID)
 	}
 
-	runRec := doJSON(t, httpServer.URL, http.MethodGet, "/api/v1/runs/"+accepted.ID, nil)
-	if runRec.Code != http.StatusOK {
-		t.Fatalf("get run status = %d: %s", runRec.Code, runRec.Body.String())
-	}
-	var finished runResponse
-	if err := json.Unmarshal(runRec.Body.Bytes(), &finished); err != nil {
-		t.Fatalf("decode finished run: %v", err)
-	}
+	finished := waitForRunTerminal(t, httpServer.URL, accepted.ID, 5*time.Second)
 	if finished.Status != string(store.RunStatusCompleted) {
 		t.Fatalf("run status = %q, want completed", finished.Status)
 	}
@@ -327,6 +320,32 @@ func doJSON(t *testing.T, baseURL, method, path string, payload any) *httpResult
 		t.Fatalf("read %s %s body: %v", method, path, err)
 	}
 	return &httpResult{Code: response.StatusCode, Header: response.Header, Body: bytes.NewBuffer(buffered)}
+}
+
+// waitForRunTerminal polls GET /api/v1/runs/{id} until the run leaves the
+// running state. The EventBus publishes run.completed slightly before
+// Server.runBackup persists the terminal row via finishRun, so reading the run
+// immediately after the SSE stream ends can observe a stale "running" status.
+func waitForRunTerminal(t *testing.T, baseURL, runID string, timeout time.Duration) runResponse {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	var last runResponse
+	for {
+		runRec := doJSON(t, baseURL, http.MethodGet, "/api/v1/runs/"+runID, nil)
+		if runRec.Code != http.StatusOK {
+			t.Fatalf("get run status = %d: %s", runRec.Code, runRec.Body.String())
+		}
+		if err := json.Unmarshal(runRec.Body.Bytes(), &last); err != nil {
+			t.Fatalf("decode finished run: %v", err)
+		}
+		if last.Status != string(store.RunStatusRunning) {
+			return last
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("run %s still %q after %s", runID, last.Status, timeout)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 func readSSEToTerminal(t *testing.T, baseURL, runID string, timeout time.Duration) []sseFrame {

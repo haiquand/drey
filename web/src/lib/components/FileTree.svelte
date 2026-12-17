@@ -16,7 +16,9 @@
 		entryKey,
 		entryTypeLabel,
 		flattenFileTree,
-		type FileTreeEntry
+		selectionStateForPath,
+		type FileTreeEntry,
+		type TreeSelectionState
 	} from './file-tree';
 
 	interface Props {
@@ -60,7 +62,11 @@
 	}: Props = $props();
 
 	const rows = $derived(flattenFileTree(nodes, children, expanded));
-	const selectedSet = $derived(new Set(selectedPaths));
+
+	function rowSelectionState(path: string, directory: boolean): TreeSelectionState {
+		if (!selectionMode) return 'unchecked';
+		return selectionStateForPath(path, selectedPaths, directory);
+	}
 </script>
 
 {#if rows.length === 0}
@@ -96,7 +102,9 @@
 					{@const directory = entryIsDirectory(entry)}
 					{@const expandable = entryCanExpand(entry) && Boolean(onToggle)}
 					{@const isExpanded = expanded.has(path)}
-					{@const selected = selectedSet.has(path)}
+					{@const selectionState = rowSelectionState(path, directory)}
+					{@const selected = selectionState === 'checked'}
+					{@const indeterminate = selectionState === 'indeterminate'}
 					{@const isLoading = loadingPath === path}
 					<tr class="border-b border-slate-100 last:border-0 dark:border-slate-800/60">
 						<td class="py-2 pr-3">
@@ -123,8 +131,10 @@
 								{#if selectionMode && onSelect}
 									<Checkbox
 										checked={selected}
+										{indeterminate}
 										aria-label={`Select ${entry.name}`}
-										onCheckedChange={(value) => onSelect(entry, value === true)}
+										onCheckedChange={(value) =>
+											onSelect(entry, indeterminate ? true : value === true)}
 									/>
 								{/if}
 								{#if directory}

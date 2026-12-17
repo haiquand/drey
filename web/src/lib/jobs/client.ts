@@ -81,6 +81,34 @@ export function createJobsApi(): JobApi {
 			return unwrap(await api.POST('/api/v1/jobs/import-yaml', { body: { yaml } }));
 		},
 
+		async updateJobYaml(id: string, yaml: string): Promise<Job> {
+			return unwrap(
+				await api.PUT('/api/v1/jobs/{id}/yaml', {
+					params: { path: { id } },
+					body: { yaml }
+				})
+			);
+		},
+
+		async updateJobYAML(id: string, yaml: string): Promise<Job> {
+			return unwrap(
+				await api.PUT('/api/v1/jobs/{id}/yaml', {
+					params: { path: { id } },
+					body: { yaml }
+				})
+			);
+		},
+
+		async formatJobYaml(yaml: string): Promise<string> {
+			const data = unwrap(await api.POST('/api/v1/jobs/format-yaml', { body: { yaml } }));
+			return data.yaml;
+		},
+
+		async formatJobYAML(yaml: string): Promise<string> {
+			const data = unwrap(await api.POST('/api/v1/jobs/format-yaml', { body: { yaml } }));
+			return data.yaml;
+		},
+
 		async getJobYaml(id: string): Promise<string> {
 			const data = unwrap(
 				await api.GET('/api/v1/jobs/{id}/yaml', {

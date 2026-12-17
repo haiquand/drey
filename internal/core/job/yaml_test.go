@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/haiquand/drey/internal/core/job"
 )
@@ -15,6 +17,8 @@ type fakeResolver struct {
 	backupsByID   map[string]string
 	hooksByName   map[string]string
 	hooksByID     map[string]string
+	reposByName   map[string]string
+	reposByID     map[string]string
 }
 
 func newFakeResolver() *fakeResolver {
@@ -23,6 +27,8 @@ func newFakeResolver() *fakeResolver {
 		backupsByID:   make(map[string]string),
 		hooksByName:   make(map[string]string),
 		hooksByID:     make(map[string]string),
+		reposByName:   make(map[string]string),
+		reposByID:     make(map[string]string),
 	}
 }
 
@@ -34,6 +40,11 @@ func (r *fakeResolver) addBackup(name, id string) {
 func (r *fakeResolver) addHook(name, id string) {
 	r.hooksByName[name] = id
 	r.hooksByID[id] = name
+}
+
+func (r *fakeResolver) addRepo(name, id string) {
+	r.reposByName[name] = id
+	r.reposByID[id] = name
 }
 
 func (r *fakeResolver) renameBackup(id, newName string) {
@@ -50,6 +61,14 @@ func (r *fakeResolver) renameHook(id, newName string) {
 	}
 	r.hooksByID[id] = newName
 	r.hooksByName[newName] = id
+}
+
+func (r *fakeResolver) renameRepo(id, newName string) {
+	if old, ok := r.reposByID[id]; ok {
+		delete(r.reposByName, old)
+	}
+	r.reposByID[id] = newName
+	r.reposByName[newName] = id
 }
 
 func (r *fakeResolver) ResolveBackupByName(_ context.Context, name string) (string, error) {
@@ -80,6 +99,22 @@ func (r *fakeResolver) ResolveHookNameByID(_ context.Context, id string) (string
 	name, ok := r.hooksByID[id]
 	if !ok {
 		return "", errors.New("hook not found")
+	}
+	return name, nil
+}
+
+func (r *fakeResolver) ResolveRepoByName(_ context.Context, name string) (string, error) {
+	id, ok := r.reposByName[name]
+	if !ok {
+		return "", errors.New("repository not found")
+	}
+	return id, nil
+}
+
+func (r *fakeResolver) ResolveRepoNameByID(_ context.Context, id string) (string, error) {
+	name, ok := r.reposByID[id]
+	if !ok {
+		return "", errors.New("repository not found")
 	}
 	return name, nil
 }
@@ -309,11 +344,12 @@ steps:
 func TestYAMLActionRegistryAndBackupParams(t *testing.T) {
 	registry := job.DefaultRegistry()
 	names := registry.Names()
-	if len(names) != 1 || names[0] != "backup" {
-		t.Fatalf("default registry names = %v, want [backup]", names)
+	wantNames := []string{"approval", "backup", "check", "forget"}
+	if !reflect.DeepEqual(names, wantNames) {
+		t.Fatalf("default registry names = %v, want %v", names, wantNames)
 	}
-	if _, ok := registry.Get("check"); ok {
-		t.Fatal("check must not be registered in Job YAML v1")
+	if _, ok := registry.Get("check"); !ok {
+		t.Fatal("check action missing from default registry")
 	}
 	spec, ok := registry.Get("backup")
 	if !ok {
@@ -365,11 +401,11 @@ steps:
     with:
       script: echo hi
 `,
-		"unknown action check": `version: 1
+		"unknown action restore": `version: 1
 name: bad
 steps:
   - id: a
-    uses: check
+    uses: restore
 `,
 		"cycle": `version: 1
 name: bad
@@ -521,6 +557,164 @@ steps:
       interval: 1500ms
     with:
       backup_name: a
+`,
+		"check missing repo": `version: 1
+name: bad
+steps:
+  - id: a
+    uses: check
+`,
+		"check unknown field": `version: 1
+name: bad
+steps:
+  - id: a
+    uses: check
+    with:
+      repo_name: repo
+      extra: nope
+`,
+		"check empty repo_name": `version: 1
+name: bad
+steps:
+  - id: a
+    uses: check
+    with:
+      repo_name: "   "
+`,
+		"check non-string subset": `version: 1
+name: bad
+steps:
+  - id: a
+    uses: check
+    with:
+      repo_name: repo
+      read_data_subset: 10
+`,
+		"check empty subset": `version: 1
+name: bad
+steps:
+  - id: a
+    uses: check
+    with:
+      repo_name: repo
+      read_data_subset: "  "
+`,
+		"forget missing repo": `version: 1
+name: bad
+steps:
+  - id: a
+    uses: forget
+    with:
+      keep_last: 1
+`,
+		"forget negative keep_last": `version: 1
+name: bad
+steps:
+  - id: a
+    uses: forget
+    with:
+      repo_name: repo
+      keep_last: -1
+`,
+		"forget non-int keep_daily": `version: 1
+name: bad
+steps:
+  - id: a
+    uses: forget
+    with:
+      repo_name: repo
+      keep_daily: seven
+`,
+		"forget fractional keep_weekly": `version: 1
+name: bad
+steps:
+  - id: a
+    uses: forget
+    with:
+      repo_name: repo
+      keep_weekly: 1.5
+`,
+		"forget non-bool prune": `version: 1
+name: bad
+steps:
+  - id: a
+    uses: forget
+    with:
+      repo_name: repo
+      prune: "yes"
+`,
+		"forget unknown field": `version: 1
+name: bad
+steps:
+  - id: a
+    uses: forget
+    with:
+      repo_name: repo
+      keep_hourly: 1
+`,
+		"approval subsecond timeout": `version: 1
+name: bad
+steps:
+  - id: a
+    uses: approval
+    with:
+      timeout: 500ms
+`,
+		"approval subsecond 1500ms": `version: 1
+name: bad
+steps:
+  - id: a
+    uses: approval
+    with:
+      timeout: 1500ms
+`,
+		"approval non-positive timeout": `version: 1
+name: bad
+steps:
+  - id: a
+    uses: approval
+    with:
+      timeout: 0s
+`,
+		"approval negative timeout": `version: 1
+name: bad
+steps:
+  - id: a
+    uses: approval
+    with:
+      timeout: -5m
+`,
+		"approval invalid timeout": `version: 1
+name: bad
+steps:
+  - id: a
+    uses: approval
+    with:
+      timeout: soon
+`,
+		"approval non-string timeout": `version: 1
+name: bad
+steps:
+  - id: a
+    uses: approval
+    with:
+      timeout: 24
+`,
+		"approval unknown field": `version: 1
+name: bad
+steps:
+  - id: a
+    uses: approval
+    with:
+      approvers: [alice]
+`,
+		"approval non-string message": `version: 1
+name: bad
+steps:
+  - id: a
+    uses: approval
+    with:
+      message: 42
 `,
 	}
 	for name, doc := range tests {
@@ -715,5 +909,358 @@ steps:
 		if !strings.Contains(text, "on_start: [uptime-kuma]") || !strings.Contains(text, "on_failure: [alert-webhook]") {
 			t.Fatalf("raw YAML hooks were not rendered directly:\n%s", text)
 		}
+	}
+}
+
+func assertYAMLRoundTrip(t *testing.T, resolver *fakeResolver, canonical string) *job.CompiledJob {
+	t.Helper()
+	formatted, err := job.FormatYAML(canonical)
+	if err != nil {
+		t.Fatalf("FormatYAML(canonical) error = %v", err)
+	}
+	if string(formatted) != canonical {
+		t.Fatalf("source document is not canonical:\n--- formatted ---\n%s\n--- want ---\n%s", formatted, canonical)
+	}
+	compiled, err := job.CompileYAML(context.Background(), canonical, resolver)
+	if err != nil {
+		t.Fatalf("CompileYAML() error = %v", err)
+	}
+	stored := simulateDB(t, compiled)
+	rendered, err := job.RenderYAML(context.Background(), stored, resolver)
+	if err != nil {
+		t.Fatalf("RenderYAML() error = %v", err)
+	}
+	if string(rendered) != canonical {
+		t.Fatalf("RenderYAML() mismatch:\n--- got ---\n%s\n--- want ---\n%s", rendered, canonical)
+	}
+	reformatted, err := job.FormatYAML(rendered)
+	if err != nil {
+		t.Fatalf("FormatYAML(rendered) error = %v", err)
+	}
+	if string(reformatted) != canonical {
+		t.Fatalf("FormatYAML(rendered) mismatch:\n--- got ---\n%s\n--- want ---\n%s", reformatted, canonical)
+	}
+	return compiled
+}
+
+func TestYAMLRoundTripAllBuiltInActions(t *testing.T) {
+	resolver := newFakeResolver()
+	resolver.addBackup("photos-daily", "bkp-photos")
+	resolver.addRepo("repo-daily", "repo-1")
+
+	tests := map[string]string{
+		"check": `version: 1
+name: check-job
+steps:
+  - id: verify
+    uses: check
+    with:
+      repo_name: repo-daily
+      read_data_subset: 10%
+`,
+		"forget": `version: 1
+name: forget-job
+steps:
+  - id: prune
+    uses: forget
+    with:
+      repo_name: repo-daily
+      keep_daily: 7
+      keep_last: 5
+      keep_monthly: 6
+      keep_weekly: 4
+      prune: true
+`,
+		"approval explicit timeout": `version: 1
+name: approval-job
+steps:
+  - id: gate
+    uses: approval
+    with:
+      timeout: 2h
+      message: Approve nightly cleanup
+`,
+		"approval omitted timeout": `version: 1
+name: approval-default
+steps:
+  - id: gate
+    uses: approval
+`,
+		"approval canonicalizes duration": `version: 1
+name: approval-duration
+steps:
+  - id: gate
+    uses: approval
+    with:
+      timeout: 1h30m
+`,
+	}
+	for name, canonical := range tests {
+		t.Run(name, func(t *testing.T) {
+			assertYAMLRoundTrip(t, resolver, canonical)
+		})
+	}
+
+	t.Run("approval timeout is populated in definition", func(t *testing.T) {
+		compiled, err := job.CompileYAML(context.Background(), `version: 1
+name: approval-default
+steps:
+  - id: gate
+    uses: approval
+`, resolver)
+		if err != nil {
+			t.Fatalf("CompileYAML() error = %v", err)
+		}
+		step := compiled.Definition().Steps[0]
+		if step.ApprovalTimeout != job.DefaultApprovalTimeout || step.ApprovalTimeoutSec != int(job.DefaultApprovalTimeout/time.Second) {
+			t.Fatalf("approval definition timeout = %v/%d", step.ApprovalTimeout, step.ApprovalTimeoutSec)
+		}
+
+		compiled, err = job.CompileYAML(context.Background(), `version: 1
+name: approval-explicit
+steps:
+  - id: gate
+    uses: approval
+    with:
+      timeout: 90m
+      message: Confirm
+`, resolver)
+		if err != nil {
+			t.Fatalf("CompileYAML(explicit) error = %v", err)
+		}
+		step = compiled.Definition().Steps[0]
+		if step.ApprovalTimeout != 90*time.Minute || step.ApprovalTimeoutSec != 5400 {
+			t.Fatalf("approval explicit timeout = %v/%d", step.ApprovalTimeout, step.ApprovalTimeoutSec)
+		}
+		if step.Params["message"] != "Confirm" {
+			t.Fatalf("approval message param = %v", step.Params)
+		}
+	})
+
+	t.Run("check and forget resolve names to ids and render live names", func(t *testing.T) {
+		source := `version: 1
+name: repo-live
+steps:
+  - id: verify
+    uses: check
+    with:
+      repo_name: repo-daily
+  - id: prune
+    uses: forget
+    with:
+      repo_name: repo-daily
+      prune: false
+`
+		compiled, err := job.CompileYAML(context.Background(), source, resolver)
+		if err != nil {
+			t.Fatalf("CompileYAML() error = %v", err)
+		}
+		if got := compiled.Steps[0].Params["repo_id"]; got != "repo-1" {
+			t.Fatalf("check repo_id = %v, want repo-1", got)
+		}
+		if got := compiled.Steps[1].Params["repo_id"]; got != "repo-1" {
+			t.Fatalf("forget repo_id = %v, want repo-1", got)
+		}
+		stored := simulateDB(t, compiled)
+		resolver.renameRepo("repo-1", "repo-renamed")
+		defer resolver.renameRepo("repo-1", "repo-daily")
+		rendered, err := job.RenderYAML(context.Background(), stored, resolver)
+		if err != nil {
+			t.Fatalf("RenderYAML() error = %v", err)
+		}
+		text := string(rendered)
+		if !strings.Contains(text, "repo_name: repo-renamed") || strings.Contains(text, "repo-daily") {
+			t.Fatalf("RenderYAML did not live-resolve renamed repository:\n%s", text)
+		}
+		if !strings.Contains(text, "prune: false") {
+			t.Fatalf("RenderYAML dropped explicit prune false:\n%s", text)
+		}
+	})
+
+	t.Run("check and forget accept repo_id fallback", func(t *testing.T) {
+		doc := `version: 1
+name: repo-id-fallback
+steps:
+  - id: verify
+    uses: check
+    with:
+      repo_id: repo-1
+  - id: prune
+    uses: forget
+    with:
+      repo_id: repo-1
+      keep_last: 2
+`
+		compiled, err := job.CompileYAML(context.Background(), doc, resolver)
+		if err != nil {
+			t.Fatalf("CompileYAML() error = %v", err)
+		}
+		rendered, err := job.RenderYAML(context.Background(), compiled, resolver)
+		if err != nil {
+			t.Fatalf("RenderYAML() error = %v", err)
+		}
+		text := string(rendered)
+		if !strings.Contains(text, "repo_name: repo-daily") || strings.Contains(text, "repo_id:") {
+			t.Fatalf("RenderYAML did not render repo_name:\n%s", text)
+		}
+	})
+}
+
+func TestYAMLRoundTripPaddedStringParams(t *testing.T) {
+	resolver := newFakeResolver()
+	resolver.addBackup("backup-a", "bkp-a")
+	resolver.addRepo("repo-daily", "repo-1")
+
+	const input = `version: 1
+name: padded-params
+steps:
+  - id: run_photos
+    uses: backup
+    with:
+      backup_name: " backup-a "
+  - id: verify
+    uses: check
+    with:
+      repo_name: " repo-daily "
+      read_data_subset: " 10% "
+  - id: prune
+    uses: forget
+    with:
+      repo_name: " repo-daily "
+      keep_last: 3
+`
+
+	formatted, err := job.FormatYAML(input)
+	if err != nil {
+		t.Fatalf("FormatYAML(input) error = %v", err)
+	}
+	text := string(formatted)
+	for _, padded := range []string{`" backup-a "`, `" repo-daily "`, `" 10% "`} {
+		if strings.Contains(text, padded) {
+			t.Fatalf("FormatYAML did not trim %s:\n%s", padded, text)
+		}
+	}
+
+	compiled, err := job.CompileYAML(context.Background(), input, resolver)
+	if err != nil {
+		t.Fatalf("CompileYAML() error = %v", err)
+	}
+	stored := simulateDB(t, compiled)
+	rendered, err := job.RenderYAML(context.Background(), stored, resolver)
+	if err != nil {
+		t.Fatalf("RenderYAML() error = %v", err)
+	}
+	reformatted, err := job.FormatYAML(rendered)
+	if err != nil {
+		t.Fatalf("FormatYAML(RenderYAML(DB(CompileYAML(input)))) error = %v", err)
+	}
+	if string(formatted) != string(reformatted) {
+		t.Fatalf("padded params round-trip mismatch:\n--- FormatYAML(input) ---\n%s\n--- FormatYAML(RenderYAML(DB(CompileYAML(input)))) ---\n%s", formatted, reformatted)
+	}
+}
+
+func TestFormatYAMLTrimsIDStringParams(t *testing.T) {
+	const input = `version: 1
+name: padded-ids
+steps:
+  - id: run_photos
+    uses: backup
+    with:
+      backup_id: " bkp-a "
+  - id: verify
+    uses: check
+    with:
+      repo_id: " repo-1 "
+      read_data_subset: " 10% "
+  - id: prune
+    uses: forget
+    with:
+      repo_id: " repo-1 "
+      prune: true
+`
+	formatted, err := job.FormatYAML(input)
+	if err != nil {
+		t.Fatalf("FormatYAML(input) error = %v", err)
+	}
+	text := string(formatted)
+	for _, want := range []string{"backup_id: bkp-a", "repo_id: repo-1", "read_data_subset: 10%"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("FormatYAML output missing %q:\n%s", want, text)
+		}
+	}
+	for _, padded := range []string{`" bkp-a "`, `" repo-1 "`, `" 10% "`} {
+		if strings.Contains(text, padded) {
+			t.Fatalf("FormatYAML did not trim %s:\n%s", padded, text)
+		}
+	}
+}
+
+func TestYAMLRoundTripCombinedDAGPipeline(t *testing.T) {
+	resolver := newFakeResolver()
+	resolver.addBackup("photos-daily", "bkp-photos")
+	resolver.addRepo("repo-daily", "repo-1")
+	resolver.addHook("uptime-kuma", "hook-uptime")
+	resolver.addHook("alert-webhook", "hook-alert")
+
+	const canonical = `version: 1
+name: full-pipeline
+on:
+  cron: "0 3 * * *"
+  timezone: Asia/Shanghai
+  overlap: skip
+hooks:
+  on_start: [uptime-kuma]
+  on_success: [uptime-kuma]
+  on_failure: [alert-webhook]
+steps:
+  - id: run_photos
+    uses: backup
+    needs: []
+    with:
+      backup_name: photos-daily
+    timeout: 2h
+    retry:
+      limit: 2
+      interval: 30s
+    continue_on: failure
+  - id: gate
+    uses: approval
+    needs: []
+    with:
+      timeout: 30m
+      message: Approve prune
+  - id: verify
+    uses: check
+    needs: [run_photos, gate]
+    with:
+      repo_name: repo-daily
+      read_data_subset: 10%
+  - id: prune
+    uses: forget
+    with:
+      repo_name: repo-daily
+      keep_daily: 7
+      keep_last: 5
+      keep_monthly: 6
+      keep_weekly: 4
+      prune: true
+`
+	compiled := assertYAMLRoundTrip(t, resolver, canonical)
+	if len(compiled.Steps) != 4 {
+		t.Fatalf("compiled steps = %d, want 4", len(compiled.Steps))
+	}
+	plan, err := job.Compile(job.ModeGraph, compiled.Definition())
+	if err != nil {
+		t.Fatalf("Compile(engine definition) error = %v", err)
+	}
+	if len(plan.Order) != 4 {
+		t.Fatalf("plan order = %v", plan.Order)
+	}
+	gate := plan.Node("gate")
+	if gate == nil || gate.Step.ApprovalTimeoutSec != 1800 {
+		t.Fatalf("gate step = %+v", gate)
+	}
+	if node := plan.Node("verify"); node == nil || len(node.Depends) != 2 {
+		t.Fatalf("verify node = %+v", node)
 	}
 }

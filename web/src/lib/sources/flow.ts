@@ -1,5 +1,17 @@
 import type { components } from '$lib/api/schema';
 
+export {
+	canonicalTreePath,
+	isPathInside,
+	isTreePathChecked,
+	normalizeTreeSelection,
+	selectTreePath,
+	selectionStateForPath,
+	unselectTreePath,
+	type TreeSelectionOptions,
+	type TreeSelectionState
+} from '$lib/components/file-tree';
+
 export type Source = components['schemas']['SourceResponse'];
 export type FsTreeEntry = components['schemas']['FsTreeEntry'];
 export type FsTreeResponse = components['schemas']['FsTreeResponse'];
