@@ -106,6 +106,26 @@ async function waitForJobRun(
 	throw new Error(`timed out waiting for job ${jobID} to finish`);
 }
 
+async function expectTerminalRunView(
+	page: import('@playwright/test').Page,
+	statusLabel: 'Completed' | 'Completed with warnings'
+): Promise<void> {
+	const liveLogCard = page
+		.locator('div.rounded-2xl')
+		.filter({ has: page.getByRole('heading', { name: 'Live log', level: 2 }) })
+		.first();
+	await expect(liveLogCard).toBeVisible();
+	await expect(
+		liveLogCard.getByText(`Final status: ${statusLabel}`, { exact: true })
+	).toBeVisible();
+	await expect(liveLogCard.locator('div[style^="width:"]').first()).toHaveAttribute(
+		'style',
+		/width:\s*100%/
+	);
+	await expect(liveLogCard.getByText('100%', { exact: true }).first()).toBeVisible();
+	await expect(page.locator('button:not([disabled])', { hasText: 'Cancel run' })).toHaveCount(0);
+}
+
 function treeRow(page: import('@playwright/test').Page, name: string) {
 	return page.getByRole('row').filter({ has: page.getByRole('button', { name, exact: true }) }).first();
 }
@@ -213,8 +233,30 @@ test.describe.serial('Drey golden paths', () => {
 		await expect(expandSource).toBeVisible();
 		await expandSource.click();
 		await expect(sourceDialog.getByRole('row').filter({ hasText: 'nested' }).first()).toBeVisible();
-		await sourceDialog.getByRole('checkbox', { name: 'Select source', exact: true }).check();
-		await expect(sourceDialog.getByLabel('Selected source paths')).toContainText(sourceDir);
+
+		// M3.8 Source FileTree: selecting a parent stores only the parent path,
+		// children render checked, and unchecking a child splits the parent into
+		// the remaining sibling paths while leaving the parent indeterminate.
+		const selectedPathsList = sourceDialog.getByLabel('Selected source paths');
+		const sourceCheckbox = sourceDialog.getByRole('checkbox', { name: 'Select source', exact: true });
+		const alphaCheckbox = sourceDialog.getByRole('checkbox', { name: 'Select alpha.txt', exact: true });
+		const nestedCheckbox = sourceDialog.getByRole('checkbox', { name: 'Select nested', exact: true });
+		await sourceCheckbox.check();
+		await expect(selectedPathsList.locator('li')).toHaveCount(1);
+		await expect(selectedPathsList.locator('li')).toHaveText(sourceDir);
+		await expect(alphaCheckbox).toBeChecked();
+		await expect(nestedCheckbox).toBeChecked();
+		await alphaCheckbox.uncheck();
+		await expect(selectedPathsList.locator('li')).toHaveCount(1);
+		await expect(selectedPathsList.locator('li')).toHaveText(path.join(sourceDir, 'nested'));
+		await expect(sourceCheckbox).toHaveAttribute('aria-checked', 'mixed');
+		await expect(alphaCheckbox).not.toBeChecked();
+		await expect(nestedCheckbox).toBeChecked();
+		await sourceCheckbox.click();
+		await expect(selectedPathsList.locator('li')).toHaveCount(1);
+		await expect(selectedPathsList.locator('li')).toHaveText(sourceDir);
+		await expect(sourceCheckbox).toBeChecked();
+		await expect(alphaCheckbox).toBeChecked();
 
 		const createdSourcePromise = page.waitForResponse(
 			(response) => response.request().method() === 'POST' && response.url().endsWith('/api/v1/sources')
@@ -236,7 +278,9 @@ test.describe.serial('Drey golden paths', () => {
 		await expect(backupDialog).toBeVisible();
 		await expect(backupDialog.locator('#backup-repo')).toHaveValue(createdRepo.id);
 		await expect(backupDialog.locator('#backup-repo')).not.toContainText('Select a repository');
-		await expect(backupDialog.locator('#backup-source')).toContainText(createdSource.id);
+		const sourceTrigger = backupDialog.locator('#backup-source');
+		await expect(sourceTrigger).toHaveText(sourceName);
+		await expect(sourceTrigger).not.toContainText(createdSource.id);
 		await expect(backupDialog.getByText(`Bound source: ${sourceName}`, { exact: true })).toBeVisible();
 		await expect(backupDialog.getByText(sourceDir, { exact: true })).toBeVisible();
 		const cronFieldset = backupDialog.locator('fieldset').filter({ hasText: 'Cron schedule' });
@@ -278,6 +322,7 @@ test.describe.serial('Drey golden paths', () => {
 		expect(['completed', 'completed_with_warnings']).toContain(completed.status);
 		await expect(page).toHaveURL(/\/runs\?run=/);
 		await expect(page.getByText('Completed', { exact: true }).first()).toBeVisible({ timeout: 30_000 });
+		await expectTerminalRunView(page, 'Completed');
 	});
 
 	test('Path 3: descending snapshots, latest badge, expandable tree, breadcrumb and zip download', async ({
@@ -321,9 +366,21 @@ test.describe.serial('Drey golden paths', () => {
 
 		await page.locator('table').first().locator('tbody tr').first().getByRole('button', { name: 'Browse' }).click();
 		await expect(page.getByRole('heading', { name: 'File tree', level: 2 })).toBeVisible();
-		for (const segment of sourceSegments) {
-			await expandTreeFolder(page, segment);
-		}
+
+		// M3.8 Snapshots Compact Folders: a single-subdirectory chain with no
+		// files renders as one compacted folder node instead of one row per level.
+		const compactedSourceName = sourceSegments.join('/');
+		expect(sourceSegments.length).toBeGreaterThanOrEqual(2);
+		await expect(
+			page.getByRole('button', { name: `Expand ${compactedSourceName}`, exact: true })
+		).toBeVisible();
+		await expect(
+			page.getByRole('button', { name: `Expand ${sourceSegments[0]}`, exact: true })
+		).toHaveCount(0);
+		const compactedSourceRow = treeRow(page, compactedSourceName);
+		await expect(compactedSourceRow).toBeVisible();
+		await expandTreeFolder(page, compactedSourceName);
+		await expect(page.getByRole('row').filter({ hasText: 'alpha.txt' }).first()).toBeVisible();
 		await expandTreeFolder(page, 'nested');
 		const nestedRow = treeRow(page, 'nested');
 		const [download] = await Promise.all([
@@ -335,7 +392,7 @@ test.describe.serial('Drey golden paths', () => {
 		await download.saveAs(archivePath);
 		expect((await fs.stat(archivePath)).size).toBeGreaterThan(0);
 
-		const sourceRow = treeRow(page, 'source');
+		const sourceRow = treeRow(page, compactedSourceName);
 		await sourceRow.getByRole('button', { name: 'Open', exact: true }).click();
 		const breadcrumb = page.getByRole('navigation', { name: 'Snapshot path breadcrumb' });
 		await expect(breadcrumb.getByRole('button', { name: 'source', exact: true })).toBeVisible();
@@ -411,14 +468,26 @@ test.describe.serial('Drey golden paths', () => {
 			await page.getByRole('button', { name: 'Create job' }).first().click();
 			const jobDialog = page.getByRole('dialog');
 			await expect(jobDialog).toBeVisible();
-			await jobDialog.locator('#job-name').fill(jobName);
-			await jobDialog.locator('#job-definition').fill(
-				JSON.stringify({ steps: [{ id: 'plan', action: 'plan' }] }, null, 2)
+			const jobYaml = `version: 1
+name: ${jobName}
+hooks:
+  on_success: [${hookName}]
+steps:
+  - id: verify_repo
+    uses: check
+    with:
+      repo_name: ${repoName}
+    timeout: 1m
+`;
+			await jobDialog.locator('#job-yaml-editor').fill(jobYaml);
+			const createJobResponsePromise = page.waitForResponse(
+				(response) =>
+					response.request().method() === 'POST' &&
+					response.url().endsWith('/api/v1/jobs/import-yaml')
 			);
-			const successHooks = jobDialog.locator('fieldset').filter({ hasText: 'on_success' });
-			await expect(successHooks.getByText(hookName)).toBeVisible();
-			await successHooks.getByRole('checkbox').check();
 			await jobDialog.getByRole('button', { name: 'Create job' }).click();
+			const createJobResponse = await createJobResponsePromise;
+			expect(createJobResponse.status()).toBe(201);
 			await expect(jobDialog).toBeHidden();
 
 			const { data: jobs } = await apiRequest<{ jobs: JobResponse[] }>(
@@ -509,6 +578,7 @@ test.describe.serial('Drey golden paths', () => {
 		await expect(
 			page.getByText(`source path does not exist: ${missingPath}`, { exact: true }).first()
 		).toBeVisible();
+		await expectTerminalRunView(page, 'Completed with warnings');
 
 		await page.goto(server.baseURL);
 		await expect(page.getByRole('heading', { name: 'Overview', level: 1 })).toBeVisible();
@@ -539,15 +609,15 @@ steps:
 `;
 
 		await page.goto(`${server.baseURL}/jobs`);
-		await page.getByRole('button', { name: 'Import YAML' }).click();
+		await page.getByRole('button', { name: 'Create job' }).first().click();
 		const importDialog = page.getByRole('dialog');
 		await expect(importDialog).toBeVisible();
-		await importDialog.locator('#job-yaml-import').fill(document);
+		await importDialog.locator('#job-yaml-editor').fill(document);
 		const importResponsePromise = page.waitForResponse(
 			(response) =>
 				response.request().method() === 'POST' && response.url().endsWith('/api/v1/jobs/import-yaml')
 		);
-		await importDialog.getByRole('button', { name: 'Import job' }).click();
+		await importDialog.getByRole('button', { name: 'Create job' }).click();
 		const importResponse = await importResponsePromise;
 		expect(importResponse.status()).toBe(201);
 		const importedJob = (await importResponse.json()) as JobResponse;
@@ -578,5 +648,99 @@ steps:
 		await expect(copyButton).toHaveAttribute('title', 'Copied');
 		const clipboard = await page.evaluate(() => navigator.clipboard.readText());
 		expect(clipboard).toBe(yamlResponse.yaml);
+	});
+
+	test('Path 7: Jobs unified YAML edit and auto-refreshing terminal run status', async ({
+		page,
+		server
+	}) => {
+		await login(page, server);
+		const { data: jobsData } = await apiRequest<{ jobs: JobResponse[] }>(
+			server,
+			'GET',
+			'/api/v1/jobs'
+		);
+		const job = jobsData.jobs.find((candidate) => candidate.name === yamlJobName);
+		if (!job) throw new Error('job from Path 6 was not found');
+
+		await page.goto(`${server.baseURL}/jobs`);
+		const jobRow = page.getByRole('row').filter({ hasText: yamlJobName }).first();
+		await expect(jobRow).toBeVisible();
+		await jobRow.getByRole('button', { name: 'Edit', exact: true }).click();
+		const dialog = page.getByRole('dialog');
+		await expect(dialog).toBeVisible();
+		const editor = dialog.locator('#job-yaml-editor');
+		await expect(editor).toBeEnabled();
+		await expect(editor).toHaveValue(new RegExp(`name:\\s*${yamlJobName}`));
+		const prefilled = await editor.inputValue();
+		expect(prefilled).toContain('version: 1');
+		expect(prefilled).toContain(`backup_name: ${backupName}`);
+		expect(prefilled).toContain('cron: "0 4 * * *"');
+
+		const unformatted = `version: 1
+name: ${yamlJobName}
+on:
+  cron: "30 5 * * *"
+steps:
+  - id: verify_repo
+    uses: check
+    with:
+      repo_name: ${repoName}
+      read_data_subset: 1/10
+    timeout: 2m
+`;
+		await editor.fill(unformatted);
+		const formatResponsePromise = page.waitForResponse(
+			(response) =>
+				response.request().method() === 'POST' &&
+				response.url().endsWith('/api/v1/jobs/format-yaml')
+		);
+		await dialog.getByRole('button', { name: 'Format / Validate' }).click();
+		const formatResponse = await formatResponsePromise;
+		expect(formatResponse.status()).toBe(200);
+		const formatted = (await formatResponse.json()) as { yaml: string };
+		expect(formatted.yaml).toContain('cron: "30 5 * * *"');
+		expect(formatted.yaml).toContain('timezone: UTC');
+		expect(formatted.yaml).toContain('overlap: skip');
+		await expect(dialog.getByText('YAML is valid and formatted.', { exact: true })).toBeVisible();
+		await expect(editor).toHaveValue(formatted.yaml);
+
+		const updateResponsePromise = page.waitForResponse(
+			(response) =>
+				response.request().method() === 'PUT' &&
+				response.url().endsWith(`/api/v1/jobs/${job.id}/yaml`)
+		);
+		await dialog.getByRole('button', { name: 'Save changes' }).click();
+		const updateResponse = await updateResponsePromise;
+		expect(updateResponse.status()).toBe(200);
+		await expect(dialog).toBeHidden();
+		const { status: afterYamlStatus, data: afterYaml } = await apiRequest<{ yaml: string }>(
+			server,
+			'GET',
+			`/api/v1/jobs/${job.id}/yaml`
+		);
+		expect(afterYamlStatus).toBe(200);
+		expect(afterYaml.yaml).toBe(formatted.yaml);
+		expect(afterYaml.yaml).toContain('uses: check');
+		expect(afterYaml.yaml).not.toContain('backup_step');
+
+		// Clicking Run must update the Recent job runs status through the 2s
+		// poller without a manual page reload.
+		const runResponsePromise = page.waitForResponse(
+			(response) =>
+				response.request().method() === 'POST' &&
+				response.url().endsWith(`/api/v1/jobs/${job.id}/run`)
+		);
+		await jobRow.getByRole('button', { name: 'Run', exact: true }).click();
+		const runResponse = await runResponsePromise;
+		expect(runResponse.status()).toBe(202);
+		const runTrigger = (await runResponse.json()) as { job_run_id: string };
+		expect(runTrigger.job_run_id).toBeTruthy();
+		const runLink = page.locator(`a[href="/jobs/runs/${runTrigger.job_run_id}"]`);
+		await expect(runLink).toBeVisible({ timeout: 15_000 });
+		const runRow = page.getByRole('row').filter({ has: runLink });
+		await expect(runRow.getByText(/^(Completed|Completed with warnings)$/)).toBeVisible({
+			timeout: 15_000
+		});
 	});
 });
