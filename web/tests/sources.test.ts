@@ -450,6 +450,41 @@ describe('Source FileTree cascading selection', () => {
 		expect(unselectTreePath(['/a'], '/a/b/x/deep1', partialTree)).toEqual(['/a']);
 	});
 
+	it('never auto-collapses root children into the filesystem root', () => {
+		const rootTree: Record<string, FileTreeEntry[]> = {
+			'/': [
+				{ name: 'data', path: '/data', isDir: true, hasChildren: true },
+				{ name: 'other', path: '/other', isDir: true, hasChildren: true }
+			]
+		};
+		expect(selectTreePath([], '/data', rootTree)).toEqual(['/data']);
+		expect(selectTreePath(['/data'], '/other', rootTree)).toEqual(['/data', '/other']);
+		expect(normalizeTreeSelection(['/data', '/other'], rootTree)).toEqual(['/data', '/other']);
+		expect(selectTreePath(['/data', '/other'], '/data', rootTree)).toEqual(['/data', '/other']);
+		expect(unselectTreePath(['/'], '/other', rootTree)).toEqual(['/data']);
+	});
+
+	it('keys a non-root browse root under its actual path without auto-collapsing it', () => {
+		const browseTree: Record<string, FileTreeEntry[]> = {
+			'/data': [
+				{ name: 'foo', path: '/data/foo', isDir: true, hasChildren: true },
+				{ name: 'bar', path: '/data/bar', isDir: true, hasChildren: true }
+			]
+		};
+		const options = { nonCollapsiblePaths: ['/data'] };
+		expect(selectTreePath([], '/data/foo', browseTree, options)).toEqual(['/data/foo']);
+		expect(selectTreePath(['/data/foo'], '/data/bar', browseTree, options)).toEqual([
+			'/data/foo',
+			'/data/bar'
+		]);
+		expect(normalizeTreeSelection(['/data/foo', '/data/bar'], browseTree, options)).toEqual([
+			'/data/foo',
+			'/data/bar'
+		]);
+		expect(unselectTreePath(['/data'], '/data/foo', browseTree, options)).toEqual(['/data/bar']);
+		expect(unselectTreePath(['/'], '/data/foo', browseTree)).toEqual(['/']);
+	});
+
 	it.each([
 		{
 			name: 'parent selected checks every loaded descendant',
@@ -528,8 +563,11 @@ describe('sources UI source contracts', () => {
 		expect(sourceFormSource).toContain('normalizeTreeSelection');
 		expect(sourceFormSource).toContain('selectTreePath');
 		expect(sourceFormSource).toContain('unselectTreePath');
-		expect(sourceFormSource).toContain("childrenByPath = { '/': mapped }");
-		expect(sourceFormSource).toContain('paths = selectTreePath(paths, pending, childrenByPath)');
+		expect(sourceFormSource).toContain("canonicalTreePath(tree?.path || '/')");
+		expect(sourceFormSource).toContain('browseRootPath');
+		expect(sourceFormSource).toContain('childrenByPath = { [rootPath]: mapped }');
+		expect(sourceFormSource).toContain('paths = selectTreePath(paths, pending, childrenByPath');
+		expect(sourceFormSource).toContain('nonCollapsiblePaths');
 		expect(fileTreeSource).toContain('selectionStateForPath');
 		expect(fileTreeSource).toContain('indeterminate');
 	});

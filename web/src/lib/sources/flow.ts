@@ -1,12 +1,14 @@
 import type { components } from '$lib/api/schema';
 
 export {
+	canonicalTreePath,
 	isPathInside,
 	isTreePathChecked,
 	normalizeTreeSelection,
 	selectTreePath,
 	selectionStateForPath,
 	unselectTreePath,
+	type TreeSelectionOptions,
 	type TreeSelectionState
 } from '$lib/components/file-tree';
 

@@ -22,6 +22,11 @@ export interface FlatFileTreeRow {
 
 export type TreeSelectionState = 'checked' | 'indeterminate' | 'unchecked';
 
+export interface TreeSelectionOptions {
+	/** Paths that must never be created by auto-collapsing child selections. */
+	nonCollapsiblePaths?: Iterable<string>;
+}
+
 export function entryIsDirectory(entry: FileTreeEntry): boolean {
 	if (typeof entry.isDir === 'boolean') return entry.isDir;
 	if (typeof entry.is_dir === 'boolean') return entry.is_dir;
@@ -44,7 +49,7 @@ export function entryKey(entry: FileTreeEntry): string {
 	return entry.path || entry.name;
 }
 
-function canonicalTreePath(path: string): string {
+export function canonicalTreePath(path: string): string {
 	if (!path) return path;
 	let canonical = path.replace(/\/+/g, '/');
 	if (canonical.length > 1 && canonical.endsWith('/')) {
@@ -133,17 +138,23 @@ function entryFullySelected(
  */
 export function normalizeTreeSelection(
 	selectedPaths: readonly string[],
-	childrenByPath: Record<string, FileTreeEntry[]> = {}
+	childrenByPath: Record<string, FileTreeEntry[]> = {},
+	options: TreeSelectionOptions = {}
 ): string[] {
 	let selected = pruneCoveredPaths(selectedPaths);
 	const directories = Object.keys(childrenByPath).sort(
 		(left, right) => right.split('/').length - left.split('/').length
 	);
+	const nonCollapsible = new Set<string>(['/']);
+	for (const path of options.nonCollapsiblePaths ?? []) {
+		nonCollapsible.add(canonicalTreePath(path));
+	}
 
 	let changed = true;
 	while (changed) {
 		changed = false;
 		for (const directory of directories) {
+			if (nonCollapsible.has(canonicalTreePath(directory))) continue;
 			if (isTreePathChecked(directory, selected)) continue;
 			const children = childrenByPath[directory] ?? [];
 			if (children.length === 0) continue;
@@ -168,12 +179,13 @@ export function normalizeTreeSelection(
 export function selectTreePath(
 	selectedPaths: readonly string[],
 	path: string,
-	childrenByPath: Record<string, FileTreeEntry[]> = {}
+	childrenByPath: Record<string, FileTreeEntry[]> = {},
+	options: TreeSelectionOptions = {}
 ): string[] {
-	const normalized = normalizeTreeSelection(selectedPaths, childrenByPath);
+	const normalized = normalizeTreeSelection(selectedPaths, childrenByPath, options);
 	if (isTreePathChecked(path, normalized)) return normalized;
 	const remaining = normalized.filter((selected) => !isPathStrictlyInside(selected, path));
-	return normalizeTreeSelection([...remaining, path], childrenByPath);
+	return normalizeTreeSelection([...remaining, path], childrenByPath, options);
 }
 
 function splitSelectedDirectory(
@@ -206,9 +218,10 @@ function splitSelectedDirectory(
 export function unselectTreePath(
 	selectedPaths: readonly string[],
 	path: string,
-	childrenByPath: Record<string, FileTreeEntry[]> = {}
+	childrenByPath: Record<string, FileTreeEntry[]> = {},
+	options: TreeSelectionOptions = {}
 ): string[] {
-	const normalized = normalizeTreeSelection(selectedPaths, childrenByPath);
+	const normalized = normalizeTreeSelection(selectedPaths, childrenByPath, options);
 	const next: string[] = [];
 	for (const selected of normalized) {
 		if (isPathInside(selected, path)) continue;
@@ -223,7 +236,7 @@ export function unselectTreePath(
 			next.push(selected);
 		}
 	}
-	return normalizeTreeSelection(next, childrenByPath);
+	return normalizeTreeSelection(next, childrenByPath, options);
 }
 
 export function flattenFileTree(
