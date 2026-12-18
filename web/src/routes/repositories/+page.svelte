@@ -5,6 +5,7 @@
 	import Button from '$lib/components/Button.svelte';
 	import Card from '$lib/components/Card.svelte';
 	import CopyButton from '$lib/components/CopyButton.svelte';
+	import EntityYamlDialog from '$lib/components/EntityYamlDialog.svelte';
 	import { api } from '$lib/api/client';
 	import { createRepositoriesApi } from '$lib/repositories/client';
 	import {
@@ -47,6 +48,9 @@
 	let revealPlaintext = $state<string | null>(null);
 	let revealTokenName = $state('Agent token');
 	let defaultRepoDir = $state('');
+	let yamlDialogOpen = $state(false);
+	let yamlDialogMode = $state<'view' | 'edit' | 'import'>('import');
+	let yamlTarget = $state<Repository | null>(null);
 
 	const dateFormatter = new Intl.DateTimeFormat(undefined, {
 		dateStyle: 'medium',
@@ -110,6 +114,24 @@
 		formTarget = selected;
 		formMode = 'edit';
 		formOpen = true;
+	}
+
+	function openImportYaml(): void {
+		repoState.error = null;
+		yamlTarget = null;
+		yamlDialogMode = 'import';
+		yamlDialogOpen = true;
+	}
+
+	function openYamlDialog(repository: Repository, mode: 'view' | 'edit'): void {
+		repoState.error = null;
+		yamlTarget = repository;
+		yamlDialogMode = mode;
+		yamlDialogOpen = true;
+	}
+
+	async function refreshAfterYaml(): Promise<void> {
+		await loadRepositories(repoState, client);
 	}
 
 	function requestDelete(): void {
@@ -180,7 +202,10 @@
 				tokens. Passwords are always masked after creation.
 			</p>
 		</div>
-		<Button onclick={openCreate}>Add repository</Button>
+		<div class="flex flex-wrap gap-2">
+			<Button variant="outline" onclick={openImportYaml}>Import YAML</Button>
+			<Button onclick={openCreate}>Add repository</Button>
+		</div>
 	</div>
 
 	{#if repoState.error}
@@ -212,24 +237,17 @@
 			{:else}
 				<ul class="divide-y divide-slate-200 dark:divide-slate-800">
 					{#each repoState.repositories as repository (repository.id)}
-						<li>
-							<div
-								role="button"
-								tabindex="0"
-								class="w-full cursor-pointer p-4 text-left transition hover:bg-slate-50 dark:hover:bg-slate-800/60 {repoState.selectedId ===
+						<li class="flex items-start gap-2">
+							<button
+								type="button"
+								class="min-w-0 flex-1 cursor-pointer p-4 text-left transition hover:bg-slate-50 dark:hover:bg-slate-800/60 {repoState.selectedId ===
 								repository.id
 									? 'bg-indigo-50/70 dark:bg-indigo-500/10'
 									: ''}"
 								aria-current={repoState.selectedId === repository.id ? 'true' : undefined}
 								onclick={() => handleSelect(repository.id)}
-								onkeydown={(event) => {
-									if (event.key === 'Enter' || event.key === ' ') {
-										event.preventDefault();
-										void handleSelect(repository.id);
-									}
-								}}
 							>
-								<div class="flex flex-wrap items-center justify-between gap-2">
+								<span class="flex flex-wrap items-center justify-between gap-2">
 									<span class="truncate text-sm font-semibold">{repository.name}</span>
 									<span class="flex gap-1">
 										<Badge variant={repository.type === 'rest' ? 'default' : 'muted'}>
@@ -237,19 +255,35 @@
 										</Badge>
 										<Badge variant={originVariant(repository.origin)}>{repository.origin}</Badge>
 									</span>
-								</div>
-								<div class="mt-1 flex items-center gap-1">
-									<span class="truncate font-mono text-xs text-slate-500 dark:text-slate-400">
-										{repository.id}
-									</span>
-									<CopyButton value={repository.id} label="Copy ID" />
-								</div>
-								<p class="mt-1 truncate font-mono text-xs text-slate-500 dark:text-slate-400">
+								</span>
+								<span class="mt-1 block truncate font-mono text-xs text-slate-500 dark:text-slate-400">
+									{repository.id}
+								</span>
+								<span class="mt-1 block truncate font-mono text-xs text-slate-500 dark:text-slate-400">
 									{repository.location}
-								</p>
-								<p class="mt-1 truncate text-xs text-slate-500 dark:text-slate-400">
+								</span>
+								<span class="mt-1 block truncate text-xs text-slate-500 dark:text-slate-400">
 									Managed by {repository.managed_by}
-								</p>
+								</span>
+							</button>
+							<div class="flex shrink-0 flex-col items-end gap-2 p-2">
+								<CopyButton value={repository.id} label="Copy ID" />
+								<div class="flex flex-col gap-1">
+									<Button
+										variant="outline"
+										size="sm"
+										onclick={() => openYamlDialog(repository, 'view')}
+									>
+										View YAML
+									</Button>
+									<Button
+										variant="outline"
+										size="sm"
+										onclick={() => openYamlDialog(repository, 'edit')}
+									>
+										Edit YAML
+									</Button>
+								</div>
 							</div>
 						</li>
 					{/each}
@@ -379,6 +413,15 @@
 />
 
 <TokenRevealDialog bind:open={revealOpen} tokenName={revealTokenName} plaintext={revealPlaintext} />
+
+<EntityYamlDialog
+	bind:open={yamlDialogOpen}
+	mode={yamlDialogMode}
+	kind="repos"
+	entityId={yamlTarget?.id ?? null}
+	entityName={yamlTarget?.name ?? null}
+	onSaved={refreshAfterYaml}
+/>
 
 <ConfirmDialog
 	bind:open={revokeOpen}
