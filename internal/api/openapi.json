@@ -1,6 +1,49 @@
 {
   "components": {
     "schemas": {
+      "ApplyYAMLRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/ApplyYAMLRequest.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "confirm_repo_name": {
+            "description": "Single repository name confirmation alias",
+            "type": "string"
+          },
+          "confirm_repo_names": {
+            "description": "Repository names explicitly confirmed for init in non-empty directories",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "files": {
+            "description": "Multiple YAML files merged in order",
+            "items": {
+              "$ref": "#/components/schemas/YamlFileRequest"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "yaml": {
+            "description": "Bundle or single-entity YAML document",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "ApproveJobStepInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -440,6 +483,42 @@
         ],
         "type": "object"
       },
+      "EntityYAMLRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/EntityYAMLRequest.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "confirm_repo_name": {
+            "description": "Repository name confirmation for non-empty directory init",
+            "type": "string"
+          },
+          "confirm_repo_names": {
+            "description": "Alias list of repository name confirmations",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "yaml": {
+            "description": "Single entity YAML document or a bundle containing one entity",
+            "type": "string"
+          }
+        },
+        "required": [
+          "yaml"
+        ],
+        "type": "object"
+      },
       "ErrorDetail": {
         "additionalProperties": false,
         "properties": {
@@ -519,6 +598,28 @@
             "type": "string"
           }
         },
+        "type": "object"
+      },
+      "FormatDeclarativeYAMLRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/FormatDeclarativeYAMLRequest.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "yaml": {
+            "description": "Bundle, single-entity or legacy single-Job YAML document",
+            "type": "string"
+          }
+        },
+        "required": [
+          "yaml"
+        ],
         "type": "object"
       },
       "FormatJobYAMLRequest": {
@@ -1049,6 +1150,35 @@
         "required": [
           "yaml"
         ],
+        "type": "object"
+      },
+      "PlanYAMLRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/PlanYAMLRequest.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "files": {
+            "description": "Multiple YAML files merged in order",
+            "items": {
+              "$ref": "#/components/schemas/YamlFileRequest"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "yaml": {
+            "description": "Bundle or single-entity YAML document",
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "RejectJobStepInputBody": {
@@ -1702,6 +1832,9 @@
               "null"
             ]
           },
+          "allow_init_nonempty_dir": {
+            "type": "boolean"
+          },
           "backups": {
             "items": {
               "$ref": "#/components/schemas/BackupResponse"
@@ -1772,6 +1905,7 @@
         },
         "required": [
           "version",
+          "allow_init_nonempty_dir",
           "default_timezone",
           "repositories",
           "backups",
@@ -2333,6 +2467,196 @@
           "go_version"
         ],
         "type": "object"
+      },
+      "YamlApplyResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/YamlApplyResponse.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "created": {
+            "items": {
+              "$ref": "#/components/schemas/YamlPlanEntity"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "updated": {
+            "items": {
+              "$ref": "#/components/schemas/YamlPlanEntity"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "warnings": {
+            "items": {
+              "$ref": "#/components/schemas/YamlPlanWarning"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "created",
+          "updated",
+          "warnings"
+        ],
+        "type": "object"
+      },
+      "YamlDocumentResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/YamlDocumentResponse.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "yaml": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "yaml"
+        ],
+        "type": "object"
+      },
+      "YamlFileRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "content": {
+            "description": "YAML document content",
+            "type": "string"
+          },
+          "path": {
+            "description": "Optional diagnostic file path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "content"
+        ],
+        "type": "object"
+      },
+      "YamlPlanEntity": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "name"
+        ],
+        "type": "object"
+      },
+      "YamlPlanResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/YamlPlanResponse.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "creates": {
+            "items": {
+              "$ref": "#/components/schemas/YamlPlanEntity"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "requires_confirmation": {
+            "type": "boolean"
+          },
+          "requires_confirmation_repos": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "updates": {
+            "items": {
+              "$ref": "#/components/schemas/YamlPlanEntity"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "warnings": {
+            "items": {
+              "$ref": "#/components/schemas/YamlPlanWarning"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "creates",
+          "updates",
+          "warnings",
+          "requires_confirmation",
+          "requires_confirmation_repos"
+        ],
+        "type": "object"
+      },
+      "YamlPlanWarning": {
+        "additionalProperties": false,
+        "properties": {
+          "entity": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "requires_confirmation": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "kind",
+          "entity",
+          "name",
+          "message",
+          "requires_confirmation"
+        ],
+        "type": "object"
       }
     },
     "securitySchemes": {
@@ -2418,6 +2742,48 @@
         "summary": "Create a backup",
         "tags": [
           "backups"
+        ]
+      }
+    },
+    "/api/v1/backups/yaml": {
+      "post": {
+        "operationId": "importBackupYAML",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EntityYAMLRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackupResponse"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Import a backup from YAML",
+        "tags": [
+          "backups",
+          "yaml"
         ]
       }
     },
@@ -2643,6 +3009,102 @@
         ]
       }
     },
+    "/api/v1/backups/{id}/yaml": {
+      "get": {
+        "operationId": "getBackupYAML",
+        "parameters": [
+          {
+            "description": "Entity id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Entity id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/YamlDocumentResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Render a stored backup as canonical YAML",
+        "tags": [
+          "backups",
+          "yaml"
+        ]
+      },
+      "put": {
+        "operationId": "updateBackupYAML",
+        "parameters": [
+          {
+            "description": "Entity id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Entity id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EntityYAMLRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackupResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Update a stored backup from YAML",
+        "tags": [
+          "backups",
+          "yaml"
+        ]
+      }
+    },
     "/api/v1/fs/tree": {
       "get": {
         "operationId": "browseFilesystemTree",
@@ -2804,6 +3266,48 @@
         "summary": "Test a transient hook config without persisting it",
         "tags": [
           "hooks"
+        ]
+      }
+    },
+    "/api/v1/hooks/yaml": {
+      "post": {
+        "operationId": "importHookYAML",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EntityYAMLRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HookResponse"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Import a hook from YAML",
+        "tags": [
+          "hooks",
+          "yaml"
         ]
       }
     },
@@ -2975,6 +3479,102 @@
         "summary": "Test a hook without exposing its secret",
         "tags": [
           "hooks"
+        ]
+      }
+    },
+    "/api/v1/hooks/{id}/yaml": {
+      "get": {
+        "operationId": "getHookYAML",
+        "parameters": [
+          {
+            "description": "Entity id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Entity id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/YamlDocumentResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Render a stored hook as canonical YAML (never includes the secret)",
+        "tags": [
+          "hooks",
+          "yaml"
+        ]
+      },
+      "put": {
+        "operationId": "updateHookYAML",
+        "parameters": [
+          {
+            "description": "Entity id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Entity id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EntityYAMLRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HookResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Update a stored hook from YAML (omitted secret preserves the sealed secret)",
+        "tags": [
+          "hooks",
+          "yaml"
         ]
       }
     },
@@ -3791,6 +4391,144 @@
         ]
       }
     },
+    "/api/v1/repos/yaml": {
+      "post": {
+        "operationId": "importRepositoryYAML",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EntityYAMLRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RepositoryResponse"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Declaratively import (init or idempotently attach) a repository from YAML",
+        "tags": [
+          "repositories",
+          "yaml"
+        ]
+      }
+    },
+    "/api/v1/repos/{id}/yaml": {
+      "get": {
+        "operationId": "getRepositoryYAML",
+        "parameters": [
+          {
+            "description": "Entity id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Entity id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/YamlDocumentResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Render a stored repository as canonical YAML (never includes the password)",
+        "tags": [
+          "repositories",
+          "yaml"
+        ]
+      },
+      "put": {
+        "operationId": "updateRepositoryYAML",
+        "parameters": [
+          {
+            "description": "Entity id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Entity id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EntityYAMLRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RepositoryResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Update a stored repository from YAML (omitted password preserves the sealed secret)",
+        "tags": [
+          "repositories",
+          "yaml"
+        ]
+      }
+    },
     "/api/v1/repos/{repoID}": {
       "delete": {
         "operationId": "deleteRepository",
@@ -4500,6 +5238,48 @@
         ]
       }
     },
+    "/api/v1/sources/yaml": {
+      "post": {
+        "operationId": "importSourceYAML",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EntityYAMLRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SourceResponse"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Import a source from YAML",
+        "tags": [
+          "sources",
+          "yaml"
+        ]
+      }
+    },
     "/api/v1/sources/{id}": {
       "delete": {
         "operationId": "deleteSource",
@@ -4628,6 +5408,102 @@
         ]
       }
     },
+    "/api/v1/sources/{id}/yaml": {
+      "get": {
+        "operationId": "getSourceYAML",
+        "parameters": [
+          {
+            "description": "Entity id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Entity id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/YamlDocumentResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Render a stored source as canonical YAML",
+        "tags": [
+          "sources",
+          "yaml"
+        ]
+      },
+      "put": {
+        "operationId": "updateSourceYAML",
+        "parameters": [
+          {
+            "description": "Entity id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Entity id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EntityYAMLRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SourceResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Update a stored source from YAML",
+        "tags": [
+          "sources",
+          "yaml"
+        ]
+      }
+    },
     "/api/v1/state": {
       "get": {
         "operationId": "getState",
@@ -4687,6 +5563,129 @@
         "summary": "Control plane version",
         "tags": [
           "meta"
+        ]
+      }
+    },
+    "/api/v1/yaml/apply": {
+      "post": {
+        "operationId": "applyDeclarativeYAML",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApplyYAMLRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/YamlApplyResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Validate and apply a declarative Bundle in dependency order",
+        "tags": [
+          "yaml"
+        ]
+      }
+    },
+    "/api/v1/yaml/format": {
+      "post": {
+        "operationId": "formatDeclarativeYAML",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FormatDeclarativeYAMLRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/YamlDocumentResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Validate and canonically format a Bundle, single-entity or legacy Job YAML document offline",
+        "tags": [
+          "yaml"
+        ]
+      }
+    },
+    "/api/v1/yaml/plan": {
+      "post": {
+        "operationId": "planDeclarativeYAML",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlanYAMLRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/YamlPlanResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Validate, probe and dry-run a declarative Bundle without mutating state",
+        "tags": [
+          "yaml"
         ]
       }
     }

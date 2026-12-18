@@ -245,8 +245,9 @@ func (p *docParser) nodeAny(node *yaml.Node) (any, error) {
 
 // parsedDocument is the result of parsing one YAML file before logical merge.
 type parsedDocument struct {
-	Bundle    *Bundle
-	LegacyJob bool
+	Bundle     *Bundle
+	LegacyJob  bool
+	EntityKind EntityKind
 }
 
 func parseDocumentOnly(file string, src []byte) (*parsedDocument, error) {
@@ -268,6 +269,13 @@ func parseDocumentOnly(file string, src []byte) (*parsedDocument, error) {
 			return nil, err
 		}
 		return &parsedDocument{Bundle: bundle}, nil
+	}
+	if kind, ok := singleEntityKind(raw); ok {
+		bundle, err := p.parseSingleEntityRoot(root, kind)
+		if err != nil {
+			return nil, err
+		}
+		return &parsedDocument{Bundle: bundle, EntityKind: kind}, nil
 	}
 	jobDef, err := p.parseJobMapping(root, "job", true)
 	if err != nil {
@@ -303,6 +311,90 @@ func isBundleDocument(raw map[string]*yaml.Node) bool {
 	// A version-only or unknown-key document is parsed as a bundle so top-level
 	// unknown fields produce bundle diagnostics.
 	return true
+}
+
+// singleEntityKind recognizes the concise single-object YAML documents emitted
+// by the entity YAML APIs (Repository/Source/Backup/Hook). Legacy single-Job
+// documents always carry steps and are left to parseJobMapping.
+func singleEntityKind(raw map[string]*yaml.Node) (EntityKind, bool) {
+	if _, ok := raw["steps"]; ok {
+		return "", false
+	}
+	if _, ok := raw["http"]; ok {
+		return EntityHooks, true
+	}
+	if _, ok := raw["paths"]; ok {
+		return EntitySources, true
+	}
+	if _, ok := raw["repo_name"]; ok {
+		return EntityBackups, true
+	}
+	if _, ok := raw["source_name"]; ok {
+		return EntityBackups, true
+	}
+	for _, key := range []string{"type", "location", "password"} {
+		if _, ok := raw[key]; ok {
+			return EntityRepositories, true
+		}
+	}
+	return "", false
+}
+
+func (p *docParser) parseSingleEntityRoot(root *yaml.Node, kind EntityKind) (*Bundle, error) {
+	top, _, err := p.mapping(root, "document")
+	if err != nil {
+		return nil, err
+	}
+	versionNode, ok := top["version"]
+	if !ok {
+		return nil, p.invalid(root, "version is required")
+	}
+	version, err := p.nodeInt(versionNode, "version")
+	if err != nil {
+		return nil, err
+	}
+	if version != BundleYAMLSchemaVersion {
+		return nil, p.invalid(versionNode, "version must be %d (got %d)", BundleYAMLSchemaVersion, version)
+	}
+	// Strip the document version before delegating to the shared entity parsers.
+	stripped := &yaml.Node{Kind: yaml.MappingNode, Tag: root.Tag, Line: root.Line, Column: root.Column}
+	for i := 0; i+1 < len(root.Content); i += 2 {
+		key := derefNode(root.Content[i])
+		if key != nil && key.Value == "version" {
+			continue
+		}
+		stripped.Content = append(stripped.Content, root.Content[i], root.Content[i+1])
+	}
+	bundle := &Bundle{Version: BundleYAMLSchemaVersion}
+	switch kind {
+	case EntityRepositories:
+		spec, err := p.parseRepository(stripped, "repository")
+		if err != nil {
+			return nil, err
+		}
+		bundle.Repositories = []RepositorySpec{spec}
+	case EntitySources:
+		spec, err := p.parseSource(stripped, "source")
+		if err != nil {
+			return nil, err
+		}
+		bundle.Sources = []SourceSpec{spec}
+	case EntityBackups:
+		spec, err := p.parseBackup(stripped, "backup")
+		if err != nil {
+			return nil, err
+		}
+		bundle.Backups = []BackupSpec{spec}
+	case EntityHooks:
+		spec, err := p.parseHook(stripped, "hook")
+		if err != nil {
+			return nil, err
+		}
+		bundle.Hooks = []HookSpec{spec}
+	default:
+		return nil, p.invalid(root, "unsupported single entity kind %q", kind)
+	}
+	return bundle, nil
 }
 
 func (p *docParser) parseBundleRoot(root *yaml.Node) (*Bundle, error) {

@@ -508,6 +508,25 @@ func FormatYAMLFile(file string, src []byte) ([]byte, error) {
 		}
 		return formatted, nil
 	}
+	if document.EntityKind != "" {
+		prepared, err := prepareBundle(document.Bundle)
+		if err != nil {
+			return nil, err
+		}
+		if err := ValidateBundleWithOptions(context.Background(), prepared, ValidationOptions{Lookup: allowAllReferences}); err != nil {
+			return nil, err
+		}
+		switch document.EntityKind {
+		case EntityRepositories:
+			return FormatRepositoryYAML(&prepared.Repositories[0])
+		case EntitySources:
+			return FormatSourceYAML(&prepared.Sources[0])
+		case EntityBackups:
+			return FormatBackupYAML(&prepared.Backups[0])
+		case EntityHooks:
+			return FormatHookYAML(&prepared.Hooks[0])
+		}
+	}
 	return FormatBundleYAML(document.Bundle)
 }
 
