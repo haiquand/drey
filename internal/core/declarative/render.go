@@ -446,7 +446,7 @@ func renderJobDocument(spec *JobSpec) ([]byte, error) {
 	if def.Version == 0 {
 		def.Version = BundleYAMLSchemaVersion
 	}
-	return job.RenderYAML(context.Background(), &def, nil)
+	return job.FormatJobYAML(&def)
 }
 
 func renderJobMappingNode(spec *JobSpec) (*yaml.Node, error) {

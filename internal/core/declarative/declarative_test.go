@@ -290,6 +290,74 @@ steps:
 	}
 }
 
+func TestDiscoverFilesSkipsDotPrefixedHiddenYAMLFiles(t *testing.T) {
+	root := t.TempDir()
+	write := func(rel, content string) {
+		t.Helper()
+		path := filepath.Join(root, rel)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", rel, err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatalf("write %s: %v", rel, err)
+		}
+	}
+	write(".hidden.yaml", `version: 1
+repositories:
+  - name: hidden-root
+    type: local
+    location: /tmp/hidden-root
+`)
+	write(".hidden.yml", "version: [")
+	write("nested/.hidden.yaml", "version: [")
+	write("nested/.hidden.yml", "version: [")
+	write("visible.yaml", `version: 1
+repositories:
+  - name: visible
+    type: local
+    location: /tmp/visible
+`)
+
+	files, err := declarative.DiscoverFiles(root, nil)
+	if err != nil {
+		t.Fatalf("DiscoverFiles() error = %v", err)
+	}
+	var rels []string
+	for _, file := range files {
+		rel, err := filepath.Rel(root, file)
+		if err != nil {
+			t.Fatalf("rel: %v", err)
+		}
+		rels = append(rels, filepath.ToSlash(rel))
+	}
+	if strings.Join(rels, ",") != "visible.yaml" {
+		t.Fatalf("DiscoverFiles() = %v, want [visible.yaml]", rels)
+	}
+
+	bundle, err := declarative.ScanDir(root)
+	if err != nil {
+		t.Fatalf("ScanDir() error = %v", err)
+	}
+	if len(bundle.Repositories) != 1 || bundle.Repositories[0].Name != "visible" {
+		t.Fatalf("ScanDir repositories = %+v, want only visible", bundle.Repositories)
+	}
+	if err := declarative.LintDir(root); err != nil {
+		t.Fatalf("LintDir() error = %v", err)
+	}
+	if err := declarative.LintPaths([]string{root}); err != nil {
+		t.Fatalf("LintPaths(directory) error = %v", err)
+	}
+
+	// An explicitly passed hidden file path is still honored.
+	explicit, err := declarative.ScanPaths([]string{filepath.Join(root, ".hidden.yaml")})
+	if err != nil {
+		t.Fatalf("ScanPaths(explicit hidden file) error = %v", err)
+	}
+	if len(explicit.Repositories) != 1 || explicit.Repositories[0].Name != "hidden-root" {
+		t.Fatalf("ScanPaths(explicit hidden file) repositories = %+v", explicit.Repositories)
+	}
+}
+
 func TestLegacySingleJobCompatibilityPreservesLocation(t *testing.T) {
 	src := `version: 1
 name: legacy
@@ -443,6 +511,82 @@ hooks:
 	}
 	if err := declarative.ValidateBundle(programmatic); err == nil || !strings.Contains(err.Error(), "duplicate header") {
 		t.Fatalf("ValidateBundle(programmatic headers) error = %v", err)
+	}
+}
+
+func TestFormatYAMLWithBackupAndRepoIDs(t *testing.T) {
+	src := `version: 1
+jobs:
+  - name: id-pipeline
+    steps:
+      - id: run
+        uses: backup
+        with:
+          backup_id: " bkp-1 "
+      - id: verify
+        uses: check
+        with:
+          repo_id: " repo-1 "
+          read_data_subset: 10%
+      - id: prune
+        uses: forget
+        with:
+          repo_id: " repo-1 "
+`
+	bundle, err := declarative.ParseFile("ids.yaml", []byte(src))
+	if err != nil {
+		t.Fatalf("ParseFile(ids) error = %v", err)
+	}
+	formatted, err := declarative.FormatBundleYAML(bundle)
+	if err != nil {
+		t.Fatalf("FormatBundleYAML(ids) error = %v", err)
+	}
+	text := string(formatted)
+	for _, want := range []string{"backup_id: bkp-1", "repo_id: repo-1", "read_data_subset: 10%"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("formatted bundle missing %q:\n%s", want, text)
+		}
+	}
+	reparsed, err := declarative.ParseFile("ids-formatted.yaml", formatted)
+	if err != nil {
+		t.Fatalf("ParseFile(formatted ids) error = %v\n%s", err, formatted)
+	}
+	second, err := declarative.FormatBundleYAML(reparsed)
+	if err != nil {
+		t.Fatalf("FormatBundleYAML(second ids) error = %v", err)
+	}
+	if !bytes.Equal(formatted, second) {
+		t.Fatalf("FormatBundleYAML(ids) is not idempotent:\n--- once ---\n%s\n--- twice ---\n%s", formatted, second)
+	}
+	// FormatYAML auto-detects the same bundled ID document.
+	auto, err := declarative.FormatYAML(src)
+	if err != nil {
+		t.Fatalf("FormatYAML(ids) error = %v", err)
+	}
+	if !bytes.Equal(auto, formatted) {
+		t.Fatalf("FormatYAML(ids) mismatch:\n%s", auto)
+	}
+
+	single, err := declarative.FormatSingleEntityYAML(bundle.Jobs[0])
+	if err != nil {
+		t.Fatalf("FormatSingleEntityYAML(ids) error = %v", err)
+	}
+	singleText := string(single)
+	for _, want := range []string{"backup_id: bkp-1", "repo_id: repo-1", "read_data_subset: 10%"} {
+		if !strings.Contains(singleText, want) {
+			t.Fatalf("formatted single job missing %q:\n%s", want, singleText)
+		}
+	}
+	singleParsed, err := declarative.ParseFile("single-ids.yaml", single)
+	if err != nil {
+		t.Fatalf("ParseFile(single ids) error = %v\n%s", err, single)
+	}
+	singleSecond, err := declarative.FormatSingleEntityYAML(singleParsed.Jobs[0])
+	if err != nil {
+		t.Fatalf("FormatSingleEntityYAML(second ids) error = %v", err)
+	}
+	if !bytes.Equal(single, singleSecond) {
+		t.Fatalf("FormatSingleEntityYAML(ids) is not idempotent:\n--- once ---\n%s\n--- twice ---\n%s", single, singleSecond)
 	}
 }
 

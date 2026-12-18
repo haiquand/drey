@@ -18,7 +18,9 @@ func isYAMLFile(path string) bool {
 // DiscoverFiles discovers YAML files in deterministic lexicographical order.
 // When scanPaths is empty, root (default ".") is scanned recursively. Any
 // provided scanPaths entry may be either a file or a directory. Hidden
-// directories, .git/ and node_modules/ are skipped during directory walks.
+// directories and dot-prefixed hidden files are skipped during directory
+// walks, along with .git/ and node_modules/. Explicitly passed file paths are
+// always honored.
 func DiscoverFiles(root string, scanPaths []string) ([]string, error) {
 	if len(scanPaths) == 0 {
 		if strings.TrimSpace(root) == "" {
@@ -69,6 +71,9 @@ func DiscoverFiles(root string, scanPaths []string) ([]string, error) {
 				if name == ".git" || name == "node_modules" || strings.HasPrefix(name, ".") {
 					return filepath.SkipDir
 				}
+				return nil
+			}
+			if strings.HasPrefix(entry.Name(), ".") {
 				return nil
 			}
 			if isYAMLFile(path) {

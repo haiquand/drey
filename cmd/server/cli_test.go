@@ -409,6 +409,39 @@ func TestFmtCommandBundleAndSingleJob(t *testing.T) {
 	}
 }
 
+func TestFmtCommandBundleWithBackupAndRepoIDs(t *testing.T) {
+	bundle := `version: 1
+jobs:
+  - name: nightly-ids
+    steps:
+      - id: run
+        uses: backup
+        with:
+          backup_id: bkp-1
+      - id: verify
+        uses: check
+        with:
+          repo_id: repo-1
+`
+	var out bytes.Buffer
+	if err := runFmtCommand([]string{"-"}, strings.NewReader(bundle), &out); err != nil {
+		t.Fatalf("runFmtCommand(bundle ids) error = %v", err)
+	}
+	formatted := out.String()
+	for _, want := range []string{"backup_id: bkp-1", "repo_id: repo-1"} {
+		if !strings.Contains(formatted, want) {
+			t.Fatalf("formatted bundle ids missing %q:\n%s", want, formatted)
+		}
+	}
+	var second bytes.Buffer
+	if err := runFmtCommand([]string{"-"}, strings.NewReader(formatted), &second); err != nil {
+		t.Fatalf("runFmtCommand(bundle ids second pass) error = %v", err)
+	}
+	if second.String() != formatted {
+		t.Fatalf("bundle id fmt not idempotent:\n--- once ---\n%s\n--- twice ---\n%s", formatted, second.String())
+	}
+}
+
 func TestLintCommandLegacySingleJobFile(t *testing.T) {
 	dir := t.TempDir()
 	jobPath := filepath.Join(dir, "job.yaml")
