@@ -684,20 +684,45 @@ func (p *docParser) parseHook(item *yaml.Node, context string) (HookSpec, error)
 		*field.dst = value
 	}
 	if headersNode, ok := httpFields["headers"]; ok {
-		headers, _, err := p.mapping(headersNode, context+".http.headers")
-		if err != nil {
-			return spec, err
+		node := derefNode(headersNode)
+		if node == nil || node.Kind != yaml.MappingNode {
+			return spec, p.invalid(node, "%s.http.headers must be a mapping", context)
 		}
-		spec.HTTP.Headers = make(map[string]string, len(headers))
-		for key, valueNode := range headers {
+		if len(node.Content)%2 != 0 {
+			return spec, p.invalid(node, "%s.http.headers is not a valid mapping", context)
+		}
+		spec.HTTP.Headers = make(map[string]string, len(node.Content)/2)
+		rawSeen := make(map[string]struct{}, len(node.Content)/2)
+		canonicalSeen := make(map[string]string, len(node.Content)/2)
+		for i := 0; i < len(node.Content); i += 2 {
+			keyNode := derefNode(node.Content[i])
+			valueNode := node.Content[i+1]
+			if keyNode == nil || keyNode.Kind != yaml.ScalarNode {
+				return spec, p.invalid(keyNode, "%s.http.headers keys must be strings", context)
+			}
+			key := keyNode.Value
+			if _, duplicate := rawSeen[key]; duplicate {
+				return spec, p.invalid(keyNode, "duplicate field %q in %s.http.headers", key, context)
+			}
+			rawSeen[key] = struct{}{}
 			value, err := p.nodeString(valueNode, context+".http.headers."+key)
 			if err != nil {
 				return spec, err
 			}
-			spec.HTTP.Headers[key] = value
+			canonical := key
+			if normalizedName, ok := canonicalHeaderName(key); ok {
+				canonical = normalizedName
+			}
+			if first, duplicate := canonicalSeen[canonical]; duplicate {
+				return spec, p.invalid(keyNode, "duplicate header %q in %s.http.headers (conflicts with %q)", key, context, first)
+			}
+			canonicalSeen[canonical] = key
+			spec.HTTP.Headers[canonical] = value
 		}
 	}
-	normalizeHook(&spec)
+	if err := normalizeHook(&spec); err != nil {
+		return spec, p.invalidWrapped(item, err)
+	}
 	return spec, nil
 }
 

@@ -32,7 +32,7 @@ func FormatBundleYAML(input any) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := ValidateBundleWithOptions(context.Background(), prepared, ValidationOptions{Lookup: allowAllReferences}); err != nil {
+	if err := ValidateBundleWithOptions(context.Background(), prepared, ValidationOptions{}); err != nil {
 		return nil, err
 	}
 	return encodeBundle(prepared)

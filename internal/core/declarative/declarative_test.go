@@ -327,9 +327,13 @@ steps:
 	}
 }
 
-func TestLegacySingleJobLintAllowsDBBackedReferences(t *testing.T) {
+func TestStandaloneLegacyJobSkipsBundleReferenceValidation(t *testing.T) {
 	src := `version: 1
-name: all-actions
+name: legacy-all-actions
+hooks:
+  on_start: [hook-start]
+  on_success: [hook-success]
+  on_failure: [hook-failure]
 steps:
   - id: run
     uses: backup
@@ -339,9 +343,131 @@ steps:
     uses: check
     with:
       repo_name: repo-daily
+  - id: prune
+    uses: forget
+    with:
+      repo_name: repo-daily
+      keep_last: 3
 `
 	if err := declarative.LintYAML(src); err != nil {
 		t.Fatalf("LintYAML(standalone job) error = %v", err)
+	}
+	bundle, err := declarative.ParseFile("job.yaml", []byte(src))
+	if err != nil {
+		t.Fatalf("ParseFile(job.yaml legacy) error = %v", err)
+	}
+	if len(bundle.Jobs) != 1 || bundle.Jobs[0].Name != "legacy-all-actions" {
+		t.Fatalf("parsed legacy jobs = %+v", bundle.Jobs)
+	}
+	if bundle.Jobs[0].SourceLocation.File != "job.yaml" || bundle.Jobs[0].SourceLocation.Line != 1 {
+		t.Fatalf("legacy location = %+v", bundle.Jobs[0].SourceLocation)
+	}
+
+	dir := t.TempDir()
+	jobPath := filepath.Join(dir, "job.yaml")
+	if err := os.WriteFile(jobPath, []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := declarative.ScanPaths([]string{jobPath}); err != nil {
+		t.Fatalf("ScanPaths(legacy file) error = %v", err)
+	}
+	if err := declarative.LintPaths([]string{jobPath}); err != nil {
+		t.Fatalf("LintPaths(legacy file) error = %v", err)
+	}
+	if _, err := declarative.ScanDir(dir); err != nil {
+		t.Fatalf("ScanDir(single legacy file) error = %v", err)
+	}
+	// A second document switches the scan to full Bundle cross-reference validation.
+	if err := os.WriteFile(filepath.Join(dir, "other.yaml"), []byte(`version: 1
+sources:
+  - name: extra-source
+    paths:
+      - /data/extra
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := declarative.ScanDir(dir); !errors.Is(err, declarative.ErrMissingReference) {
+		t.Fatalf("ScanDir(multi-file with legacy job) error = %v, want ErrMissingReference", err)
+	}
+	// With an explicit external lookup, the multi-file partial bundle can pass.
+	lookup := func(kind declarative.EntityKind, name string) bool {
+		switch kind {
+		case declarative.EntityBackups:
+			return name == "photos-daily"
+		case declarative.EntityRepositories:
+			return name == "repo-daily"
+		case declarative.EntityHooks:
+			return strings.HasPrefix(name, "hook-")
+		}
+		return false
+	}
+	if _, err := declarative.ScanDirWithOptions(dir, declarative.ValidationOptions{Lookup: lookup}); err != nil {
+		t.Fatalf("ScanDirWithOptions(lookup) error = %v", err)
+	}
+}
+
+func TestDuplicateHookHeaderNamesRejected(t *testing.T) {
+	src := `version: 1
+hooks:
+  - name: alert
+    http:
+      url: https://example.com/hook
+      headers:
+        X-Foo: one
+        x-foo: two
+`
+	_, err := declarative.ParseFile("hooks.yaml", []byte(src))
+	if err == nil {
+		t.Fatal("ParseFile accepted case-insensitive duplicate hook headers")
+	}
+	if !errors.Is(err, declarative.ErrInvalidBundle) {
+		t.Fatalf("error does not wrap ErrInvalidBundle: %v", err)
+	}
+	if !strings.Contains(err.Error(), "hooks.yaml:8") || !strings.Contains(err.Error(), "duplicate header") {
+		t.Fatalf("error = %v, want hooks.yaml:8 duplicate header", err)
+	}
+
+	programmatic := &declarative.Bundle{
+		Version: 1,
+		Hooks: []declarative.HookSpec{{
+			Name:    "alert",
+			Enabled: true,
+			HTTP: declarative.HookHTTPSpec{
+				URL:          "https://example.com/hook",
+				Method:       "POST",
+				Headers:      map[string]string{"X-Foo": "one", "x-foo": "two"},
+				SecretHeader: "Authorization",
+				SecretPrefix: "Bearer ",
+			},
+		}},
+	}
+	if err := declarative.ValidateBundle(programmatic); err == nil || !strings.Contains(err.Error(), "duplicate header") {
+		t.Fatalf("ValidateBundle(programmatic headers) error = %v", err)
+	}
+}
+
+func TestFormatBundleYAMLEnforcesCrossReferences(t *testing.T) {
+	backupBundle := &declarative.Bundle{
+		Version: 1,
+		Backups: []declarative.BackupSpec{{Name: "b", RepoName: "missing-repo", SourceName: "missing-source"}},
+	}
+	if _, err := declarative.FormatBundleYAML(backupBundle); !errors.Is(err, declarative.ErrMissingReference) {
+		t.Fatalf("FormatBundleYAML(unresolved backup) error = %v, want ErrMissingReference", err)
+	}
+	jobBundle := &declarative.Bundle{
+		Version: 1,
+		Jobs: []declarative.JobSpec{{JobYAML: job.JobYAML{
+			Version: 1,
+			Name:    "j",
+			Steps: []job.YAMLStep{{
+				ID:   "run",
+				Uses: "backup",
+				With: map[string]any{"backup_name": "missing-backup"},
+			}},
+		}}},
+	}
+	if _, err := declarative.FormatBundleYAML(jobBundle); !errors.Is(err, declarative.ErrMissingReference) {
+		t.Fatalf("FormatBundleYAML(unresolved job) error = %v, want ErrMissingReference", err)
 	}
 }
 

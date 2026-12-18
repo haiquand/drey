@@ -402,4 +402,60 @@ func TestFmtCommandBundleAndSingleJob(t *testing.T) {
 	if err := runFmtCommand([]string{"-"}, strings.NewReader(bad), &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "extra_field") {
 		t.Fatalf("fmt unknown field error = %v", err)
 	}
+	// Unresolved cross-file references in a full Bundle are rejected by fmt.
+	unresolved := strings.Replace(cliBundleYAML, "repo_name: local-main", "repo_name: missing-repo", 1)
+	if err := runFmtCommand([]string{"-"}, strings.NewReader(unresolved), &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "unknown repository") {
+		t.Fatalf("fmt unresolved reference error = %v", err)
+	}
+}
+
+func TestLintCommandLegacySingleJobFile(t *testing.T) {
+	dir := t.TempDir()
+	jobPath := filepath.Join(dir, "job.yaml")
+	legacy := `version: 1
+name: legacy-all-actions
+hooks:
+  on_start: [hook-start]
+  on_success: [hook-success]
+  on_failure: [hook-failure]
+steps:
+  - id: run
+    uses: backup
+    with:
+      backup_name: photos-daily
+  - id: verify
+    uses: check
+    with:
+      repo_name: repo-daily
+  - id: prune
+    uses: forget
+    with:
+      repo_name: repo-daily
+      keep_last: 3
+`
+	if err := os.WriteFile(jobPath, []byte(legacy), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := runLintCommand([]string{jobPath}, strings.NewReader(""), &bytes.Buffer{}); err != nil {
+		t.Fatalf("runLintCommand(legacy job file) error = %v", err)
+	}
+	if err := runLintCommand([]string{dir}, strings.NewReader(""), &bytes.Buffer{}); err != nil {
+		t.Fatalf("runLintCommand(dir with single legacy job) error = %v", err)
+	}
+	// Adding a second document turns on strict Bundle cross-reference checks.
+	if err := os.WriteFile(filepath.Join(dir, "other.yaml"), []byte(`version: 1
+sources:
+  - name: extra-source
+    paths:
+      - /data/extra
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := runLintCommand([]string{dir}, strings.NewReader(""), &bytes.Buffer{}); err == nil {
+		t.Fatal("lint accepted multi-file scan with unresolved legacy job references")
+	}
+	// The standalone explicit file still keeps Job YAML offline semantics.
+	if err := runLintCommand([]string{jobPath}, strings.NewReader(""), &bytes.Buffer{}); err != nil {
+		t.Fatalf("runLintCommand(explicit legacy job with sibling file) error = %v", err)
+	}
 }

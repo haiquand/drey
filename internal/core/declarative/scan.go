@@ -153,6 +153,8 @@ func LintDirWithOptions(root string, opts ValidationOptions) error {
 
 func processFiles(files []string, opts ValidationOptions) (*Bundle, error) {
 	merged := &Bundle{Version: BundleYAMLSchemaVersion}
+	docCount := 0
+	legacyJobDocs := 0
 	for _, file := range files {
 		data, err := os.ReadFile(file)
 		if err != nil {
@@ -165,13 +167,24 @@ func processFiles(files []string, opts ValidationOptions) (*Bundle, error) {
 		if doc.Bundle == nil {
 			continue
 		}
+		docCount++
+		if doc.LegacyJob {
+			legacyJobDocs++
+		}
 		merged.Repositories = append(merged.Repositories, doc.Bundle.Repositories...)
 		merged.Sources = append(merged.Sources, doc.Bundle.Sources...)
 		merged.Backups = append(merged.Backups, doc.Bundle.Backups...)
 		merged.Hooks = append(merged.Hooks, doc.Bundle.Hooks...)
 		merged.Jobs = append(merged.Jobs, doc.Bundle.Jobs...)
 	}
-	if err := ValidateBundleWithOptions(context.Background(), merged, opts); err != nil {
+	validation := opts
+	standaloneLegacyJob := docCount == 1 && legacyJobDocs == 1 &&
+		len(merged.Repositories) == 0 && len(merged.Sources) == 0 && len(merged.Backups) == 0 &&
+		len(merged.Hooks) == 0 && len(merged.Jobs) == 1
+	if standaloneLegacyJob && validation.Lookup == nil {
+		validation.Lookup = allowAllReferences
+	}
+	if err := ValidateBundleWithOptions(context.Background(), merged, validation); err != nil {
 		return nil, err
 	}
 	return merged, nil
@@ -189,13 +202,19 @@ func sourceBytes(src any) ([]byte, error) {
 }
 
 // ParseFile parses a single YAML document (Bundle v1 or legacy single-Job) and
-// validates it against the default options.
+// validates it. A standalone legacy single-Job document retains Job YAML v1
+// offline semantics and skips bundle cross-reference checks; full Bundle
+// documents always enforce cross-file references.
 func ParseFile(file string, src []byte) (*Bundle, error) {
 	doc, err := parseDocumentOnly(file, src)
 	if err != nil {
 		return nil, err
 	}
-	if err := ValidateBundleWithOptions(context.Background(), doc.Bundle, ValidationOptions{}); err != nil {
+	opts := ValidationOptions{}
+	if doc.LegacyJob {
+		opts.Lookup = allowAllReferences
+	}
+	if err := ValidateBundleWithOptions(context.Background(), doc.Bundle, opts); err != nil {
 		return nil, err
 	}
 	return doc.Bundle, nil

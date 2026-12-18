@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"sort"
 	"strings"
 
 	"github.com/haiquand/drey/internal/core/job"
@@ -115,7 +116,9 @@ func prepareBundle(bundle *Bundle) (*Bundle, error) {
 		}
 	}
 	for i := range out.Hooks {
-		normalizeHook(&out.Hooks[i])
+		if err := normalizeHook(&out.Hooks[i]); err != nil {
+			return nil, wrapAt(out.Hooks[i].SourceLocation, err)
+		}
 	}
 	for i := range out.Jobs {
 		spec := &out.Jobs[i]
@@ -135,7 +138,7 @@ func prepareBundle(bundle *Bundle) (*Bundle, error) {
 	return out, nil
 }
 
-func normalizeHook(spec *HookSpec) {
+func normalizeHook(spec *HookSpec) error {
 	spec.Name = strings.TrimSpace(spec.Name)
 	http := &spec.HTTP
 	http.URL = strings.TrimSpace(http.URL)
@@ -153,15 +156,28 @@ func normalizeHook(spec *HookSpec) {
 		http.SecretHeader = canonical
 	}
 	if http.Headers != nil {
+		names := make([]string, 0, len(http.Headers))
+		for name := range http.Headers {
+			names = append(names, name)
+		}
+		sort.Strings(names)
 		normalized := make(map[string]string, len(http.Headers))
-		for name, value := range http.Headers {
-			if canonical, ok := canonicalHeaderName(name); ok {
-				name = canonical
+		canonicalSeen := make(map[string]string, len(http.Headers))
+		for _, rawName := range names {
+			value := http.Headers[rawName]
+			canonical := rawName
+			if normalizedName, ok := canonicalHeaderName(rawName); ok {
+				canonical = normalizedName
+				if first, duplicate := canonicalSeen[canonical]; duplicate {
+					return fmt.Errorf("duplicate header %q conflicts with %q", rawName, first)
+				}
+				canonicalSeen[canonical] = rawName
 			}
-			normalized[name] = value
+			normalized[canonical] = value
 		}
 		http.Headers = normalized
 	}
+	return nil
 }
 
 func canonicalHeaderName(name string) (string, bool) {
