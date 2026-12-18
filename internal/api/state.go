@@ -51,18 +51,19 @@ type stateIssueResponse struct {
 }
 
 type stateResponse struct {
-	Version            versionResponse             `json:"version"`
-	DefaultRepoDir     string                      `json:"default_repo_dir,omitempty"`
-	DefaultTimezone    string                      `json:"default_timezone"`
-	Repositories       []repositoryResponse        `json:"repositories"`
-	Backups            []backupResponse            `json:"backups"`
-	RecentRuns         []runResponse               `json:"recent_runs"`
-	ActiveJobRuns      []jobRunResponse            `json:"active_job_runs"`
-	SnapshotCounts     map[string]int              `json:"snapshot_counts"`
-	SnapshotSummaries  []repositorySnapshotSummary `json:"snapshot_summaries"`
-	SnapshotsAvailable bool                        `json:"snapshots_available"`
-	RecentIssues       []stateIssueResponse        `json:"recent_issues"`
-	Counts             stateCountsResponse         `json:"counts"`
+	Version              versionResponse             `json:"version"`
+	DefaultRepoDir       string                      `json:"default_repo_dir,omitempty"`
+	AllowInitNonemptyDir bool                        `json:"allow_init_nonempty_dir"`
+	DefaultTimezone      string                      `json:"default_timezone"`
+	Repositories         []repositoryResponse        `json:"repositories"`
+	Backups              []backupResponse            `json:"backups"`
+	RecentRuns           []runResponse               `json:"recent_runs"`
+	ActiveJobRuns        []jobRunResponse            `json:"active_job_runs"`
+	SnapshotCounts       map[string]int              `json:"snapshot_counts"`
+	SnapshotSummaries    []repositorySnapshotSummary `json:"snapshot_summaries"`
+	SnapshotsAvailable   bool                        `json:"snapshots_available"`
+	RecentIssues         []stateIssueResponse        `json:"recent_issues"`
+	Counts               stateCountsResponse         `json:"counts"`
 }
 
 type stateOutput struct{ Body stateResponse }
@@ -164,16 +165,17 @@ func (s *Server) getState(ctx context.Context, _ *struct{}) (*stateOutput, error
 			Version:   s.version,
 			GoVersion: runtime.Version(),
 		},
-		DefaultRepoDir:     s.repoDir,
-		DefaultTimezone:    resolveDefaultTimezone(),
-		Repositories:       repoOut,
-		Backups:            backupOut,
-		RecentRuns:         runOut,
-		ActiveJobRuns:      jobRunOut,
-		SnapshotCounts:     snapshotCounts,
-		SnapshotSummaries:  snapshotSummaries,
-		SnapshotsAvailable: snapshotsAvailable,
-		RecentIssues:       buildRecentIssues(recentRuns, recentJobRuns, backupNames, jobNames),
+		DefaultRepoDir:       s.repoDir,
+		AllowInitNonemptyDir: s.allowInitNonemptyDir,
+		DefaultTimezone:      resolveDefaultTimezone(),
+		Repositories:         repoOut,
+		Backups:              backupOut,
+		RecentRuns:           runOut,
+		ActiveJobRuns:        jobRunOut,
+		SnapshotCounts:       snapshotCounts,
+		SnapshotSummaries:    snapshotSummaries,
+		SnapshotsAvailable:   snapshotsAvailable,
+		RecentIssues:         buildRecentIssues(recentRuns, recentJobRuns, backupNames, jobNames),
 		Counts: stateCountsResponse{
 			Repos:       len(repoOut),
 			Backups:     len(backupOut),

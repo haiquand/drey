@@ -152,15 +152,30 @@ func LintDirWithOptions(root string, opts ValidationOptions) error {
 }
 
 func processFiles(files []string, opts ValidationOptions) (*Bundle, error) {
-	merged := &Bundle{Version: BundleYAMLSchemaVersion}
-	docCount := 0
-	legacyJobDocs := 0
+	sources := make([]YAMLSource, 0, len(files))
 	for _, file := range files {
 		data, err := os.ReadFile(file)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w: read file: %v", file, ErrInvalidBundle, err)
 		}
-		doc, err := parseDocumentOnly(file, data)
+		sources = append(sources, YAMLSource{Path: file, Content: data})
+	}
+	return ParseFilesWithOptions(sources, opts)
+}
+
+// ParseFilesWithOptions runs the same strict per-file parse and logical merge
+// pipeline as the directory scanner over in-memory YAML sources. It is used by
+// the Bundle plan/apply API where files arrive in the request body.
+func ParseFilesWithOptions(sources []YAMLSource, opts ValidationOptions) (*Bundle, error) {
+	merged := &Bundle{Version: BundleYAMLSchemaVersion}
+	docCount := 0
+	standaloneDocs := 0
+	for i, src := range sources {
+		path := src.Path
+		if strings.TrimSpace(path) == "" {
+			path = fmt.Sprintf("<file:%d>", i)
+		}
+		doc, err := parseDocumentOnly(path, src.Content)
 		if err != nil {
 			return nil, err
 		}
@@ -168,8 +183,8 @@ func processFiles(files []string, opts ValidationOptions) (*Bundle, error) {
 			continue
 		}
 		docCount++
-		if doc.LegacyJob {
-			legacyJobDocs++
+		if doc.LegacyJob || doc.EntityKind != "" {
+			standaloneDocs++
 		}
 		merged.Repositories = append(merged.Repositories, doc.Bundle.Repositories...)
 		merged.Sources = append(merged.Sources, doc.Bundle.Sources...)
@@ -178,10 +193,7 @@ func processFiles(files []string, opts ValidationOptions) (*Bundle, error) {
 		merged.Jobs = append(merged.Jobs, doc.Bundle.Jobs...)
 	}
 	validation := opts
-	standaloneLegacyJob := docCount == 1 && legacyJobDocs == 1 &&
-		len(merged.Repositories) == 0 && len(merged.Sources) == 0 && len(merged.Backups) == 0 &&
-		len(merged.Hooks) == 0 && len(merged.Jobs) == 1
-	if standaloneLegacyJob && validation.Lookup == nil {
+	if docCount == 1 && standaloneDocs == 1 && validation.Lookup == nil {
 		validation.Lookup = allowAllReferences
 	}
 	if err := ValidateBundleWithOptions(context.Background(), merged, validation); err != nil {
@@ -206,18 +218,33 @@ func sourceBytes(src any) ([]byte, error) {
 // offline semantics and skips bundle cross-reference checks; full Bundle
 // documents always enforce cross-file references.
 func ParseFile(file string, src []byte) (*Bundle, error) {
+	bundle, _, err := ParseDocumentWithOptions(file, src, ValidationOptions{})
+	return bundle, err
+}
+
+// ParseDocumentWithOptions parses one Bundle v1, single-entity or legacy
+// single-Job YAML document with explicit validation options. The returned kind
+// is non-empty for concise single-object documents (jobs for legacy Job YAML,
+// otherwise the matching entity kind) and empty for Bundles. When no external
+// lookup is supplied, standalone single-object documents skip cross-reference
+// validation because their references may live in storage.
+func ParseDocumentWithOptions(file string, src []byte, opts ValidationOptions) (*Bundle, EntityKind, error) {
 	doc, err := parseDocumentOnly(file, src)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	opts := ValidationOptions{}
+	validation := opts
+	kind := doc.EntityKind
 	if doc.LegacyJob {
-		opts.Lookup = allowAllReferences
+		kind = EntityJobs
 	}
-	if err := ValidateBundleWithOptions(context.Background(), doc.Bundle, opts); err != nil {
-		return nil, err
+	if validation.Lookup == nil && (doc.LegacyJob || doc.EntityKind != "") {
+		validation.Lookup = allowAllReferences
 	}
-	return doc.Bundle, nil
+	if err := ValidateBundleWithOptions(context.Background(), doc.Bundle, validation); err != nil {
+		return nil, "", err
+	}
+	return doc.Bundle, kind, nil
 }
 
 // ParseBundleFile is an alias for ParseFile.
@@ -254,11 +281,9 @@ func LintYAMLWithOptions(src any, opts ValidationOptions) error {
 	if err != nil {
 		return err
 	}
-	if doc.LegacyJob {
-		if opts.Lookup != nil {
-			return ValidateBundleWithOptions(context.Background(), doc.Bundle, opts)
-		}
-		return nil
+	validation := opts
+	if validation.Lookup == nil && (doc.LegacyJob || doc.EntityKind != "") {
+		validation.Lookup = allowAllReferences
 	}
-	return ValidateBundleWithOptions(context.Background(), doc.Bundle, opts)
+	return ValidateBundleWithOptions(context.Background(), doc.Bundle, validation)
 }

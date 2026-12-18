@@ -23,6 +23,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -68,15 +69,16 @@ func main() {
 // config is the resolved server configuration. Environment variables provide the
 // defaults; command line flags override them.
 type config struct {
-	listen          string
-	dataDir         string
-	dbPath          string
-	repoDir         string
-	gitopsDir       string
-	resticPath      string
-	browseRoots     []string
-	logLevel        slog.Level
-	shutdownTimeout time.Duration
+	listen               string
+	dataDir              string
+	dbPath               string
+	repoDir              string
+	gitopsDir            string
+	resticPath           string
+	browseRoots          []string
+	allowInitNonemptyDir bool
+	logLevel             slog.Level
+	shutdownTimeout      time.Duration
 }
 
 func loadConfig(args []string, getenv func(string) string) (config, error) {
@@ -106,6 +108,11 @@ func loadConfig(args []string, getenv func(string) string) (config, error) {
 		cfg.resticPath = value
 	}
 	cfg.browseRoots = parseBrowseRoots(getenv("DREY_BROWSE_ROOTS"))
+	allowInitNonemptyDir, err := parseBoolEnv("DREY_ALLOW_INIT_NONEMPTY_DIR", getenv("DREY_ALLOW_INIT_NONEMPTY_DIR"))
+	if err != nil {
+		return config{}, err
+	}
+	cfg.allowInitNonemptyDir = allowInitNonemptyDir
 	logLevel := strings.TrimSpace(getenv("DREY_LOG_LEVEL"))
 	if logLevel == "" {
 		logLevel = defaultLogLevel
@@ -117,6 +124,8 @@ func loadConfig(args []string, getenv func(string) string) (config, error) {
 	fs.StringVar(&cfg.dataDir, "data-dir", cfg.dataDir, "root directory for Drey state (default "+defaultDataDir+")")
 	fs.StringVar(&cfg.dbPath, "db", cfg.dbPath, "path of the SQLite database (default <data-dir>/data/drey.db)")
 	fs.StringVar(&cfg.resticPath, "restic", cfg.resticPath, "restic binary to execute")
+	fs.BoolVar(&cfg.allowInitNonemptyDir, "allow-init-nonempty-dir", cfg.allowInitNonemptyDir,
+		"allow declarative restic init in a non-empty non-repository directory after confirm_repo_name")
 	fs.StringVar(&logLevel, "log-level", logLevel, "log level (debug, info, warn, error)")
 	if err := fs.Parse(args); err != nil {
 		return config{}, fmt.Errorf("parse flags: %w", err)
@@ -218,6 +227,18 @@ func parseBrowseRoots(raw string) []string {
 		}
 	}
 	return roots
+}
+
+func parseBoolEnv(name, raw string) (bool, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return false, nil
+	}
+	value, err := strconv.ParseBool(raw)
+	if err != nil {
+		return false, fmt.Errorf("%s must be a boolean (true/false/1/0), got %q", name, raw)
+	}
+	return value, nil
 }
 
 func parseLogLevel(value string) (slog.Level, error) {
@@ -336,7 +357,7 @@ func runServer(ctx context.Context, args []string, getenv func(string) string, o
 	if err != nil {
 		return err
 	}
-	deps, err := newM3DependenciesWithRepoDir(st, runner, bus, restHandler, adminToken, cfg.repoDir, logger, cfg.browseRoots...)
+	deps, err := newM3DependenciesWithOptions(st, runner, bus, restHandler, adminToken, cfg.repoDir, cfg.allowInitNonemptyDir, logger, cfg.browseRoots...)
 	if err != nil {
 		return err
 	}
@@ -363,6 +384,7 @@ func runServer(ctx context.Context, args []string, getenv func(string) string, o
 		"db", cfg.dbPath,
 		"repo_dir", cfg.repoDir,
 		"gitops_dir", cfg.gitopsDir,
+		"allow_init_nonempty_dir", cfg.allowInitNonemptyDir,
 		"restic", cfg.resticPath,
 		"rest_prefix", restHandler.Prefix(),
 		"recovered_runs", recovered,

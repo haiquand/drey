@@ -22,6 +22,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/backups/yaml": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Import a backup from YAML */
+        post: operations["importBackupYAML"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/backups/{backupID}": {
         parameters: {
             query?: never;
@@ -53,6 +70,24 @@ export interface paths {
         put?: never;
         /** Start an asynchronous backup run */
         post: operations["startBackup"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/backups/{id}/yaml": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Render a stored backup as canonical YAML */
+        get: operations["getBackupYAML"];
+        /** Update a stored backup from YAML */
+        put: operations["updateBackupYAML"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -111,6 +146,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/hooks/yaml": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Import a hook from YAML */
+        post: operations["importHookYAML"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/hooks/{id}": {
         parameters: {
             query?: never;
@@ -141,6 +193,24 @@ export interface paths {
         put?: never;
         /** Test a hook without exposing its secret */
         post: operations["testHook"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/hooks/{id}/yaml": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Render a stored hook as canonical YAML (never includes the secret) */
+        get: operations["getHookYAML"];
+        /** Update a stored hook from YAML (omitted secret preserves the sealed secret) */
+        put: operations["updateHookYAML"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -373,6 +443,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/repos/yaml": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Declaratively import (init or idempotently attach) a repository from YAML */
+        post: operations["importRepositoryYAML"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/repos/{id}/yaml": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Render a stored repository as canonical YAML (never includes the password) */
+        get: operations["getRepositoryYAML"];
+        /** Update a stored repository from YAML (omitted password preserves the sealed secret) */
+        put: operations["updateRepositoryYAML"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/repos/{repoID}": {
         parameters: {
             query?: never;
@@ -564,6 +669,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/sources/yaml": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Import a source from YAML */
+        post: operations["importSourceYAML"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/sources/{id}": {
         parameters: {
             query?: never;
@@ -578,6 +700,24 @@ export interface paths {
         post?: never;
         /** Delete a backup source */
         delete: operations["deleteSource"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sources/{id}/yaml": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Render a stored source as canonical YAML */
+        get: operations["getSourceYAML"];
+        /** Update a stored source from YAML */
+        put: operations["updateSourceYAML"];
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -617,10 +757,77 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/yaml/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Validate and apply a declarative Bundle in dependency order */
+        post: operations["applyDeclarativeYAML"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/yaml/format": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Validate and canonically format a Bundle, single-entity or legacy Job YAML document offline */
+        post: operations["formatDeclarativeYAML"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/yaml/plan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Validate, probe and dry-run a declarative Bundle without mutating state */
+        post: operations["planDeclarativeYAML"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        ApplyYAMLRequest: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/ApplyYAMLRequest.json
+             */
+            readonly $schema?: string;
+            /** @description Single repository name confirmation alias */
+            confirm_repo_name?: string;
+            /** @description Repository names explicitly confirmed for init in non-empty directories */
+            confirm_repo_names?: string[] | null;
+            /** @description Multiple YAML files merged in order */
+            files?: components["schemas"]["YamlFileRequest"][] | null;
+            /** @description Bundle or single-entity YAML document */
+            yaml?: string;
+        };
         ApproveJobStepInputBody: {
             /**
              * Format: uri
@@ -783,6 +990,20 @@ export interface components {
             append_only?: boolean;
             name: string;
         };
+        EntityYAMLRequest: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/EntityYAMLRequest.json
+             */
+            readonly $schema?: string;
+            /** @description Repository name confirmation for non-empty directory init */
+            confirm_repo_name?: string;
+            /** @description Alias list of repository name confirmations */
+            confirm_repo_names?: string[] | null;
+            /** @description Single entity YAML document or a bundle containing one entity */
+            yaml: string;
+        };
         ErrorDetail: {
             /** @description Where the error occurred, e.g. 'body.items[3].tags' or 'path.thing-id' */
             location?: string;
@@ -829,6 +1050,16 @@ export interface components {
              * @example https://example.com/errors/example
              */
             type: string;
+        };
+        FormatDeclarativeYAMLRequest: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/FormatDeclarativeYAMLRequest.json
+             */
+            readonly $schema?: string;
+            /** @description Bundle, single-entity or legacy single-Job YAML document */
+            yaml: string;
         };
         FormatJobYAMLRequest: {
             /**
@@ -1026,6 +1257,18 @@ export interface components {
              */
             readonly $schema?: string;
             yaml: string;
+        };
+        PlanYAMLRequest: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/PlanYAMLRequest.json
+             */
+            readonly $schema?: string;
+            /** @description Multiple YAML files merged in order */
+            files?: components["schemas"]["YamlFileRequest"][] | null;
+            /** @description Bundle or single-entity YAML document */
+            yaml?: string;
         };
         RejectJobStepInputBody: {
             /**
@@ -1242,6 +1485,7 @@ export interface components {
              */
             readonly $schema?: string;
             active_job_runs: components["schemas"]["JobRunResponse"][] | null;
+            allow_init_nonempty_dir: boolean;
             backups: components["schemas"]["BackupResponse"][] | null;
             counts: components["schemas"]["StateCountsResponse"];
             default_repo_dir?: string;
@@ -1480,6 +1724,56 @@ export interface components {
             go_version: string;
             version: string;
         };
+        YamlApplyResponse: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/YamlApplyResponse.json
+             */
+            readonly $schema?: string;
+            created: components["schemas"]["YamlPlanEntity"][] | null;
+            updated: components["schemas"]["YamlPlanEntity"][] | null;
+            warnings: components["schemas"]["YamlPlanWarning"][] | null;
+        };
+        YamlDocumentResponse: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/YamlDocumentResponse.json
+             */
+            readonly $schema?: string;
+            yaml: string;
+        };
+        YamlFileRequest: {
+            /** @description YAML document content */
+            content: string;
+            /** @description Optional diagnostic file path */
+            path?: string;
+        };
+        YamlPlanEntity: {
+            kind: string;
+            name: string;
+        };
+        YamlPlanResponse: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/YamlPlanResponse.json
+             */
+            readonly $schema?: string;
+            creates: components["schemas"]["YamlPlanEntity"][] | null;
+            requires_confirmation: boolean;
+            requires_confirmation_repos: string[] | null;
+            updates: components["schemas"]["YamlPlanEntity"][] | null;
+            warnings: components["schemas"]["YamlPlanWarning"][] | null;
+        };
+        YamlPlanWarning: {
+            entity: string;
+            kind: string;
+            message: string;
+            name: string;
+            requires_confirmation: boolean;
+        };
     };
     responses: never;
     parameters: never;
@@ -1528,6 +1822,39 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["CreateBackupRequest"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackupResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    importBackupYAML: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EntityYAMLRequest"];
             };
         };
         responses: {
@@ -1717,6 +2044,74 @@ export interface operations {
             };
         };
     };
+    getBackupYAML: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Entity id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["YamlDocumentResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    updateBackupYAML: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Entity id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EntityYAMLRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackupResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     browseFilesystemTree: {
         parameters: {
             query?: {
@@ -1833,6 +2228,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HookTestResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    importHookYAML: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EntityYAMLRequest"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HookResponse"];
                 };
             };
             /** @description Error */
@@ -1963,6 +2391,74 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HookTestResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    getHookYAML: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Entity id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["YamlDocumentResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    updateHookYAML: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Entity id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EntityYAMLRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HookResponse"];
                 };
             };
             /** @description Error */
@@ -2575,6 +3071,107 @@ export interface operations {
             };
         };
     };
+    importRepositoryYAML: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EntityYAMLRequest"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RepositoryResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    getRepositoryYAML: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Entity id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["YamlDocumentResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    updateRepositoryYAML: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Entity id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EntityYAMLRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RepositoryResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     getRepository: {
         parameters: {
             query?: never;
@@ -3078,6 +3675,39 @@ export interface operations {
             };
         };
     };
+    importSourceYAML: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EntityYAMLRequest"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SourceResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     getSource: {
         parameters: {
             query?: never;
@@ -3176,6 +3806,74 @@ export interface operations {
             };
         };
     };
+    getSourceYAML: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Entity id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["YamlDocumentResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    updateSourceYAML: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Entity id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EntityYAMLRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SourceResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     getState: {
         parameters: {
             query?: never;
@@ -3221,6 +3919,105 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["VersionResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    applyDeclarativeYAML: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ApplyYAMLRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["YamlApplyResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    formatDeclarativeYAML: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FormatDeclarativeYAMLRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["YamlDocumentResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    planDeclarativeYAML: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PlanYAMLRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["YamlPlanResponse"];
                 };
             };
             /** @description Error */

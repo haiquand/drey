@@ -194,6 +194,13 @@ func ApplyStages(b *Bundle) []ApplyStage {
 // consulted only when a name is not declared inside the Bundle itself.
 type ReferenceLookupFunc func(kind EntityKind, name string) bool
 
+// YAMLSource is one in-memory YAML file fed into the multi-file parse/merge
+// pipeline. Path is used only for file:line diagnostics.
+type YAMLSource struct {
+	Path    string
+	Content []byte
+}
+
 // ValidationOptions controls Bundle validation.
 type ValidationOptions struct {
 	// Resolver resolves or validates repository passwords and hook secrets.

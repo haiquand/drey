@@ -15,6 +15,7 @@ const CREATED_AT = '2026-01-02T03:04:05Z';
 function state(overrides: Partial<StateResponse> = {}): StateResponse {
 	return {
 		version: { component: 'drey-server', version: 'test', go_version: 'go' },
+		allow_init_nonempty_dir: false,
 		default_repo_dir: '/var/lib/drey/restic-repos',
 		default_timezone: 'UTC',
 		repositories: [
