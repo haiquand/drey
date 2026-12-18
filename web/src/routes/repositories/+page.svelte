@@ -130,15 +130,6 @@
 		yamlDialogOpen = true;
 	}
 
-	function handleRowYamlClick(
-		event: MouseEvent,
-		repository: Repository,
-		mode: 'view' | 'edit'
-	): void {
-		event.stopPropagation();
-		openYamlDialog(repository, mode);
-	}
-
 	async function refreshAfterYaml(): Promise<void> {
 		await loadRepositories(repoState, client);
 	}
@@ -246,24 +237,17 @@
 			{:else}
 				<ul class="divide-y divide-slate-200 dark:divide-slate-800">
 					{#each repoState.repositories as repository (repository.id)}
-						<li>
-							<div
-								role="button"
-								tabindex="0"
-								class="w-full cursor-pointer p-4 text-left transition hover:bg-slate-50 dark:hover:bg-slate-800/60 {repoState.selectedId ===
+						<li class="flex items-start gap-2">
+							<button
+								type="button"
+								class="min-w-0 flex-1 cursor-pointer p-4 text-left transition hover:bg-slate-50 dark:hover:bg-slate-800/60 {repoState.selectedId ===
 								repository.id
 									? 'bg-indigo-50/70 dark:bg-indigo-500/10'
 									: ''}"
 								aria-current={repoState.selectedId === repository.id ? 'true' : undefined}
 								onclick={() => handleSelect(repository.id)}
-								onkeydown={(event) => {
-									if (event.key === 'Enter' || event.key === ' ') {
-										event.preventDefault();
-										void handleSelect(repository.id);
-									}
-								}}
 							>
-								<div class="flex flex-wrap items-center justify-between gap-2">
+								<span class="flex flex-wrap items-center justify-between gap-2">
 									<span class="truncate text-sm font-semibold">{repository.name}</span>
 									<span class="flex gap-1">
 										<Badge variant={repository.type === 'rest' ? 'default' : 'muted'}>
@@ -271,31 +255,31 @@
 										</Badge>
 										<Badge variant={originVariant(repository.origin)}>{repository.origin}</Badge>
 									</span>
-								</div>
-								<div class="mt-1 flex items-center gap-1">
-									<span class="truncate font-mono text-xs text-slate-500 dark:text-slate-400">
-										{repository.id}
-									</span>
-									<CopyButton value={repository.id} label="Copy ID" />
-								</div>
-								<p class="mt-1 truncate font-mono text-xs text-slate-500 dark:text-slate-400">
+								</span>
+								<span class="mt-1 block truncate font-mono text-xs text-slate-500 dark:text-slate-400">
+									{repository.id}
+								</span>
+								<span class="mt-1 block truncate font-mono text-xs text-slate-500 dark:text-slate-400">
 									{repository.location}
-								</p>
-								<p class="mt-1 truncate text-xs text-slate-500 dark:text-slate-400">
+								</span>
+								<span class="mt-1 block truncate text-xs text-slate-500 dark:text-slate-400">
 									Managed by {repository.managed_by}
-								</p>
-								<div class="mt-2 flex flex-wrap gap-2">
+								</span>
+							</button>
+							<div class="flex shrink-0 flex-col items-end gap-2 p-2">
+								<CopyButton value={repository.id} label="Copy ID" />
+								<div class="flex flex-col gap-1">
 									<Button
 										variant="outline"
 										size="sm"
-										onclick={(event) => handleRowYamlClick(event, repository, 'view')}
+										onclick={() => openYamlDialog(repository, 'view')}
 									>
 										View YAML
 									</Button>
 									<Button
 										variant="outline"
 										size="sm"
-										onclick={(event) => handleRowYamlClick(event, repository, 'edit')}
+										onclick={() => openYamlDialog(repository, 'edit')}
 									>
 										Edit YAML
 									</Button>

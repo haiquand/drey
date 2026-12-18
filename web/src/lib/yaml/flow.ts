@@ -300,7 +300,7 @@ export function extractRequiredRepoNamesFromMessage(message: string): string[] {
 }
 
 export function isNonEmptyDirectoryMessage(message: string): boolean {
-	return /non[-_ ]empty directory|non_empty_directory|DREY_ALLOW_INIT_NONEMPTY_DIR|confirm_repo_name/i.test(
+	return /non[-_ ]empty directory|non_empty_directory|DREY_ALLOW_INIT_NONEMPTY_DIR|confirm_repo_name\s+must\s+match\s+repository\s+name|requires_confirmation\s*=\s*true/i.test(
 		message
 	);
 }

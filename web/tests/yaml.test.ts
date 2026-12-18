@@ -145,6 +145,12 @@ sources:
 		expect(confirmation?.repoNames).toEqual(['confirmed']);
 
 		expect(parseNonEmptyDirectoryWarning(new Error('invalid YAML: missing name'), REPO_YAML)).toBeNull();
+		expect(
+			parseNonEmptyDirectoryWarning(
+				new Error('invalid entity YAML: unknown field "confirm_repo_name"'),
+				REPO_YAML
+			)
+		).toBeNull();
 		expect(extractRequiredRepoNamesFromMessage('confirm_repo_name must match repository name prod')).toEqual([
 			'prod'
 		]);
@@ -369,6 +375,20 @@ describe('dual-mode YAML UI source contracts', () => {
 		expect(entityYamlDialogSource).toContain('Plan bundle');
 		expect(entityYamlDialogSource).toContain('Apply bundle');
 		expect(entityYamlDialogSource).toContain('untrack');
+		const applySection = entityYamlDialogSource.slice(
+			entityYamlDialogSource.indexOf('async function applyBundle'),
+			entityYamlDialogSource.indexOf('async function saveEntity')
+		);
+		expect(applySection).toMatch(
+			/await onSaved\?\.\(\);\s*if \(!saveGuard\.isLatest\(token\) \|\| !open \|\| yaml !== submitted\) return;/
+		);
+		const saveSection = entityYamlDialogSource.slice(
+			entityYamlDialogSource.indexOf('async function saveEntity'),
+			entityYamlDialogSource.indexOf('async function submit')
+		);
+		expect(saveSection).toMatch(
+			/await onSaved\?\.\(\);\s*if \(!saveGuard\.isLatest\(token\) \|\| !open \|\| yaml !== submitted\) return;/
+		);
 	});
 
 	it('wires Import YAML and per-row View/Edit YAML actions into all four entity pages', () => {

@@ -20,13 +20,11 @@
 		entityYamlTemplate,
 		formatEntityYaml,
 		importEntityYamlDocument,
-		parseNonEmptyDirectoryWarning,
 		planDeclarativeYaml,
 		planRequiresConfirmation,
 		requiredRepoNamesFromPlan,
 		secretOmissionNotice,
 		updateEntityYamlDocument,
-		warningFromPlan,
 		type EntityYamlApi,
 		type EntityYamlKind,
 		type ImportScope,
@@ -375,8 +373,8 @@
 		const { token } = saveGuard.next();
 		try {
 			const result = await applyDeclarativeYaml(yamlApi, submitted, confirmNames);
-			if (!saveGuard.isLatest(token) || !open || yaml !== submitted) return;
 			if (!result.ok) {
+				if (!saveGuard.isLatest(token) || !open || yaml !== submitted) return;
 				if (result.warning) {
 					applyWarning(result.warning);
 					localError = null;
@@ -385,10 +383,13 @@
 				}
 				return;
 			}
+			// The server mutation already succeeded: always refresh the page even
+			// if the dialog was closed while apply was in flight.
+			await onSaved?.();
+			if (!saveGuard.isLatest(token) || !open || yaml !== submitted) return;
 			plan = null;
 			successNotice = describeApply(result.result);
-			await onSaved?.();
-			if (open) open = false;
+			open = false;
 		} finally {
 			if (saveGuard.isLatest(token)) saving = false;
 		}
@@ -420,8 +421,8 @@
 					: activeMode === 'import'
 						? await importEntityYamlDocument(yamlApi, kind, submitted, confirmName)
 						: ({ ok: true } as const);
-			if (!saveGuard.isLatest(token) || !open) return;
 			if (!result.ok) {
+				if (!saveGuard.isLatest(token) || !open) return;
 				if (result.warning) {
 					applyWarning(result.warning);
 					localError = null;
@@ -430,8 +431,11 @@
 				}
 				return;
 			}
+			// The server mutation already succeeded: always refresh the page even
+			// if the dialog was closed while saving was in flight.
 			await onSaved?.();
-			if (open) open = false;
+			if (!saveGuard.isLatest(token) || !open || yaml !== submitted) return;
+			open = false;
 		} finally {
 			if (saveGuard.isLatest(token)) saving = false;
 		}
