@@ -1,0 +1,890 @@
+package declarative
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"strconv"
+	"strings"
+
+	"gopkg.in/yaml.v3"
+
+	"github.com/haiquand/drey/internal/core/job"
+)
+
+type docParser struct {
+	file string
+}
+
+func formatLine(line int) string { return strconv.Itoa(line) }
+
+func (p *docParser) location(node *yaml.Node) SourceLocation {
+	return SourceLocation{File: p.file, Line: nodeLine(node)}
+}
+
+func (p *docParser) invalid(node *yaml.Node, format string, args ...any) error {
+	loc := p.location(node)
+	return fmt.Errorf("%s: %w: %s", loc.String(), ErrInvalidBundle, fmt.Sprintf(format, args...))
+}
+
+func (p *docParser) invalidWrapped(node *yaml.Node, err error) error {
+	loc := p.location(node)
+	return fmt.Errorf("%s: %w: %w", loc.String(), ErrInvalidBundle, err)
+}
+
+func nodeLine(node *yaml.Node) int {
+	node = derefNode(node)
+	if node == nil || node.Line <= 0 {
+		return 1
+	}
+	return node.Line
+}
+
+func derefNode(node *yaml.Node) *yaml.Node {
+	for node != nil && node.Kind == yaml.AliasNode && node.Alias != nil {
+		node = node.Alias
+	}
+	return node
+}
+
+func (p *docParser) parseRoot(src []byte) (*yaml.Node, error) {
+	if len(bytes.TrimSpace(src)) == 0 {
+		return nil, fmt.Errorf("%s: %w: empty YAML document", p.file, ErrInvalidBundle)
+	}
+	decoder := yaml.NewDecoder(bytes.NewReader(src))
+	// KnownFields is enabled alongside the explicit yaml.Node whitelist below;
+	// the node walker enforces the same strictness while preserving file:line.
+	decoder.KnownFields(true)
+	var document yaml.Node
+	if err := decoder.Decode(&document); err != nil {
+		return nil, fmt.Errorf("%s: %w: parse YAML: %v", p.file, ErrInvalidBundle, err)
+	}
+	var extra yaml.Node
+	if err := decoder.Decode(&extra); err != nil && !errors.Is(err, io.EOF) {
+		return nil, fmt.Errorf("%s: %w: parse YAML: %v", p.file, ErrInvalidBundle, err)
+	} else if err == nil {
+		return nil, fmt.Errorf("%s: %w: multiple YAML documents are not supported", p.file, ErrInvalidBundle)
+	}
+	if len(document.Content) == 0 {
+		return nil, fmt.Errorf("%s: %w: empty YAML document", p.file, ErrInvalidBundle)
+	}
+	root := derefNode(document.Content[0])
+	if root == nil {
+		return nil, fmt.Errorf("%s: %w: empty YAML document", p.file, ErrInvalidBundle)
+	}
+	return root, nil
+}
+
+func (p *docParser) mapping(node *yaml.Node, context string, allowed ...string) (map[string]*yaml.Node, []string, error) {
+	node = derefNode(node)
+	if node == nil || node.Kind != yaml.MappingNode {
+		return nil, nil, p.invalid(node, "%s must be a mapping", context)
+	}
+	if len(node.Content)%2 != 0 {
+		return nil, nil, p.invalid(node, "%s is not a valid mapping", context)
+	}
+	known := make(map[string]struct{}, len(allowed))
+	for _, key := range allowed {
+		known[key] = struct{}{}
+	}
+	values := make(map[string]*yaml.Node, len(node.Content)/2)
+	order := make([]string, 0, len(node.Content)/2)
+	for i := 0; i < len(node.Content); i += 2 {
+		keyNode := derefNode(node.Content[i])
+		valueNode := node.Content[i+1]
+		if keyNode == nil || keyNode.Kind != yaml.ScalarNode {
+			return nil, nil, p.invalid(keyNode, "%s keys must be strings", context)
+		}
+		key := keyNode.Value
+		if _, duplicate := values[key]; duplicate {
+			return nil, nil, p.invalid(keyNode, "duplicate field %q in %s", key, context)
+		}
+		if len(known) > 0 {
+			if _, ok := known[key]; !ok {
+				return nil, nil, p.invalid(keyNode, "unknown field %q in %s", key, context)
+			}
+		}
+		values[key] = valueNode
+		order = append(order, key)
+	}
+	return values, order, nil
+}
+
+func (p *docParser) nodeString(node *yaml.Node, field string) (string, error) {
+	node = derefNode(node)
+	if node == nil || node.Kind != yaml.ScalarNode {
+		return "", p.invalid(node, "%s must be a string", field)
+	}
+	switch node.Tag {
+	case "!!null", "!!bool", "!!int", "!!float":
+		return "", p.invalid(node, "%s must be a string", field)
+	}
+	return node.Value, nil
+}
+
+func (p *docParser) nodeInt(node *yaml.Node, field string) (int, error) {
+	node = derefNode(node)
+	if node == nil || node.Kind != yaml.ScalarNode || node.Tag != "!!int" {
+		return 0, p.invalid(node, "%s must be an integer", field)
+	}
+	value, err := strconv.Atoi(strings.TrimSpace(node.Value))
+	if err != nil {
+		return 0, p.invalid(node, "%s must be an integer", field)
+	}
+	return value, nil
+}
+
+func (p *docParser) nodeBool(node *yaml.Node, field string) (bool, error) {
+	node = derefNode(node)
+	if node == nil || node.Kind != yaml.ScalarNode || node.Tag != "!!bool" {
+		return false, p.invalid(node, "%s must be a boolean", field)
+	}
+	value, err := strconv.ParseBool(strings.ToLower(strings.TrimSpace(node.Value)))
+	if err != nil {
+		return false, p.invalid(node, "%s must be a boolean", field)
+	}
+	return value, nil
+}
+
+func (p *docParser) nodeStringList(node *yaml.Node, field string) ([]string, error) {
+	node = derefNode(node)
+	if node == nil || node.Kind != yaml.SequenceNode {
+		return nil, p.invalid(node, "%s must be a list of strings", field)
+	}
+	out := make([]string, 0, len(node.Content))
+	for i, item := range node.Content {
+		text, err := p.nodeString(item, fmt.Sprintf("%s[%d]", field, i))
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, text)
+	}
+	return out, nil
+}
+
+func (p *docParser) nodeTrimmedStringList(node *yaml.Node, field string) ([]string, error) {
+	node = derefNode(node)
+	if node == nil || node.Kind != yaml.SequenceNode {
+		return nil, p.invalid(node, "%s must be a list of strings", field)
+	}
+	out := make([]string, 0, len(node.Content))
+	for i, item := range node.Content {
+		text, err := p.nodeString(item, fmt.Sprintf("%s[%d]", field, i))
+		if err != nil {
+			return nil, err
+		}
+		trimmed := strings.TrimSpace(text)
+		if trimmed == "" {
+			return nil, p.invalid(item, "%s[%d] must not be empty", field, i)
+		}
+		out = append(out, trimmed)
+	}
+	return out, nil
+}
+
+func (p *docParser) nodeAny(node *yaml.Node) (any, error) {
+	node = derefNode(node)
+	if node == nil {
+		return nil, nil
+	}
+	switch node.Kind {
+	case yaml.ScalarNode:
+		switch node.Tag {
+		case "!!null":
+			return nil, nil
+		case "!!bool":
+			value, err := strconv.ParseBool(strings.ToLower(strings.TrimSpace(node.Value)))
+			if err != nil {
+				return nil, p.invalid(node, "invalid boolean %q", node.Value)
+			}
+			return value, nil
+		case "!!int":
+			value, err := strconv.ParseInt(strings.TrimSpace(node.Value), 0, 64)
+			if err != nil {
+				return nil, p.invalid(node, "invalid integer %q", node.Value)
+			}
+			return value, nil
+		case "!!float":
+			value, err := strconv.ParseFloat(strings.TrimSpace(node.Value), 64)
+			if err != nil {
+				return nil, p.invalid(node, "invalid float %q", node.Value)
+			}
+			return value, nil
+		default:
+			return node.Value, nil
+		}
+	case yaml.SequenceNode:
+		out := make([]any, 0, len(node.Content))
+		for _, item := range node.Content {
+			value, err := p.nodeAny(item)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, value)
+		}
+		return out, nil
+	case yaml.MappingNode:
+		values, _, err := p.mapping(node, "value")
+		if err != nil {
+			return nil, err
+		}
+		out := make(map[string]any, len(values))
+		for key, item := range values {
+			value, err := p.nodeAny(item)
+			if err != nil {
+				return nil, err
+			}
+			out[key] = value
+		}
+		return out, nil
+	default:
+		return nil, p.invalid(node, "unsupported YAML node")
+	}
+}
+
+// parsedDocument is the result of parsing one YAML file before logical merge.
+type parsedDocument struct {
+	Bundle    *Bundle
+	LegacyJob bool
+}
+
+func parseDocumentOnly(file string, src []byte) (*parsedDocument, error) {
+	if strings.TrimSpace(file) == "" {
+		file = "<input>"
+	}
+	p := &docParser{file: file}
+	root, err := p.parseRoot(src)
+	if err != nil {
+		return nil, err
+	}
+	raw, _, err := p.mapping(root, "document")
+	if err != nil {
+		return nil, err
+	}
+	if isBundleDocument(raw) {
+		bundle, err := p.parseBundleRoot(root)
+		if err != nil {
+			return nil, err
+		}
+		return &parsedDocument{Bundle: bundle}, nil
+	}
+	jobDef, err := p.parseJobMapping(root, "job", true)
+	if err != nil {
+		return nil, err
+	}
+	spec := JobSpec{JobYAML: *jobDef, SourceLocation: p.location(root)}
+	bundle := &Bundle{Version: BundleYAMLSchemaVersion, Jobs: []JobSpec{spec}}
+	return &parsedDocument{Bundle: bundle, LegacyJob: true}, nil
+}
+
+func isBundleDocument(raw map[string]*yaml.Node) bool {
+	for _, key := range []string{"repositories", "sources", "backups", "jobs"} {
+		if _, ok := raw[key]; ok {
+			return true
+		}
+	}
+	if hooks, ok := raw["hooks"]; ok {
+		if node := derefNode(hooks); node != nil && node.Kind == yaml.SequenceNode {
+			return true
+		}
+	}
+	if _, ok := raw["name"]; ok {
+		return false
+	}
+	if _, ok := raw["steps"]; ok {
+		return false
+	}
+	if hooks, ok := raw["hooks"]; ok {
+		if node := derefNode(hooks); node != nil && node.Kind == yaml.MappingNode {
+			return false
+		}
+	}
+	// A version-only or unknown-key document is parsed as a bundle so top-level
+	// unknown fields produce bundle diagnostics.
+	return true
+}
+
+func (p *docParser) parseBundleRoot(root *yaml.Node) (*Bundle, error) {
+	top, _, err := p.mapping(root, "bundle", "version", "repositories", "sources", "backups", "hooks", "jobs")
+	if err != nil {
+		return nil, err
+	}
+	bundle := &Bundle{Version: BundleYAMLSchemaVersion}
+	versionNode, ok := top["version"]
+	if !ok {
+		return nil, p.invalid(root, "version is required")
+	}
+	version, err := p.nodeInt(versionNode, "version")
+	if err != nil {
+		return nil, err
+	}
+	if version != BundleYAMLSchemaVersion {
+		return nil, p.invalid(versionNode, "version must be %d (got %d)", BundleYAMLSchemaVersion, version)
+	}
+	bundle.Version = version
+
+	if node, ok := top["repositories"]; ok {
+		items, err := p.sequenceItems(node, "repositories")
+		if err != nil {
+			return nil, err
+		}
+		bundle.Repositories = make([]RepositorySpec, 0, len(items))
+		for i, item := range items {
+			spec, err := p.parseRepository(item, fmt.Sprintf("repositories[%d]", i))
+			if err != nil {
+				return nil, err
+			}
+			bundle.Repositories = append(bundle.Repositories, spec)
+		}
+	}
+	if node, ok := top["sources"]; ok {
+		items, err := p.sequenceItems(node, "sources")
+		if err != nil {
+			return nil, err
+		}
+		bundle.Sources = make([]SourceSpec, 0, len(items))
+		for i, item := range items {
+			spec, err := p.parseSource(item, fmt.Sprintf("sources[%d]", i))
+			if err != nil {
+				return nil, err
+			}
+			bundle.Sources = append(bundle.Sources, spec)
+		}
+	}
+	if node, ok := top["backups"]; ok {
+		items, err := p.sequenceItems(node, "backups")
+		if err != nil {
+			return nil, err
+		}
+		bundle.Backups = make([]BackupSpec, 0, len(items))
+		for i, item := range items {
+			spec, err := p.parseBackup(item, fmt.Sprintf("backups[%d]", i))
+			if err != nil {
+				return nil, err
+			}
+			bundle.Backups = append(bundle.Backups, spec)
+		}
+	}
+	if node, ok := top["hooks"]; ok {
+		items, err := p.sequenceItems(node, "hooks")
+		if err != nil {
+			return nil, err
+		}
+		bundle.Hooks = make([]HookSpec, 0, len(items))
+		for i, item := range items {
+			spec, err := p.parseHook(item, fmt.Sprintf("hooks[%d]", i))
+			if err != nil {
+				return nil, err
+			}
+			bundle.Hooks = append(bundle.Hooks, spec)
+		}
+	}
+	if node, ok := top["jobs"]; ok {
+		items, err := p.sequenceItems(node, "jobs")
+		if err != nil {
+			return nil, err
+		}
+		bundle.Jobs = make([]JobSpec, 0, len(items))
+		for i, item := range items {
+			context := fmt.Sprintf("jobs[%d]", i)
+			def, err := p.parseJobMapping(item, context, false)
+			if err != nil {
+				return nil, err
+			}
+			bundle.Jobs = append(bundle.Jobs, JobSpec{
+				JobYAML:        *def,
+				SourceLocation: p.location(item),
+			})
+		}
+	}
+	return bundle, nil
+}
+
+func (p *docParser) sequenceItems(node *yaml.Node, context string) ([]*yaml.Node, error) {
+	node = derefNode(node)
+	if node == nil {
+		return nil, nil
+	}
+	if node.Kind == yaml.ScalarNode && node.Tag == "!!null" {
+		return nil, nil
+	}
+	if node.Kind != yaml.SequenceNode {
+		return nil, p.invalid(node, "%s must be a list", context)
+	}
+	return node.Content, nil
+}
+
+func (p *docParser) parseRepository(item *yaml.Node, context string) (RepositorySpec, error) {
+	fields, _, err := p.mapping(item, context, "name", "type", "location", "password")
+	if err != nil {
+		return RepositorySpec{}, err
+	}
+	spec := RepositorySpec{SourceLocation: p.location(item)}
+	nameNode, ok := fields["name"]
+	if !ok {
+		return spec, p.invalid(item, "%s.name is required", context)
+	}
+	name, err := p.nodeString(nameNode, context+".name")
+	if err != nil {
+		return spec, err
+	}
+	spec.Name = strings.TrimSpace(name)
+	if spec.Name == "" {
+		return spec, p.invalid(nameNode, "%s.name must not be empty", context)
+	}
+	typeNode, ok := fields["type"]
+	if !ok {
+		return spec, p.invalid(item, "%s.type is required", context)
+	}
+	repoType, err := p.nodeString(typeNode, context+".type")
+	if err != nil {
+		return spec, err
+	}
+	spec.Type = strings.TrimSpace(repoType)
+	locationNode, ok := fields["location"]
+	if !ok {
+		return spec, p.invalid(item, "%s.location is required", context)
+	}
+	location, err := p.nodeString(locationNode, context+".location")
+	if err != nil {
+		return spec, err
+	}
+	spec.Location = strings.TrimSpace(location)
+	if spec.Location == "" {
+		return spec, p.invalid(locationNode, "%s.location must not be empty", context)
+	}
+	if node, ok := fields["password"]; ok {
+		password, err := p.nodeString(node, context+".password")
+		if err != nil {
+			return spec, err
+		}
+		spec.Password = password
+	}
+	return spec, nil
+}
+
+func (p *docParser) parseSource(item *yaml.Node, context string) (SourceSpec, error) {
+	fields, _, err := p.mapping(item, context, "name", "paths", "excludes")
+	if err != nil {
+		return SourceSpec{}, err
+	}
+	spec := SourceSpec{SourceLocation: p.location(item)}
+	nameNode, ok := fields["name"]
+	if !ok {
+		return spec, p.invalid(item, "%s.name is required", context)
+	}
+	name, err := p.nodeString(nameNode, context+".name")
+	if err != nil {
+		return spec, err
+	}
+	spec.Name = strings.TrimSpace(name)
+	if spec.Name == "" {
+		return spec, p.invalid(nameNode, "%s.name must not be empty", context)
+	}
+	pathsNode, ok := fields["paths"]
+	if !ok {
+		return spec, p.invalid(item, "%s.paths is required", context)
+	}
+	paths, err := p.nodeTrimmedStringList(pathsNode, context+".paths")
+	if err != nil {
+		return spec, err
+	}
+	if len(paths) == 0 {
+		return spec, p.invalid(pathsNode, "%s.paths must not be empty", context)
+	}
+	spec.Paths = paths
+	if node, ok := fields["excludes"]; ok {
+		excludes, err := p.nodeTrimmedStringList(node, context+".excludes")
+		if err != nil {
+			return spec, err
+		}
+		spec.Excludes = excludes
+	}
+	return spec, nil
+}
+
+func (p *docParser) parseBackup(item *yaml.Node, context string) (BackupSpec, error) {
+	fields, _, err := p.mapping(item, context, "name", "repo_name", "source_name", "tags", "retention", "on")
+	if err != nil {
+		return BackupSpec{}, err
+	}
+	spec := BackupSpec{SourceLocation: p.location(item)}
+	for _, field := range []struct {
+		key string
+		dst *string
+	}{
+		{"name", &spec.Name},
+		{"repo_name", &spec.RepoName},
+		{"source_name", &spec.SourceName},
+	} {
+		node, ok := fields[field.key]
+		if !ok {
+			return spec, p.invalid(item, "%s.%s is required", context, field.key)
+		}
+		text, err := p.nodeString(node, context+"."+field.key)
+		if err != nil {
+			return spec, err
+		}
+		*field.dst = strings.TrimSpace(text)
+		if *field.dst == "" {
+			return spec, p.invalid(node, "%s.%s must not be empty", context, field.key)
+		}
+	}
+	if node, ok := fields["tags"]; ok {
+		tags, err := p.nodeTrimmedStringList(node, context+".tags")
+		if err != nil {
+			return spec, err
+		}
+		spec.Tags = tags
+	}
+	if node, ok := fields["retention"]; ok {
+		retention, err := p.parseRetention(node, context+".retention")
+		if err != nil {
+			return spec, err
+		}
+		spec.Retention = retention
+	}
+	if node, ok := fields["on"]; ok {
+		on, err := p.parseOn(node, context+".on")
+		if err != nil {
+			return spec, err
+		}
+		spec.On = on
+	}
+	return spec, nil
+}
+
+func (p *docParser) parseRetention(node *yaml.Node, context string) (RetentionSpec, error) {
+	fields, _, err := p.mapping(node, context, "keep_last", "keep_daily", "keep_weekly", "keep_monthly")
+	if err != nil {
+		return RetentionSpec{}, err
+	}
+	retention := RetentionSpec{}
+	for _, field := range []struct {
+		key string
+		dst *int
+	}{
+		{"keep_last", &retention.KeepLast},
+		{"keep_daily", &retention.KeepDaily},
+		{"keep_weekly", &retention.KeepWeekly},
+		{"keep_monthly", &retention.KeepMonthly},
+	} {
+		valueNode, ok := fields[field.key]
+		if !ok {
+			continue
+		}
+		value, err := p.nodeInt(valueNode, context+"."+field.key)
+		if err != nil {
+			return RetentionSpec{}, err
+		}
+		if value < 0 {
+			return RetentionSpec{}, p.invalid(valueNode, "%s.%s must not be negative", context, field.key)
+		}
+		*field.dst = value
+	}
+	return retention, nil
+}
+
+func (p *docParser) parseOn(node *yaml.Node, context string) (*job.JobOn, error) {
+	fields, _, err := p.mapping(node, context, "cron", "timezone", "overlap")
+	if err != nil {
+		return nil, err
+	}
+	on := &job.JobOn{}
+	for _, field := range []struct {
+		key string
+		dst *string
+	}{
+		{"cron", &on.Cron},
+		{"timezone", &on.Timezone},
+		{"overlap", &on.Overlap},
+	} {
+		valueNode, ok := fields[field.key]
+		if !ok {
+			continue
+		}
+		value, err := p.nodeString(valueNode, context+"."+field.key)
+		if err != nil {
+			return nil, err
+		}
+		*field.dst = value
+	}
+	normalized, err := job.NormalizeOn(on)
+	if err != nil {
+		return nil, p.invalidWrapped(node, err)
+	}
+	return normalized, nil
+}
+
+func (p *docParser) parseHook(item *yaml.Node, context string) (HookSpec, error) {
+	fields, _, err := p.mapping(item, context, "name", "enabled", "http")
+	if err != nil {
+		return HookSpec{}, err
+	}
+	spec := HookSpec{Enabled: true, SourceLocation: p.location(item)}
+	nameNode, ok := fields["name"]
+	if !ok {
+		return spec, p.invalid(item, "%s.name is required", context)
+	}
+	name, err := p.nodeString(nameNode, context+".name")
+	if err != nil {
+		return spec, err
+	}
+	spec.Name = strings.TrimSpace(name)
+	if spec.Name == "" {
+		return spec, p.invalid(nameNode, "%s.name must not be empty", context)
+	}
+	if node, ok := fields["enabled"]; ok {
+		enabled, err := p.nodeBool(node, context+".enabled")
+		if err != nil {
+			return spec, err
+		}
+		spec.Enabled = enabled
+	}
+	httpNode, ok := fields["http"]
+	if !ok {
+		return spec, p.invalid(item, "%s.http is required", context)
+	}
+	httpFields, _, err := p.mapping(httpNode, context+".http",
+		"url", "method", "headers", "body_template", "secret_header", "secret_prefix", "secret")
+	if err != nil {
+		return spec, err
+	}
+	urlNode, ok := httpFields["url"]
+	if !ok {
+		return spec, p.invalid(httpNode, "%s.http.url is required", context)
+	}
+	url, err := p.nodeString(urlNode, context+".http.url")
+	if err != nil {
+		return spec, err
+	}
+	spec.HTTP.URL = strings.TrimSpace(url)
+	if spec.HTTP.URL == "" {
+		return spec, p.invalid(urlNode, "%s.http.url must not be empty", context)
+	}
+	for _, field := range []struct {
+		key string
+		dst *string
+	}{
+		{"method", &spec.HTTP.Method},
+		{"body_template", &spec.HTTP.BodyTemplate},
+		{"secret_header", &spec.HTTP.SecretHeader},
+		{"secret_prefix", &spec.HTTP.SecretPrefix},
+		{"secret", &spec.HTTP.Secret},
+	} {
+		valueNode, ok := httpFields[field.key]
+		if !ok {
+			continue
+		}
+		value, err := p.nodeString(valueNode, context+".http."+field.key)
+		if err != nil {
+			return spec, err
+		}
+		*field.dst = value
+	}
+	if headersNode, ok := httpFields["headers"]; ok {
+		node := derefNode(headersNode)
+		if node == nil || node.Kind != yaml.MappingNode {
+			return spec, p.invalid(node, "%s.http.headers must be a mapping", context)
+		}
+		if len(node.Content)%2 != 0 {
+			return spec, p.invalid(node, "%s.http.headers is not a valid mapping", context)
+		}
+		spec.HTTP.Headers = make(map[string]string, len(node.Content)/2)
+		rawSeen := make(map[string]struct{}, len(node.Content)/2)
+		canonicalSeen := make(map[string]string, len(node.Content)/2)
+		for i := 0; i < len(node.Content); i += 2 {
+			keyNode := derefNode(node.Content[i])
+			valueNode := node.Content[i+1]
+			if keyNode == nil || keyNode.Kind != yaml.ScalarNode {
+				return spec, p.invalid(keyNode, "%s.http.headers keys must be strings", context)
+			}
+			key := keyNode.Value
+			if _, duplicate := rawSeen[key]; duplicate {
+				return spec, p.invalid(keyNode, "duplicate field %q in %s.http.headers", key, context)
+			}
+			rawSeen[key] = struct{}{}
+			value, err := p.nodeString(valueNode, context+".http.headers."+key)
+			if err != nil {
+				return spec, err
+			}
+			canonical := key
+			if normalizedName, ok := canonicalHeaderName(key); ok {
+				canonical = normalizedName
+			}
+			if first, duplicate := canonicalSeen[canonical]; duplicate {
+				return spec, p.invalid(keyNode, "duplicate header %q in %s.http.headers (conflicts with %q)", key, context, first)
+			}
+			canonicalSeen[canonical] = key
+			spec.HTTP.Headers[canonical] = value
+		}
+	}
+	if err := normalizeHook(&spec); err != nil {
+		return spec, p.invalidWrapped(item, err)
+	}
+	return spec, nil
+}
+
+func (p *docParser) parseJobMapping(node *yaml.Node, context string, allowVersion bool) (*job.JobYAML, error) {
+	allowed := []string{"name", "on", "hooks", "steps"}
+	if allowVersion {
+		allowed = append([]string{"version"}, allowed...)
+	}
+	fields, _, err := p.mapping(node, context, allowed...)
+	if err != nil {
+		return nil, err
+	}
+	def := &job.JobYAML{}
+	if allowVersion {
+		if versionNode, ok := fields["version"]; ok {
+			version, err := p.nodeInt(versionNode, context+".version")
+			if err != nil {
+				return nil, err
+			}
+			def.Version = version
+		}
+	} else {
+		def.Version = BundleYAMLSchemaVersion
+	}
+	if nameNode, ok := fields["name"]; ok {
+		name, err := p.nodeString(nameNode, context+".name")
+		if err != nil {
+			return nil, err
+		}
+		def.Name = strings.TrimSpace(name)
+	}
+	if onNode, ok := fields["on"]; ok {
+		onFields, _, err := p.mapping(onNode, context+".on", "cron", "timezone", "overlap")
+		if err != nil {
+			return nil, err
+		}
+		on := &job.JobOn{}
+		if item, ok := onFields["cron"]; ok {
+			if on.Cron, err = p.nodeString(item, context+".on.cron"); err != nil {
+				return nil, err
+			}
+		}
+		if item, ok := onFields["timezone"]; ok {
+			if on.Timezone, err = p.nodeString(item, context+".on.timezone"); err != nil {
+				return nil, err
+			}
+		}
+		if item, ok := onFields["overlap"]; ok {
+			if on.Overlap, err = p.nodeString(item, context+".on.overlap"); err != nil {
+				return nil, err
+			}
+		}
+		def.On = on
+	}
+	if hooksNode, ok := fields["hooks"]; ok {
+		hookFields, _, err := p.mapping(hooksNode, context+".hooks", "on_start", "on_success", "on_failure")
+		if err != nil {
+			return nil, err
+		}
+		hooks := &job.JobHooks{}
+		if item, ok := hookFields["on_start"]; ok {
+			if hooks.OnStart, err = p.nodeStringList(item, context+".hooks.on_start"); err != nil {
+				return nil, err
+			}
+		}
+		if item, ok := hookFields["on_success"]; ok {
+			if hooks.OnSuccess, err = p.nodeStringList(item, context+".hooks.on_success"); err != nil {
+				return nil, err
+			}
+		}
+		if item, ok := hookFields["on_failure"]; ok {
+			if hooks.OnFailure, err = p.nodeStringList(item, context+".hooks.on_failure"); err != nil {
+				return nil, err
+			}
+		}
+		def.Hooks = hooks
+	}
+	if stepsNode, ok := fields["steps"]; ok {
+		stepSeq := derefNode(stepsNode)
+		if stepSeq == nil || stepSeq.Kind != yaml.SequenceNode {
+			return nil, p.invalid(stepSeq, "%s.steps must be a list", context)
+		}
+		def.Steps = make([]job.YAMLStep, 0, len(stepSeq.Content))
+		for index, item := range stepSeq.Content {
+			stepContext := fmt.Sprintf("%s.steps[%d]", context, index)
+			stepFields, _, err := p.mapping(item, stepContext,
+				"id", "uses", "needs", "with", "timeout", "retry", "continue_on")
+			if err != nil {
+				return nil, err
+			}
+			step := job.YAMLStep{}
+			if value, ok := stepFields["id"]; ok {
+				if step.ID, err = p.nodeString(value, stepContext+".id"); err != nil {
+					return nil, err
+				}
+			}
+			if value, ok := stepFields["uses"]; ok {
+				if step.Uses, err = p.nodeString(value, stepContext+".uses"); err != nil {
+					return nil, err
+				}
+			}
+			if value, ok := stepFields["needs"]; ok {
+				if step.Needs, err = p.nodeStringList(value, stepContext+".needs"); err != nil {
+					return nil, err
+				}
+				if step.Needs == nil {
+					step.Needs = []string{}
+				}
+				step.NeedsSet = true
+			}
+			if value, ok := stepFields["with"]; ok {
+				withNode, _, err := p.mapping(value, stepContext+".with")
+				if err != nil {
+					return nil, err
+				}
+				step.With = make(map[string]any, len(withNode))
+				for key, raw := range withNode {
+					decoded, err := p.nodeAny(raw)
+					if err != nil {
+						return nil, err
+					}
+					step.With[key] = decoded
+				}
+			}
+			if value, ok := stepFields["timeout"]; ok {
+				if step.Timeout, err = p.nodeString(value, stepContext+".timeout"); err != nil {
+					return nil, err
+				}
+			}
+			if value, ok := stepFields["retry"]; ok {
+				retryFields, _, err := p.mapping(value, stepContext+".retry", "limit", "interval", "backoff")
+				if err != nil {
+					return nil, err
+				}
+				retry := &job.YAMLRetry{}
+				if raw, ok := retryFields["limit"]; ok {
+					if retry.Limit, err = p.nodeInt(raw, stepContext+".retry.limit"); err != nil {
+						return nil, err
+					}
+				}
+				if raw, ok := retryFields["interval"]; ok {
+					if retry.Interval, err = p.nodeString(raw, stepContext+".retry.interval"); err != nil {
+						return nil, err
+					}
+				}
+				if raw, ok := retryFields["backoff"]; ok {
+					if retry.Backoff, err = p.nodeString(raw, stepContext+".retry.backoff"); err != nil {
+						return nil, err
+					}
+				}
+				step.Retry = retry
+			}
+			if value, ok := stepFields["continue_on"]; ok {
+				if step.ContinueOn, err = p.nodeString(value, stepContext+".continue_on"); err != nil {
+					return nil, err
+				}
+			}
+			def.Steps = append(def.Steps, step)
+		}
+	}
+	if err := job.ValidateJobYAML(def); err != nil {
+		return nil, p.invalidWrapped(node, err)
+	}
+	return def, nil
+}
