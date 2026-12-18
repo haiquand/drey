@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import CopyButton from '$lib/components/CopyButton.svelte';
+	import EntityYamlDialog from '$lib/components/EntityYamlDialog.svelte';
 	import * as Alert from '$lib/components/ui/alert';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
@@ -30,6 +31,9 @@
 	let formTarget = $state<Source | null>(null);
 	let deleteOpen = $state(false);
 	let deleteTarget = $state<Source | null>(null);
+	let yamlDialogOpen = $state(false);
+	let yamlDialogMode = $state<'view' | 'edit' | 'import'>('import');
+	let yamlTarget = $state<Source | null>(null);
 
 	onMount(() => {
 		void loadSources(sourceState, client);
@@ -49,6 +53,24 @@
 		formTarget = source;
 		formMode = 'edit';
 		formOpen = true;
+	}
+
+	function openImportYaml(): void {
+		sourceState.error = null;
+		yamlTarget = null;
+		yamlDialogMode = 'import';
+		yamlDialogOpen = true;
+	}
+
+	function openYamlDialog(source: Source, mode: 'view' | 'edit'): void {
+		sourceState.error = null;
+		yamlTarget = source;
+		yamlDialogMode = mode;
+		yamlDialogOpen = true;
+	}
+
+	async function refreshAfterYaml(): Promise<void> {
+		await loadSources(sourceState, client);
 	}
 
 	function requestDelete(source: Source): void {
@@ -93,7 +115,10 @@
 				path and exclude changes stay in one place.
 			</p>
 		</div>
-		<Button onclick={openCreate}>Add source</Button>
+		<div class="flex flex-wrap gap-2">
+			<Button variant="outline" onclick={openImportYaml}>Import YAML</Button>
+			<Button onclick={openCreate}>Add source</Button>
+		</div>
 	</div>
 
 	{#if sourceState.error}
@@ -132,10 +157,10 @@
 			{:else}
 				<ul class="divide-y divide-slate-200 dark:divide-slate-800">
 					{#each sourceState.sources as source (source.id)}
-						<li>
+						<li class="flex items-start gap-2">
 							<button
 								type="button"
-								class="w-full cursor-pointer p-4 text-left transition hover:bg-slate-50 dark:hover:bg-slate-800/60 {sourceState.selectedId ===
+								class="w-full flex-1 cursor-pointer p-4 text-left transition hover:bg-slate-50 dark:hover:bg-slate-800/60 {sourceState.selectedId ===
 								source.id
 									? 'bg-indigo-50/70 dark:bg-indigo-500/10'
 									: ''}"
@@ -153,6 +178,22 @@
 									managed by {source.managed_by}
 								</p>
 							</button>
+							<div class="flex shrink-0 flex-col gap-1 p-2">
+								<Button
+									variant="outline"
+									size="sm"
+									onclick={() => openYamlDialog(source, 'view')}
+								>
+									View YAML
+								</Button>
+								<Button
+									variant="outline"
+									size="sm"
+									onclick={() => openYamlDialog(source, 'edit')}
+								>
+									Edit YAML
+								</Button>
+							</div>
 						</li>
 					{/each}
 				</ul>
@@ -238,6 +279,15 @@
 	error={sourceState.error}
 	browseTree={client.browseTree}
 	onSubmit={submitSource}
+/>
+
+<EntityYamlDialog
+	bind:open={yamlDialogOpen}
+	mode={yamlDialogMode}
+	kind="sources"
+	entityId={yamlTarget?.id ?? null}
+	entityName={yamlTarget?.name ?? null}
+	onSaved={refreshAfterYaml}
 />
 
 <ConfirmDialog

@@ -6,6 +6,7 @@
 	import Button from '$lib/components/Button.svelte';
 	import Card from '$lib/components/Card.svelte';
 	import CopyButton from '$lib/components/CopyButton.svelte';
+	import EntityYamlDialog from '$lib/components/EntityYamlDialog.svelte';
 	import { api as apiClient } from '$lib/api/client';
 	import { createBackupsApi } from '$lib/backups/client';
 	import {
@@ -37,6 +38,9 @@
 	let deleteOpen = $state(false);
 	let deleteTarget = $state<Backup | null>(null);
 	let defaultTimezone = $state(resolveDefaultTimezone(undefined));
+	let yamlDialogOpen = $state(false);
+	let yamlDialogMode = $state<'view' | 'edit' | 'import'>('import');
+	let yamlTarget = $state<Backup | null>(null);
 
 	onMount(() => {
 		void Promise.all([loadBackups(backupsState, api), loadDefaultTimezone()]);
@@ -64,6 +68,24 @@
 		formTarget = backup;
 		formMode = 'edit';
 		formOpen = true;
+	}
+
+	function openImportYaml(): void {
+		backupsState.error = null;
+		yamlTarget = null;
+		yamlDialogMode = 'import';
+		yamlDialogOpen = true;
+	}
+
+	function openYamlDialog(backup: Backup, mode: 'view' | 'edit'): void {
+		backupsState.error = null;
+		yamlTarget = backup;
+		yamlDialogMode = mode;
+		yamlDialogOpen = true;
+	}
+
+	async function refreshAfterYaml(): Promise<void> {
+		await loadBackups(backupsState, api);
 	}
 
 	function requestDelete(backup: Backup): void {
@@ -108,9 +130,12 @@
 				demand and follow it live.
 			</p>
 		</div>
-		<Button onclick={openCreate} disabled={backupsState.repositories.length === 0}>
-			Create backup
-		</Button>
+		<div class="flex flex-wrap gap-2">
+			<Button variant="outline" onclick={openImportYaml}>Import YAML</Button>
+			<Button onclick={openCreate} disabled={backupsState.repositories.length === 0}>
+				Create backup
+			</Button>
+		</div>
 	</div>
 
 	{#if backupsState.error}
@@ -170,6 +195,12 @@
 								disabled={backupsState.runningBackupId !== null}
 							>
 								{backupsState.runningBackupId === backup.id ? 'Starting…' : 'Run backup'}
+							</Button>
+							<Button variant="outline" size="sm" onclick={() => openYamlDialog(backup, 'view')}>
+								View YAML
+							</Button>
+							<Button variant="outline" size="sm" onclick={() => openYamlDialog(backup, 'edit')}>
+								Edit YAML
 							</Button>
 							<Button variant="outline" size="sm" onclick={() => openEdit(backup)}>Edit</Button>
 							<Button variant="danger" size="sm" onclick={() => requestDelete(backup)}>Delete</Button>
@@ -247,6 +278,15 @@
 	saving={backupsState.mutating}
 	error={backupsState.error}
 	onSubmit={submitBackup}
+/>
+
+<EntityYamlDialog
+	bind:open={yamlDialogOpen}
+	mode={yamlDialogMode}
+	kind="backups"
+	entityId={yamlTarget?.id ?? null}
+	entityName={yamlTarget?.name ?? null}
+	onSaved={refreshAfterYaml}
 />
 
 <ConfirmDialog

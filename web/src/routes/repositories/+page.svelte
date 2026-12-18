@@ -5,6 +5,7 @@
 	import Button from '$lib/components/Button.svelte';
 	import Card from '$lib/components/Card.svelte';
 	import CopyButton from '$lib/components/CopyButton.svelte';
+	import EntityYamlDialog from '$lib/components/EntityYamlDialog.svelte';
 	import { api } from '$lib/api/client';
 	import { createRepositoriesApi } from '$lib/repositories/client';
 	import {
@@ -47,6 +48,9 @@
 	let revealPlaintext = $state<string | null>(null);
 	let revealTokenName = $state('Agent token');
 	let defaultRepoDir = $state('');
+	let yamlDialogOpen = $state(false);
+	let yamlDialogMode = $state<'view' | 'edit' | 'import'>('import');
+	let yamlTarget = $state<Repository | null>(null);
 
 	const dateFormatter = new Intl.DateTimeFormat(undefined, {
 		dateStyle: 'medium',
@@ -110,6 +114,33 @@
 		formTarget = selected;
 		formMode = 'edit';
 		formOpen = true;
+	}
+
+	function openImportYaml(): void {
+		repoState.error = null;
+		yamlTarget = null;
+		yamlDialogMode = 'import';
+		yamlDialogOpen = true;
+	}
+
+	function openYamlDialog(repository: Repository, mode: 'view' | 'edit'): void {
+		repoState.error = null;
+		yamlTarget = repository;
+		yamlDialogMode = mode;
+		yamlDialogOpen = true;
+	}
+
+	function handleRowYamlClick(
+		event: MouseEvent,
+		repository: Repository,
+		mode: 'view' | 'edit'
+	): void {
+		event.stopPropagation();
+		openYamlDialog(repository, mode);
+	}
+
+	async function refreshAfterYaml(): Promise<void> {
+		await loadRepositories(repoState, client);
 	}
 
 	function requestDelete(): void {
@@ -180,7 +211,10 @@
 				tokens. Passwords are always masked after creation.
 			</p>
 		</div>
-		<Button onclick={openCreate}>Add repository</Button>
+		<div class="flex flex-wrap gap-2">
+			<Button variant="outline" onclick={openImportYaml}>Import YAML</Button>
+			<Button onclick={openCreate}>Add repository</Button>
+		</div>
 	</div>
 
 	{#if repoState.error}
@@ -250,6 +284,22 @@
 								<p class="mt-1 truncate text-xs text-slate-500 dark:text-slate-400">
 									Managed by {repository.managed_by}
 								</p>
+								<div class="mt-2 flex flex-wrap gap-2">
+									<Button
+										variant="outline"
+										size="sm"
+										onclick={(event) => handleRowYamlClick(event, repository, 'view')}
+									>
+										View YAML
+									</Button>
+									<Button
+										variant="outline"
+										size="sm"
+										onclick={(event) => handleRowYamlClick(event, repository, 'edit')}
+									>
+										Edit YAML
+									</Button>
+								</div>
 							</div>
 						</li>
 					{/each}
@@ -379,6 +429,15 @@
 />
 
 <TokenRevealDialog bind:open={revealOpen} tokenName={revealTokenName} plaintext={revealPlaintext} />
+
+<EntityYamlDialog
+	bind:open={yamlDialogOpen}
+	mode={yamlDialogMode}
+	kind="repos"
+	entityId={yamlTarget?.id ?? null}
+	entityName={yamlTarget?.name ?? null}
+	onSaved={refreshAfterYaml}
+/>
 
 <ConfirmDialog
 	bind:open={revokeOpen}
