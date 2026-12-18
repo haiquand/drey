@@ -7,7 +7,7 @@ import (
 	"io"
 	"os"
 
-	"github.com/haiquand/drey/internal/core/job"
+	"github.com/haiquand/drey/internal/core/declarative"
 )
 
 const cliUsage = "usage: drey-server <serve|fmt|lint>"
@@ -35,7 +35,12 @@ func runFmtCommand(args []string, stdin io.Reader, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	formatted, err := job.FormatYAML(src)
+	var formatted []byte
+	if target == "-" {
+		formatted, err = declarative.FormatYAML(src)
+	} else {
+		formatted, err = declarative.FormatYAMLFile(target, src)
+	}
 	if err != nil {
 		return err
 	}
@@ -51,23 +56,34 @@ func runFmtCommand(args []string, stdin io.Reader, stdout io.Writer) error {
 	return nil
 }
 
-// runLintCommand implements `drey-server lint <file|->`.
+// runLintCommand implements `drey-server lint [file_or_dir...]`. With no
+// arguments it scans the current directory (`.`). A single `-` reads and lints
+// stdin as Bundle YAML v1 or legacy single-Job YAML.
 func runLintCommand(args []string, stdin io.Reader, _ io.Writer) error {
 	flags := flag.NewFlagSet("drey-server lint", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	if err := flags.Parse(args); err != nil {
 		return fmt.Errorf("lint: %w", err)
 	}
-	if flags.NArg() != 1 {
-		return errors.New("usage: drey-server lint <file|->")
+	paths := flags.Args()
+	if len(paths) == 0 {
+		if err := declarative.LintDir("."); err != nil {
+			return fmt.Errorf("lint .: %w", err)
+		}
+		return nil
 	}
-	target := flags.Arg(0)
-	src, _, err := readCLIInput(target, stdin)
-	if err != nil {
+	if len(paths) == 1 && paths[0] == "-" {
+		src, _, err := readCLIInput("-", stdin)
+		if err != nil {
+			return err
+		}
+		if err := declarative.LintYAML(src); err != nil {
+			return fmt.Errorf("lint -: %w", err)
+		}
+		return nil
+	}
+	if err := declarative.LintPaths(paths); err != nil {
 		return err
-	}
-	if err := job.LintYAML(src); err != nil {
-		return fmt.Errorf("lint %s: %w", target, err)
 	}
 	return nil
 }
