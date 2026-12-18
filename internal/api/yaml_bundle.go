@@ -217,8 +217,21 @@ func (s *Server) preflightCompileJobs(ctx context.Context, bundle *declarative.B
 	resolver := newBundlePreflightResolver(ctx, s.store, bundle)
 	for i := range bundle.Jobs {
 		spec := bundle.Jobs[i]
-		if _, err := job.CompileJobYAML(ctx, &spec.JobYAML, resolver); err != nil {
+		compiled, err := job.CompileJobYAML(ctx, &spec.JobYAML, resolver)
+		if err != nil {
 			return huma.Error400BadRequest("invalid job YAML for " + spec.Name + ": " + err.Error())
+		}
+		for _, step := range compiled.Steps {
+			if id, ok := step.Params["backup_id"].(string); ok && strings.TrimSpace(id) != "" {
+				if _, err := resolver.ResolveBackupNameByID(ctx, strings.TrimSpace(id)); err != nil {
+					return huma.Error400BadRequest("invalid job YAML for " + spec.Name + ": step " + step.ID + " references unknown backup_id: " + err.Error())
+				}
+			}
+			if id, ok := step.Params["repo_id"].(string); ok && strings.TrimSpace(id) != "" {
+				if _, err := resolver.ResolveRepoNameByID(ctx, strings.TrimSpace(id)); err != nil {
+					return huma.Error400BadRequest("invalid job YAML for " + spec.Name + ": step " + step.ID + " references unknown repo_id: " + err.Error())
+				}
+			}
 		}
 	}
 	return nil

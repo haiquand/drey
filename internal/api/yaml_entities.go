@@ -817,6 +817,9 @@ func (s *Server) probeRepositoryOnboarding(ctx context.Context, spec declarative
 	if err != nil {
 		return nil, err
 	}
+	if existing != nil && repoType != existing.Type {
+		return nil, huma.Error400BadRequest("repository type cannot be changed")
+	}
 	onboarding := &repositoryOnboarding{spec: spec, repoType: repoType, location: location, existing: existing}
 	if repoType == store.RepoTypeREST {
 		if existing != nil {
@@ -929,6 +932,9 @@ func (s *Server) materializeRepository(ctx context.Context, onboarding *reposito
 		s.invalidateRepo(created.Name)
 		s.invalidateSnapshots(created.ID)
 		return created, nil
+	}
+	if onboarding.existing.Type != onboarding.repoType {
+		return nil, huma.Error400BadRequest("repository type cannot be changed")
 	}
 	name := spec.Name
 	params := store.UpdateRepositoryParams{Name: &name, Location: &onboarding.location}

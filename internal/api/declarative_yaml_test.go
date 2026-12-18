@@ -724,3 +724,202 @@ func TestIssue96StateExposesAllowInitNonemptyDir(t *testing.T) {
 		t.Fatal("allow_init_nonempty_dir = false, want true")
 	}
 }
+
+func TestIssue96RepositoryTypeDriftRejected(t *testing.T) {
+	directions := []struct {
+		name        string
+		original    store.RepoType
+		other       store.RepoType
+		originalLoc string
+		otherLoc    string
+	}{
+		{
+			name:        "local to rest",
+			original:    store.RepoTypeLocal,
+			other:       store.RepoTypeREST,
+			originalLoc: filepath.Join(t.TempDir(), "original-local"),
+			otherLoc:    "rest:https://example.test/type-drift",
+		},
+		{
+			name:        "rest to local",
+			original:    store.RepoTypeREST,
+			other:       store.RepoTypeLocal,
+			originalLoc: "rest:https://example.test/original-rest",
+			otherLoc:    filepath.Join(t.TempDir(), "other-local"),
+		},
+	}
+	for _, tc := range directions {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newTestEnv(t)
+			ctx := context.Background()
+			existing, err := env.store.CreateRepository(ctx, store.CreateRepositoryParams{
+				Name:     "type-drift",
+				Type:     tc.original,
+				Location: tc.originalLoc,
+				Origin:   store.RepoOriginAttach,
+				Password: []byte("original-password"),
+			})
+			if err != nil {
+				t.Fatalf("CreateRepository() error = %v", err)
+			}
+			beforeCiphertext := append([]byte(nil), existing.Password...)
+
+			driftSpec := declarative.RepositorySpec{
+				Name:     "type-drift",
+				Type:     string(tc.other),
+				Location: tc.otherLoc,
+				Password: "new-password",
+			}
+			driftDoc, err := declarative.FormatRepositoryYAML(&driftSpec)
+			if err != nil {
+				t.Fatalf("FormatRepositoryYAML() error = %v", err)
+			}
+
+			assertNoSideEffects := func(t *testing.T, label string) {
+				t.Helper()
+				initCalls, verifyCalls, snapshotCalls, backupCalls := env.restic.counts()
+				if initCalls != 0 || verifyCalls != 0 || snapshotCalls != 0 || backupCalls != 0 {
+					t.Fatalf("%s restic calls = init %d verify %d snapshots %d backup %d, want all zero",
+						label, initCalls, verifyCalls, snapshotCalls, backupCalls)
+				}
+				repos, err := env.store.ListRepositories(ctx)
+				if err != nil {
+					t.Fatalf("ListRepositories() error = %v", err)
+				}
+				if len(repos) != 1 {
+					t.Fatalf("%s repository count = %d, want 1", label, len(repos))
+				}
+				got := repos[0]
+				if got.ID != existing.ID || got.Type != tc.original || got.Location != tc.originalLoc ||
+					!bytes.Equal(got.Password, beforeCiphertext) {
+					t.Fatalf("%s mutated existing repository: %+v", label, got)
+				}
+				if _, err := env.store.GetSourceByName(ctx, "should-not-exist"); err == nil {
+					t.Fatalf("%s created source in bundle", label)
+				}
+			}
+
+			rec := env.request(http.MethodPost, "/api/v1/repos/yaml", map[string]any{"yaml": string(driftDoc)})
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("entity POST type drift status = %d, want 400: %s", rec.Code, rec.Body.String())
+			}
+			if !strings.Contains(rec.Body.String(), "repository type cannot be changed") {
+				t.Fatalf("entity POST type drift error = %s", rec.Body.String())
+			}
+			assertNoSideEffects(t, "entity POST")
+
+			bundle, err := declarative.FormatBundleYAML(&declarative.Bundle{
+				Version:      1,
+				Repositories: []declarative.RepositorySpec{driftSpec},
+				Sources:      []declarative.SourceSpec{{Name: "should-not-exist", Paths: []string{"/data/should-not-exist"}}},
+			})
+			if err != nil {
+				t.Fatalf("FormatBundleYAML() error = %v", err)
+			}
+
+			rec = env.request(http.MethodPost, "/api/v1/yaml/plan", map[string]any{"yaml": string(bundle)})
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("plan type drift status = %d, want 400: %s", rec.Code, rec.Body.String())
+			}
+			if !strings.Contains(rec.Body.String(), "repository type cannot be changed") {
+				t.Fatalf("plan type drift error = %s", rec.Body.String())
+			}
+			assertNoSideEffects(t, "plan")
+
+			rec = env.request(http.MethodPost, "/api/v1/yaml/apply", map[string]any{"yaml": string(bundle)})
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("apply type drift status = %d, want 400: %s", rec.Code, rec.Body.String())
+			}
+			if !strings.Contains(rec.Body.String(), "repository type cannot be changed") {
+				t.Fatalf("apply type drift error = %s", rec.Body.String())
+			}
+			assertNoSideEffects(t, "apply")
+		})
+	}
+}
+
+func TestIssue96BundlePreflightRejectsDanglingExplicitIDs(t *testing.T) {
+	cases := []struct {
+		name      string
+		jobYAML   string
+		wantError string
+	}{
+		{
+			name: "dangling backup_id",
+			jobYAML: `  - name: dangling-backup-job
+    steps:
+      - id: run
+        uses: backup
+        with:
+          backup_id: missing-backup-id
+`,
+			wantError: "unknown backup_id",
+		},
+		{
+			name: "dangling repo_id",
+			jobYAML: `  - name: dangling-repo-job
+    steps:
+      - id: verify
+        uses: check
+        with:
+          repo_id: missing-repo-id
+`,
+			wantError: "unknown repo_id",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newTestEnv(t)
+			ctx := context.Background()
+			location := filepath.Join(t.TempDir(), "should-not-create")
+			bundle := fmt.Sprintf(`version: 1
+repositories:
+  - name: should-not-create
+    type: local
+    location: %s
+    password: "should-not-create-password"
+sources:
+  - name: should-not-create-source
+    paths:
+      - /data/should-not-create
+jobs:
+%s`, location, tc.jobYAML)
+
+			assertNoMutation := func(t *testing.T, label string) {
+				t.Helper()
+				initCalls, verifyCalls, snapshotCalls, backupCalls := env.restic.counts()
+				if initCalls != 0 || verifyCalls != 0 || snapshotCalls != 0 || backupCalls != 0 {
+					t.Fatalf("%s restic calls = init %d verify %d snapshots %d backup %d, want all zero",
+						label, initCalls, verifyCalls, snapshotCalls, backupCalls)
+				}
+				if repos, err := env.store.ListRepositories(ctx); err != nil || len(repos) != 0 {
+					t.Fatalf("%s repositories = %+v, %v, want none", label, repos, err)
+				}
+				if _, err := env.store.GetSourceByName(ctx, "should-not-create-source"); err == nil {
+					t.Fatalf("%s created source", label)
+				}
+				if jobs, err := env.store.ListJobs(ctx); err != nil || len(jobs) != 0 {
+					t.Fatalf("%s jobs = %+v, %v, want none", label, jobs, err)
+				}
+			}
+
+			rec := env.request(http.MethodPost, "/api/v1/yaml/plan", map[string]any{"yaml": bundle})
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("plan status = %d, want 400: %s", rec.Code, rec.Body.String())
+			}
+			if !strings.Contains(rec.Body.String(), tc.wantError) {
+				t.Fatalf("plan error = %s, want %q", rec.Body.String(), tc.wantError)
+			}
+			assertNoMutation(t, "plan")
+
+			rec = env.request(http.MethodPost, "/api/v1/yaml/apply", map[string]any{"yaml": bundle})
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("apply status = %d, want 400: %s", rec.Code, rec.Body.String())
+			}
+			if !strings.Contains(rec.Body.String(), tc.wantError) {
+				t.Fatalf("apply error = %s, want %q", rec.Body.String(), tc.wantError)
+			}
+			assertNoMutation(t, "apply")
+		})
+	}
+}
