@@ -87,3 +87,78 @@ func suggestedRepositoryName(path string) string {
 	}
 	return base
 }
+
+// RepositoryOnboardingAction is the deterministic action chosen for a local
+// declarative repository location.
+type RepositoryOnboardingAction string
+
+const (
+	// RepositoryOnboardingInit means restic init may run on the path.
+	RepositoryOnboardingInit RepositoryOnboardingAction = "init"
+	// RepositoryOnboardingAttach means an existing restic repository must be
+	// password-verified and then attached without re-initializing it.
+	RepositoryOnboardingAttach RepositoryOnboardingAction = "attach"
+	// RepositoryOnboardingBlocked means initialization is refused.
+	RepositoryOnboardingBlocked RepositoryOnboardingAction = "blocked"
+	// RepositoryOnboardingConfirm means initialization is allowed only after
+	// the operator explicitly confirms the repository name.
+	RepositoryOnboardingConfirm RepositoryOnboardingAction = "requires_confirmation"
+)
+
+// NonEmptyDirectoryWarning is the stable warning surfaced when a declarative
+// repository points at an existing non-empty directory that is not a restic
+// repository.
+const NonEmptyDirectoryWarning = "non-empty directory is not a restic repository; enable DREY_ALLOW_INIT_NONEMPTY_DIR to allow initialization"
+
+// RepositoryOnboardingPlan is the read-only classification of a local
+// repository target for declarative onboarding.
+type RepositoryOnboardingPlan struct {
+	Info                 LocalRepositoryPathInfo
+	Action               RepositoryOnboardingAction
+	Warning              string
+	RequiresConfirmation bool
+	Message              string
+}
+
+// PlanLocalRepositoryOnboarding classifies a local repository path without
+// mutating the filesystem or running restic. confirmRepoName is the optional
+// operator confirmation passed for non-empty directories.
+func PlanLocalRepositoryOnboarding(location string, allowNonEmptyDir bool, confirmRepoName, repoName string) (RepositoryOnboardingPlan, error) {
+	info, err := InspectLocalRepositoryPath(location)
+	if err != nil {
+		return RepositoryOnboardingPlan{}, err
+	}
+	plan := RepositoryOnboardingPlan{Info: info}
+	switch info.State {
+	case RepositoryPathMissing:
+		plan.Action = RepositoryOnboardingInit
+		plan.Message = "path does not exist and is safe for init"
+	case RepositoryPathEmptyDir:
+		plan.Action = RepositoryOnboardingInit
+		plan.Message = "directory is empty and safe for init"
+	case RepositoryPathResticRepository:
+		plan.Action = RepositoryOnboardingAttach
+		plan.Message = "path is an existing restic repository; verifying password before attach"
+	case RepositoryPathNonEmptyDir:
+		plan.Warning = NonEmptyDirectoryWarning
+		switch {
+		case !allowNonEmptyDir:
+			plan.Action = RepositoryOnboardingBlocked
+			plan.Message = NonEmptyDirectoryWarning
+		case confirmRepoName == "" || confirmRepoName != repoName:
+			plan.Action = RepositoryOnboardingConfirm
+			plan.RequiresConfirmation = true
+			plan.Message = "non-empty directory is not a restic repository; confirm_repo_name must match repository name " + repoName
+		default:
+			plan.Action = RepositoryOnboardingInit
+			plan.Message = "non-empty directory confirmed for init by confirm_repo_name"
+		}
+	case RepositoryPathNotDirectory:
+		plan.Action = RepositoryOnboardingBlocked
+		plan.Message = "path exists but is not a directory"
+	default:
+		plan.Action = RepositoryOnboardingBlocked
+		plan.Message = "path is not safe for init"
+	}
+	return plan, nil
+}

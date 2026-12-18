@@ -214,3 +214,281 @@ func TestCLIFmtAndLintAllBuiltInActions(t *testing.T) {
 		t.Fatalf("fmt is not idempotent:\n%s", again)
 	}
 }
+
+const cliBundleYAML = `version: 1
+
+repositories:
+  - name: local-main
+    type: local
+    location: /var/lib/drey/repo
+    password: "pw"
+
+sources:
+  - name: photos
+    paths:
+      - /data/photos
+
+hooks:
+  - name: alert
+    http:
+      url: https://example.com/hook
+
+backups:
+  - name: photos-daily
+    repo_name: local-main
+    source_name: photos
+    tags: [daily]
+
+jobs:
+  - name: nightly
+    hooks:
+      on_success: [alert]
+    steps:
+      - id: run
+        uses: backup
+        with:
+          backup_name: photos-daily
+      - id: verify
+        uses: check
+        with:
+          repo_name: local-main
+`
+
+func TestLintCommandBundleStdin(t *testing.T) {
+	var out bytes.Buffer
+	if err := runLintCommand([]string{"-"}, strings.NewReader(cliBundleYAML), &out); err != nil {
+		t.Fatalf("runLintCommand(-, bundle) error = %v", err)
+	}
+	invalid := strings.Replace(cliBundleYAML, "source_name: photos", "source_name: missing-source", 1)
+	if err := runLintCommand([]string{"-"}, strings.NewReader(invalid), &bytes.Buffer{}); err == nil {
+		t.Fatal("lint accepted bundle with missing source reference")
+	}
+	unknown := strings.Replace(cliBundleYAML, `location: /var/lib/drey/repo`, "location: /var/lib/drey/repo\n    confirm_repo_name: local-main", 1)
+	err := runLintCommand([]string{"-"}, strings.NewReader(unknown), &bytes.Buffer{})
+	if err == nil || !strings.Contains(err.Error(), "confirm_repo_name") {
+		t.Fatalf("lint unknown field error = %v", err)
+	}
+}
+
+func TestLintCommandDirectoryAndDefaultCurrentDirectory(t *testing.T) {
+	dir := t.TempDir()
+	write := func(rel, content string) {
+		t.Helper()
+		path := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+	}
+	write("shared/repos.yaml", `version: 1
+repositories:
+  - name: local-main
+    type: local
+    location: /var/lib/drey/repo
+`)
+	write("shared/sources.yaml", `version: 1
+sources:
+  - name: photos
+    paths:
+      - /data/photos
+`)
+	write("photos/pipeline.yaml", `version: 1
+hooks:
+  - name: alert
+    http:
+      url: https://example.com/hook
+backups:
+  - name: photos-daily
+    repo_name: local-main
+    source_name: photos
+jobs:
+  - name: nightly
+    hooks:
+      on_success: [alert]
+    steps:
+      - id: run
+        uses: backup
+        with:
+          backup_name: photos-daily
+      - id: verify
+        uses: check
+        with:
+          repo_name: local-main
+`)
+	if err := runLintCommand([]string{dir}, strings.NewReader(""), &bytes.Buffer{}); err != nil {
+		t.Fatalf("runLintCommand(dir) error = %v", err)
+	}
+	// 0 args scans ".".
+	t.Chdir(dir)
+	if err := runLintCommand(nil, strings.NewReader(""), &bytes.Buffer{}); err != nil {
+		t.Fatalf("runLintCommand(0 args) error = %v", err)
+	}
+	// Explicit mixed dir + file scan paths also work.
+	if err := runLintCommand([]string{filepath.Join(dir, "shared"), filepath.Join(dir, "photos", "pipeline.yaml")}, strings.NewReader(""), &bytes.Buffer{}); err != nil {
+		t.Fatalf("runLintCommand(mixed paths) error = %v", err)
+	}
+	// Duplicate across files reports both file:line locations.
+	write("photos/dup.yaml", `version: 1
+repositories:
+  - name: local-main
+    type: local
+    location: /var/lib/drey/other
+`)
+	err := runLintCommand([]string{dir}, strings.NewReader(""), &bytes.Buffer{})
+	if err == nil {
+		t.Fatal("lint accepted duplicate repository name across files")
+	}
+	for _, want := range []string{
+		filepath.Join("shared", "repos.yaml") + ":3",
+		filepath.Join("photos", "dup.yaml") + ":3",
+	} {
+		if !strings.Contains(filepath.ToSlash(err.Error()), filepath.ToSlash(want)) {
+			t.Fatalf("duplicate error missing %s: %v", want, err)
+		}
+	}
+}
+
+func TestFmtCommandBundleAndSingleJob(t *testing.T) {
+	var bundleOut bytes.Buffer
+	if err := runFmtCommand([]string{"-"}, strings.NewReader(cliBundleYAML), &bundleOut); err != nil {
+		t.Fatalf("runFmtCommand(bundle stdin) error = %v", err)
+	}
+	formatted := bundleOut.String()
+	if !strings.Contains(formatted, "version: 1\nrepositories:") {
+		t.Fatalf("formatted bundle missing canonical sections:\n%s", formatted)
+	}
+	var second bytes.Buffer
+	if err := runFmtCommand([]string{"-"}, strings.NewReader(formatted), &second); err != nil {
+		t.Fatalf("runFmtCommand(bundle second pass) error = %v", err)
+	}
+	if second.String() != formatted {
+		t.Fatalf("bundle fmt not idempotent:\n--- once ---\n%s\n--- twice ---\n%s", formatted, second.String())
+	}
+	// Single Job YAML still uses the Job renderer.
+	singleOut := bytes.Buffer{}
+	if err := runFmtCommand([]string{"-"}, strings.NewReader("version: 1\nname: legacy\nsteps:\n  - id: approve\n    uses: approval\n"), &singleOut); err != nil {
+		t.Fatalf("runFmtCommand(single job) error = %v", err)
+	}
+	if strings.Contains(singleOut.String(), "repositories:") || !strings.Contains(singleOut.String(), "name: legacy") {
+		t.Fatalf("single job output unexpected:\n%s", singleOut.String())
+	}
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "bundle.yaml")
+	if err := os.WriteFile(path, []byte(cliBundleYAML), 0o640); err != nil {
+		t.Fatalf("write fixture: %v", err)
+	}
+	if err := runFmtCommand([]string{"-w", path}, strings.NewReader(""), &bytes.Buffer{}); err != nil {
+		t.Fatalf("runFmtCommand(-w bundle) error = %v", err)
+	}
+	written, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read formatted bundle: %v", err)
+	}
+	if string(written) != formatted {
+		t.Fatalf("bundle fmt -w mismatch:\n--- got ---\n%s\n--- want ---\n%s", written, formatted)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat: %v", err)
+	}
+	if info.Mode().Perm() != 0o640 {
+		t.Fatalf("bundle fmt -w mode = %04o, want 0640", info.Mode().Perm())
+	}
+	// Unknown field in bundle is rejected by fmt.
+	bad := strings.Replace(cliBundleYAML, "source_name: photos", "source_name: photos\n    extra_field: nope", 1)
+	if err := runFmtCommand([]string{"-"}, strings.NewReader(bad), &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "extra_field") {
+		t.Fatalf("fmt unknown field error = %v", err)
+	}
+	// Unresolved cross-file references in a full Bundle are rejected by fmt.
+	unresolved := strings.Replace(cliBundleYAML, "repo_name: local-main", "repo_name: missing-repo", 1)
+	if err := runFmtCommand([]string{"-"}, strings.NewReader(unresolved), &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "unknown repository") {
+		t.Fatalf("fmt unresolved reference error = %v", err)
+	}
+}
+
+func TestFmtCommandBundleWithBackupAndRepoIDs(t *testing.T) {
+	bundle := `version: 1
+jobs:
+  - name: nightly-ids
+    steps:
+      - id: run
+        uses: backup
+        with:
+          backup_id: bkp-1
+      - id: verify
+        uses: check
+        with:
+          repo_id: repo-1
+`
+	var out bytes.Buffer
+	if err := runFmtCommand([]string{"-"}, strings.NewReader(bundle), &out); err != nil {
+		t.Fatalf("runFmtCommand(bundle ids) error = %v", err)
+	}
+	formatted := out.String()
+	for _, want := range []string{"backup_id: bkp-1", "repo_id: repo-1"} {
+		if !strings.Contains(formatted, want) {
+			t.Fatalf("formatted bundle ids missing %q:\n%s", want, formatted)
+		}
+	}
+	var second bytes.Buffer
+	if err := runFmtCommand([]string{"-"}, strings.NewReader(formatted), &second); err != nil {
+		t.Fatalf("runFmtCommand(bundle ids second pass) error = %v", err)
+	}
+	if second.String() != formatted {
+		t.Fatalf("bundle id fmt not idempotent:\n--- once ---\n%s\n--- twice ---\n%s", formatted, second.String())
+	}
+}
+
+func TestLintCommandLegacySingleJobFile(t *testing.T) {
+	dir := t.TempDir()
+	jobPath := filepath.Join(dir, "job.yaml")
+	legacy := `version: 1
+name: legacy-all-actions
+hooks:
+  on_start: [hook-start]
+  on_success: [hook-success]
+  on_failure: [hook-failure]
+steps:
+  - id: run
+    uses: backup
+    with:
+      backup_name: photos-daily
+  - id: verify
+    uses: check
+    with:
+      repo_name: repo-daily
+  - id: prune
+    uses: forget
+    with:
+      repo_name: repo-daily
+      keep_last: 3
+`
+	if err := os.WriteFile(jobPath, []byte(legacy), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := runLintCommand([]string{jobPath}, strings.NewReader(""), &bytes.Buffer{}); err != nil {
+		t.Fatalf("runLintCommand(legacy job file) error = %v", err)
+	}
+	if err := runLintCommand([]string{dir}, strings.NewReader(""), &bytes.Buffer{}); err != nil {
+		t.Fatalf("runLintCommand(dir with single legacy job) error = %v", err)
+	}
+	// Adding a second document turns on strict Bundle cross-reference checks.
+	if err := os.WriteFile(filepath.Join(dir, "other.yaml"), []byte(`version: 1
+sources:
+  - name: extra-source
+    paths:
+      - /data/extra
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := runLintCommand([]string{dir}, strings.NewReader(""), &bytes.Buffer{}); err == nil {
+		t.Fatal("lint accepted multi-file scan with unresolved legacy job references")
+	}
+	// The standalone explicit file still keeps Job YAML offline semantics.
+	if err := runLintCommand([]string{jobPath}, strings.NewReader(""), &bytes.Buffer{}); err != nil {
+		t.Fatalf("runLintCommand(explicit legacy job with sibling file) error = %v", err)
+	}
+}

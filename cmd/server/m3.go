@@ -32,6 +32,10 @@ func newM3Dependencies(st *store.Store, runner *core.Runner, bus *core.EventBus,
 }
 
 func newM3DependenciesWithRepoDir(st *store.Store, runner *core.Runner, bus *core.EventBus, restHandler interface{ InvalidateRepository(string) }, adminToken, repoDir string, logger *slog.Logger, browseRoots ...string) (*m3Dependencies, error) {
+	return newM3DependenciesWithOptions(st, runner, bus, restHandler, adminToken, repoDir, false, logger, browseRoots...)
+}
+
+func newM3DependenciesWithOptions(st *store.Store, runner *core.Runner, bus *core.EventBus, restHandler interface{ InvalidateRepository(string) }, adminToken, repoDir string, allowInitNonemptyDir bool, logger *slog.Logger, browseRoots ...string) (*m3Dependencies, error) {
 	snapshotCache := core.NewSnapshotCache(core.DefaultSnapshotCacheTTL, time.Now)
 	dispatcher := hooks.NewDispatcher(st,
 		hooks.WithLogger(logger),
@@ -61,6 +65,7 @@ func newM3DependenciesWithRepoDir(st *store.Store, runner *core.Runner, bus *cor
 		Hooks:                dispatcher,
 		SnapshotCache:        snapshotCache,
 		RepoDir:              repoDir,
+		AllowInitNonemptyDir: allowInitNonemptyDir,
 		BrowseRoots:          browseRoots,
 		Version:              versionString(),
 		AdminToken:           adminToken,

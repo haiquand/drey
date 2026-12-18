@@ -445,10 +445,63 @@ func ParseYAML(src []byte) (*JobYAML, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := validateJobYAML(job, DefaultRegistry()); err != nil {
+	if err := ValidateJobYAML(job); err != nil {
 		return nil, err
 	}
 	return job, nil
+}
+
+// ValidateJobYAML validates an already-parsed Job YAML v1 document with the
+// default action registry without mutating its inputs.
+func ValidateJobYAML(def *JobYAML) error {
+	_, err := validateJobYAML(def, DefaultRegistry())
+	return err
+}
+
+// ValidateJobYAMLWithRegistry validates an already-parsed Job YAML v1 document
+// against an explicit action registry.
+func ValidateJobYAMLWithRegistry(def *JobYAML, registry *Registry) error {
+	_, err := validateJobYAML(def, registry)
+	return err
+}
+
+// NormalizeOn validates and canonicalizes an optional `on` schedule block the
+// same way for Job and Backup YAML documents. It returns nil when on is nil.
+func NormalizeOn(on *JobOn) (*JobOn, error) {
+	if on == nil {
+		return nil, nil
+	}
+	normalized := &JobOn{
+		Cron:     strings.TrimSpace(on.Cron),
+		Timezone: strings.TrimSpace(on.Timezone),
+		Overlap:  strings.TrimSpace(on.Overlap),
+	}
+	if normalized.Cron == "" {
+		return nil, fmt.Errorf("%w: on.cron must not be empty", ErrInvalidDefinition)
+	}
+	if strings.HasPrefix(strings.ToUpper(normalized.Cron), "CRON_TZ=") {
+		return nil, fmt.Errorf("%w: on.cron must not contain CRON_TZ; use on.timezone", ErrInvalidDefinition)
+	}
+	if _, err := cronParser.Parse(normalized.Cron); err != nil {
+		return nil, fmt.Errorf("%w: on.cron %q must be a valid 5-field cron expression: %v", ErrInvalidDefinition, normalized.Cron, err)
+	}
+	if normalized.Timezone == "" {
+		normalized.Timezone = "UTC"
+	} else {
+		location, err := time.LoadLocation(normalized.Timezone)
+		if err != nil {
+			return nil, fmt.Errorf("%w: on.timezone %q is not a valid IANA timezone", ErrInvalidDefinition, normalized.Timezone)
+		}
+		normalized.Timezone = location.String()
+	}
+	switch normalized.Overlap {
+	case "":
+		normalized.Overlap = "skip"
+	case "skip", "queue":
+	default:
+		return nil, fmt.Errorf("%w: on.overlap %q must be skip or queue", ErrInvalidDefinition, normalized.Overlap)
+	}
+	return normalized, nil
 }
 
 // Prepared/validated representation -----------------------------------------
@@ -494,35 +547,9 @@ func validateJobYAML(job *JobYAML, registry *Registry) (*preparedJob, error) {
 	prepared := &preparedJob{Version: job.Version, Name: name}
 
 	if job.On != nil {
-		on := &JobOn{
-			Cron:     strings.TrimSpace(job.On.Cron),
-			Timezone: strings.TrimSpace(job.On.Timezone),
-			Overlap:  strings.TrimSpace(job.On.Overlap),
-		}
-		if on.Cron == "" {
-			return nil, fmt.Errorf("%w: on.cron must not be empty", ErrInvalidDefinition)
-		}
-		if strings.HasPrefix(strings.ToUpper(on.Cron), "CRON_TZ=") {
-			return nil, fmt.Errorf("%w: on.cron must not contain CRON_TZ; use on.timezone", ErrInvalidDefinition)
-		}
-		if _, err := cronParser.Parse(on.Cron); err != nil {
-			return nil, fmt.Errorf("%w: on.cron %q must be a valid 5-field cron expression: %v", ErrInvalidDefinition, on.Cron, err)
-		}
-		if on.Timezone == "" {
-			on.Timezone = "UTC"
-		} else {
-			location, err := time.LoadLocation(on.Timezone)
-			if err != nil {
-				return nil, fmt.Errorf("%w: on.timezone %q is not a valid IANA timezone", ErrInvalidDefinition, on.Timezone)
-			}
-			on.Timezone = location.String()
-		}
-		switch on.Overlap {
-		case "":
-			on.Overlap = "skip"
-		case "skip", "queue":
-		default:
-			return nil, fmt.Errorf("%w: on.overlap %q must be skip or queue", ErrInvalidDefinition, on.Overlap)
+		on, err := NormalizeOn(job.On)
+		if err != nil {
+			return nil, err
 		}
 		prepared.On = on
 	}

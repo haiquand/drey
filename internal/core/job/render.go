@@ -43,7 +43,15 @@ func FormatYAML(src any) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	prepared, err := validateJobYAML(parsed, DefaultRegistry())
+	return FormatJobYAML(parsed)
+}
+
+// FormatJobYAML validates an already-parsed Job YAML v1 definition offline and
+// renders its canonical normalized form. Unlike RenderYAML it never resolves
+// ids through a ReverseResolver: supplied names and ids (including backup_id
+// and repo_id) are preserved as given.
+func FormatJobYAML(def *JobYAML) ([]byte, error) {
+	prepared, err := validateJobYAML(def, DefaultRegistry())
 	if err != nil {
 		return nil, err
 	}

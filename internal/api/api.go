@@ -101,6 +101,11 @@ type Config struct {
 	// RepoDir is the default directory for managed local repositories. It is
 	// exposed by GET /api/v1/state for the init preflight UI.
 	RepoDir string
+	// AllowInitNonemptyDir allows declarative repository onboarding to run
+	// restic init on an existing non-empty directory that is not a restic
+	// repository, provided the caller confirms the repository name. It is
+	// loaded from DREY_ALLOW_INIT_NONEMPTY_DIR / --allow-init-nonempty-dir.
+	AllowInitNonemptyDir bool
 	// BrowseRoots optionally restricts GET /api/v1/fs/tree to these absolute
 	// directories (DREY_BROWSE_ROOTS). Empty defaults to "/".
 	BrowseRoots []string
@@ -121,24 +126,25 @@ type Config struct {
 
 // Server is the control plane handler.
 type Server struct {
-	store           *store.Store
-	restic          Restic
-	events          *core.EventBus
-	invalidate      InvalidateFunc
-	jobs            JobRuntime
-	schedules       ScheduleNotifier
-	hooks           HookTester
-	snapshotCache   *core.SnapshotCache
-	snapshotLoads   *snapshotFlightGroup
-	repoDir         string
-	browseRoots     []string
-	browseRootsReal []string
-	version         string
-	specVersion     string
-	adminTokenHash  [32]byte
-	authEnabled     bool
-	logger          *slog.Logger
-	shutdownTimeout time.Duration
+	store                *store.Store
+	restic               Restic
+	events               *core.EventBus
+	invalidate           InvalidateFunc
+	jobs                 JobRuntime
+	schedules            ScheduleNotifier
+	hooks                HookTester
+	snapshotCache        *core.SnapshotCache
+	snapshotLoads        *snapshotFlightGroup
+	repoDir              string
+	allowInitNonemptyDir bool
+	browseRoots          []string
+	browseRootsReal      []string
+	version              string
+	specVersion          string
+	adminTokenHash       [32]byte
+	authEnabled          bool
+	logger               *slog.Logger
+	shutdownTimeout      time.Duration
 
 	routerOnce sync.Once
 	router     http.Handler
@@ -183,27 +189,28 @@ func New(cfg Config) (*Server, error) {
 	baseCtx, cancel := context.WithCancel(context.Background())
 	adminHash := hashAdminToken(cfg.AdminToken)
 	return &Server{
-		store:           cfg.Store,
-		restic:          cfg.Restic,
-		events:          cfg.Events,
-		invalidate:      cfg.InvalidateRepository,
-		jobs:            cfg.Jobs,
-		schedules:       cfg.Schedules,
-		hooks:           cfg.Hooks,
-		snapshotCache:   cfg.SnapshotCache,
-		snapshotLoads:   newSnapshotFlightGroup(),
-		repoDir:         cfg.RepoDir,
-		browseRoots:     browseRoots,
-		browseRootsReal: browseRootsReal,
-		version:         cfg.Version,
-		specVersion:     cfg.SpecVersion,
-		adminTokenHash:  adminHash,
-		authEnabled:     cfg.AdminToken != "",
-		logger:          cfg.Logger,
-		shutdownTimeout: cfg.ShutdownTimeout,
-		baseCtx:         baseCtx,
-		cancelAll:       cancel,
-		cancels:         make(map[string]context.CancelFunc),
+		store:                cfg.Store,
+		restic:               cfg.Restic,
+		events:               cfg.Events,
+		invalidate:           cfg.InvalidateRepository,
+		jobs:                 cfg.Jobs,
+		schedules:            cfg.Schedules,
+		hooks:                cfg.Hooks,
+		snapshotCache:        cfg.SnapshotCache,
+		snapshotLoads:        newSnapshotFlightGroup(),
+		repoDir:              cfg.RepoDir,
+		allowInitNonemptyDir: cfg.AllowInitNonemptyDir,
+		browseRoots:          browseRoots,
+		browseRootsReal:      browseRootsReal,
+		version:              cfg.Version,
+		specVersion:          cfg.SpecVersion,
+		adminTokenHash:       adminHash,
+		authEnabled:          cfg.AdminToken != "",
+		logger:               cfg.Logger,
+		shutdownTimeout:      cfg.ShutdownTimeout,
+		baseCtx:              baseCtx,
+		cancelAll:            cancel,
+		cancels:              make(map[string]context.CancelFunc),
 	}, nil
 }
 
@@ -282,6 +289,7 @@ func (s *Server) buildRouter() http.Handler {
 	s.registerOperations(s.humaAPI)
 	s.registerMaintenanceOperations(s.humaAPI)
 	s.registerM3Operations(s.humaAPI)
+	s.registerYAMLOperations(s.humaAPI)
 	s.registerSourceOperations(s.humaAPI)
 	s.registerFSOperations(s.humaAPI)
 	return r

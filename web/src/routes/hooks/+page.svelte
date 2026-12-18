@@ -4,6 +4,7 @@
 	import Badge from '$lib/components/Badge.svelte';
 	import Button from '$lib/components/Button.svelte';
 	import Card from '$lib/components/Card.svelte';
+	import EntityYamlDialog from '$lib/components/EntityYamlDialog.svelte';
 	import { createHooksApi } from '$lib/hooks/client';
 	import {
 		createHook,
@@ -30,6 +31,9 @@
 	let formTarget = $state<Hook | null>(null);
 	let deleteOpen = $state(false);
 	let deleteTarget = $state<Hook | null>(null);
+	let yamlDialogOpen = $state(false);
+	let yamlDialogMode = $state<'view' | 'edit' | 'import'>('import');
+	let yamlTarget = $state<Hook | null>(null);
 
 	onMount(() => {
 		void loadHooks(hooksState, api);
@@ -61,6 +65,26 @@
 					? await updateHook(hooksState, api, formTarget.id, values)
 					: null;
 		return saved !== null;
+	}
+
+	function openImportYaml(): void {
+		hooksState.error = null;
+		hooksState.notice = null;
+		yamlTarget = null;
+		yamlDialogMode = 'import';
+		yamlDialogOpen = true;
+	}
+
+	function openYamlDialog(hook: Hook, mode: 'view' | 'edit'): void {
+		hooksState.error = null;
+		hooksState.notice = null;
+		yamlTarget = hook;
+		yamlDialogMode = mode;
+		yamlDialogOpen = true;
+	}
+
+	async function refreshAfterYaml(): Promise<void> {
+		await loadHooks(hooksState, api);
 	}
 
 	function requestDelete(hook: Hook): void {
@@ -105,7 +129,10 @@
 				and never returned by the API.
 			</p>
 		</div>
-		<Button onclick={openCreate}>Create hook</Button>
+		<div class="flex flex-wrap gap-2">
+			<Button variant="outline" onclick={openImportYaml}>Import YAML</Button>
+			<Button onclick={openCreate}>Create hook</Button>
+		</div>
 	</div>
 
 	{#if hooksState.error}
@@ -188,6 +215,12 @@
 										>
 											{hooksState.testingId === hook.id ? 'Testing…' : 'Test'}
 										</Button>
+										<Button variant="outline" size="sm" onclick={() => openYamlDialog(hook, 'view')}>
+											View YAML
+										</Button>
+										<Button variant="outline" size="sm" onclick={() => openYamlDialog(hook, 'edit')}>
+											Edit YAML
+										</Button>
 										<Button variant="outline" size="sm" onclick={() => openEdit(hook)}>Edit</Button>
 										<Button variant="danger" size="sm" onclick={() => requestDelete(hook)}>Delete</Button>
 									</div>
@@ -211,6 +244,15 @@
 	testResult={hooksState.testResult}
 	onSubmit={submitHook}
 	onTest={testFromDialog}
+/>
+
+<EntityYamlDialog
+	bind:open={yamlDialogOpen}
+	mode={yamlDialogMode}
+	kind="hooks"
+	entityId={yamlTarget?.id ?? null}
+	entityName={yamlTarget?.name ?? null}
+	onSaved={refreshAfterYaml}
 />
 
 <ConfirmDialog

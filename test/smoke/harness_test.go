@@ -65,6 +65,14 @@ type serverProcess struct {
 // does that first, so the test always exercises the exact compiled binary.
 func startDreyServer(t *testing.T, resticBin string) *serverProcess {
 	t.Helper()
+	return startDreyServerWithEnv(t, resticBin)
+}
+
+// startDreyServerWithEnv is startDreyServer with extra environment variables
+// appended after the isolated defaults (for opt-in server flags such as
+// DREY_ALLOW_INIT_NONEMPTY_DIR=true).
+func startDreyServerWithEnv(t *testing.T, resticBin string, extraEnv ...string) *serverProcess {
+	t.Helper()
 
 	root := repositoryRoot(t)
 	bin := filepath.Join(root, "bin", "drey-server")
@@ -88,17 +96,19 @@ func startDreyServer(t *testing.T, resticBin string) *serverProcess {
 	logs := &syncBuffer{}
 	cmd := exec.Command(bin)
 	cmd.Dir = root
-	cmd.Env = append(filteredEnv("DREY_", "RESTIC_", "HOME"),
-		"DREY_DATA_DIR="+dataDir,
-		"DREY_MASTER_KEY="+smokeMasterKey,
-		"DREY_ADMIN_TOKEN="+smokeAdminToken,
-		"DREY_LISTEN="+addr,
-		"DREY_RESTIC_PATH="+resticBin,
-		"DREY_BROWSE_ROOTS="+browseRoot,
+	serverEnv := []string{
+		"DREY_DATA_DIR=" + dataDir,
+		"DREY_MASTER_KEY=" + smokeMasterKey,
+		"DREY_ADMIN_TOKEN=" + smokeAdminToken,
+		"DREY_LISTEN=" + addr,
+		"DREY_RESTIC_PATH=" + resticBin,
+		"DREY_BROWSE_ROOTS=" + browseRoot,
 		"DREY_LOG_LEVEL=info",
-		"HOME="+homeDir,
-		"RESTIC_CACHE_DIR="+cacheDir,
-	)
+		"HOME=" + homeDir,
+		"RESTIC_CACHE_DIR=" + cacheDir,
+	}
+	serverEnv = append(serverEnv, extraEnv...)
+	cmd.Env = append(filteredEnv("DREY_", "RESTIC_", "HOME"), serverEnv...)
 	cmd.Stdout = logs
 	cmd.Stderr = logs
 	if err := cmd.Start(); err != nil {
