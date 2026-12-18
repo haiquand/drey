@@ -62,53 +62,98 @@ async function stopServer(child: ChildProcess): Promise<void> {
 const ADMIN_TOKEN = 'e2e-admin-token-0123456789abcdef';
 const MASTER_KEY = '0123456789abcdef'.repeat(4);
 
-export const test = base.extend<Record<string, never>, { server: DreyServer }>({
+async function launchServer(
+	envOverrides: Record<string, string> = {}
+): Promise<{ server: DreyServer; cleanup: () => Promise<void> }> {
+	const serverBin = path.resolve(process.cwd(), '..', 'bin', 'drey-server');
+	try {
+		await fs.access(serverBin);
+	} catch {
+		throw new Error(`missing ${serverBin}; run "make e2e-test" so the web assets and server binary are built`);
+	}
+
+	const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'drey-e2e-'));
+	const dataDir = path.join(tempDir, 'data');
+	const cacheDir = path.join(tempDir, 'restic-cache');
+	const port = await freePort();
+	const baseURL = `http://127.0.0.1:${port}`;
+	const child = spawn(serverBin, [], {
+		env: {
+			...process.env,
+			DREY_DATA_DIR: dataDir,
+			DREY_LISTEN: `127.0.0.1:${port}`,
+			DREY_MASTER_KEY: MASTER_KEY,
+			DREY_ADMIN_TOKEN: ADMIN_TOKEN,
+			DREY_RESTIC_PATH: process.env.DREY_RESTIC_PATH || 'restic',
+			// Keep the directory picker rooted inside this test's temp tree so
+			// /sources FileTree assertions never depend on host directories.
+			DREY_BROWSE_ROOTS: tempDir,
+			DREY_LOG_LEVEL: process.env.DREY_E2E_LOG_LEVEL || 'warn',
+			RESTIC_CACHE_DIR: cacheDir,
+			DREY_ALLOW_INIT_NONEMPTY_DIR: 'false',
+			...envOverrides
+		},
+		stdio: ['ignore', 'pipe', 'pipe']
+	});
+	const output: string[] = [];
+	child.stdout?.on('data', (chunk) => output.push(String(chunk)));
+	child.stderr?.on('data', (chunk) => output.push(String(chunk)));
+
+	const cleanup = async (): Promise<void> => {
+		await stopServer(child);
+		await fs.rm(tempDir, { recursive: true, force: true });
+	};
+
+	try {
+		await waitForHealth(baseURL, child);
+	} catch (error) {
+		await cleanup();
+		throw new Error(`${error instanceof Error ? error.message : String(error)}\n${output.join('')}`);
+	}
+	return {
+		server: { baseURL, dataDir, tempDir, adminToken: ADMIN_TOKEN, process: child },
+		cleanup
+	};
+}
+
+export const test = base.extend<
+	Record<string, never>,
+	{
+		server: DreyServer;
+		serverDeclarativeYAML: DreyServer;
+		serverAllowNonEmptyInit: DreyServer;
+	}
+>({
 	server: [
 		async ({}, use) => {
-			const serverBin = path.resolve(process.cwd(), '..', 'bin', 'drey-server');
+			const { server, cleanup } = await launchServer();
 			try {
-				await fs.access(serverBin);
-			} catch {
-				throw new Error(`missing ${serverBin}; run "make e2e-test" so the web assets and server binary are built`);
+				await use(server);
+			} finally {
+				await cleanup();
 			}
-
-			const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'drey-e2e-'));
-			const dataDir = path.join(tempDir, 'data');
-			const cacheDir = path.join(tempDir, 'restic-cache');
-			const port = await freePort();
-			const baseURL = `http://127.0.0.1:${port}`;
-			const child = spawn(serverBin, [], {
-				env: {
-					...process.env,
-					DREY_DATA_DIR: dataDir,
-					DREY_LISTEN: `127.0.0.1:${port}`,
-					DREY_MASTER_KEY: MASTER_KEY,
-					DREY_ADMIN_TOKEN: ADMIN_TOKEN,
-					DREY_RESTIC_PATH: process.env.DREY_RESTIC_PATH || 'restic',
-					// Keep the directory picker rooted inside this test's temp tree so
-					// /sources FileTree assertions never depend on host directories.
-					DREY_BROWSE_ROOTS: tempDir,
-					DREY_LOG_LEVEL: process.env.DREY_E2E_LOG_LEVEL || 'warn',
-					RESTIC_CACHE_DIR: cacheDir
-				},
-				stdio: ['ignore', 'pipe', 'pipe']
-			});
-			const output: string[] = [];
-			child.stdout?.on('data', (chunk) => output.push(String(chunk)));
-			child.stderr?.on('data', (chunk) => output.push(String(chunk)));
-
+		},
+		{ scope: 'worker' }
+	],
+	serverDeclarativeYAML: [
+		async ({}, use) => {
+			const { server, cleanup } = await launchServer();
 			try {
-				await waitForHealth(baseURL, child);
-			} catch (error) {
-				await stopServer(child);
-				await fs.rm(tempDir, { recursive: true, force: true });
-				throw new Error(`${error instanceof Error ? error.message : String(error)}\n${output.join('')}`);
+				await use(server);
+			} finally {
+				await cleanup();
 			}
-
-			await use({ baseURL, dataDir, tempDir, adminToken: ADMIN_TOKEN, process: child });
-
-			await stopServer(child);
-			await fs.rm(tempDir, { recursive: true, force: true });
+		},
+		{ scope: 'worker' }
+	],
+	serverAllowNonEmptyInit: [
+		async ({}, use) => {
+			const { server, cleanup } = await launchServer({ DREY_ALLOW_INIT_NONEMPTY_DIR: 'true' });
+			try {
+				await use(server);
+			} finally {
+				await cleanup();
+			}
 		},
 		{ scope: 'worker' }
 	]
