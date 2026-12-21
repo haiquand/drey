@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import agentsPageSource from '../src/routes/agents/+page.svelte?raw';
 import createAgentDialogSource from '../src/routes/agents/CreateAgentDialog.svelte?raw';
+import agentGrantsDialogSource from '../src/routes/agents/AgentGrantsDialog.svelte?raw';
 import agentsFlowSource from '../src/lib/agents/flow.ts?raw';
 import {
 	agentHostSummary,
@@ -168,6 +169,21 @@ describe('run node labels', () => {
 	});
 });
 
+
+function deferred<T>(): {
+	promise: Promise<T>;
+	resolve: (value: T) => void;
+	reject: (reason?: unknown) => void;
+} {
+	let resolve!: (value: T) => void;
+	let reject!: (reason?: unknown) => void;
+	const promise = new Promise<T>((res, rej) => {
+		resolve = res;
+		reject = rej;
+	});
+	return { promise, resolve, reject };
+}
+
 describe('agents state flow', () => {
 	it('loads agents and repositories sorted by name', async () => {
 		const api = createFakeApi();
@@ -218,6 +234,104 @@ describe('agents state flow', () => {
 		expect(deleted).toBe(true);
 		expect(state.grants).toHaveLength(0);
 		expect(state.agents[0].granted_repo_count).toBe(0);
+	});
+
+	it('clears stale grants when switching agents and when the new load fails', async () => {
+		const api = createFakeApi();
+		const state = createAgentsState();
+		await loadAgents(state, api);
+		await loadGrants(state, api, 'agent-1');
+		expect(state.grants.map((item) => item.agent_id)).toEqual(['agent-1']);
+
+		const pending = deferred<AgentGrant[]>();
+		vi.mocked(api.listGrants).mockImplementationOnce(() => pending.promise);
+		const switching = loadGrants(state, api, 'agent-2');
+
+		expect(state.grantsAgentId).toBe('agent-2');
+		expect(state.grants).toEqual([]);
+		expect(state.grantsLoading).toBe(true);
+
+		pending.reject(new Error('grants unavailable'));
+		await switching;
+
+		expect(state.grantsAgentId).toBe('agent-2');
+		expect(state.grants).toEqual([]);
+		expect(state.grantsError).toBe('grants unavailable');
+		expect(state.grantsLoading).toBe(false);
+	});
+
+	it('does not let a slow previous grants response overwrite the latest agent', async () => {
+		const api = createFakeApi();
+		const state = createAgentsState();
+		await loadAgents(state, api);
+
+		const slowA = deferred<AgentGrant[]>();
+		const fastB = deferred<AgentGrant[]>();
+		vi.mocked(api.listGrants)
+			.mockImplementationOnce(() => slowA.promise)
+			.mockImplementationOnce(() => fastB.promise);
+
+		const loadA = loadGrants(state, api, 'agent-a');
+		const loadB = loadGrants(state, api, 'agent-b');
+
+		fastB.resolve([grant({ id: 'grant-b', agent_id: 'agent-b', repo_id: 'repo-2' })]);
+		await loadB;
+		expect(state.grantsAgentId).toBe('agent-b');
+		expect(state.grants.map((item) => item.id)).toEqual(['grant-b']);
+		expect(state.grantsLoading).toBe(false);
+
+		slowA.resolve([grant({ id: 'grant-a', agent_id: 'agent-a', repo_id: 'repo-1' })]);
+		await loadA;
+
+		expect(state.grantsAgentId).toBe('agent-b');
+		expect(state.grants.map((item) => item.id)).toEqual(['grant-b']);
+		expect(state.grantsLoading).toBe(false);
+	});
+
+	it('ignores a stale failed grants request after a newer agent succeeds', async () => {
+		const api = createFakeApi();
+		const state = createAgentsState();
+		await loadAgents(state, api);
+
+		const slowA = deferred<AgentGrant[]>();
+		const fastB = deferred<AgentGrant[]>();
+		vi.mocked(api.listGrants)
+			.mockImplementationOnce(() => slowA.promise)
+			.mockImplementationOnce(() => fastB.promise);
+
+		const loadA = loadGrants(state, api, 'agent-a');
+		const loadB = loadGrants(state, api, 'agent-b');
+		fastB.resolve([grant({ id: 'grant-b', agent_id: 'agent-b', repo_id: 'repo-2' })]);
+		await loadB;
+
+		slowA.reject(new Error('stale failure'));
+		await loadA;
+
+		expect(state.grants.map((item) => item.id)).toEqual(['grant-b']);
+		expect(state.grantsError).toBeNull();
+		expect(state.grantsLoading).toBe(false);
+	});
+
+	it('recomputes granted_repo_count only from grants of the active agent', async () => {
+		const api = createFakeApi();
+		const state = createAgentsState();
+		state.agents = [
+			agent({ id: 'agent-1', name: 'one' }),
+			agent({ id: 'agent-2', name: 'two', granted_repo_count: 5 })
+		];
+		state.grantsAgentId = 'agent-1';
+		state.grants = [
+			grant({ id: 'grant-1', agent_id: 'agent-1', repo_id: 'repo-1' }),
+			grant({ id: 'grant-2', agent_id: 'agent-2', repo_id: 'repo-2' })
+		];
+		vi.mocked(api.upsertGrant).mockResolvedValueOnce(
+			grant({ id: 'grant-3', agent_id: 'agent-2', repo_id: 'repo-3', permission: 'full' })
+		);
+
+		await saveGrant(state, api, 'agent-2', 'repo-3', 'full');
+
+		expect(state.agents.find((item) => item.id === 'agent-2')?.granted_repo_count).toBe(5);
+		expect(state.grants.map((item) => item.id)).toEqual(['grant-1', 'grant-2']);
 	});
 
 	it('revokes and deletes agents and surfaces delete conflicts', async () => {
@@ -355,6 +469,9 @@ describe('agents UI source contracts', () => {
 		expect(createAgentDialogSource).toContain('shown once');
 		expect(createAgentDialogSource).not.toContain('localStorage');
 		expect(agentsFlowSource).not.toContain('localStorage');
+		expect(agentsFlowSource).toContain('createLatestRequestGuard');
+		expect(agentGrantsDialogSource).toContain('grant.agent_id === agent?.id');
+		expect(agentGrantsDialogSource).toContain('normalizePermission(grant.permission)');
 		const clipboardBody = createAgentDialogSource.slice(
 			createAgentDialogSource.indexOf('async function copyToken')
 		);

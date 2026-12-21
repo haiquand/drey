@@ -43,11 +43,12 @@
 	let permission = $state<GrantPermission>('append_only');
 	let loadedKey = '';
 
+	const agentGrants = $derived(grants.filter((grant) => grant.agent_id === agent?.id));
 	const selectedRepository = $derived(
 		repositories.find((repository) => repository.id === repoId) ?? null
 	);
 	const selectedGrant = $derived(
-		grants.find((grant) => grant.agent_id === agent?.id && grant.repo_id === repoId)
+		agentGrants.find((grant) => grant.repo_id === repoId) ?? null
 	);
 
 	// Reset the add-grant form only when the dialog opens for a different agent.
@@ -60,6 +61,23 @@
 		untrack(() => {
 			repoId = repositories[0]?.id ?? '';
 			permission = 'append_only';
+		});
+	});
+
+	// Keep the permission select in sync with an existing grant for the chosen
+	// repository so saving cannot silently downgrade full -> append_only.
+	let permissionSyncKey = '';
+	$effect(() => {
+		if (!open || !repoId) {
+			permissionSyncKey = '';
+			return;
+		}
+		const grant = agentGrants.find((item) => item.repo_id === repoId);
+		const syncKey = `${agent?.id ?? ''}:${repoId}:${grant?.permission ?? 'none'}`;
+		if (syncKey === permissionSyncKey) return;
+		permissionSyncKey = syncKey;
+		untrack(() => {
+			permission = grant ? normalizePermission(grant.permission) : 'append_only';
 		});
 	});
 
@@ -88,13 +106,13 @@
 			<h3 class="text-sm font-semibold">Current grants</h3>
 			{#if loading}
 				<p class="mt-2 text-sm text-slate-500 dark:text-slate-400">Loading grants…</p>
-			{:else if grants.length === 0}
+			{:else if agentGrants.length === 0}
 				<p class="mt-2 text-sm text-slate-500 dark:text-slate-400">
 					No repository grants yet. Remote backups are rejected until a grant is assigned.
 				</p>
 			{:else}
 				<ul class="mt-2 divide-y divide-slate-200 rounded-lg border border-slate-200 dark:divide-slate-800 dark:border-slate-800">
-					{#each grants as grant (grant.id)}
+					{#each agentGrants as grant (grant.id)}
 						<li class="flex flex-wrap items-center justify-between gap-3 p-3">
 							<div class="min-w-0">
 								<p class="truncate text-sm font-medium">

@@ -3,6 +3,7 @@ package api
 import (
 	"fmt"
 	"net/url"
+	pathpkg "path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -111,9 +112,21 @@ func validateRESTLocation(location string) (string, error) {
 	return "rest:" + raw, nil
 }
 
-// validateBackupSources requires every backup source to be an absolute path
-// without traversal and returns the cleaned list.
+// validateBackupSources requires every local backup source to be an absolute
+// path on the Server host without traversal and returns the cleaned list.
 func validateBackupSources(sources []string) ([]string, error) {
+	return validateBackupSourcesMode(sources, false)
+}
+
+// validateBackupSourcesForAgent validates manual backup source paths. Remote
+// Agent backups may target a different OS than the Server, so remote paths are
+// checked OS-agnostically (POSIX or Windows drive-letter absolute paths) while
+// local backups keep strict filepath.IsAbs validation.
+func validateBackupSourcesForAgent(sources []string, agentID string) ([]string, error) {
+	return validateBackupSourcesMode(sources, strings.TrimSpace(agentID) != "")
+}
+
+func validateBackupSourcesMode(sources []string, remote bool) ([]string, error) {
 	cleaned := make([]string, 0, len(sources))
 	for i, source := range sources {
 		field := fmt.Sprintf("sources[%d]", i)
@@ -127,13 +140,45 @@ func validateBackupSources(sources []string) ([]string, error) {
 		if hasControlChars(trimmed) {
 			return nil, fmt.Errorf("%s must not contain control characters", field)
 		}
-		path, err := validateLocalPath(field, trimmed)
+		var (
+			path string
+			err  error
+		)
+		if remote {
+			path, err = validateRemoteBackupSourcePath(field, trimmed)
+		} else {
+			path, err = validateLocalPath(field, trimmed)
+		}
 		if err != nil {
 			return nil, err
 		}
 		cleaned = append(cleaned, path)
 	}
 	return cleaned, nil
+}
+
+func isWindowsAbsolutePath(value string) bool {
+	if len(value) < 3 {
+		return false
+	}
+	c := value[0]
+	return ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) &&
+		value[1] == ':' && (value[2] == '\\' || value[2] == '/')
+}
+
+func validateRemoteBackupSourcePath(field, value string) (string, error) {
+	if !strings.HasPrefix(value, "/") && !isWindowsAbsolutePath(value) {
+		return "", fmt.Errorf("%s must be an absolute path", field)
+	}
+	if hasParentSegment(value) {
+		return "", fmt.Errorf("%s must not contain \"..\" segments", field)
+	}
+	if isWindowsAbsolutePath(value) {
+		// Preserve Windows separators regardless of the Server OS; restic on
+		// the Agent evaluates the path on the remote host.
+		return value, nil
+	}
+	return pathpkg.Clean(value), nil
 }
 
 // validateBackupExcludes rejects control characters and empty patterns. Exclude

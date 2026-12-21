@@ -3,16 +3,20 @@
 package smoke
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -484,16 +488,24 @@ func TestDreyAgentSmoke(t *testing.T) {
 		var disconnectBackup smokeBackup
 		backupRes.decode(t, &disconnectBackup)
 
-		// A wrapper restic records the run-scoped REST credential from the
-		// repository URL and then holds the backup open until the Agent is killed.
+		// A wrapper restic reports its PID and the run-scoped repository URL to
+		// the test over an in-memory FIFO (never a regular file), then holds the
+		// backup open until the Agent is killed.
 		wrapperDir := t.TempDir()
-		captureFile := filepath.Join(wrapperDir, "captured-repository")
+		fifoPath := filepath.Join(wrapperDir, "capture.fifo")
+		if err := syscall.Mkfifo(fifoPath, 0o600); err != nil {
+			t.Fatalf("create capture fifo: %v", err)
+		}
+		captureCh := startWrapperCaptureReader(t, fifoPath)
+		var wrapperPID int
+		t.Cleanup(func() {
+			killProcessGroup(wrapperPID)
+		})
+
 		scriptPath := filepath.Join(wrapperDir, "restic-wrapper.sh")
 		script := `#!/bin/sh
 if [ "$1" = "backup" ]; then
-  tmp="$DREY_SMOKE_CAPTURE_FILE.tmp"
-  printf '%s' "$RESTIC_REPOSITORY" > "$tmp"
-  mv "$tmp" "$DREY_SMOKE_CAPTURE_FILE"
+  printf '%s\n%s\n' "$$" "$RESTIC_REPOSITORY" > "$DREY_SMOKE_CAPTURE_FIFO"
   printf '%s\n' '{"message_type":"status","percent_done":0.1,"total_files":1,"files_done":0}'
   sleep 30
   exit 0
@@ -506,21 +518,24 @@ exec "$DREY_SMOKE_REAL_RESTIC" "$@"
 		}
 
 		wrapperAgent := startDreyAgent(t, server, disconnectToken, scriptPath,
-			"DREY_SMOKE_CAPTURE_FILE="+captureFile,
+			"DREY_SMOKE_CAPTURE_FIFO="+fifoPath,
 			"DREY_SMOKE_REAL_RESTIC="+resticBin,
 		)
 		waitForAgentOnline(t, server, disconnectAgent.ID, wrapperAgent)
 
 		accepted := startBackup(t, server, disconnectBackup.ID)
 
-		captured := waitForFile(t, captureFile, asyncTimeout, wrapperAgent)
-		ephemeralToken := ephemeralTokenFromCapturedRepo(t, captured)
+		captured := waitForWrapperCapture(t, captureCh, asyncTimeout, wrapperAgent)
+		wrapperPID = captured.pid
+		ephemeralToken := ephemeralTokenFromCapturedRepo(t, captured.repository)
 		if !strings.HasPrefix(ephemeralToken, "drey_ep_") {
 			t.Fatal("captured repository credential is not a drey_ep_ token")
 		}
 
-		// Hard-kill the Agent while the wrapper still holds the run open.
+		// Hard-kill the Agent while the wrapper still holds the run open, then
+		// stop the wrapper process group so no sleep child can linger.
 		wrapperAgent.killHard()
+		killProcessGroup(wrapperPID)
 		waitForAgentOffline(t, server, disconnectAgent.ID)
 
 		interrupted := waitForRunTerminal(t, server, accepted.ID)
@@ -540,12 +555,59 @@ exec "$DREY_SMOKE_REAL_RESTIC" "$@"
 	})
 }
 
-func waitForFile(t *testing.T, path string, timeout time.Duration, proc *agentProcess) string {
+type wrapperCapture struct {
+	pid        int
+	repository string
+	err        error
+}
+
+func startWrapperCaptureReader(t *testing.T, fifoPath string) <-chan wrapperCapture {
+	t.Helper()
+	reader, err := os.OpenFile(fifoPath, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatalf("open capture fifo: %v", err)
+	}
+	t.Cleanup(func() { _ = reader.Close() })
+	captureCh := make(chan wrapperCapture, 1)
+	go func() {
+		buffered := bufio.NewReader(reader)
+		pidLine, err := buffered.ReadString('\n')
+		if err != nil {
+			captureCh <- wrapperCapture{err: err}
+			return
+		}
+		repoLine, err := buffered.ReadString('\n')
+		if err != nil {
+			captureCh <- wrapperCapture{err: err}
+			return
+		}
+		pid, err := strconv.Atoi(strings.TrimSpace(pidLine))
+		if err != nil || pid <= 0 {
+			captureCh <- wrapperCapture{err: fmt.Errorf("invalid wrapper pid")}
+			return
+		}
+		captureCh <- wrapperCapture{
+			pid:        pid,
+			repository: strings.TrimSpace(repoLine),
+		}
+	}()
+	return captureCh
+}
+
+func waitForWrapperCapture(t *testing.T, captureCh <-chan wrapperCapture, timeout time.Duration, proc *agentProcess) wrapperCapture {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
-		if data, err := os.ReadFile(path); err == nil && strings.TrimSpace(string(data)) != "" {
-			return strings.TrimSpace(string(data))
+		select {
+		case captured := <-captureCh:
+			if captured.err != nil {
+				t.Fatalf("read wrapper capture fifo: %v", captured.err)
+			}
+			if strings.TrimSpace(captured.repository) == "" {
+				t.Fatal("wrapper captured an empty repository URL")
+			}
+			return captured
+		default:
 		}
 		if proc != nil && proc.hasExited() {
 			t.Fatalf("drey-agent exited before wrapper captured repository URL\nlogs:\n%s", proc.redactedLogs())
@@ -553,11 +615,22 @@ func waitForFile(t *testing.T, path string, timeout time.Duration, proc *agentPr
 		time.Sleep(pollInterval)
 	}
 	if proc != nil {
-		t.Fatalf("restic wrapper did not capture repository URL within %s\nagent logs:\n%s",
+		t.Fatalf("restic wrapper did not report capture within %s\nagent logs:\n%s",
 			timeout, proc.redactedLogs())
 	}
-	t.Fatalf("restic wrapper did not capture repository URL within %s", timeout)
-	return ""
+	t.Fatalf("restic wrapper did not report capture within %s", timeout)
+	return wrapperCapture{}
+}
+
+// killProcessGroup kills the wrapper shell and any sleep child in its process
+// group. The Agent runner starts restic with Setpgid, so the wrapper PID is the
+// process group id.
+func killProcessGroup(pid int) {
+	if pid <= 0 {
+		return
+	}
+	_ = syscall.Kill(-pid, syscall.SIGKILL)
+	_ = syscall.Kill(pid, syscall.SIGKILL)
 }
 
 func ephemeralTokenFromCapturedRepo(t *testing.T, raw string) string {

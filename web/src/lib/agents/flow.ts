@@ -1,4 +1,5 @@
 import type { components } from '$lib/api/schema';
+import { createLatestRequestGuard, type LatestRequestGuard } from '$lib/async/latest-request';
 import type { Repository } from '$lib/backups/flow';
 
 export type Agent = components['schemas']['AgentResponse'];
@@ -37,6 +38,29 @@ export interface AgentsState {
 	grantsLoading: boolean;
 	grantsError: string | null;
 	grantMutating: boolean;
+}
+
+const grantsGuards = new WeakMap<AgentsState, LatestRequestGuard>();
+
+function grantsGuardFor(state: AgentsState): LatestRequestGuard {
+	let guard = grantsGuards.get(state);
+	if (!guard) {
+		guard = createLatestRequestGuard();
+		grantsGuards.set(state, guard);
+	}
+	return guard;
+}
+
+function countGrantsForAgent(grants: AgentGrant[], agentId: string): number {
+	return grants.filter((grant) => grant.agent_id === agentId).length;
+}
+
+function recomputeGrantedRepoCount(state: AgentsState, agentId: string): void {
+	if (state.grantsAgentId !== agentId) return;
+	const count = countGrantsForAgent(state.grants, agentId);
+	state.agents = state.agents.map((agent) =>
+		agent.id === agentId ? { ...agent, granted_repo_count: count } : agent
+	);
 }
 
 export function createAgentsState(): AgentsState {
@@ -206,8 +230,10 @@ export async function deleteAgent(
 		await api.deleteAgent(agentId);
 		state.agents = state.agents.filter((agent) => agent.id !== agentId);
 		if (state.grantsAgentId === agentId) {
+			grantsGuardFor(state).reset();
 			state.grantsAgentId = null;
 			state.grants = [];
+			state.grantsLoading = false;
 		}
 		return true;
 	} catch (error) {
@@ -223,17 +249,25 @@ export async function loadGrants(
 	api: AgentApi,
 	agentId: string
 ): Promise<void> {
+	const guard = grantsGuardFor(state);
+	const ticket = guard.next();
+	const switchingAgent = state.grantsAgentId !== agentId;
 	state.grantsAgentId = agentId;
+	if (switchingAgent) state.grants = [];
 	state.grantsLoading = true;
 	state.grantsError = null;
 	try {
 		const grants = await api.listGrants(agentId);
-		if (state.grantsAgentId !== agentId) return;
+		if (!guard.isLatest(ticket.token) || state.grantsAgentId !== agentId) return;
 		state.grants = [...grants].sort((left, right) => left.repo_id.localeCompare(right.repo_id));
 	} catch (error) {
-		if (state.grantsAgentId === agentId) state.grantsError = describeError(error);
+		if (!guard.isLatest(ticket.token) || state.grantsAgentId !== agentId) return;
+		state.grants = [];
+		state.grantsError = describeError(error);
 	} finally {
-		if (state.grantsAgentId === agentId) state.grantsLoading = false;
+		if (guard.isLatest(ticket.token) && state.grantsAgentId === agentId) {
+			state.grantsLoading = false;
+		}
 	}
 }
 
@@ -260,11 +294,7 @@ export async function saveGrant(
 				saved
 			].sort((left, right) => left.repo_id.localeCompare(right.repo_id));
 		}
-		state.agents = state.agents.map((agent) => {
-			if (agent.id !== agentId) return agent;
-			const count = state.grants.filter((grant) => grant.agent_id === agentId).length;
-			return { ...agent, granted_repo_count: count };
-		});
+		recomputeGrantedRepoCount(state, agentId);
 		return saved;
 	} catch (error) {
 		state.grantsError = describeError(error);
@@ -289,11 +319,7 @@ export async function deleteGrant(
 				(grant) => !(grant.agent_id === agentId && grant.repo_id === repoId)
 			);
 		}
-		state.agents = state.agents.map((agent) => {
-			if (agent.id !== agentId) return agent;
-			const count = state.grants.filter((grant) => grant.agent_id === agentId).length;
-			return { ...agent, granted_repo_count: count };
-		});
+		recomputeGrantedRepoCount(state, agentId);
 		return true;
 	} catch (error) {
 		state.grantsError = describeError(error);

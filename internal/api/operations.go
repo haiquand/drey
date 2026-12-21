@@ -586,7 +586,8 @@ func (s *Server) createBackup(ctx context.Context, in *createBackupInput) (*back
 		requestedSources = source.Paths
 		requestedExcludes = source.Excludes
 	}
-	sources, err := validateBackupSources(requestedSources)
+	agentID := strings.TrimSpace(in.Body.AgentID)
+	sources, err := validateBackupSourcesForAgent(requestedSources, agentID)
 	if err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
 	}
@@ -594,7 +595,6 @@ func (s *Server) createBackup(ctx context.Context, in *createBackupInput) (*back
 	if err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
 	}
-	agentID := strings.TrimSpace(in.Body.AgentID)
 	if agentID != "" {
 		if _, err := s.store.GetAgentByID(ctx, agentID); err != nil {
 			return nil, apiError(err)
@@ -636,8 +636,12 @@ func (s *Server) updateBackup(ctx context.Context, in *updateBackupInput) (*back
 		Tags:      in.Body.Tags,
 		Retention: in.Body.Retention,
 	}
+	effectiveAgentID := current.AgentID
+	if in.Body.AgentID != nil {
+		effectiveAgentID = strings.TrimSpace(*in.Body.AgentID)
+	}
 	if in.Body.Sources != nil {
-		sources, err := validateBackupSources(*in.Body.Sources)
+		sources, err := validateBackupSourcesForAgent(*in.Body.Sources, effectiveAgentID)
 		if err != nil {
 			return nil, huma.Error400BadRequest(err.Error())
 		}
@@ -732,9 +736,10 @@ func (s *Server) StartBackup(ctx context.Context, backupID string) (*store.Run, 
 	if len(rawSources) == 0 {
 		return nil, huma.Error400BadRequest("backup has no sources to back up")
 	}
+	agentID := strings.TrimSpace(backup.AgentID)
 	// Backups can pre-date the validation rules or be inserted directly through the
 	// store, so the stored paths are re-checked before restic runs them.
-	sources, err := validateBackupSources(rawSources)
+	sources, err := validateBackupSourcesForAgent(rawSources, agentID)
 	if err != nil {
 		return nil, huma.Error400BadRequest("stored backup has invalid sources: " + err.Error())
 	}
@@ -747,7 +752,6 @@ func (s *Server) StartBackup(ctx context.Context, backupID string) (*store.Run, 
 		return nil, apiError(err)
 	}
 
-	agentID := strings.TrimSpace(backup.AgentID)
 	remote := agentID != ""
 	var password []byte
 	if remote {
