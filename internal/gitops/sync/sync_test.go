@@ -14,6 +14,7 @@ import (
 
 	"github.com/haiquand/drey/internal/core"
 	"github.com/haiquand/drey/internal/core/declarative"
+	"github.com/haiquand/drey/internal/gitops/sops"
 	"github.com/haiquand/drey/internal/secret"
 	"github.com/haiquand/drey/internal/store"
 )
@@ -48,6 +49,7 @@ func newSyncTestRepo(t *testing.T) *syncTestRepo {
 	runSyncGit(t, work, "init", "-b", "main")
 	runSyncGit(t, work, "config", "user.email", "test@example.com")
 	runSyncGit(t, work, "config", "user.name", "Test")
+	runSyncGit(t, work, "config", "commit.gpgsign", "false")
 	runSyncGit(t, work, "remote", "add", "origin", bare)
 	return &syncTestRepo{bare: bare, work: work}
 }
@@ -591,7 +593,7 @@ func TestManagedByUICollisionAndNonOwnedEntitiesProtected(t *testing.T) {
 		"sources:\n" +
 		"  - name: other-source\n    paths:\n      - /tmp/git-other\n"
 	sha := env.gitRepo.commit(t, map[string]string{"bundle.yaml": bundle})
-	cfg := env.createSync("prod", nil)
+	cfg := env.createSync("prod", func(p *store.CreateGitSyncParams) { p.AutoApply = true })
 	engine := env.newEngine()
 
 	plan, err := engine.Plan(env.ctx, cfg.ID)
@@ -663,7 +665,7 @@ func TestNonEmptyDirectoryWarningAndConfirmation(t *testing.T) {
 	}
 	bundle := repoOnlyBundle("warn-repo", "local", dir, "warn-pass")
 	sha := env.gitRepo.commit(t, map[string]string{"bundle.yaml": bundle})
-	cfg := env.createSync("prod", nil)
+	cfg := env.createSync("prod", func(p *store.CreateGitSyncParams) { p.AutoApply = true })
 
 	// Engine with non-empty init disabled: warning is emitted, apply blocked.
 	disabled := env.newEngine()
@@ -991,4 +993,327 @@ func TestRepositoryAttachExistingResticRepo(t *testing.T) {
 	if err != nil || repo.Origin != store.RepoOriginAttach || repo.ManagedBy != "git:prod" {
 		t.Fatalf("attached repo = %+v, err=%v", repo, err)
 	}
+}
+
+func TestDeleteOwnedRepoAndSourceBlockedByForeignManagedBackup(t *testing.T) {
+	env := newSyncEnv(t)
+	params := defaultFullBundle(t)
+	sha1 := env.gitRepo.commit(t, map[string]string{"bundle.yaml": renderFullBundle(params)})
+	cfg := env.createSync("prod", nil)
+	engine := env.newEngine()
+	if _, err := engine.Apply(env.ctx, ApplyRequest{SyncID: cfg.ID, ExpectedCommitSHA: sha1}); err != nil {
+		t.Fatalf("Apply(create) error = %v", err)
+	}
+	repo, err := env.st.GetRepositoryByName(env.ctx, params.repoName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source, err := env.st.GetSourceByName(env.ctx, params.sourceName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	uiBackup, err := env.st.CreateBackup(env.ctx, store.CreateBackupParams{
+		Name:      "ui-backup",
+		RepoID:    repo.ID,
+		SourceID:  source.ID,
+		Sources:   []string{params.sourcePath},
+		ManagedBy: store.DefaultManagedBy,
+	})
+	if err != nil {
+		t.Fatalf("CreateBackup(ui) error = %v", err)
+	}
+
+	sha2 := env.gitRepo.commit(t, map[string]string{"bundle.yaml": "version: 1\n"})
+	plan, err := engine.Plan(env.ctx, cfg.ID)
+	if err != nil {
+		t.Fatalf("Plan(delete with foreign dependent) error = %v", err)
+	}
+	if !plan.HasConflicts {
+		t.Fatalf("plan has no conflicts: %+v", plan)
+	}
+	repoItem := findPlanItem(t, plan, string(declarative.EntityRepositories), params.repoName)
+	if repoItem.Action != ActionConflict || !strings.Contains(repoItem.Reason, "ui-backup") || !repoItem.blockedDelete {
+		t.Fatalf("repo conflict item = %+v", repoItem)
+	}
+	sourceItem := findPlanItem(t, plan, string(declarative.EntitySources), params.sourceName)
+	if sourceItem.Action != ActionConflict || !strings.Contains(sourceItem.Reason, "ui-backup") || !sourceItem.blockedDelete {
+		t.Fatalf("source conflict item = %+v", sourceItem)
+	}
+	if _, err := engine.Apply(env.ctx, ApplyRequest{
+		SyncID: cfg.ID, ExpectedCommitSHA: sha2, ConfirmDeletes: true,
+	}); !errors.Is(err, ErrManagedByConflict) {
+		t.Fatalf("Apply(delete with foreign dependent) error = %v, want ErrManagedByConflict", err)
+	}
+	if _, err := env.st.GetRepository(env.ctx, repo.ID); err != nil {
+		t.Fatalf("owned repository was deleted despite foreign backup: %v", err)
+	}
+	if _, err := env.st.GetSource(env.ctx, source.ID); err != nil {
+		t.Fatalf("owned source was deleted despite foreign backup: %v", err)
+	}
+	storedBackup, err := env.st.GetBackup(env.ctx, uiBackup.ID)
+	if err != nil {
+		t.Fatalf("foreign UI backup was deleted/cascaded: %v", err)
+	}
+	if storedBackup.ManagedBy != store.DefaultManagedBy || storedBackup.RepoID != repo.ID || storedBackup.SourceID != source.ID {
+		t.Fatalf("foreign UI backup was mutated: %+v", storedBackup)
+	}
+}
+
+func TestReqAutoApplyCannotBypassStoredAutoApplyFalse(t *testing.T) {
+	env := newSyncEnv(t)
+	params := defaultFullBundle(t)
+	sha1 := env.gitRepo.commit(t, map[string]string{"bundle.yaml": renderFullBundle(params)})
+	cfg := env.createSync("prod", func(p *store.CreateGitSyncParams) {
+		p.AutoApply = false
+		p.AutoApplyDeletes = true
+	})
+	engine := env.newEngine()
+	if _, err := engine.Apply(env.ctx, ApplyRequest{
+		SyncID: cfg.ID, ExpectedCommitSHA: sha1, AutoApply: true,
+	}); err != nil {
+		t.Fatalf("Apply(create with req.AutoApply) error = %v", err)
+	}
+	if repos, _ := env.st.ListRepositories(env.ctx); len(repos) != 1 {
+		t.Fatalf("create with req.AutoApply did not apply: %+v", repos)
+	}
+	sha2 := env.gitRepo.commit(t, map[string]string{"bundle.yaml": "version: 1\n"})
+	if _, err := engine.Apply(env.ctx, ApplyRequest{
+		SyncID: cfg.ID, ExpectedCommitSHA: sha2, AutoApply: true,
+	}); !errors.Is(err, ErrDeleteConfirmationRequired) {
+		t.Fatalf("Apply(delete req.AutoApply with cfg.AutoApply=false) error = %v, want ErrDeleteConfirmationRequired", err)
+	}
+	if repos, _ := env.st.ListRepositories(env.ctx); len(repos) != 1 {
+		t.Fatalf("delete bypassed stored auto_apply=false: %+v", repos)
+	}
+}
+
+func TestSOPSEncryptedFieldsNeverLeakIntoPlanOrLastPlanJSON(t *testing.T) {
+	env := newSyncEnv(t)
+	script := filepath.Join(t.TempDir(), "fake-sops.sh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\ncat \"$DREY_FAKE_SOPS_OUTPUT\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	plaintextPath := filepath.Join(t.TempDir(), "plain.yaml")
+	t.Setenv("DREY_FAKE_SOPS_OUTPUT", plaintextPath)
+	encryptedSOPS := "sops:\n  version: 3.8.1\n  age:\n    - recipient: age1test\n"
+
+	repoLocation := filepath.Join(t.TempDir(), "restic-repo")
+	sourcePath := filepath.Join(t.TempDir(), "photos")
+	writePlain := func(suffix string) {
+		t.Helper()
+		body := fmt.Sprintf(`version: 1
+repositories:
+  - name: main-repo
+    type: local
+    location: %s
+    password: %s
+sources:
+  - name: photos
+    paths:
+      - %s
+backups:
+  - name: photos-daily
+    repo_name: main-repo
+    source_name: photos
+hooks:
+  - name: alert
+    http:
+      url: https://hooks.example.com/notify
+      headers:
+        X-Api-Key: %s
+      body_template: %s
+      secret: %s
+jobs:
+  - name: nightly
+    hooks:
+      on_success: [alert]
+    steps:
+      - id: run
+        uses: backup
+        with:
+          backup_name: photos-daily
+      - id: approve
+        uses: approval
+        with:
+          timeout: 1h
+          message: %s
+`,
+			quoteYAML(repoLocation),
+			quoteYAML("repo-pw-constant"),
+			quoteYAML(sourcePath),
+			quoteYAML("sops-header-secret-"+suffix),
+			quoteYAML(`{"token":"sops-body-secret-`+suffix+`"}`),
+			quoteYAML("sops-hook-secret-"+suffix),
+			quoteYAML("sops-step-secret-"+suffix),
+		)
+		if err := os.WriteFile(plaintextPath, []byte(body), 0o640); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	writePlain("one")
+	sha1 := env.gitRepo.commit(t, map[string]string{"secret-bundle.yaml": encryptedSOPS})
+	cfg := env.createSync("prod", nil)
+	engine := env.newEngine(WithSopsOptions(sops.Options{SopsBinary: script}))
+
+	checkNoLeak := func(plan *SyncPlan, secrets []string) {
+		t.Helper()
+		raw, err := json.Marshal(plan)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stored, err := env.st.GetGitSyncByID(env.ctx, cfg.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		haystack := string(raw) + "\n" + string(stored.LastPlan)
+		for _, secretValue := range secrets {
+			if strings.Contains(haystack, secretValue) {
+				t.Fatalf("plan leaked decrypted secret %q: %s", secretValue, haystack)
+			}
+		}
+	}
+
+	secrets1 := []string{
+		"repo-pw-constant", "sops-header-secret-one", "sops-body-secret-one",
+		"sops-hook-secret-one", "sops-step-secret-one",
+	}
+	plan1, err := engine.Plan(env.ctx, cfg.ID)
+	if err != nil {
+		t.Fatalf("Plan(SOPS create) error = %v", err)
+	}
+	checkNoLeak(plan1, secrets1)
+	hookItem := findPlanItem(t, plan1, string(declarative.EntityHooks), "alert")
+	foundHeader, foundTemplate := false, false
+	for _, field := range hookItem.Fields {
+		switch field.Field {
+		case "http.headers":
+			foundHeader = true
+			if !field.Secret || field.New != "***" {
+				t.Fatalf("SOPS hook headers field not redacted: %+v", field)
+			}
+		case "http.body_template":
+			foundTemplate = true
+			if !field.Secret || field.New != "***" {
+				t.Fatalf("SOPS hook body_template field not redacted: %+v", field)
+			}
+		}
+	}
+	if !foundHeader || !foundTemplate {
+		t.Fatalf("hook plan missing redacted header/body fields: %+v", hookItem.Fields)
+	}
+	if _, err := engine.Apply(env.ctx, ApplyRequest{SyncID: cfg.ID, ExpectedCommitSHA: sha1}); err != nil {
+		t.Fatalf("Apply(SOPS create) error = %v", err)
+	}
+
+	writePlain("two")
+	sha2 := env.gitRepo.commit(t, map[string]string{"secret-bundle.yaml": encryptedSOPS + "# revision two\n"})
+	plan2, err := engine.Plan(env.ctx, cfg.ID)
+	if err != nil {
+		t.Fatalf("Plan(SOPS update) error = %v", err)
+	}
+	allSecrets := append(append([]string{}, secrets1...), []string{
+		"sops-header-secret-two", "sops-body-secret-two",
+		"sops-hook-secret-two", "sops-step-secret-two",
+	}...)
+	checkNoLeak(plan2, allSecrets)
+	if plan2.Counts.Update != 2 {
+		t.Fatalf("SOPS update counts = %+v items=%+v", plan2.Counts, plan2.Items)
+	}
+	_ = sha2
+	if _, err := engine.Apply(env.ctx, ApplyRequest{SyncID: cfg.ID, ExpectedCommitSHA: sha2}); err != nil {
+		t.Fatalf("Apply(SOPS update) error = %v", err)
+	}
+	assertNoSecretsInAudits(t, env.st, allSecrets...)
+}
+
+func TestHookHeadersAndBodyTemplateMaskedInFieldDiff(t *testing.T) {
+	env := newSyncEnv(t)
+	repoLocation := filepath.Join(t.TempDir(), "restic-repo")
+	sourcePath := filepath.Join(t.TempDir(), "photos")
+	render := func(headerValue, template string) string {
+		return fmt.Sprintf(`version: 1
+repositories:
+  - name: main-repo
+    type: local
+    location: %s
+    password: "repo-pass"
+sources:
+  - name: photos
+    paths:
+      - %s
+hooks:
+  - name: alert
+    http:
+      url: https://hooks.example.com/notify
+      headers:
+        X-Api-Key: %s
+      body_template: %s
+`, quoteYAML(repoLocation), quoteYAML(sourcePath), quoteYAML(headerValue), quoteYAML(template))
+	}
+	sha1 := env.gitRepo.commit(t, map[string]string{"bundle.yaml": render("plain-header-secret", `{"token":"plain-template-secret"}`)})
+	cfg := env.createSync("prod", nil)
+	engine := env.newEngine()
+	plan, err := engine.Plan(env.ctx, cfg.ID)
+	if err != nil {
+		t.Fatalf("Plan(create) error = %v", err)
+	}
+	assertPlanRawClean := func(plan *SyncPlan, secrets ...string) {
+		t.Helper()
+		raw, _ := json.Marshal(plan)
+		stored, _ := env.st.GetGitSyncByID(env.ctx, cfg.ID)
+		haystack := string(raw) + "\n" + string(stored.LastPlan)
+		for _, secretValue := range secrets {
+			if strings.Contains(haystack, secretValue) {
+				t.Fatalf("plan leaked hook header/template value %q: %s", secretValue, haystack)
+			}
+		}
+	}
+	assertPlanRawClean(plan, "plain-header-secret", "plain-template-secret")
+	hookItem := findPlanItem(t, plan, string(declarative.EntityHooks), "alert")
+	for _, field := range hookItem.Fields {
+		switch field.Field {
+		case "http.headers":
+			masked, ok := field.New.(map[string]any)
+			if !field.Secret || !ok || masked["X-Api-Key"] != "***" {
+				t.Fatalf("hook headers not masked: %+v", field)
+			}
+		case "http.body_template":
+			if !field.Secret || field.New != "***" {
+				t.Fatalf("hook body_template not masked: %+v", field)
+			}
+		}
+	}
+	if _, err := engine.Apply(env.ctx, ApplyRequest{SyncID: cfg.ID, ExpectedCommitSHA: sha1}); err != nil {
+		t.Fatal(err)
+	}
+	sha2 := env.gitRepo.commit(t, map[string]string{"bundle.yaml": render("plain-header-secret-two", `{"token":"plain-template-secret-two"}`)})
+	updatePlan, err := engine.Plan(env.ctx, cfg.ID)
+	if err != nil {
+		t.Fatalf("Plan(update) error = %v", err)
+	}
+	assertPlanRawClean(updatePlan,
+		"plain-header-secret", "plain-template-secret",
+		"plain-header-secret-two", "plain-template-secret-two")
+	hookUpdate := findPlanItem(t, updatePlan, string(declarative.EntityHooks), "alert")
+	for _, field := range hookUpdate.Fields {
+		switch field.Field {
+		case "http.headers":
+			oldMasked, oldOK := field.Old.(map[string]any)
+			newMasked, newOK := field.New.(map[string]any)
+			if !field.Secret || !oldOK || !newOK || oldMasked["X-Api-Key"] != "***" || newMasked["X-Api-Key"] != "***" {
+				t.Fatalf("hook update headers field not masked: %+v", field)
+			}
+		case "http.body_template":
+			if !field.Secret || field.Old != "***" || field.New != "***" {
+				t.Fatalf("hook update body_template field not masked: %+v", field)
+			}
+		}
+	}
+	if _, err := engine.Apply(env.ctx, ApplyRequest{SyncID: cfg.ID, ExpectedCommitSHA: sha2}); err != nil {
+		t.Fatal(err)
+	}
+	assertNoSecretsInAudits(t, env.st,
+		"plain-header-secret", "plain-template-secret",
+		"plain-header-secret-two", "plain-template-secret-two")
 }

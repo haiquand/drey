@@ -179,14 +179,14 @@ func (e *Engine) persistSyncState(ctx context.Context, cfg *store.GitSync, param
 	return nil
 }
 
-func (e *Engine) recordAudit(ctx context.Context, cfg *store.GitSync, action, trigger, actor string, status store.AuditStatus, detail map[string]any, errorMsg string, durationMs int64) {
+func (e *Engine) recordAudit(ctx context.Context, cfg *store.GitSync, action, trigger, actor string, status store.AuditStatus, detail map[string]any, errorMsg string, durationMs int64) error {
 	if detail == nil {
 		detail = map[string]any{}
 	}
 	if durationMs < 0 {
 		durationMs = 0
 	}
-	_, _ = e.store.RecordAudit(ctx, store.RecordAuditParams{
+	if _, err := e.store.RecordAudit(ctx, store.RecordAuditParams{
 		Actor:        defaultActor(actor, cfg),
 		Action:       action,
 		ResourceType: "git_sync",
@@ -197,7 +197,10 @@ func (e *Engine) recordAudit(ctx context.Context, cfg *store.GitSync, action, tr
 		Detail:       detail,
 		ErrorMsg:     strings.TrimSpace(errorMsg),
 		DurationMs:   durationMs,
-	})
+	}); err != nil {
+		return fmt.Errorf("gitops sync: record %s audit: %w", action, err)
+	}
+	return nil
 }
 
 func countDetail(counts PlanCounts) map[string]any {

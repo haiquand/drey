@@ -42,6 +42,7 @@ func newTestRepo(t *testing.T) *testRepo {
 	runGit(t, work, "init", "-b", "main")
 	runGit(t, work, "config", "user.email", "test@example.com")
 	runGit(t, work, "config", "user.name", "Test")
+	runGit(t, work, "config", "commit.gpgsign", "false")
 	runGit(t, work, "remote", "add", "origin", bare)
 	return &testRepo{bare: bare, work: work}
 }
@@ -160,6 +161,11 @@ func TestPullerRejectsFlagInjectionAndUnsafeIDs(t *testing.T) {
 		{"empty branch", PullRequest{SyncID: "ok", RepoURL: repo.bare, Branch: " "}},
 		{"empty url", PullRequest{SyncID: "ok", RepoURL: "", Branch: "main"}},
 		{"embedded credentials", PullRequest{SyncID: "ok", RepoURL: "https://user:secretpass@example.com/repo.git", Branch: "main"}},
+		{"ext remote helper", PullRequest{SyncID: "ok", RepoURL: "ext::sh -c id", Branch: "main"}},
+		{"ftp scheme", PullRequest{SyncID: "ok", RepoURL: "ftp://example.com/repo.git", Branch: "main"}},
+		{"git scheme", PullRequest{SyncID: "ok", RepoURL: "git://example.com/repo.git", Branch: "main"}},
+		{"ssh scheme", PullRequest{SyncID: "ok", RepoURL: "ssh://example.com/repo.git", Branch: "main"}},
+		{"scp style", PullRequest{SyncID: "ok", RepoURL: "git@example.com:org/repo.git", Branch: "main"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -267,12 +273,17 @@ func TestPullerPATTransientHeaderNotPersisted(t *testing.T) {
 			t.Fatalf("git wrapper log missing %q:\n%s", want, logText)
 		}
 	}
+	for _, line := range strings.Split(logText, "\n") {
+		if strings.HasPrefix(line, "ARG=") && strings.Contains(line, pat) {
+			t.Fatalf("git wrapper logged PAT in argv: %q", line)
+		}
+	}
 	configBytes, err := os.ReadFile(filepath.Join(result.WorkDir, ".git", "config"))
 	if err != nil {
 		t.Fatalf("read .git/config: %v", err)
 	}
 	configText := string(configBytes)
-	if strings.Contains(configText, pat) || strings.Contains(configText, "extraHeader") || strings.Contains(configText, "Authorization") {
+	if strings.Contains(configText, pat) || strings.Contains(strings.ToLower(configText), "extraheader") || strings.Contains(configText, "Authorization") {
 		t.Fatalf(".git/config persisted credentials:\n%s", configText)
 	}
 }

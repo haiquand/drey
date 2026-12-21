@@ -71,13 +71,13 @@ func (e *Engine) PlanWithRequest(ctx context.Context, req PlanRequest) (*SyncPla
 	if planErr != nil {
 		message := red.scrub(planErr.Error())
 		statusFailed := store.GitSyncStatusFailed
-		_ = e.persistSyncState(ctx, cfg, store.UpdateGitSyncParams{
+		persistErr := e.persistSyncState(ctx, cfg, store.UpdateGitSyncParams{
 			LastStatus: &statusFailed,
 			LastError:  &message,
 		})
-		e.recordAudit(ctx, cfg, "sync.plan", trigger, req.Actor, store.AuditStatusFailed,
+		auditErr := e.recordAudit(ctx, cfg, "sync.plan", trigger, req.Actor, store.AuditStatusFailed,
 			map[string]any{"status": "failed"}, message, duration)
-		return nil, planErr
+		return nil, combineErrors(planErr, persistErr, auditErr)
 	}
 
 	status, auditStatus := planStatuses(computed.plan)
@@ -96,7 +96,9 @@ func (e *Engine) PlanWithRequest(ctx context.Context, req PlanRequest) (*SyncPla
 	}); err != nil {
 		return nil, err
 	}
-	e.recordAudit(ctx, cfg, "sync.plan", trigger, req.Actor, auditStatus, planAuditDetail(computed.plan, nil), "", duration)
+	if err := e.recordAudit(ctx, cfg, "sync.plan", trigger, req.Actor, auditStatus, planAuditDetail(computed.plan, nil), "", duration); err != nil {
+		return nil, err
+	}
 	return computed.plan, nil
 }
 
@@ -129,25 +131,27 @@ func (e *Engine) Apply(ctx context.Context, req ApplyRequest) (*ApplyResult, err
 	if planErr != nil {
 		message := red.scrub(planErr.Error())
 		statusFailed := store.GitSyncStatusFailed
-		_ = e.persistSyncState(ctx, cfg, store.UpdateGitSyncParams{
+		persistErr := e.persistSyncState(ctx, cfg, store.UpdateGitSyncParams{
 			LastStatus: &statusFailed,
 			LastError:  &message,
 		})
-		e.recordAudit(ctx, cfg, "sync.apply", trigger, req.Actor, store.AuditStatusFailed,
+		auditErr := e.recordAudit(ctx, cfg, "sync.apply", trigger, req.Actor, store.AuditStatusFailed,
 			map[string]any{"status": "failed"}, message, duration)
-		return nil, planErr
+		return nil, combineErrors(planErr, persistErr, auditErr)
 	}
 
 	plan := computed.plan
+	effectiveAutoApply := cfg.AutoApply && req.AutoApply
 	if expected := strings.TrimSpace(req.ExpectedCommitSHA); expected != "" && expected != plan.CommitSHA {
 		message := fmt.Sprintf("expected commit %s does not match current commit %s", expected, plan.CommitSHA)
-		e.recordAudit(ctx, cfg, "sync.apply", trigger, req.Actor, store.AuditStatusFailed,
+		auditErr := e.recordAudit(ctx, cfg, "sync.apply", trigger, req.Actor, store.AuditStatusFailed,
 			map[string]any{
 				"commit_sha":          plan.CommitSHA,
 				"expected_commit_sha": expected,
 				"counts":              countDetail(plan.Counts),
 			}, message, duration)
-		return nil, fmt.Errorf("%w: %s", ErrCommitMismatch, message)
+		commitErr := fmt.Errorf("%w: %s", ErrCommitMismatch, message)
+		return nil, combineErrors(commitErr, auditErr)
 	}
 
 	persistPlanState := func(status string, clearError bool) error {
@@ -175,8 +179,11 @@ func (e *Engine) Apply(ctx context.Context, req ApplyRequest) (*ApplyResult, err
 	// execution failures persist last_status=failed.
 	failApply := func(cause error, auditStatus store.AuditStatus, syncStatus string, detail map[string]any) (*ApplyResult, error) {
 		clean := red.scrub(cause.Error())
+		var persistErr error
 		rawPlan, err := MarshalPlanJSON(plan)
-		if err == nil {
+		if err != nil {
+			persistErr = fmt.Errorf("gitops sync: encode plan: %w", err)
+		} else {
 			commit := plan.CommitSHA
 			syncedAt := e.timestamp()
 			params := store.UpdateGitSyncParams{
@@ -191,22 +198,25 @@ func (e *Engine) Apply(ctx context.Context, req ApplyRequest) (*ApplyResult, err
 				empty := ""
 				params.LastError = &empty
 			}
-			_ = e.persistSyncState(ctx, cfg, params)
+			persistErr = e.persistSyncState(ctx, cfg, params)
 		}
-		e.recordAudit(ctx, cfg, "sync.apply", trigger, req.Actor, auditStatus, detail, clean, e.timestamp().Sub(start).Milliseconds())
+		auditErr := e.recordAudit(ctx, cfg, "sync.apply", trigger, req.Actor, auditStatus, detail, clean, e.timestamp().Sub(start).Milliseconds())
+		causeErr := cause
 		if clean != cause.Error() {
-			return nil, errors.New(clean)
+			causeErr = errors.New(clean)
 		}
-		return nil, cause
+		return nil, combineErrors(causeErr, persistErr, auditErr)
 	}
 
 	// Auto-apply downgrade guard: high-risk changes always wait for a human.
-	if req.AutoApply && (plan.HasConflicts || (plan.HasDeletes && !cfg.AutoApplyDeletes) || plan.HasRepoWarnings) {
+	if effectiveAutoApply && (plan.HasConflicts || (plan.HasDeletes && !cfg.AutoApplyDeletes) || plan.HasRepoWarnings) {
 		if err := persistPlanState(store.GitSyncStatusPendingApproval, true); err != nil {
 			return nil, err
 		}
 		detail := planAuditDetail(plan, map[string]any{"downgraded": true, "reason": "auto_apply_high_risk"})
-		e.recordAudit(ctx, cfg, "sync.apply", trigger, req.Actor, store.AuditStatusPendingApproval, detail, "", e.timestamp().Sub(start).Milliseconds())
+		if err := e.recordAudit(ctx, cfg, "sync.apply", trigger, req.Actor, store.AuditStatusPendingApproval, detail, "", e.timestamp().Sub(start).Milliseconds()); err != nil {
+			return nil, err
+		}
 		return &ApplyResult{
 			Plan:       plan,
 			Status:     store.GitSyncStatusPendingApproval,
@@ -215,11 +225,14 @@ func (e *Engine) Apply(ctx context.Context, req ApplyRequest) (*ApplyResult, err
 		}, nil
 	}
 
+	if err := e.blockedDeleteConflict(ctx, plan, computed.own()); err != nil {
+		return failApply(err, store.AuditStatusFailed, store.GitSyncStatusPendingApproval, planAuditDetail(plan, map[string]any{"reason": "foreign_delete_dependents"}))
+	}
 	if plan.HasConflicts {
 		cause := fmt.Errorf("%w: resolve conflicting managed_by entities before applying", ErrPlanHasConflicts)
 		return failApply(cause, store.AuditStatusFailed, store.GitSyncStatusPendingApproval, planAuditDetail(plan, map[string]any{"reason": "conflicts"}))
 	}
-	if plan.HasDeletes && !req.ConfirmDeletes && !(req.AutoApply && cfg.AutoApplyDeletes) {
+	if plan.HasDeletes && !req.ConfirmDeletes && !(effectiveAutoApply && cfg.AutoApplyDeletes) {
 		cause := fmt.Errorf("%w: re-run apply with confirm_deletes=true", ErrDeleteConfirmationRequired)
 		return failApply(cause, store.AuditStatusFailed, store.GitSyncStatusPendingApproval, planAuditDetail(plan, map[string]any{"reason": "deletes_need_confirmation"}))
 	}
@@ -243,7 +256,9 @@ func (e *Engine) Apply(ctx context.Context, req ApplyRequest) (*ApplyResult, err
 			return nil, err
 		}
 		detail := planAuditDetail(plan, map[string]any{"applied": 0, "skipped": 0, "errors": 0})
-		e.recordAudit(ctx, cfg, "sync.apply", trigger, req.Actor, store.AuditStatusNoop, detail, "", e.timestamp().Sub(start).Milliseconds())
+		if err := e.recordAudit(ctx, cfg, "sync.apply", trigger, req.Actor, store.AuditStatusNoop, detail, "", e.timestamp().Sub(start).Milliseconds()); err != nil {
+			return nil, err
+		}
 		return &ApplyResult{
 			Plan:      plan,
 			Status:    store.GitSyncStatusNoop,
@@ -258,14 +273,12 @@ func (e *Engine) Apply(ctx context.Context, req ApplyRequest) (*ApplyResult, err
 	}
 
 	applier := &applyRunner{
-		engine:         e,
-		computed:       computed,
-		plan:           plan,
-		confirmDeletes: req.ConfirmDeletes,
-		confirmRepos:   req.ConfirmRepoNames,
-		allowNonEmpty:  e.allowInitNonEmptyDir,
-		redactor:       red,
-		now:            e.now,
+		engine:        e,
+		computed:      computed,
+		plan:          plan,
+		confirmRepos:  req.ConfirmRepoNames,
+		allowNonEmpty: e.allowInitNonEmptyDir,
+		redactor:      red,
 	}
 	result, err := applier.run(ctx)
 	if err != nil {
@@ -273,7 +286,7 @@ func (e *Engine) Apply(ctx context.Context, req ApplyRequest) (*ApplyResult, err
 	}
 
 	if err := persistPlanState(store.GitSyncStatusSucceeded, true); err != nil {
-		return nil, err
+		return result, err
 	}
 	detail := planAuditDetail(plan, map[string]any{
 		"applied": result.Applied,
@@ -283,7 +296,9 @@ func (e *Engine) Apply(ctx context.Context, req ApplyRequest) (*ApplyResult, err
 		"updated": result.Updated,
 		"deleted": result.Deleted,
 	})
-	e.recordAudit(ctx, cfg, "sync.apply", trigger, req.Actor, store.AuditStatusSucceeded, detail, "", e.timestamp().Sub(start).Milliseconds())
+	if err := e.recordAudit(ctx, cfg, "sync.apply", trigger, req.Actor, store.AuditStatusSucceeded, detail, "", e.timestamp().Sub(start).Milliseconds()); err != nil {
+		return result, err
+	}
 	result.Status = store.GitSyncStatusSucceeded
 	result.CommitSHA = plan.CommitSHA
 	result.HasChanges = plan.HasChanges()
@@ -376,17 +391,21 @@ func (e *Engine) computePlan(ctx context.Context, cfg *store.GitSync) (*computed
 			return sops.DecryptBytesWithOptions(preCtx, absPath, raw, e.sopsOptions)
 		},
 	}
-	bundle, err := scanBundle(ctx, pulled.WorkDir, cfg.ScanPaths, opts)
+	bundle, sopsFiles, decryptedScalars, err := scanBundle(ctx, pulled.WorkDir, cfg.ScanPaths, opts)
 	if err != nil {
 		return nil, red, red.err(wrapValidation(err))
+	}
+	for _, scalar := range decryptedScalars {
+		red.add(scalar)
 	}
 	if err := e.validateBundle(ctx, cfg, bundle, recording); err != nil {
 		return nil, red, red.err(wrapValidation(err))
 	}
-	plan, err := e.buildPlan(ctx, cfg, pulled, bundle, recording, red)
+	plan, err := e.buildPlan(ctx, cfg, pulled, bundle, recording, red, sopsFiles)
 	if err != nil {
 		return nil, red, red.err(wrapValidation(err))
 	}
+	scrubPlanSecrets(plan, red)
 	return &computedPlan{
 		cfg:       cfg,
 		plan:      plan,
@@ -407,6 +426,7 @@ type planBuilder struct {
 	plan         *SyncPlan
 	secretSource declarative.SecretValueResolver
 	redactor     *redactor
+	sopsFiles    map[string]bool
 
 	reposByName   map[string]*store.Repository
 	repoNameByID  map[string]string
@@ -424,7 +444,7 @@ type planBuilder struct {
 	jobList    []store.Job
 }
 
-func (e *Engine) buildPlan(ctx context.Context, cfg *store.GitSync, pulled git.PullResult, bundle *declarative.Bundle, secretSource declarative.SecretValueResolver, red *redactor) (*SyncPlan, error) {
+func (e *Engine) buildPlan(ctx context.Context, cfg *store.GitSync, pulled git.PullResult, bundle *declarative.Bundle, secretSource declarative.SecretValueResolver, red *redactor, sopsFiles map[string]bool) (*SyncPlan, error) {
 	plan := &SyncPlan{
 		SyncID:      cfg.ID,
 		SyncName:    cfg.Name,
@@ -442,6 +462,7 @@ func (e *Engine) buildPlan(ctx context.Context, cfg *store.GitSync, pulled git.P
 		plan:          plan,
 		secretSource:  secretSource,
 		redactor:      red,
+		sopsFiles:     sopsFiles,
 		reposByName:   map[string]*store.Repository{},
 		repoNameByID:  map[string]string{},
 		sourcesByName: map[string]*store.Source{},
@@ -604,6 +625,7 @@ func (b *planBuilder) diffRepository(spec declarative.RepositorySpec) error {
 		if spec.Password != "" {
 			fields = append(fields, FieldDiff{Field: "password", Old: nil, New: "***", Secret: true})
 		}
+		fields = b.finalizeFields(spec.SourceLocation, fields)
 		if warning != "" {
 			b.addItem(PlanItem{
 				EntityType:          string(declarative.EntityRepositories),
@@ -632,6 +654,7 @@ func (b *planBuilder) diffRepository(spec declarative.RepositorySpec) error {
 	if err != nil {
 		return err
 	}
+	fields = b.finalizeFields(spec.SourceLocation, fields)
 	if warning != "" {
 		b.addItem(PlanItem{
 			EntityType:          string(declarative.EntityRepositories),
@@ -681,6 +704,36 @@ func (b *planBuilder) repositoryUpdateFields(spec declarative.RepositorySpec, ex
 	return fields, nil
 }
 
+func (b *planBuilder) foreignBackupsForRepo(repoID string) []store.Backup {
+	var foreign []store.Backup
+	for i := range b.backupList {
+		backup := &b.backupList[i]
+		if backup.RepoID == repoID && backup.ManagedBy != b.own {
+			foreign = append(foreign, *backup)
+		}
+	}
+	return foreign
+}
+
+func (b *planBuilder) foreignBackupsForSource(sourceID string) []store.Backup {
+	var foreign []store.Backup
+	for i := range b.backupList {
+		backup := &b.backupList[i]
+		if backup.SourceID == sourceID && backup.ManagedBy != b.own {
+			foreign = append(foreign, *backup)
+		}
+	}
+	return foreign
+}
+
+func foreignBackupSummary(backups []store.Backup) string {
+	parts := make([]string, 0, len(backups))
+	for _, backup := range backups {
+		parts = append(parts, fmt.Sprintf("%q (managed_by=%q)", backup.Name, backup.ManagedBy))
+	}
+	return strings.Join(parts, ", ")
+}
+
 func (b *planBuilder) addRepositoryDeletes() {
 	declared := make(map[string]struct{}, len(b.bundle.Repositories))
 	for _, spec := range b.bundle.Repositories {
@@ -692,6 +745,17 @@ func (b *planBuilder) addRepositoryDeletes() {
 			continue
 		}
 		if _, ok := declared[repo.Name]; ok {
+			continue
+		}
+		if foreign := b.foreignBackupsForRepo(repo.ID); len(foreign) > 0 {
+			b.addItem(PlanItem{
+				EntityType:    string(declarative.EntityRepositories),
+				Name:          repo.Name,
+				ResourceID:    repo.ID,
+				Action:        ActionConflict,
+				Reason:        fmt.Sprintf("cannot delete repository: referenced by foreign-managed backup(s) %s", foreignBackupSummary(foreign)),
+				blockedDelete: true,
+			})
 			continue
 		}
 		b.addItem(PlanItem{
@@ -715,6 +779,7 @@ func (b *planBuilder) diffSource(spec declarative.SourceSpec) error {
 		if len(spec.Excludes) > 0 {
 			fields = append(fields, FieldDiff{Field: "excludes", Old: nil, New: normalizeStrings(spec.Excludes)})
 		}
+		fields = b.finalizeFields(spec.SourceLocation, fields)
 		b.addItem(PlanItem{
 			EntityType: string(declarative.EntitySources),
 			Name:       spec.Name,
@@ -731,6 +796,7 @@ func (b *planBuilder) diffSource(spec declarative.SourceSpec) error {
 	if !stringSlicesEqual(existing.Excludes, spec.Excludes) {
 		fields = append(fields, FieldDiff{Field: "excludes", Old: normalizeStrings(existing.Excludes), New: normalizeStrings(spec.Excludes)})
 	}
+	fields = b.finalizeFields(spec.SourceLocation, fields)
 	if len(fields) == 0 {
 		b.addUnchanged()
 		return nil
@@ -759,6 +825,17 @@ func (b *planBuilder) addSourceDeletes() {
 		if _, ok := declared[source.Name]; ok {
 			continue
 		}
+		if foreign := b.foreignBackupsForSource(source.ID); len(foreign) > 0 {
+			b.addItem(PlanItem{
+				EntityType:    string(declarative.EntitySources),
+				Name:          source.Name,
+				ResourceID:    source.ID,
+				Action:        ActionConflict,
+				Reason:        fmt.Sprintf("cannot delete source: referenced by foreign-managed backup(s) %s", foreignBackupSummary(foreign)),
+				blockedDelete: true,
+			})
+			continue
+		}
 		b.addItem(PlanItem{
 			EntityType: string(declarative.EntitySources),
 			Name:       source.Name,
@@ -783,12 +860,22 @@ func (b *planBuilder) diffHook(spec declarative.HookSpec) error {
 		fields := []FieldDiff{{Field: "enabled", Old: nil, New: spec.Enabled}}
 		for _, key := range []string{"url", "method", "headers", "body_template", "secret_header", "secret_prefix"} {
 			if value, ok := desiredCfg[key]; ok {
-				fields = append(fields, FieldDiff{Field: "http." + key, Old: nil, New: value})
+				field := FieldDiff{Field: "http." + key, Old: nil, New: value}
+				switch key {
+				case "headers":
+					field.New = maskHeadersValue(value)
+					field.Secret = true
+				case "body_template":
+					field.New = maskBodyTemplateValue(value)
+					field.Secret = true
+				}
+				fields = append(fields, field)
 			}
 		}
 		if spec.HTTP.Secret != "" {
 			fields = append(fields, FieldDiff{Field: "http.secret", Old: nil, New: "***", Secret: true})
 		}
+		fields = b.finalizeFields(spec.SourceLocation, fields)
 		b.addItem(PlanItem{
 			EntityType: string(declarative.EntityHooks),
 			Name:       spec.Name,
@@ -810,13 +897,24 @@ func (b *planBuilder) diffHook(spec declarative.HookSpec) error {
 		oldValue, oldOK := existingCfg[key]
 		newValue, newOK := desiredCfg[key]
 		if oldOK != newOK || canonicalJSON(oldValue) != canonicalJSON(newValue) {
-			if !oldOK {
-				oldValue = nil
+			field := FieldDiff{Field: "http." + key}
+			if oldOK {
+				field.Old = oldValue
 			}
-			if !newOK {
-				newValue = nil
+			if newOK {
+				field.New = newValue
 			}
-			fields = append(fields, FieldDiff{Field: "http." + key, Old: oldValue, New: newValue})
+			switch key {
+			case "headers":
+				field.Old = maskHeadersValue(field.Old)
+				field.New = maskHeadersValue(field.New)
+				field.Secret = true
+			case "body_template":
+				field.Old = maskBodyTemplateValue(field.Old)
+				field.New = maskBodyTemplateValue(field.New)
+				field.Secret = true
+			}
+			fields = append(fields, field)
 		}
 	}
 	if spec.HTTP.Secret != "" {
@@ -837,6 +935,7 @@ func (b *planBuilder) diffHook(spec declarative.HookSpec) error {
 			fields = append(fields, FieldDiff{Field: "http.secret", Old: "***", New: "***", Secret: true})
 		}
 	}
+	fields = b.finalizeFields(spec.SourceLocation, fields)
 	if len(fields) == 0 {
 		b.addUnchanged()
 		return nil
@@ -904,6 +1003,7 @@ func (b *planBuilder) diffBackup(spec declarative.BackupSpec) error {
 		if spec.On != nil {
 			fields = append(fields, FieldDiff{Field: "on", Old: nil, New: desiredScheduleConfig(spec.On)})
 		}
+		fields = b.finalizeFields(spec.SourceLocation, fields)
 		b.addItem(PlanItem{
 			EntityType: string(declarative.EntityBackups),
 			Name:       spec.Name,
@@ -954,6 +1054,7 @@ func (b *planBuilder) diffBackup(spec declarative.BackupSpec) error {
 	if !scheduleEqual(existing.Schedule, spec.On) {
 		fields = append(fields, FieldDiff{Field: "on", Old: scheduleConfig(existing.Schedule), New: desiredScheduleConfig(spec.On)})
 	}
+	fields = b.finalizeFields(spec.SourceLocation, fields)
 	if len(fields) == 0 {
 		b.addUnchanged()
 		return nil
@@ -1012,6 +1113,7 @@ func (b *planBuilder) diffJob(spec declarative.JobSpec) error {
 		if compiled.On != nil {
 			fields = append(fields, FieldDiff{Field: "on", Old: nil, New: desiredScheduleConfig(compiled.On)})
 		}
+		fields = b.finalizeFields(spec.SourceLocation, fields)
 		b.addItem(PlanItem{
 			EntityType: string(declarative.EntityJobs),
 			Name:       spec.Name,
@@ -1034,6 +1136,7 @@ func (b *planBuilder) diffJob(spec declarative.JobSpec) error {
 	if canonicalJSON(existing.Definition) != canonicalJSON(desiredDefinition) {
 		fields = append(fields, FieldDiff{Field: "steps", Old: existing.Definition, New: desiredDefinition})
 	}
+	fields = b.finalizeFields(spec.SourceLocation, fields)
 	if len(fields) == 0 {
 		b.addUnchanged()
 		return nil
@@ -1072,6 +1175,63 @@ func (b *planBuilder) addJobDeletes() {
 	}
 }
 
+func (e *Engine) foreignBackupsForRepo(ctx context.Context, repoID, own string) ([]store.Backup, error) {
+	backups, err := e.store.ListBackups(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var foreign []store.Backup
+	for i := range backups {
+		backup := &backups[i]
+		if backup.RepoID == repoID && backup.ManagedBy != own {
+			foreign = append(foreign, *backup)
+		}
+	}
+	return foreign, nil
+}
+
+func (e *Engine) foreignBackupsForSource(ctx context.Context, sourceID, own string) ([]store.Backup, error) {
+	backups, err := e.store.ListBackups(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var foreign []store.Backup
+	for i := range backups {
+		backup := &backups[i]
+		if backup.SourceID == sourceID && backup.ManagedBy != own {
+			foreign = append(foreign, *backup)
+		}
+	}
+	return foreign, nil
+}
+
+func (e *Engine) blockedDeleteConflict(ctx context.Context, plan *SyncPlan, own string) error {
+	for _, item := range plan.Items {
+		if !item.blockedDelete {
+			continue
+		}
+		var (
+			foreign []store.Backup
+			err     error
+		)
+		switch item.EntityType {
+		case string(declarative.EntityRepositories):
+			foreign, err = e.foreignBackupsForRepo(ctx, item.ResourceID, own)
+		case string(declarative.EntitySources):
+			foreign, err = e.foreignBackupsForSource(ctx, item.ResourceID, own)
+		}
+		if err != nil {
+			return err
+		}
+		if len(foreign) > 0 {
+			return fmt.Errorf("%w: %s %q is referenced by foreign-managed backup(s) %s",
+				ErrManagedByConflict, item.EntityType, item.Name, foreignBackupSummary(foreign))
+		}
+		return fmt.Errorf("%w: %s", ErrManagedByConflict, item.Reason)
+	}
+	return nil
+}
+
 func (e *Engine) precheckDeletes(ctx context.Context, plan *SyncPlan, own string) error {
 	for _, item := range plan.Items {
 		if item.Action != ActionDelete {
@@ -1086,6 +1246,26 @@ func (e *Engine) precheckDeletes(ctx context.Context, plan *SyncPlan, own string
 		}
 		if managedBy != own {
 			return fmt.Errorf("%w: %s %q is managed by %q", ErrManagedByConflict, item.EntityType, item.Name, managedBy)
+		}
+		switch item.EntityType {
+		case string(declarative.EntityRepositories):
+			foreign, err := e.foreignBackupsForRepo(ctx, item.ResourceID, own)
+			if err != nil {
+				return err
+			}
+			if len(foreign) > 0 {
+				return fmt.Errorf("%w: repository %q is referenced by foreign-managed backup(s) %s",
+					ErrManagedByConflict, item.Name, foreignBackupSummary(foreign))
+			}
+		case string(declarative.EntitySources):
+			foreign, err := e.foreignBackupsForSource(ctx, item.ResourceID, own)
+			if err != nil {
+				return err
+			}
+			if len(foreign) > 0 {
+				return fmt.Errorf("%w: source %q is referenced by foreign-managed backup(s) %s",
+					ErrManagedByConflict, item.Name, foreignBackupSummary(foreign))
+			}
 		}
 	}
 	return nil

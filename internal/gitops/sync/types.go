@@ -66,6 +66,11 @@ type PlanItem struct {
 	Reason              string      `json:"reason"`
 	Fields              []FieldDiff `json:"fields"`
 	RequiresRepoConfirm bool        `json:"requires_repo_confirm"`
+
+	// blockedDelete marks a conflict emitted because deleting an owned entity
+	// would cascade to or break a foreign-managed dependent. It is internal
+	// and never serialized.
+	blockedDelete bool
 }
 
 // PlanCounts aggregates plan items by action plus unchanged entities.

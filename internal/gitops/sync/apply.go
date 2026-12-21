@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/haiquand/drey/internal/core"
 	"github.com/haiquand/drey/internal/core/declarative"
@@ -14,14 +13,12 @@ import (
 )
 
 type applyRunner struct {
-	engine         *Engine
-	computed       *computedPlan
-	plan           *SyncPlan
-	confirmDeletes bool
-	confirmRepos   []string
-	allowNonEmpty  bool
-	redactor       *redactor
-	now            func() time.Time
+	engine        *Engine
+	computed      *computedPlan
+	plan          *SyncPlan
+	confirmRepos  []string
+	allowNonEmpty bool
+	redactor      *redactor
 
 	result          *ApplyResult
 	scheduleChanged bool
@@ -578,10 +575,27 @@ func (r *applyRunner) deleteItem(ctx context.Context, item PlanItem) error {
 			return r.handleDeleteError(err)
 		}
 	case string(declarative.EntitySources):
+		foreign, err := r.engine.foreignBackupsForSource(ctx, item.ResourceID, own)
+		if err != nil {
+			return err
+		}
+		if len(foreign) > 0 {
+			return fmt.Errorf("%w: source %q is referenced by foreign-managed backup(s) %s",
+				ErrManagedByConflict, item.Name, foreignBackupSummary(foreign))
+		}
 		if err := r.engine.store.DeleteSource(ctx, item.ResourceID); err != nil {
 			return r.handleDeleteError(err)
 		}
 	case string(declarative.EntityRepositories):
+		// Never let SQLite ON DELETE CASCADE destroy a foreign-managed backup.
+		foreign, err := r.engine.foreignBackupsForRepo(ctx, item.ResourceID, own)
+		if err != nil {
+			return err
+		}
+		if len(foreign) > 0 {
+			return fmt.Errorf("%w: repository %q is referenced by foreign-managed backup(s) %s",
+				ErrManagedByConflict, item.Name, foreignBackupSummary(foreign))
+		}
 		// Repository deletion is SQLite detach ONLY. Disk restic data is never
 		// removed by GitOps sync.
 		if err := r.engine.store.DeleteRepository(ctx, item.ResourceID); err != nil {

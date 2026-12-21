@@ -135,6 +135,11 @@ func validateRepoURL(raw string) (string, error) {
 			return "", fmt.Errorf("%w: repository url must not contain control characters", ErrUnsafeRepoURL)
 		}
 	}
+	// Git remote-helper syntax ("ext::...", "fd::...") executes arbitrary
+	// helpers; reject it outright.
+	if strings.Contains(repoURL, "::") {
+		return "", fmt.Errorf("%w: repository url must not use git remote-helper syntax", ErrUnsafeRepoURL)
+	}
 	if strings.Contains(repoURL, "://") {
 		parsed, err := url.Parse(repoURL)
 		if err != nil {
@@ -144,11 +149,37 @@ func validateRepoURL(raw string) (string, error) {
 		if parsed.User != nil {
 			return "", fmt.Errorf("%w: repository url must not embed credentials", ErrUnsafeRepoURL)
 		}
-		if parsed.Scheme == "" || (parsed.Host == "" && parsed.Scheme != "file") {
-			return "", fmt.Errorf("%w: repository url must include a scheme and host", ErrUnsafeRepoURL)
+		if parsed.Scheme == "" {
+			return "", fmt.Errorf("%w: repository url must include a scheme", ErrUnsafeRepoURL)
 		}
+		switch strings.ToLower(parsed.Scheme) {
+		case "https", "http", "file":
+		default:
+			return "", fmt.Errorf("%w: repository url scheme %q is not allowed (use https, http, file or a local path)", ErrUnsafeRepoURL, strings.ToLower(parsed.Scheme))
+		}
+		if parsed.Host == "" && strings.ToLower(parsed.Scheme) != "file" {
+			return "", fmt.Errorf("%w: repository url must include a host", ErrUnsafeRepoURL)
+		}
+		return repoURL, nil
+	}
+	// Local filesystem paths are allowed (POSIX/Windows absolute or relative),
+	// but colon-bearing scp-like/unknown-scheme strings are rejected.
+	if isWindowsAbsoluteURLPath(repoURL) {
+		return repoURL, nil
+	}
+	if strings.Contains(repoURL, ":") {
+		return "", fmt.Errorf("%w: repository url must use https, http, file or a local filesystem path", ErrUnsafeRepoURL)
 	}
 	return repoURL, nil
+}
+
+func isWindowsAbsoluteURLPath(value string) bool {
+	if len(value) < 3 {
+		return false
+	}
+	c := value[0]
+	return ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) &&
+		value[1] == ':' && (value[2] == '\\' || value[2] == '/')
 }
 
 func validateBranch(raw string) (string, error) {

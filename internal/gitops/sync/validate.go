@@ -581,22 +581,6 @@ func (e *Engine) lookupSourceSpec(ctx context.Context, bundle *declarative.Bundl
 	return &declarative.SourceSpec{Name: source.Name, Paths: source.Paths, Excludes: source.Excludes}, nil
 }
 
-func (e *Engine) lookupRepoSpec(ctx context.Context, bundle *declarative.Bundle, name string) (*declarative.RepositorySpec, error) {
-	for i := range bundle.Repositories {
-		if bundle.Repositories[i].Name == name {
-			return &bundle.Repositories[i], nil
-		}
-	}
-	repo, err := e.store.GetRepositoryByName(ctx, name)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return nil, fmt.Errorf("%w: unknown repository %q", ErrValidation, name)
-		}
-		return nil, err
-	}
-	return &declarative.RepositorySpec{Name: repo.Name, Type: string(repo.Type), Location: repo.Location}, nil
-}
-
 func (e *Engine) desiredReferenceLookup(ctx context.Context, own string) declarative.ReferenceLookupFunc {
 	return func(kind declarative.EntityKind, name string) bool {
 		var managedBy string
