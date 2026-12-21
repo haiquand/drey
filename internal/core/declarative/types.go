@@ -85,6 +85,7 @@ type BackupSpec struct {
 	Name           string         `yaml:"name" json:"name"`
 	RepoName       string         `yaml:"repo_name" json:"repo_name"`
 	SourceName     string         `yaml:"source_name" json:"source_name"`
+	AgentName      string         `yaml:"agent_name,omitempty" json:"agent_name,omitempty"`
 	Tags           []string       `yaml:"tags,omitempty" json:"tags,omitempty"`
 	Retention      RetentionSpec  `yaml:"retention,omitempty" json:"retention,omitempty"`
 	On             *job.JobOn     `yaml:"on,omitempty" json:"on,omitempty"`

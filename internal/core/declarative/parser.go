@@ -597,7 +597,7 @@ func (p *docParser) parseSource(item *yaml.Node, context string) (SourceSpec, er
 }
 
 func (p *docParser) parseBackup(item *yaml.Node, context string) (BackupSpec, error) {
-	fields, _, err := p.mapping(item, context, "name", "repo_name", "source_name", "tags", "retention", "on")
+	fields, _, err := p.mapping(item, context, "name", "repo_name", "source_name", "agent_name", "tags", "retention", "on")
 	if err != nil {
 		return BackupSpec{}, err
 	}
@@ -621,6 +621,16 @@ func (p *docParser) parseBackup(item *yaml.Node, context string) (BackupSpec, er
 		*field.dst = strings.TrimSpace(text)
 		if *field.dst == "" {
 			return spec, p.invalid(node, "%s.%s must not be empty", context, field.key)
+		}
+	}
+	if node, ok := fields["agent_name"]; ok {
+		text, err := p.nodeString(node, context+".agent_name")
+		if err != nil {
+			return spec, err
+		}
+		spec.AgentName = strings.TrimSpace(text)
+		if spec.AgentName == "" {
+			return spec, p.invalid(node, "%s.agent_name must not be empty", context)
 		}
 	}
 	if node, ok := fields["tags"]; ok {

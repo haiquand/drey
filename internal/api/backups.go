@@ -11,6 +11,7 @@ type backupResponse struct {
 	Name      string            `json:"name"`
 	RepoID    string            `json:"repo_id,omitempty"`
 	SourceID  string            `json:"source_id,omitempty"`
+	AgentID   string            `json:"agent_id,omitempty"`
 	Sources   []string          `json:"sources"`
 	Excludes  []string          `json:"excludes"`
 	Tags      []string          `json:"tags"`
@@ -28,6 +29,7 @@ type createBackupRequest struct {
 	Name      string           `json:"name"`
 	RepoID    string           `json:"repo_id,omitempty"`
 	SourceID  string           `json:"source_id,omitempty"`
+	AgentID   string           `json:"agent_id,omitempty"`
 	Sources   []string         `json:"sources,omitempty"`
 	Excludes  []string         `json:"excludes,omitempty"`
 	Tags      []string         `json:"tags,omitempty"`
@@ -39,6 +41,7 @@ type updateBackupRequest struct {
 	Name      *string          `json:"name,omitempty"`
 	RepoID    *string          `json:"repo_id,omitempty"`
 	SourceID  *string          `json:"source_id,omitempty"`
+	AgentID   *string          `json:"agent_id,omitempty"`
 	Sources   *[]string        `json:"sources,omitempty"`
 	Excludes  *[]string        `json:"excludes,omitempty"`
 	Tags      *[]string        `json:"tags,omitempty"`
@@ -52,6 +55,7 @@ func toBackupResponse(backup *store.Backup) backupResponse {
 		Name:      backup.Name,
 		RepoID:    backup.RepoID,
 		SourceID:  backup.SourceID,
+		AgentID:   backup.AgentID,
 		Sources:   backup.Sources,
 		Excludes:  backup.Excludes,
 		Tags:      backup.Tags,

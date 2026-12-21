@@ -181,11 +181,15 @@ type generatedToken struct {
 }
 
 func generateToken() (generatedToken, error) {
+	return generatePrefixedToken(tokenScheme)
+}
+
+func generatePrefixedToken(scheme string) (generatedToken, error) {
 	random := make([]byte, tokenRandomBytes)
 	if _, err := rand.Read(random); err != nil {
 		return generatedToken{}, fmt.Errorf("store: generate token: %w", err)
 	}
-	plaintext := tokenScheme + base64.RawURLEncoding.EncodeToString(random)
+	plaintext := scheme + base64.RawURLEncoding.EncodeToString(random)
 	sum := sha256.Sum256([]byte(plaintext))
 	hash := hex.EncodeToString(sum[:])
 	return generatedToken{

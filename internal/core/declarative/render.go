@@ -372,6 +372,9 @@ func appendBackupFields(node *yaml.Node, spec BackupSpec) {
 	addMapKey(node, "name", stringNode(spec.Name))
 	addMapKey(node, "repo_name", stringNode(spec.RepoName))
 	addMapKey(node, "source_name", stringNode(spec.SourceName))
+	if spec.AgentName != "" {
+		addMapKey(node, "agent_name", stringNode(spec.AgentName))
+	}
 	if len(spec.Tags) > 0 {
 		addMapKey(node, "tags", flowStringListNode(spec.Tags))
 	}
