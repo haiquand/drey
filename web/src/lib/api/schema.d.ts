@@ -1655,6 +1655,8 @@ export interface components {
             counts: components["schemas"]["StateCountsResponse"];
             default_repo_dir?: string;
             default_timezone: string;
+            /** Format: int64 */
+            online_agents: number;
             recent_issues: components["schemas"]["StateIssueResponse"][] | null;
             recent_runs: components["schemas"]["RunResponse"][] | null;
             repositories: components["schemas"]["RepositoryResponse"][] | null;

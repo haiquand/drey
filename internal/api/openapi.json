@@ -2070,6 +2070,10 @@
           "default_timezone": {
             "type": "string"
           },
+          "online_agents": {
+            "format": "int64",
+            "type": "integer"
+          },
           "recent_issues": {
             "items": {
               "$ref": "#/components/schemas/StateIssueResponse"
@@ -2124,6 +2128,7 @@
           "version",
           "allow_init_nonempty_dir",
           "default_timezone",
+          "online_agents",
           "repositories",
           "backups",
           "recent_runs",

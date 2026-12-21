@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/haiquand/drey/internal/core"
+	"github.com/haiquand/drey/internal/agentproto"
 	"github.com/haiquand/drey/internal/store"
 )
 
@@ -248,14 +248,12 @@ func TestAgentGrantsAPI(t *testing.T) {
 }
 
 func TestBackupAgentIDAndRemotePathSkip(t *testing.T) {
-	env := newTestEnv(t)
+	env := newAPIHubEnv(t)
 	repository := env.createRepositoryViaStore("remote-backup-repo", "/srv/restic/remote-backup", "p")
-	agentRec := env.request(http.MethodPost, "/api/v1/agents", map[string]any{"name": "remote-node"})
-	if agentRec.Code != http.StatusCreated {
-		t.Fatalf("create agent status = %d: %s", agentRec.Code, agentRec.Body.String())
+	agent, token := env.createAgentViaAPI("remote-node")
+	if rec := env.request(http.MethodPut, "/api/v1/agents/"+agent.ID+"/grants/"+repository.ID, map[string]any{}); rec.Code != http.StatusOK {
+		t.Fatalf("grant status = %d: %s", rec.Code, rec.Body.String())
 	}
-	var agent agentResponse
-	decodeBody(t, agentRec, &agent)
 
 	missingPath := filepath.Join(t.TempDir(), "remote-only-path")
 	created := env.request(http.MethodPost, "/api/v1/backups", map[string]any{
@@ -277,8 +275,11 @@ func TestBackupAgentIDAndRemotePathSkip(t *testing.T) {
 		t.Fatalf("unknown agent create status = %d, want 404", rec.Code)
 	}
 
-	// The Server does not stat remote paths: a backup bound to an agent is
-	// accepted even when its path does not exist on the Server host.
+	conn := env.dialAgent(token)
+	defer conn.CloseNow()
+
+	// The Server does not stat remote paths: a backup bound to an Agent is
+	// dispatched with its path untouched instead of executing locally.
 	runRec := env.request(http.MethodPost, "/api/v1/backups/"+backup.ID+"/backup", nil)
 	if runRec.Code != http.StatusAccepted {
 		t.Fatalf("start remote backup status = %d, want 202: %s", runRec.Code, runRec.Body.String())
@@ -288,15 +289,29 @@ func TestBackupAgentIDAndRemotePathSkip(t *testing.T) {
 	if accepted.AgentID != agent.ID {
 		t.Fatalf("accepted run agent_id = %q, want %q", accepted.AgentID, agent.ID)
 	}
+	dispatchFrame := env.readAgentFrame(conn)
+	if dispatchFrame.Type != agentproto.FrameRunDispatch {
+		t.Fatalf("dispatch frame type = %q", dispatchFrame.Type)
+	}
+	dispatch, err := agentproto.DecodePayload[agentproto.RunDispatchPayload](dispatchFrame)
+	if err != nil {
+		t.Fatalf("decode dispatch: %v", err)
+	}
+	if len(dispatch.Sources) != 1 || dispatch.Sources[0] != missingPath {
+		t.Fatalf("dispatch sources = %+v, want remote path passed through without local stat", dispatch.Sources)
+	}
+	env.writeAgentFrame(conn, agentproto.FrameRunResult, agentproto.RunResultPayload{
+		RunID: accepted.ID, Status: "completed", ExitCode: 0, SnapshotID: "snap-remote",
+	})
 	run := env.waitForRunStatus(accepted.ID, store.RunStatusCompleted, 5*time.Second)
 	if run.AgentID != agent.ID {
 		t.Fatalf("stored run agent_id = %q, want %q", run.AgentID, agent.ID)
 	}
 	env.restic.mu.Lock()
-	calls := append([]core.BackupOptions(nil), env.restic.backupCalls...)
+	localCalls := len(env.restic.backupCalls)
 	env.restic.mu.Unlock()
-	if len(calls) != 1 || len(calls[0].Paths) != 1 || calls[0].Paths[0] != missingPath {
-		t.Fatalf("restic backup calls = %+v, want remote path passed through without local stat", calls)
+	if localCalls != 0 {
+		t.Fatalf("local restic backup calls = %d, want 0 for remote backup", localCalls)
 	}
 
 	gotRun := env.request(http.MethodGet, "/api/v1/runs/"+run.ID, nil)
@@ -311,7 +326,7 @@ func TestBackupAgentIDAndRemotePathSkip(t *testing.T) {
 		t.Fatalf("run response agent_id = %v, want %q", runBody["agent_id"], agent.ID)
 	}
 
-	// Clearing agent_id returns the backup to local execution.
+	// Clearing agent_id returns the backup to Server-local execution.
 	patched := env.request(http.MethodPatch, "/api/v1/backups/"+backup.ID, map[string]any{"agent_id": ""})
 	if patched.Code != http.StatusOK {
 		t.Fatalf("clear agent status = %d, want 200: %s", patched.Code, patched.Body.String())
@@ -379,5 +394,44 @@ func TestBackupYAMLAgentNameResolvesAndRenders(t *testing.T) {
 	decodeBody(t, updateRec, &cleared)
 	if cleared.AgentID != "" {
 		t.Fatalf("cleared YAML backup agent_id = %q, want empty", cleared.AgentID)
+	}
+}
+
+func TestRemoteBackupRejectedWithoutAgentHub(t *testing.T) {
+	env := newTestEnv(t)
+	repository := env.createRepositoryViaStore("no-hub-repo", "/srv/restic/no-hub", "p")
+	agentRec := env.request(http.MethodPost, "/api/v1/agents", map[string]any{"name": "no-hub-agent"})
+	if agentRec.Code != http.StatusCreated {
+		t.Fatalf("create agent status = %d: %s", agentRec.Code, agentRec.Body.String())
+	}
+	var agent agentResponse
+	decodeBody(t, agentRec, &agent)
+	missingPath := filepath.Join(t.TempDir(), "remote-only")
+	created := env.request(http.MethodPost, "/api/v1/backups", map[string]any{
+		"name": "no-hub-backup", "repo_id": repository.ID, "agent_id": agent.ID,
+		"sources": []string{missingPath},
+	})
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create backup status = %d: %s", created.Code, created.Body.String())
+	}
+	var backup backupResponse
+	decodeBody(t, created, &backup)
+
+	runRec := env.request(http.MethodPost, "/api/v1/backups/"+backup.ID+"/backup", nil)
+	if runRec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("start remote backup without hub status = %d, want 503: %s", runRec.Code, runRec.Body.String())
+	}
+	runs, err := env.store.ListRunsByBackup(t.Context(), backup.ID)
+	if err != nil {
+		t.Fatalf("ListRunsByBackup() error = %v", err)
+	}
+	if len(runs) != 0 {
+		t.Fatalf("remote backup without hub created %d run rows", len(runs))
+	}
+	env.restic.mu.Lock()
+	localCalls := len(env.restic.backupCalls)
+	env.restic.mu.Unlock()
+	if localCalls != 0 {
+		t.Fatalf("remote backup without hub fell back to local restic: %d calls", localCalls)
 	}
 }

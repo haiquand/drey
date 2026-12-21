@@ -55,6 +55,7 @@ type stateResponse struct {
 	DefaultRepoDir       string                      `json:"default_repo_dir,omitempty"`
 	AllowInitNonemptyDir bool                        `json:"allow_init_nonempty_dir"`
 	DefaultTimezone      string                      `json:"default_timezone"`
+	OnlineAgents         int                         `json:"online_agents"`
 	Repositories         []repositoryResponse        `json:"repositories"`
 	Backups              []backupResponse            `json:"backups"`
 	RecentRuns           []runResponse               `json:"recent_runs"`
@@ -159,6 +160,11 @@ func (s *Server) getState(ctx context.Context, _ *struct{}) (*stateOutput, error
 		snapshotSummaries = append(snapshotSummaries, summary)
 	}
 
+	onlineAgents := 0
+	if s.agents != nil {
+		onlineAgents = s.agents.OnlineCount()
+	}
+
 	return &stateOutput{Body: stateResponse{
 		Version: versionResponse{
 			Component: "drey-server",
@@ -168,6 +174,7 @@ func (s *Server) getState(ctx context.Context, _ *struct{}) (*stateOutput, error
 		DefaultRepoDir:       s.repoDir,
 		AllowInitNonemptyDir: s.allowInitNonemptyDir,
 		DefaultTimezone:      resolveDefaultTimezone(),
+		OnlineAgents:         onlineAgents,
 		Repositories:         repoOut,
 		Backups:              backupOut,
 		RecentRuns:           runOut,

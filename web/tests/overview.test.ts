@@ -18,6 +18,7 @@ function state(overrides: Partial<StateResponse> = {}): StateResponse {
 		allow_init_nonempty_dir: false,
 		default_repo_dir: '/var/lib/drey/restic-repos',
 		default_timezone: 'UTC',
+		online_agents: 0,
 		repositories: [
 			{
 				id: 'repo-1',

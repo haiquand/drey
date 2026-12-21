@@ -1,0 +1,1312 @@
+// Package agenthub implements the server side of Drey's remote Agent control
+// plane: WebSocket authentication and connection management, remote backup run
+// dispatch, event bridging and disconnect cleanup.
+//
+// It is intentionally separate from internal/api and internal/core so the pure
+// core domain layer stays free of WebSocket and HTTP transports.
+package agenthub
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"github.com/haiquand/drey/internal/agentproto"
+	"github.com/haiquand/drey/internal/core"
+	"github.com/haiquand/drey/internal/restserver"
+	"github.com/haiquand/drey/internal/store"
+)
+
+// Default protocol and lifecycle timings.
+const (
+	DefaultHeartbeatInterval  = 30 * time.Second
+	DefaultHeartbeatTimeout   = 90 * time.Second
+	DefaultHelloTimeout       = 10 * time.Second
+	DefaultWriteTimeout       = 10 * time.Second
+	DefaultEphemeralTTL       = time.Hour
+	DefaultCancelGraceTimeout = 5 * time.Second
+	defaultPersistTimeout     = 10 * time.Second
+	maxFrameBytes             = 16 << 20
+)
+
+// Package errors. Callers match them with errors.Is.
+var (
+	// ErrAgentOffline reports dispatch to an agent with no active connection.
+	ErrAgentOffline = errors.New("agenthub: agent is offline")
+	// ErrAgentRevoked reports a revoked or deleted agent. ValidateDispatch wraps
+	// it together with ErrAgentOffline so existing callers still see offline.
+	ErrAgentRevoked = errors.New("agenthub: agent is revoked or deleted")
+	// ErrAgentNotGranted reports dispatch for a repository the agent has no
+	// explicit grant for.
+	ErrAgentNotGranted = errors.New("agenthub: agent is not authorized for this repository")
+	// ErrRunNotActive reports canceling a run that is not owned by a live
+	// remote connection.
+	ErrRunNotActive = errors.New("agenthub: run is not active on a remote agent")
+	// ErrHeartbeatTimeout reports a connection with no inbound frame within
+	// the heartbeat timeout window.
+	ErrHeartbeatTimeout = errors.New("agenthub: heartbeat timeout")
+	// ErrHubClosed reports a connection attempt after Close.
+	ErrHubClosed = errors.New("agenthub: hub is closed")
+)
+
+// AgentMetadata is the host metadata reported by an Agent in its hello frame.
+// It is kept in the Hub so API responses can reflect live metadata without
+// exposing any token material.
+type AgentMetadata struct {
+	Hostname string
+	OS       string
+	Arch     string
+	Version  string
+}
+
+// Config configures a Hub.
+type Config struct {
+	Store         *store.Store
+	EventBus      *core.EventBus
+	Ephemeral     *restserver.EphemeralTokenStore
+	Locker        *core.RepoLocker
+	PublicURL     string
+	ServerVersion string
+	Logger        *slog.Logger
+
+	HeartbeatInterval time.Duration
+	HeartbeatTimeout  time.Duration
+	HelloTimeout      time.Duration
+	WriteTimeout      time.Duration
+	EphemeralTTL      time.Duration
+	// CancelGraceTimeout bounds how long RunBackup waits for an Agent's
+	// run.result after sending run.cancel before forcing a canceled outcome
+	// and revoking the run-scoped token / releasing the repository lock.
+	CancelGraceTimeout time.Duration
+
+	// SnapshotInvalidator drops cached snapshot listings for a repository after
+	// a remote backup completes successfully.
+	SnapshotInvalidator func(repoID string)
+}
+
+func (cfg *Config) applyDefaults() {
+	if cfg.EventBus == nil {
+		cfg.EventBus = core.NewEventBus()
+	}
+	if cfg.Ephemeral == nil {
+		cfg.Ephemeral = restserver.NewEphemeralTokenStore()
+	}
+	if cfg.Locker == nil {
+		cfg.Locker = core.NewRepoLocker()
+	}
+	if cfg.Logger == nil {
+		cfg.Logger = slog.New(slog.NewTextHandler(io.Discard, nil))
+	}
+	if strings.TrimSpace(cfg.ServerVersion) == "" {
+		cfg.ServerVersion = "0.0.0-dev"
+	}
+	cfg.PublicURL = strings.TrimRight(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(cfg.PublicURL), "rest:")), "/")
+	if cfg.HeartbeatInterval <= 0 {
+		cfg.HeartbeatInterval = DefaultHeartbeatInterval
+	}
+	if cfg.HeartbeatTimeout <= 0 {
+		cfg.HeartbeatTimeout = DefaultHeartbeatTimeout
+	}
+	if cfg.HelloTimeout <= 0 {
+		cfg.HelloTimeout = DefaultHelloTimeout
+	}
+	if cfg.WriteTimeout <= 0 {
+		cfg.WriteTimeout = DefaultWriteTimeout
+	}
+	if cfg.EphemeralTTL <= 0 {
+		cfg.EphemeralTTL = DefaultEphemeralTTL
+	}
+	if cfg.CancelGraceTimeout <= 0 {
+		cfg.CancelGraceTimeout = DefaultCancelGraceTimeout
+	}
+}
+
+// RunRequest describes a remote backup run bound to a pre-created run row.
+type RunRequest struct {
+	RunID     string
+	AgentID   string
+	RepoID    string
+	Operation string
+	Sources   []string
+	Excludes  []string
+	Tags      []string
+}
+
+// RunOutcome is the terminal state persisted for a remote run.
+type RunOutcome struct {
+	Status     store.RunStatus
+	ExitCode   *int
+	SnapshotID string
+	Summary    json.RawMessage
+	ErrorMsg   string
+}
+
+type activeRun struct {
+	runID       string
+	agentID     string
+	repoID      string
+	operation   string
+	conn        *connection
+	lockRelease func()
+	secrets     []string
+
+	once    sync.Once
+	outcome RunOutcome
+	done    chan struct{}
+}
+
+type connection struct {
+	id        uint64
+	hub       *Hub
+	agentID   string
+	agentName string
+	ws        *websocket.Conn
+	ctx       context.Context
+	cancel    context.CancelFunc
+
+	writeMu     sync.Mutex
+	closeOnce   sync.Once
+	cleanupOnce sync.Once
+	readyOnce   sync.Once
+	ready       chan struct{}
+
+	reasonMu sync.Mutex
+	reason   string
+}
+
+// Hub owns active Agent connections and in-flight remote runs.
+type Hub struct {
+	cfg Config
+
+	mu            sync.Mutex
+	conns         map[string]*connection
+	runs          map[string]*activeRun
+	metadata      map[string]AgentMetadata
+	disconnecting map[string]struct{}
+	closed        bool
+	nextID        uint64
+}
+
+// New creates a Hub. Store is required.
+func New(cfg Config) (*Hub, error) {
+	if cfg.Store == nil {
+		return nil, errors.New("agenthub: Config.Store is required")
+	}
+	cfg.applyDefaults()
+	return &Hub{
+		cfg:           cfg,
+		conns:         make(map[string]*connection),
+		runs:          make(map[string]*activeRun),
+		metadata:      make(map[string]AgentMetadata),
+		disconnecting: make(map[string]struct{}),
+	}, nil
+}
+
+// NewHub is an alias for New.
+func NewHub(cfg Config) (*Hub, error) { return New(cfg) }
+
+// ServeHTTP implements http.Handler for GET /api/v1/agents/ws.
+func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	h.ServeWS(w, r)
+}
+
+// ServeWS authenticates and upgrades an Agent WebSocket connection.
+func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
+	if h == nil || h.cfg.Store == nil {
+		writeAuthError(w, http.StatusServiceUnavailable, "agent hub is not configured")
+		return
+	}
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		writeAuthError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	token, ok := parseBearerToken(r.Header.Get("Authorization"))
+	if !ok || !strings.HasPrefix(token, "drey_ag_") {
+		writeUnauthorized(w)
+		return
+	}
+	agent, err := h.cfg.Store.VerifyAgentToken(r.Context(), token)
+	if err != nil {
+		// Unknown, malformed and revoked tokens all collapse to 401.
+		writeUnauthorized(w)
+		return
+	}
+	if h.isClosed() {
+		writeAuthError(w, http.StatusServiceUnavailable, "agent hub is closed")
+		return
+	}
+
+	ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{
+		CompressionMode: websocket.CompressionDisabled,
+	})
+	if err != nil {
+		// Accept has already written an HTTP error response.
+		return
+	}
+	ws.SetReadLimit(maxFrameBytes)
+
+	connCtx, cancel := context.WithCancel(context.Background())
+	conn := &connection{
+		hub:       h,
+		agentID:   agent.ID,
+		agentName: agent.Name,
+		ws:        ws,
+		ctx:       connCtx,
+		cancel:    cancel,
+		ready:     make(chan struct{}),
+	}
+	defer cancel()
+
+	// First frame must be hello within a bounded timeout.
+	frame, err := readFrame(connCtx, ws, h.cfg.HelloTimeout)
+	if err != nil {
+		conn.cleanup("hello handshake failed")
+		return
+	}
+	if frame.Type != agentproto.FrameHello {
+		conn.cleanup("expected hello frame")
+		return
+	}
+	hello, err := agentproto.DecodePayload[agentproto.HelloPayload](frame)
+	if err != nil {
+		conn.cleanup("invalid hello frame")
+		return
+	}
+
+	// Re-verify after hello: the token may have been revoked or the agent
+	// deleted between the HTTP upgrade and registration.
+	if err := h.reverifyAgent(agent.ID, token); err != nil {
+		conn.cleanup("agent revoked or deleted during handshake")
+		return
+	}
+	if err := h.touchAgent(agent.ID); err != nil {
+		conn.cleanup("agent no longer registered")
+		return
+	}
+
+	ack, err := agentproto.NewFrame(agentproto.FrameHelloAck, agentproto.HelloAckPayload{
+		AgentID:              agent.ID,
+		AgentName:            agent.Name,
+		HeartbeatIntervalSec: heartbeatIntervalSeconds(h.cfg.HeartbeatInterval),
+		ServerVersion:        h.cfg.ServerVersion,
+	})
+	if err != nil {
+		conn.cleanup("hello ack failed")
+		return
+	}
+
+	// Re-check immediately before registering so a revocation race cannot leave
+	// a revoked agent online. Registration itself is serialized against
+	// DisconnectAgent via h.disconnecting.
+	if err := h.reverifyAgent(agent.ID, token); err != nil {
+		conn.cleanup("agent revoked or deleted during handshake")
+		return
+	}
+	meta := AgentMetadata{
+		Hostname: strings.TrimSpace(hello.Hostname),
+		OS:       strings.TrimSpace(hello.OS),
+		Arch:     strings.TrimSpace(hello.Arch),
+		Version:  strings.TrimSpace(hello.Version),
+	}
+	old, registered := h.registerConnection(conn, meta)
+	if !registered {
+		conn.cleanup("agent registration rejected")
+		return
+	}
+	if old != nil && old != conn {
+		old.shutdown("replaced by new connection")
+	}
+
+	// hello_ack is written before the connection becomes ready, so a
+	// concurrent RunBackup can never send run.dispatch ahead of hello_ack.
+	if err := conn.writeFrame(connCtx, ack); err != nil {
+		conn.cleanup("hello_ack write failed")
+		if old != nil && old != conn {
+			old.cleanup("replaced by new connection")
+		}
+		return
+	}
+	conn.markReady()
+	if old != nil && old != conn {
+		old.cleanup("replaced by new connection")
+	}
+
+	reason := "connection closed"
+	if err := h.readLoop(conn); err != nil {
+		switch {
+		case errors.Is(err, ErrHeartbeatTimeout):
+			reason = "heartbeat timeout"
+		case errors.Is(err, store.ErrNotFound):
+			reason = "agent deleted"
+		}
+	}
+	conn.cleanup(reason)
+}
+
+func heartbeatIntervalSeconds(d time.Duration) int {
+	sec := int(d / time.Second)
+	if sec < 1 {
+		sec = 1
+	}
+	return sec
+}
+
+func (h *Hub) readLoop(conn *connection) error {
+	for {
+		frame, err := readFrame(conn.ctx, conn.ws, h.cfg.HeartbeatTimeout)
+		if err != nil {
+			return err
+		}
+		switch frame.Type {
+		case agentproto.FramePing:
+			payload, err := agentproto.DecodePayload[agentproto.PingPayload](frame)
+			if err != nil {
+				return err
+			}
+			if err := h.touchAgent(conn.agentID); err != nil && errors.Is(err, store.ErrNotFound) {
+				return err
+			}
+			pong, err := agentproto.NewFrame(agentproto.FramePong, agentproto.PongPayload{Nonce: payload.Nonce})
+			if err != nil {
+				return err
+			}
+			if err := conn.writeFrame(conn.ctx, pong); err != nil {
+				return err
+			}
+		case agentproto.FramePong:
+			if _, err := agentproto.DecodePayload[agentproto.PongPayload](frame); err != nil {
+				return err
+			}
+			if err := h.touchAgent(conn.agentID); err != nil && errors.Is(err, store.ErrNotFound) {
+				return err
+			}
+		case agentproto.FrameRunEvent:
+			payload, err := agentproto.DecodePayload[agentproto.RunEventPayload](frame)
+			if err != nil {
+				return err
+			}
+			h.handleRunEvent(conn, payload)
+		case agentproto.FrameRunResult:
+			payload, err := agentproto.DecodePayload[agentproto.RunResultPayload](frame)
+			if err != nil {
+				return err
+			}
+			h.handleRunResult(conn, payload)
+		default:
+			// Ignore frames that are not valid agent-to-server frames instead
+			// of tearing down an otherwise healthy connection.
+		}
+	}
+}
+
+func readFrame(ctx context.Context, ws *websocket.Conn, timeout time.Duration) (*agentproto.Frame, error) {
+	readCtx := ctx
+	var cancel context.CancelFunc
+	if timeout > 0 {
+		readCtx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	msgType, data, err := ws.Read(readCtx)
+	if err != nil {
+		if errors.Is(readCtx.Err(), context.DeadlineExceeded) {
+			return nil, ErrHeartbeatTimeout
+		}
+		return nil, err
+	}
+	if msgType != websocket.MessageText {
+		return nil, errors.New("agenthub: expected text frame")
+	}
+	frame, err := agentproto.Decode(data)
+	if err != nil {
+		return nil, fmt.Errorf("agenthub: decode frame: %w", err)
+	}
+	return frame, nil
+}
+
+func (c *connection) markReady() {
+	c.readyOnce.Do(func() { close(c.ready) })
+}
+
+func (c *connection) waitReady(ctx context.Context) error {
+	if c == nil {
+		return ErrAgentOffline
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	select {
+	case <-c.ready:
+		return nil
+	case <-c.ctx.Done():
+		return ErrAgentOffline
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (c *connection) writeFrame(ctx context.Context, frame *agentproto.Frame) error {
+	data, err := agentproto.Encode(frame)
+	if err != nil {
+		return err
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	timeout := c.hub.cfg.WriteTimeout
+	writeCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	return c.ws.Write(writeCtx, websocket.MessageText, data)
+}
+
+func (c *connection) setReason(reason string) {
+	if strings.TrimSpace(reason) == "" {
+		return
+	}
+	c.reasonMu.Lock()
+	c.reason = reason
+	c.reasonMu.Unlock()
+}
+
+func (c *connection) currentReason() string {
+	c.reasonMu.Lock()
+	defer c.reasonMu.Unlock()
+	if c.reason != "" {
+		return c.reason
+	}
+	return "connection closed"
+}
+
+func (c *connection) shutdown(reason string) {
+	c.setReason(reason)
+	c.closeOnce.Do(func() {
+		c.cancel()
+		_ = c.ws.CloseNow()
+	})
+}
+
+func (c *connection) cleanup(reason string) {
+	if strings.TrimSpace(reason) == "" {
+		reason = c.currentReason()
+	}
+	c.cleanupOnce.Do(func() {
+		c.setReason(reason)
+		c.shutdown(reason)
+		c.hub.cleanupConnection(c, reason)
+	})
+}
+
+func (h *Hub) registerConnection(conn *connection, meta AgentMetadata) (*connection, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed {
+		return nil, false
+	}
+	if _, blocked := h.disconnecting[conn.agentID]; blocked {
+		return nil, false
+	}
+	h.nextID++
+	conn.id = h.nextID
+	old := h.conns[conn.agentID]
+	h.conns[conn.agentID] = conn
+	h.metadata[conn.agentID] = meta
+	return old, true
+}
+
+func (h *Hub) isClosed() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.closed
+}
+
+func (h *Hub) cleanupConnection(conn *connection, reason string) {
+	h.mu.Lock()
+	wasCurrent := h.conns[conn.agentID] == conn
+	if wasCurrent {
+		delete(h.conns, conn.agentID)
+		// Revoke any run-scoped credentials for this agent while still inside
+		// the hub lock so a replacement connection cannot have its fresh token
+		// wiped by an old connection's cleanup.
+		if h.cfg.Ephemeral != nil {
+			h.cfg.Ephemeral.RevokeByAgent(conn.agentID)
+		}
+	}
+	owned := make([]*activeRun, 0)
+	for runID, run := range h.runs {
+		if run.conn == conn {
+			delete(h.runs, runID)
+			owned = append(owned, run)
+		}
+	}
+	h.mu.Unlock()
+
+	message := "run interrupted: agent disconnected"
+	if strings.TrimSpace(reason) != "" {
+		message += ": " + strings.TrimSpace(reason)
+	}
+	for _, run := range owned {
+		h.completeRun(run, RunOutcome{
+			Status:   store.RunStatusInterrupted,
+			ErrorMsg: message,
+		})
+	}
+}
+
+// reverifyAgent re-checks the bearer token after the WebSocket upgrade. It
+// rejects revoked or deleted agents before they can be registered.
+func (h *Hub) reverifyAgent(agentID, token string) error {
+	if h == nil || h.cfg.Store == nil {
+		return ErrAgentOffline
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	agent, err := h.cfg.Store.VerifyAgentToken(ctx, token)
+	if err != nil {
+		return err
+	}
+	if agent.ID != agentID || agent.Revoked() {
+		return ErrAgentRevoked
+	}
+	return nil
+}
+
+// AgentMetadata returns the last hello metadata reported by an Agent.
+func (h *Hub) AgentMetadata(agentID string) (AgentMetadata, bool) {
+	if h == nil {
+		return AgentMetadata{}, false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	meta, ok := h.metadata[strings.TrimSpace(agentID)]
+	return meta, ok
+}
+
+func (h *Hub) touchAgent(agentID string) error {
+	if h == nil || h.cfg.Store == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return h.cfg.Store.TouchAgentSeen(ctx, agentID)
+}
+
+// IsOnline reports whether an Agent currently has an active WebSocket.
+func (h *Hub) IsOnline(agentID string) bool {
+	if h == nil {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	_, ok := h.conns[strings.TrimSpace(agentID)]
+	return ok
+}
+
+// OnlineCount returns how many Agents are currently connected.
+func (h *Hub) OnlineCount() int {
+	if h == nil {
+		return 0
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.conns)
+}
+
+// OnlineAgentIDs returns the sorted ids of connected Agents.
+func (h *Hub) OnlineAgentIDs() []string {
+	if h == nil {
+		return nil
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	ids := make([]string, 0, len(h.conns))
+	for id := range h.conns {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	return ids
+}
+
+// IsRunActive reports whether a remote run is currently in flight.
+func (h *Hub) IsRunActive(runID string) bool {
+	if h == nil {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	_, ok := h.runs[strings.TrimSpace(runID)]
+	return ok
+}
+
+// ValidateDispatch verifies that the agent is online and holds an explicit
+// repository grant before a run is created.
+func (h *Hub) ValidateDispatch(ctx context.Context, agentID, repoID string) error {
+	if h == nil {
+		return ErrAgentOffline
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	agentID = strings.TrimSpace(agentID)
+	repoID = strings.TrimSpace(repoID)
+	// Re-check persistence on every dispatch: a stale connection must never
+	// authorize work after its agent was revoked or deleted.
+	agent, err := h.cfg.Store.GetAgentByID(ctx, agentID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return fmt.Errorf("%w: %w", ErrAgentOffline, ErrAgentRevoked)
+		}
+		return err
+	}
+	if agent.Revoked() {
+		return fmt.Errorf("%w: %w", ErrAgentOffline, ErrAgentRevoked)
+	}
+	if !h.IsOnline(agentID) {
+		return ErrAgentOffline
+	}
+	if _, err := h.cfg.Store.GetGrant(ctx, agentID, repoID); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return ErrAgentNotGranted
+		}
+		return err
+	}
+	return nil
+}
+
+func (h *Hub) activeConnection(agentID string) *connection {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.conns[strings.TrimSpace(agentID)]
+}
+
+// RunBackup dispatches a backup run to a connected Agent and blocks until the
+// run reaches a terminal state. The Hub persists the terminal run state,
+// revokes run-scoped tokens, releases the repository lock and refreshes the
+// snapshot cache. Early validation failures mark an already-created running run
+// as failed so it can never remain stuck.
+func (h *Hub) RunBackup(ctx context.Context, req RunRequest) (RunOutcome, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	req.RunID = strings.TrimSpace(req.RunID)
+	req.AgentID = strings.TrimSpace(req.AgentID)
+	req.RepoID = strings.TrimSpace(req.RepoID)
+	if req.Operation == "" {
+		req.Operation = string(core.OperationBackup)
+	}
+	if req.RunID == "" {
+		return RunOutcome{Status: store.RunStatusFailed, ErrorMsg: "run id is required"},
+			errors.New("agenthub: run id is required")
+	}
+
+	// 1. Online + grant checks before touching locks or issuing credentials.
+	if err := h.ValidateDispatch(ctx, req.AgentID, req.RepoID); err != nil {
+		return h.failUnstartedRun(req, store.RunStatusFailed, err.Error()), err
+	}
+	grant, err := h.cfg.Store.GetGrant(ctx, req.AgentID, req.RepoID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			err = ErrAgentNotGranted
+		}
+		return h.failUnstartedRun(req, store.RunStatusFailed, err.Error()), err
+	}
+
+	repository, err := h.cfg.Store.GetRepository(ctx, req.RepoID)
+	if err != nil {
+		msg := "repository not found"
+		if !errors.Is(err, store.ErrNotFound) {
+			msg = "load repository failed"
+		}
+		return h.failUnstartedRun(req, store.RunStatusFailed, msg), err
+	}
+
+	// 2. Serialize against local and other remote runs for the same repo.
+	release, err := h.acquireRepoLock(ctx, repository)
+	if err != nil {
+		status := store.RunStatusFailed
+		if errors.Is(ctx.Err(), context.Canceled) {
+			status = store.RunStatusCanceled
+		}
+		return h.failUnstartedRun(req, status, err.Error()), err
+	}
+	releaseOwned := true
+	defer func() {
+		if releaseOwned {
+			release()
+		}
+	}()
+
+	conn := h.activeConnection(req.AgentID)
+	if conn == nil {
+		return h.failUnstartedRun(req, store.RunStatusFailed, ErrAgentOffline.Error()), ErrAgentOffline
+	}
+	if err := conn.waitReady(ctx); err != nil {
+		status := store.RunStatusFailed
+		message := ErrAgentOffline.Error()
+		if ctx.Err() != nil {
+			status = store.RunStatusCanceled
+			message = "run canceled"
+		}
+		return h.failUnstartedRun(req, status, message), err
+	}
+	// Revalidate after waiting for hello_ack so a revocation that raced with
+	// the handshake is rejected before issuing credentials or locking work.
+	if err := h.ValidateDispatch(ctx, req.AgentID, req.RepoID); err != nil {
+		return h.failUnstartedRun(req, store.RunStatusFailed, err.Error()), err
+	}
+
+	password, err := h.cfg.Store.DecryptRepositoryPassword(repository)
+	if err != nil {
+		return h.failUnstartedRun(req, store.RunStatusFailed, "decrypt repository password failed"), err
+	}
+	passwordString := string(password)
+	secrets := []string{passwordString}
+
+	var (
+		repoURL  string
+		repoAuth *agentproto.RepoAuth
+	)
+	switch repository.Type {
+	case store.RepoTypeLocal:
+		appendOnly := true
+		if grant.Permission == store.GrantPermissionFull {
+			appendOnly = false
+		}
+		token, issueErr := h.cfg.Ephemeral.Issue(req.RunID, req.AgentID, repository.ID, repository.Name, appendOnly, h.cfg.EphemeralTTL)
+		if issueErr != nil {
+			return h.failUnstartedRun(req, store.RunStatusFailed, "issue ephemeral repository token failed"), issueErr
+		}
+		secrets = append(secrets, token)
+		repoURL = h.localRepoURL(repository.Name)
+		repoAuth = &agentproto.RepoAuth{Username: "drey", Token: token}
+	case store.RepoTypeREST:
+		repoURL = repository.Location
+	default:
+		err := fmt.Errorf("agenthub: unsupported repository type %q", string(repository.Type))
+		return h.failUnstartedRun(req, store.RunStatusFailed, "unsupported repository type"), err
+	}
+
+	payload := agentproto.RunDispatchPayload{
+		RunID:          req.RunID,
+		Operation:      req.Operation,
+		RepoURL:        repoURL,
+		RepoAuth:       repoAuth,
+		ResticPassword: passwordString,
+		Sources:        append([]string(nil), req.Sources...),
+		Excludes:       append([]string(nil), req.Excludes...),
+		Tags:           append([]string(nil), req.Tags...),
+	}
+	if err := payload.Validate(); err != nil {
+		if repoAuth != nil {
+			h.cfg.Ephemeral.RevokeByRun(req.RunID)
+		}
+		return h.failUnstartedRun(req, store.RunStatusFailed, "invalid dispatch payload"), err
+	}
+	frame, err := agentproto.NewFrame(agentproto.FrameRunDispatch, payload)
+	if err != nil {
+		if repoAuth != nil {
+			h.cfg.Ephemeral.RevokeByRun(req.RunID)
+		}
+		return h.failUnstartedRun(req, store.RunStatusFailed, "encode dispatch frame failed"), err
+	}
+
+	run := &activeRun{
+		runID:       req.RunID,
+		agentID:     req.AgentID,
+		repoID:      req.RepoID,
+		operation:   req.Operation,
+		conn:        conn,
+		lockRelease: release,
+		secrets:     secrets,
+		done:        make(chan struct{}),
+	}
+
+	// 3. Register ownership atomically against the current connection. A
+	// replacement connection that registered in the meantime must not receive
+	// (or be blocked by) this run.
+	h.mu.Lock()
+	if h.closed || h.conns[req.AgentID] != conn {
+		h.mu.Unlock()
+		if repoAuth != nil {
+			h.cfg.Ephemeral.RevokeByRun(req.RunID)
+		}
+		return h.failUnstartedRun(req, store.RunStatusInterrupted, ErrAgentOffline.Error()), ErrAgentOffline
+	}
+	h.runs[req.RunID] = run
+	releaseOwned = false
+	h.mu.Unlock()
+
+	// 4. Dispatch. If the write fails, complete the run immediately so locks
+	// and ephemeral tokens are released.
+	if err := conn.writeFrame(ctx, frame); err != nil {
+		out := h.completeRun(run, RunOutcome{
+			Status:   store.RunStatusFailed,
+			ErrorMsg: "dispatch to agent failed",
+		})
+		return out, nil
+	}
+
+	// 5. Wait for run.result, connection cleanup, or context cancellation.
+	select {
+	case <-run.done:
+		return run.outcome, nil
+	case <-ctx.Done():
+		grace := h.cfg.CancelGraceTimeout
+		if grace <= 0 {
+			grace = DefaultCancelGraceTimeout
+		}
+		deadline := time.Now().Add(grace)
+		graceCtx, graceCancel := context.WithDeadline(context.Background(), deadline)
+		defer graceCancel()
+
+		cancelFrame, err := agentproto.NewFrame(agentproto.FrameRunCancel, agentproto.RunCancelPayload{
+			RunID:  req.RunID,
+			Reason: "run canceled",
+		})
+		if err == nil {
+			// Best-effort cancel; the deadline bounds a stuck peer write.
+			_ = conn.writeFrame(graceCtx, cancelFrame)
+		}
+
+		remaining := time.Until(deadline)
+		if remaining > 0 {
+			timer := time.NewTimer(remaining)
+			select {
+			case <-run.done:
+				timer.Stop()
+				return run.outcome, nil
+			case <-timer.C:
+			}
+		}
+		// Grace expired: forcibly revoke the ephemeral token, release the
+		// repository lock and persist canceled.
+		out := h.completeRun(run, RunOutcome{
+			Status:   store.RunStatusCanceled,
+			ErrorMsg: "run canceled",
+		})
+		return out, ctx.Err()
+	}
+}
+
+func (h *Hub) acquireRepoLock(ctx context.Context, repository *store.Repository) (func(), error) {
+	if h.cfg.Locker == nil || repository == nil {
+		return func() {}, nil
+	}
+	return h.cfg.Locker.Acquire(ctx, repoLockKey(repository.Location))
+}
+
+// repoLockKey mirrors core.Repository.lockKey so local and remote operations
+// share the same lock namespace.
+func repoLockKey(location string) string {
+	location = strings.TrimSpace(location)
+	if strings.Contains(location, "://") {
+		return location
+	}
+	if abs, err := filepath.Abs(location); err == nil {
+		return abs
+	}
+	return filepath.Clean(location)
+}
+
+func (h *Hub) localRepoURL(repoName string) string {
+	if h.cfg.PublicURL != "" {
+		return "rest:" + h.cfg.PublicURL + "/rest/" + repoName + "/"
+	}
+	return "/rest/" + repoName + "/"
+}
+
+func (h *Hub) failUnstartedRun(req RunRequest, status store.RunStatus, message string) RunOutcome {
+	if status == "" {
+		status = store.RunStatusFailed
+	}
+	if req.RunID != "" && h.cfg.Store != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), defaultPersistTimeout)
+		_, err := h.cfg.Store.FinishRun(ctx, req.RunID, store.FinishRunParams{
+			Status:   status,
+			ErrorMsg: message,
+		})
+		cancel()
+		if err != nil && !errors.Is(err, store.ErrConflict) && !errors.Is(err, store.ErrNotFound) {
+			h.cfg.Logger.Error("agenthub: persist failed run", "run_id", req.RunID, "error", err)
+		}
+	}
+	return RunOutcome{Status: status, ErrorMsg: message}
+}
+
+// completeRun is idempotent: whichever path (run.result, disconnect cleanup or
+// context cancellation) reaches it first owns the terminal transition.
+func (h *Hub) completeRun(run *activeRun, outcome RunOutcome) RunOutcome {
+	run.once.Do(func() {
+		h.mu.Lock()
+		if h.runs[run.runID] == run {
+			delete(h.runs, run.runID)
+		}
+		h.mu.Unlock()
+
+		if outcome.Status == "" {
+			outcome.Status = store.RunStatusFailed
+		}
+		outcome.ErrorMsg = sanitizeSecrets(outcome.ErrorMsg, run.secrets...)
+		if len(outcome.Summary) > 0 {
+			sanitized := strings.TrimSpace(sanitizeSecrets(string(outcome.Summary), run.secrets...))
+			if strings.HasPrefix(sanitized, "{") && json.Valid([]byte(sanitized)) {
+				outcome.Summary = json.RawMessage(sanitized)
+			} else {
+				outcome.Summary = json.RawMessage("{}")
+			}
+		}
+
+		// Revoke run-scoped credentials before anything else can observe the
+		// terminal transition.
+		if h.cfg.Ephemeral != nil {
+			h.cfg.Ephemeral.RevokeByRun(run.runID)
+		}
+		if run.lockRelease != nil {
+			run.lockRelease()
+			run.lockRelease = nil
+		}
+
+		ctx, cancel := context.WithTimeout(context.Background(), defaultPersistTimeout)
+		_, err := h.cfg.Store.FinishRun(ctx, run.runID, store.FinishRunParams{
+			Status:     outcome.Status,
+			ExitCode:   cloneIntPtr(outcome.ExitCode),
+			SnapshotID: outcome.SnapshotID,
+			Summary:    outcome.Summary,
+			ErrorMsg:   outcome.ErrorMsg,
+		})
+		cancel()
+		if err != nil && !errors.Is(err, store.ErrConflict) && !errors.Is(err, store.ErrNotFound) {
+			h.cfg.Logger.Error("agenthub: persist run result", "run_id", run.runID, "error", err)
+		}
+
+		if outcome.Status == store.RunStatusCompleted || outcome.Status == store.RunStatusCompletedWithWarnings {
+			if h.cfg.SnapshotInvalidator != nil && run.repoID != "" {
+				h.cfg.SnapshotInvalidator(run.repoID)
+			}
+		}
+
+		h.publishTerminal(run, outcome)
+		run.outcome = outcome
+		close(run.done)
+	})
+	return run.outcome
+}
+
+func cloneIntPtr(value *int) *int {
+	if value == nil {
+		return nil
+	}
+	copied := *value
+	return &copied
+}
+
+func (h *Hub) handleRunEvent(conn *connection, payload agentproto.RunEventPayload) {
+	h.mu.Lock()
+	run := h.runs[strings.TrimSpace(payload.RunID)]
+	if run == nil || run.conn != conn {
+		h.mu.Unlock()
+		return
+	}
+	secrets := append([]string(nil), run.secrets...)
+	operation := run.operation
+	runID := run.runID
+	h.mu.Unlock()
+
+	eventOperation := core.Operation(strings.TrimSpace(payload.Operation))
+	if eventOperation == "" {
+		eventOperation = core.Operation(operation)
+	}
+	ev := core.Event{
+		Time:       payload.Timestamp,
+		RunID:      runID,
+		Repository: sanitizeSecrets(payload.Repository, secrets...),
+		Operation:  eventOperation,
+		Type:       core.EventType(strings.TrimSpace(payload.Type)),
+		Message:    sanitizeSecrets(payload.Message, secrets...),
+		SnapshotID: payload.SnapshotID,
+		Status:     core.Status(strings.TrimSpace(payload.Status)),
+		ExitCode:   payload.ExitCode,
+		Error:      sanitizeSecrets(payload.Error, secrets...),
+		StepID:     payload.StepID,
+		Actor:      payload.Actor,
+	}
+	if payload.Progress != nil {
+		ev.Progress = &core.Progress{
+			PercentDone:    payload.Progress.PercentDone,
+			TotalFiles:     payload.Progress.TotalFiles,
+			FilesDone:      payload.Progress.FilesDone,
+			TotalBytes:     payload.Progress.TotalBytes,
+			BytesDone:      payload.Progress.BytesDone,
+			SecondsElapsed: payload.Progress.SecondsElapsed,
+			CurrentFiles:   append([]string(nil), payload.Progress.CurrentFiles...),
+		}
+	}
+	if payload.Summary != nil {
+		ev.Summary = coreSummaryFromProto(payload.Summary)
+	}
+	if len(payload.Warnings) > 0 {
+		ev.Warnings = make([]core.Warning, 0, len(payload.Warnings))
+		for _, warning := range payload.Warnings {
+			ev.Warnings = append(ev.Warnings, core.Warning{
+				Message: sanitizeSecrets(warning.Message, secrets...),
+				During:  sanitizeSecrets(warning.During, secrets...),
+				Item:    sanitizeSecrets(warning.Item, secrets...),
+				Source:  sanitizeSecrets(warning.Source, secrets...),
+			})
+		}
+	}
+	h.cfg.EventBus.Publish(ev)
+}
+
+func (h *Hub) handleRunResult(conn *connection, payload agentproto.RunResultPayload) {
+	h.mu.Lock()
+	run := h.runs[strings.TrimSpace(payload.RunID)]
+	if run == nil || run.conn != conn {
+		h.mu.Unlock()
+		return
+	}
+	h.mu.Unlock()
+
+	status, ok := parseTerminalStatus(payload.Status)
+	outcome := RunOutcome{
+		Status:     status,
+		SnapshotID: strings.TrimSpace(payload.SnapshotID),
+		Summary:    append(json.RawMessage(nil), payload.Summary...),
+		ErrorMsg:   payload.Error,
+	}
+	exitCode := payload.ExitCode
+	outcome.ExitCode = &exitCode
+	if !ok {
+		outcome.Status = store.RunStatusFailed
+		outcome.ErrorMsg = "agent reported invalid run status"
+	}
+	h.completeRun(run, outcome)
+}
+
+func parseTerminalStatus(raw string) (store.RunStatus, bool) {
+	status := store.RunStatus(strings.TrimSpace(raw))
+	switch status {
+	case store.RunStatusCompleted, store.RunStatusCompletedWithWarnings,
+		store.RunStatusFailed, store.RunStatusCanceled, store.RunStatusInterrupted:
+		return status, true
+	default:
+		return store.RunStatusFailed, false
+	}
+}
+
+func (h *Hub) publishTerminal(run *activeRun, outcome RunOutcome) {
+	ev := core.Event{
+		RunID:      run.runID,
+		Operation:  core.Operation(run.operation),
+		SnapshotID: outcome.SnapshotID,
+		Error:      outcome.ErrorMsg,
+	}
+	if outcome.ExitCode != nil {
+		ev.ExitCode = *outcome.ExitCode
+	}
+	if outcome.Status == store.RunStatusCompleted || outcome.Status == store.RunStatusCompletedWithWarnings {
+		ev.Type = core.EventRunCompleted
+		if outcome.Status == store.RunStatusCompletedWithWarnings {
+			ev.Status = core.StatusCompletedWithWarnings
+			ev.Message = "completed with warnings"
+		} else {
+			ev.Status = core.StatusCompleted
+			ev.Message = "completed"
+		}
+		if summary := parseSummaryDocument(outcome.Summary); summary != nil {
+			ev.Summary = summary
+		}
+	} else {
+		ev.Type = core.EventRunFailed
+		ev.Status = core.StatusFailed
+		if strings.TrimSpace(outcome.ErrorMsg) != "" {
+			ev.Message = outcome.ErrorMsg
+		} else {
+			ev.Message = string(outcome.Status)
+		}
+	}
+	h.cfg.EventBus.Publish(ev)
+}
+
+func parseSummaryDocument(raw json.RawMessage) *core.BackupSummary {
+	if len(strings.TrimSpace(string(raw))) == 0 {
+		return nil
+	}
+	var wrapped struct {
+		Restic *core.BackupSummary `json:"restic"`
+	}
+	if err := json.Unmarshal(raw, &wrapped); err == nil && wrapped.Restic != nil {
+		return wrapped.Restic
+	}
+	var direct core.BackupSummary
+	if err := json.Unmarshal(raw, &direct); err == nil {
+		if direct != (core.BackupSummary{}) {
+			return &direct
+		}
+	}
+	return nil
+}
+
+func coreSummaryFromProto(summary *agentproto.BackupSummary) *core.BackupSummary {
+	if summary == nil {
+		return nil
+	}
+	return &core.BackupSummary{
+		FilesNew:            summary.FilesNew,
+		FilesChanged:        summary.FilesChanged,
+		FilesUnmodified:     summary.FilesUnmodified,
+		DirsNew:             summary.DirsNew,
+		DirsChanged:         summary.DirsChanged,
+		DirsUnmodified:      summary.DirsUnmodified,
+		DataBlobs:           summary.DataBlobs,
+		TreeBlobs:           summary.TreeBlobs,
+		DataAdded:           summary.DataAdded,
+		DataAddedPacked:     summary.DataAddedPacked,
+		TotalFilesProcessed: summary.TotalFilesProcessed,
+		TotalBytesProcessed: summary.TotalBytesProcessed,
+		TotalDuration:       summary.TotalDuration,
+		BackupStart:         summary.BackupStart,
+		BackupEnd:           summary.BackupEnd,
+		SnapshotID:          summary.SnapshotID,
+		DryRun:              summary.DryRun,
+	}
+}
+
+// CancelRun asks the owning Agent connection to cancel an in-flight run.
+func (h *Hub) CancelRun(ctx context.Context, runID, reason string) error {
+	if h == nil {
+		return ErrRunNotActive
+	}
+	runID = strings.TrimSpace(runID)
+	h.mu.Lock()
+	run := h.runs[runID]
+	h.mu.Unlock()
+	if run == nil {
+		return ErrRunNotActive
+	}
+	if strings.TrimSpace(reason) == "" {
+		reason = "canceled by operator"
+	}
+	frame, err := agentproto.NewFrame(agentproto.FrameRunCancel, agentproto.RunCancelPayload{
+		RunID:  run.runID,
+		Reason: reason,
+	})
+	if err != nil {
+		return err
+	}
+	if err := run.conn.writeFrame(ctx, frame); err != nil {
+		return fmt.Errorf("agenthub: send run.cancel: %w", err)
+	}
+	return nil
+}
+
+// DisconnectAgent closes the active WebSocket connection of an agent (for
+// example after its token is revoked) and synchronously runs disconnect
+// cleanup for all runs owned by that connection.
+func (h *Hub) DisconnectAgent(agentID, reason string) {
+	if h == nil {
+		return
+	}
+	agentID = strings.TrimSpace(agentID)
+	if strings.TrimSpace(reason) == "" {
+		reason = "agent disconnected"
+	}
+	h.mu.Lock()
+	if h.disconnecting == nil {
+		h.disconnecting = make(map[string]struct{})
+	}
+	// Block concurrent registrations for the duration of the disconnect and
+	// clear any cached live metadata.
+	h.disconnecting[agentID] = struct{}{}
+	delete(h.metadata, agentID)
+	h.mu.Unlock()
+
+	for {
+		h.mu.Lock()
+		conn := h.conns[agentID]
+		if conn == nil {
+			h.mu.Unlock()
+			break
+		}
+		h.mu.Unlock()
+		conn.shutdown(reason)
+		conn.cleanup(reason)
+	}
+	if h.cfg.Ephemeral != nil {
+		h.cfg.Ephemeral.RevokeByAgent(agentID)
+	}
+	h.mu.Lock()
+	delete(h.disconnecting, agentID)
+	h.mu.Unlock()
+}
+
+// Close closes all active Agent connections and interrupts their in-flight
+// runs. It is safe to call more than once.
+func (h *Hub) Close() {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		return
+	}
+	h.closed = true
+	conns := make([]*connection, 0, len(h.conns))
+	for _, conn := range h.conns {
+		conns = append(conns, conn)
+	}
+	h.mu.Unlock()
+	for _, conn := range conns {
+		conn.cleanup("server shutting down")
+	}
+}
+
+func sanitizeSecrets(text string, secrets ...string) string {
+	out := text
+	for _, secret := range secrets {
+		if secret == "" {
+			continue
+		}
+		out = strings.ReplaceAll(out, secret, "***")
+	}
+	return out
+}
+
+func parseBearerToken(header string) (string, bool) {
+	header = strings.TrimSpace(header)
+	const prefix = "bearer "
+	if len(header) <= len(prefix) || !strings.EqualFold(header[:len(prefix)], prefix) {
+		return "", false
+	}
+	token := strings.TrimSpace(header[len(prefix):])
+	return token, token != ""
+}
+
+func writeUnauthorized(w http.ResponseWriter) {
+	w.Header().Set("WWW-Authenticate", `Bearer realm="drey"`)
+	writeAuthError(w, http.StatusUnauthorized, "invalid or missing agent token")
+}
+
+func writeAuthError(w http.ResponseWriter, status int, message string) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"error": map[string]string{
+			"code":    http.StatusText(status),
+			"message": message,
+		},
+	})
+}
