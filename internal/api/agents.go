@@ -235,6 +235,9 @@ func (s *Server) deleteAgent(ctx context.Context, in *agentIDInput) (*deleteOutp
 	if err := s.store.DeleteAgent(ctx, in.AgentID); err != nil {
 		return nil, apiError(err)
 	}
+	if s.agents != nil {
+		s.agents.DisconnectAgent(in.AgentID, "agent deleted")
+	}
 	return &deleteOutput{}, nil
 }
 
@@ -324,6 +327,8 @@ func (s *Server) validateRemoteDispatch(ctx context.Context, agentID, repoID str
 	switch {
 	case err == nil:
 		return nil
+	case errors.Is(err, agenthub.ErrAgentRevoked):
+		return huma.Error409Conflict("agent is revoked or deleted")
 	case errors.Is(err, agenthub.ErrAgentOffline):
 		return huma.Error409Conflict("agent is offline")
 	case errors.Is(err, agenthub.ErrAgentNotGranted):

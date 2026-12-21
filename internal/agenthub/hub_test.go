@@ -862,3 +862,202 @@ func TestPingKeepsConnectionAlive(t *testing.T) {
 		t.Fatal("last_seen_at was not updated by hello/ping")
 	}
 }
+
+func TestAgentRevokedDuringHandshakeIsNotRegistered(t *testing.T) {
+	env := newHubEnv(t)
+
+	// Upgrade succeeds while the token is valid, then the agent is revoked
+	// before the hello frame is processed/registered.
+	conn := env.dial(env.token)
+	defer conn.CloseNow()
+	if err := env.store.RevokeAgent(t.Context(), env.agent.ID); err != nil {
+		t.Fatalf("RevokeAgent() error = %v", err)
+	}
+	env.write(conn, agentproto.FrameHello, agentproto.HelloPayload{
+		Hostname: "revoked-host", OS: "linux", Arch: "amd64", Version: "1.0.0",
+		Capabilities: []string{"restic.backup"},
+	})
+
+	readCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if _, data, err := conn.Read(readCtx); err == nil {
+		t.Fatalf("revoked agent received frame after hello: %s", string(data))
+	}
+	if env.hub.IsOnline(env.agent.ID) || env.hub.OnlineCount() != 0 {
+		t.Fatalf("revoked agent stayed online: online=%v count=%d", env.hub.IsOnline(env.agent.ID), env.hub.OnlineCount())
+	}
+	if _, ok := env.hub.AgentMetadata(env.agent.ID); ok {
+		t.Fatal("revoked agent metadata was registered")
+	}
+
+	// Dispatch must also be rejected and must not leave the run running.
+	run := env.createRun(env.agent.ID)
+	out, err := env.hub.RunBackup(t.Context(), RunRequest{
+		RunID: run.ID, AgentID: env.agent.ID, RepoID: env.repo.ID,
+		Operation: "backup", Sources: []string{"/data"},
+	})
+	if !errors.Is(err, ErrAgentOffline) || !errors.Is(err, ErrAgentRevoked) {
+		t.Fatalf("RunBackup(revoked) error = %v, want offline+revoked", err)
+	}
+	if out.Status != store.RunStatusFailed {
+		t.Fatalf("outcome = %+v, want failed", out)
+	}
+	stored, err := env.store.GetRun(t.Context(), run.ID)
+	if err != nil {
+		t.Fatalf("GetRun() error = %v", err)
+	}
+	if stored.Status != store.RunStatusFailed {
+		t.Fatalf("stored run status = %q, want failed", stored.Status)
+	}
+	if env.ephemeral.Len() != 0 {
+		t.Fatalf("ephemeral tokens issued for revoked agent: %d", env.ephemeral.Len())
+	}
+}
+
+func TestValidateDispatchRejectsRevokedAgentWithStaleConnection(t *testing.T) {
+	env := newHubEnv(t)
+	conn := env.connectAgent(env.token)
+	defer conn.CloseNow()
+
+	// Revoke in the store without notifying the Hub, simulating a stale
+	// connection that has not been kicked yet.
+	if err := env.store.RevokeAgent(t.Context(), env.agent.ID); err != nil {
+		t.Fatalf("RevokeAgent() error = %v", err)
+	}
+	if !env.hub.IsOnline(env.agent.ID) {
+		t.Fatal("test setup expected a stale online connection")
+	}
+	if err := env.hub.ValidateDispatch(t.Context(), env.agent.ID, env.repo.ID); !errors.Is(err, ErrAgentOffline) || !errors.Is(err, ErrAgentRevoked) {
+		t.Fatalf("ValidateDispatch(revoked) error = %v, want offline+revoked", err)
+	}
+
+	run := env.createRun(env.agent.ID)
+	out, err := env.hub.RunBackup(t.Context(), RunRequest{
+		RunID: run.ID, AgentID: env.agent.ID, RepoID: env.repo.ID,
+		Operation: "backup", Sources: []string{"/data"},
+	})
+	if !errors.Is(err, ErrAgentRevoked) {
+		t.Fatalf("RunBackup(revoked stale connection) error = %v, want ErrAgentRevoked", err)
+	}
+	if out.Status != store.RunStatusFailed {
+		t.Fatalf("outcome = %+v, want failed", out)
+	}
+	stored, err := env.store.GetRun(t.Context(), run.ID)
+	if err != nil {
+		t.Fatalf("GetRun() error = %v", err)
+	}
+	if stored.Status != store.RunStatusFailed {
+		t.Fatalf("stored run status = %q, want failed", stored.Status)
+	}
+	if env.ephemeral.Len() != 0 {
+		t.Fatalf("ephemeral tokens issued for revoked agent: %d", env.ephemeral.Len())
+	}
+}
+
+func TestRunCancelContextWaitsForAgentResultDuringGrace(t *testing.T) {
+	env := newHubEnv(t, func(cfg *Config) {
+		cfg.CancelGraceTimeout = 2 * time.Second
+	})
+	conn := env.connectAgent(env.token)
+	defer conn.CloseNow()
+
+	run := env.createRun(env.agent.ID)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	type result struct {
+		out RunOutcome
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		out, err := env.hub.RunBackup(ctx, RunRequest{
+			RunID: run.ID, AgentID: env.agent.ID, RepoID: env.repo.ID,
+			Operation: "backup", Sources: []string{"/remote"},
+		})
+		done <- result{out, err}
+	}()
+	if frame := env.read(conn, 2*time.Second); frame.Type != agentproto.FrameRunDispatch {
+		t.Fatalf("dispatch type = %q", frame.Type)
+	}
+
+	cancel()
+	cancelFrame := env.read(conn, 2*time.Second)
+	if cancelFrame.Type != agentproto.FrameRunCancel {
+		t.Fatalf("cancel frame type = %q", cancelFrame.Type)
+	}
+	env.write(conn, agentproto.FrameRunResult, agentproto.RunResultPayload{
+		RunID: run.ID, Status: "canceled", ExitCode: -1, Error: "agent graceful cancel",
+	})
+	var res result
+	select {
+	case res = <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("RunBackup did not finish after agent result during grace window")
+	}
+	if res.err != nil {
+		t.Fatalf("RunBackup() error = %v, want nil after agent result", res.err)
+	}
+	if res.out.Status != store.RunStatusCanceled || res.out.ErrorMsg != "agent graceful cancel" {
+		t.Fatalf("outcome = %+v, want agent-reported cancel", res.out)
+	}
+	if env.ephemeral.Len() != 0 {
+		t.Fatalf("ephemeral tokens not revoked: %d", env.ephemeral.Len())
+	}
+	lockCtx, lockCancel := context.WithTimeout(context.Background(), time.Second)
+	release, err := env.locker.Acquire(lockCtx, repoLockKey(env.repo.Location))
+	lockCancel()
+	if err != nil {
+		t.Fatalf("repository lock not released: %v", err)
+	}
+	release()
+}
+
+func TestRunCancelContextGraceTimeoutForcesCanceled(t *testing.T) {
+	env := newHubEnv(t, func(cfg *Config) {
+		cfg.CancelGraceTimeout = 120 * time.Millisecond
+	})
+	conn := env.connectAgent(env.token)
+	defer conn.CloseNow()
+
+	run := env.createRun(env.agent.ID)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan RunOutcome, 1)
+	go func() {
+		out, _ := env.hub.RunBackup(ctx, RunRequest{
+			RunID: run.ID, AgentID: env.agent.ID, RepoID: env.repo.ID,
+			Operation: "backup", Sources: []string{"/remote"},
+		})
+		done <- out
+	}()
+	if frame := env.read(conn, 2*time.Second); frame.Type != agentproto.FrameRunDispatch {
+		t.Fatalf("dispatch type = %q", frame.Type)
+	}
+
+	start := time.Now()
+	cancel()
+	if frame := env.read(conn, 2*time.Second); frame.Type != agentproto.FrameRunCancel {
+		t.Fatalf("cancel frame type = %q", frame.Type)
+	}
+	var out RunOutcome
+	select {
+	case out = <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("RunBackup did not respect bounded cancel grace timeout")
+	}
+	if elapsed := time.Since(start); elapsed < 100*time.Millisecond {
+		t.Fatalf("RunBackup returned before grace timeout elapsed: %v", elapsed)
+	}
+	if out.Status != store.RunStatusCanceled || out.ErrorMsg != "run canceled" {
+		t.Fatalf("outcome = %+v, want forced canceled", out)
+	}
+	if env.ephemeral.Len() != 0 {
+		t.Fatalf("ephemeral tokens not revoked after grace timeout: %d", env.ephemeral.Len())
+	}
+	lockCtx, lockCancel := context.WithTimeout(context.Background(), time.Second)
+	release, err := env.locker.Acquire(lockCtx, repoLockKey(env.repo.Location))
+	lockCancel()
+	if err != nil {
+		t.Fatalf("repository lock not released after grace timeout: %v", err)
+	}
+	release()
+}

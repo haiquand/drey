@@ -747,10 +747,14 @@ func (s *Server) StartBackup(ctx context.Context, backupID string) (*store.Run, 
 		return nil, apiError(err)
 	}
 
-	remote := strings.TrimSpace(backup.AgentID) != "" && s.agents != nil
+	agentID := strings.TrimSpace(backup.AgentID)
+	remote := agentID != ""
 	var password []byte
 	if remote {
-		if err := s.validateRemoteDispatch(ctx, backup.AgentID, backup.RepoID); err != nil {
+		if s.agents == nil {
+			return nil, huma.Error503ServiceUnavailable("remote agent execution is not configured")
+		}
+		if err := s.validateRemoteDispatch(ctx, agentID, backup.RepoID); err != nil {
 			return nil, err
 		}
 	} else {

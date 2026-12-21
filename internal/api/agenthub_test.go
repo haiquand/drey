@@ -313,3 +313,34 @@ func TestAPIManualRemoteBackupDispatchCancelAndGrantGuard(t *testing.T) {
 		t.Fatalf("ungranted dispatch left %d new run rows", len(after)-len(before))
 	}
 }
+
+func TestDeleteOnlineAgentDisconnectsWebSocket(t *testing.T) {
+	env := newAPIHubEnv(t)
+	agent, token := env.createAgentViaAPI("delete-ws-agent")
+	conn := env.dialAgent(token)
+	defer conn.CloseNow()
+	if env.hub.OnlineCount() != 1 {
+		t.Fatalf("OnlineCount() = %d, want 1", env.hub.OnlineCount())
+	}
+
+	rec := env.request(http.MethodDelete, "/api/v1/agents/"+agent.ID, nil)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("delete status = %d: %s", rec.Code, rec.Body.String())
+	}
+	if env.hub.IsOnline(agent.ID) || env.hub.OnlineCount() != 0 {
+		t.Fatalf("deleted agent still connected: online=%v count=%d", env.hub.IsOnline(agent.ID), env.hub.OnlineCount())
+	}
+	if _, ok := env.hub.AgentMetadata(agent.ID); ok {
+		t.Fatal("deleted agent metadata was not cleared")
+	}
+	var state stateResponse
+	decodeBody(t, env.request(http.MethodGet, "/api/v1/state", nil), &state)
+	if state.OnlineAgents != 0 {
+		t.Fatalf("online_agents = %d, want 0", state.OnlineAgents)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if _, _, err := conn.Read(ctx); err == nil {
+		t.Fatal("active WebSocket was not closed by agent delete")
+	}
+}

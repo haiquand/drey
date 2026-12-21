@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -80,6 +81,10 @@ func (s *Server) runRemoteBackup(ctx context.Context, cancel context.CancelFunc,
 	defer cancel()
 	defer s.unregisterRun(runID)
 	if s.agents == nil {
+		_, _ = s.finishRun(context.Background(), runID, store.FinishRunParams{
+			Status:   store.RunStatusFailed,
+			ErrorMsg: "remote agent execution is not configured",
+		})
 		return
 	}
 	outcome, _ := s.agents.RunBackup(ctx, agenthub.RunRequest{
@@ -106,26 +111,31 @@ func (s *Server) executeBackup(ctx context.Context, runID string, repository *st
 			s.logger.Error("backup runner panicked", "run_id", runID, "panic", detail)
 		}
 	}()
-	paths := backup.Sources
-	var missingWarnings []core.Warning
-	if strings.TrimSpace(backup.AgentID) == "" {
-		pathStatus := core.CheckBackupPaths(backup.Sources)
-		missingWarnings = core.MissingPathWarnings(pathStatus.Missing)
-		if len(pathStatus.Existing) == 0 {
-			// Never invoke restic without at least one existing path: an empty
-			// snapshot would be created otherwise.
-			return &core.BackupResult{CommandResult: core.CommandResult{
-				RunID:     runID,
-				Operation: core.OperationBackup,
-				Status:    core.StatusFailed,
-				ExitCode:  -1,
-				Warnings:  missingWarnings,
-			}}, core.NoExistingPathsError(pathStatus.Missing)
-		}
-		// Remote-agent backups target paths on the agent's host (Decision D1),
-		// so the Server-local existence check is skipped for them.
-		paths = pathStatus.Existing
+	if strings.TrimSpace(backup.AgentID) != "" {
+		// A backup bound to a remote Agent must never silently execute on the
+		// Server host; callers route it through the AgentHub.
+		return &core.BackupResult{CommandResult: core.CommandResult{
+			RunID:     runID,
+			Operation: core.OperationBackup,
+			Status:    core.StatusFailed,
+			ExitCode:  -1,
+		}}, errors.New("remote agent execution is not configured")
 	}
+	paths := backup.Sources
+	pathStatus := core.CheckBackupPaths(backup.Sources)
+	missingWarnings := core.MissingPathWarnings(pathStatus.Missing)
+	if len(pathStatus.Existing) == 0 {
+		// Never invoke restic without at least one existing path: an empty
+		// snapshot would be created otherwise.
+		return &core.BackupResult{CommandResult: core.CommandResult{
+			RunID:     runID,
+			Operation: core.OperationBackup,
+			Status:    core.StatusFailed,
+			ExitCode:  -1,
+			Warnings:  missingWarnings,
+		}}, core.NoExistingPathsError(pathStatus.Missing)
+	}
+	paths = pathStatus.Existing
 
 	result, err = s.restic.Backup(ctx, core.Repository{
 		Location: repository.Location,
