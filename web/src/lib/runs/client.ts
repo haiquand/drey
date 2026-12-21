@@ -1,6 +1,6 @@
 import { api } from '$lib/api/client';
 import type { components } from '$lib/api/schema';
-import type { Backup, Repository, Run, RunApi } from './flow';
+import type { Backup, Repository, Run, RunAgent, RunApi } from './flow';
 
 type ErrorModel = components['schemas']['ErrorModel'];
 
@@ -52,6 +52,11 @@ export function createRunsApi(): RunApi {
 		async listRepositories(): Promise<Repository[]> {
 			const data = unwrap(await api.GET('/api/v1/repos'));
 			return data.repositories ?? [];
+		},
+
+		async listAgents(): Promise<RunAgent[]> {
+			const data = unwrap(await api.GET('/api/v1/agents'));
+			return data.agents ?? [];
 		}
 	};
 }

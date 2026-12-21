@@ -17,7 +17,8 @@
 		{ label: 'Repositories', value: overview.stats.counts.repositories, href: '/repositories' },
 		{ label: 'Backups', value: overview.stats.counts.backups, href: '/backups' },
 		{ label: 'Runs', value: overview.stats.counts.runs, href: '/runs' },
-		{ label: 'Snapshots', value: overview.stats.counts.snapshots, href: '/snapshots' }
+		{ label: 'Snapshots', value: overview.stats.counts.snapshots, href: '/snapshots' },
+		{ label: 'Online Agents', value: overview.stats.onlineAgents, href: '/agents' }
 	]);
 
 	const issueTimeFormatter = new Intl.DateTimeFormat(undefined, {

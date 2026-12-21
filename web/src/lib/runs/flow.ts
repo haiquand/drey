@@ -3,6 +3,7 @@ import type { components } from '$lib/api/schema';
 export type Run = components['schemas']['RunResponse'];
 export type Backup = components['schemas']['BackupResponse'];
 export type Repository = components['schemas']['RepositoryResponse'];
+export type RunAgent = Pick<components['schemas']['AgentResponse'], 'id' | 'name' | 'online' | 'revoked_at'>;
 
 export type RunStatus =
 	| 'running'
@@ -123,6 +124,7 @@ export interface RunApi {
 	cancelRun(id: string): Promise<Run>;
 	listBackups(): Promise<Backup[]>;
 	listRepositories(): Promise<Repository[]>;
+	listAgents?(): Promise<RunAgent[]>;
 }
 
 export interface RunsState {
@@ -131,6 +133,7 @@ export interface RunsState {
 	runs: Run[];
 	backups: Backup[];
 	repositories: Repository[];
+	agents: RunAgent[];
 	selectedId: string | null;
 	events: RunEvent[];
 	streamState: StreamState;
@@ -145,6 +148,7 @@ export function createRunsState(): RunsState {
 		runs: [],
 		backups: [],
 		repositories: [],
+		agents: [],
 		selectedId: null,
 		events: [],
 		streamState: 'idle',
@@ -242,6 +246,11 @@ export function repositoryName(repositories: Repository[], repoId: string): stri
 	return repositories.find((repository) => repository.id === repoId)?.name ?? repoId;
 }
 
+export function runNodeName(agents: { id: string; name: string }[], agentId: string | undefined): string {
+	if (!agentId) return 'Local (Server)';
+	return agents.find((agent) => agent.id === agentId)?.name ?? agentId;
+}
+
 function startedMillis(run: Run): number {
 	const value = Date.parse(run.started_at);
 	return Number.isNaN(value) ? 0 : value;
@@ -259,16 +268,18 @@ export async function loadRuns(state: RunsState, api: RunApi): Promise<void> {
 	state.loading = true;
 	state.error = null;
 	try {
-		const [runs, backups, repositories] = await Promise.all([
+		const [runs, backups, repositories, agents] = await Promise.all([
 			api.listRuns(),
 			api.listBackups(),
-			api.listRepositories()
+			api.listRepositories(),
+			api.listAgents ? api.listAgents() : Promise.resolve([])
 		]);
 		state.runs = sortRuns(runs);
 		state.backups = backups;
 		state.repositories = [...repositories].sort((left, right) =>
 			left.name.localeCompare(right.name)
 		);
+		state.agents = [...agents].sort((left, right) => left.name.localeCompare(right.name));
 		if (state.selectedId && !state.runs.some((run) => run.id === state.selectedId)) {
 			state.selectedId = null;
 			state.events = [];

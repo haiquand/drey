@@ -13,6 +13,7 @@ test:
 smoke-test:
 	$(MAKE) web-build
 	$(MAKE) build-server
+	$(MAKE) build-agent
 	# Run through `mise exec` so the real mise-installed restic binary (not the
 	# shim) is on PATH; the smoke harness isolates HOME, which would otherwise
 	# make the shim re-install restic and pollute its JSON output.

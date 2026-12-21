@@ -6,10 +6,14 @@
 	import Input from '$lib/components/Input.svelte';
 	import ScheduleFields from '$lib/components/ScheduleFields.svelte';
 	import * as Select from '$lib/components/ui/select';
+	import Textarea from '$lib/components/ui/textarea/textarea.svelte';
+	import { agentStatusMeta } from '$lib/agents/flow';
 	import {
 		emptyBackupForm,
 		backupToForm,
+		parseBackupList,
 		type Backup,
+		type BackupAgent,
 		type BackupFormValues,
 		type Repository,
 		type RetentionFieldValue,
@@ -31,6 +35,7 @@
 		backup?: Backup | null;
 		repositories: Repository[];
 		sources: Source[];
+		agents?: BackupAgent[];
 		defaultTimezone?: string;
 		saving?: boolean;
 		error?: string | null;
@@ -43,15 +48,20 @@
 		backup = null,
 		repositories,
 		sources,
+		agents = [],
 		defaultTimezone = 'UTC',
 		saving = false,
 		error = null,
 		onSubmit
 	}: Props = $props();
 
+	const LOCAL_NODE = '__local__';
+
 	let name = $state('');
 	let repoId = $state('');
 	let sourceId = $state('');
+	let executionNode = $state(LOCAL_NODE);
+	let remotePaths = $state('');
 	let tags = $state('');
 	let retention = $state<RetentionInputFields>({
 		keepLast: '',
@@ -70,6 +80,19 @@
 	let timezoneManuallyEdited = $state(false);
 
 	const selectedSource = $derived(sources.find((source) => source.id === sourceId) ?? null);
+	const selectedAgent = $derived(agents.find((agent) => agent.id === executionNode) ?? null);
+	const isRemote = $derived(executionNode !== LOCAL_NODE);
+	// Keep the historical local-source guard phrase visible for source contracts;
+	// remote execution ignores the local source selector entirely.
+	const localSourceOrRepoMissing = $derived(repositories.length === 0 || sources.length === 0);
+	const submitDisabled = $derived(
+		saving ||
+			repositories.length === 0 ||
+			!repoId.trim() ||
+			(isRemote
+				? parseBackupList(remotePaths).length === 0
+				: localSourceOrRepoMissing || !sourceId.trim())
+	);
 
 	// Full resets happen only when the dialog opens or the edited target/mode
 	// changes. Async repository/source/defaultTimezone updates must never wipe edits.
@@ -89,6 +112,8 @@
 		name = values.name;
 		repoId = values.repoId;
 		sourceId = values.sourceId;
+		executionNode = values.agentId && values.agentId.trim() ? values.agentId : LOCAL_NODE;
+		remotePaths = values.remotePaths ?? '';
 		tags = values.tags;
 		retention = {
 			keepLast: inputText(values.retention.keepLast),
@@ -134,6 +159,8 @@
 			name,
 			repoId,
 			sourceId,
+			agentId: isRemote ? executionNode : '',
+			remotePaths: isRemote ? remotePaths : '',
 			tags,
 			retention: { ...retention },
 			schedule: { ...schedule, enabled: true }
@@ -187,56 +214,113 @@
 		</div>
 
 		<div class="space-y-2">
-			<label class="text-sm font-medium" for="backup-source">
-				Source<span class="ml-0.5 text-rose-500" aria-hidden="true">*</span>
-			</label>
-			<Select.Root type="single" bind:value={sourceId}>
+			<label class="text-sm font-medium" for="backup-execution-node">Execution node</label>
+			<Select.Root type="single" bind:value={executionNode}>
 				<Select.Trigger
-					id="backup-source"
-					name="source_id"
+					id="backup-execution-node"
+					name="execution_node"
 					class="w-full"
-					aria-label="Backup source"
-					aria-required="true"
-					disabled={sources.length === 0}
+					aria-label="Execution node"
 				>
-					<span
-						data-slot="select-value"
-						class={selectedSource ? '' : 'text-muted-foreground'}
-					>
-						{selectedSource?.name ?? 'Select a source'}
+					<span data-slot="select-value" class={executionNode === LOCAL_NODE || selectedAgent ? '' : 'text-muted-foreground'}>
+						{executionNode === LOCAL_NODE
+							? 'Local (Server)'
+							: selectedAgent
+								? `${selectedAgent.name} (${agentStatusMeta(selectedAgent).label})`
+								: 'Select an agent'}
 					</span>
 				</Select.Trigger>
 				<Select.Content>
-					{#each sources as source (source.id)}
-						<Select.Item value={source.id} label={source.name}>{source.name}</Select.Item>
+					<Select.Item value={LOCAL_NODE} label="Local (Server)">Local (Server)</Select.Item>
+					{#each agents as agent (agent.id)}
+						{@const status = agentStatusMeta(agent)}
+						<Select.Item value={agent.id} label={`${agent.name} (${status.label})`}>
+							{agent.name} ({status.label})
+						</Select.Item>
 					{/each}
 				</Select.Content>
 			</Select.Root>
-			{#if sources.length === 0}
-				<Alert variant="warning" title="No sources available">
-					Create a source first so this backup can bind to named paths.
-					<a class="font-medium underline underline-offset-2" href="/sources">Go to Sources</a>
-				</Alert>
-			{:else if selectedSource}
-				<div class="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs dark:border-slate-800 dark:bg-slate-800/50">
-					<p class="font-medium text-slate-700 dark:text-slate-200">
-						Bound source: {selectedSource.name}
-					</p>
-					{#if (selectedSource.paths ?? []).length > 0}
-						<ul class="mt-1 space-y-0.5 font-mono text-slate-500 dark:text-slate-400">
-							{#each selectedSource.paths ?? [] as path (path)}
-								<li class="break-all">{path}</li>
-							{/each}
-						</ul>
-					{/if}
-					{#if (selectedSource.excludes ?? []).length > 0}
-						<p class="mt-1 text-slate-500 dark:text-slate-400">
-							Excludes: {(selectedSource.excludes ?? []).join(', ')}
-						</p>
-					{/if}
-				</div>
-			{/if}
+			<p class="text-xs text-slate-500 dark:text-slate-400">
+				{#if isRemote}
+					The backup runs on the remote Agent host. Source paths are entered manually below and
+					are evaluated on that host — local Server directory browsing is not used.
+				{:else}
+					Local (Server) executes restic on this control plane host using the bound Source.
+				{/if}
+			</p>
 		</div>
+
+		{#if isRemote}
+			<div class="space-y-2">
+				<label class="text-sm font-medium" for="backup-remote-paths">
+					Remote source paths<span class="ml-0.5 text-rose-500" aria-hidden="true">*</span>
+				</label>
+				<Textarea
+					id="backup-remote-paths"
+					name="backup-remote-paths"
+					bind:value={remotePaths}
+					rows={4}
+					placeholder="/home/user/documents&#10;/data/photos"
+					spellcheck={false}
+				/>
+				<p class="text-xs text-slate-500 dark:text-slate-400">
+					Enter one absolute path per line (comma separated is also accepted). Paths are evaluated
+					on the selected remote host; the Server does not check or browse them.
+				</p>
+			</div>
+		{:else}
+			<div class="space-y-2">
+				<label class="text-sm font-medium" for="backup-source">
+					Source<span class="ml-0.5 text-rose-500" aria-hidden="true">*</span>
+				</label>
+				<Select.Root type="single" bind:value={sourceId}>
+					<Select.Trigger
+						id="backup-source"
+						name="source_id"
+						class="w-full"
+						aria-label="Backup source"
+						aria-required="true"
+						disabled={sources.length === 0}
+					>
+						<span
+							data-slot="select-value"
+							class={selectedSource ? '' : 'text-muted-foreground'}
+						>
+							{selectedSource?.name ?? 'Select a source'}
+						</span>
+					</Select.Trigger>
+					<Select.Content>
+						{#each sources as source (source.id)}
+							<Select.Item value={source.id} label={source.name}>{source.name}</Select.Item>
+						{/each}
+					</Select.Content>
+				</Select.Root>
+				{#if sources.length === 0}
+					<Alert variant="warning" title="No sources available">
+						Create a source first so this backup can bind to named paths.
+						<a class="font-medium underline underline-offset-2" href="/sources">Go to Sources</a>
+					</Alert>
+				{:else if selectedSource}
+					<div class="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs dark:border-slate-800 dark:bg-slate-800/50">
+						<p class="font-medium text-slate-700 dark:text-slate-200">
+							Bound source: {selectedSource.name}
+						</p>
+						{#if (selectedSource.paths ?? []).length > 0}
+							<ul class="mt-1 space-y-0.5 font-mono text-slate-500 dark:text-slate-400">
+								{#each selectedSource.paths ?? [] as path (path)}
+									<li class="break-all">{path}</li>
+								{/each}
+							</ul>
+						{/if}
+						{#if (selectedSource.excludes ?? []).length > 0}
+							<p class="mt-1 text-slate-500 dark:text-slate-400">
+								Excludes: {(selectedSource.excludes ?? []).join(', ')}
+							</p>
+						{/if}
+					</div>
+				{/if}
+			</div>
+		{/if}
 
 		<div class="space-y-2">
 			<label class="text-sm font-medium" for="backup-tags">Tags</label>
@@ -317,10 +401,7 @@
 		{#if error}<Alert variant="error" title="Backup not saved">{error}</Alert>{/if}
 
 		<div class="flex justify-end">
-			<Button
-				type="submit"
-				disabled={saving || repositories.length === 0 || sources.length === 0 || !repoId.trim() || !sourceId.trim()}
-			>
+			<Button type="submit" disabled={submitDisabled}>
 				{saving ? 'Saving…' : mode === 'create' ? 'Create backup' : 'Save changes'}
 			</Button>
 		</div>
