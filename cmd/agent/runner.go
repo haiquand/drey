@@ -1,0 +1,640 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"github.com/haiquand/drey/internal/agentproto"
+	"github.com/haiquand/drey/internal/core"
+)
+
+type activeRunHandle struct {
+	mu     sync.Mutex
+	cancel context.CancelFunc
+	reason string
+}
+
+func (h *activeRunHandle) cancelWith(reason string) {
+	h.mu.Lock()
+	if h.reason == "" {
+		h.reason = reason
+	}
+	cancel := h.cancel
+	h.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (h *activeRunHandle) getReason() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.reason
+}
+
+type session struct {
+	client    *agentClient
+	conn      *websocket.Conn
+	ctx       context.Context
+	cancel    context.CancelFunc
+	heartbeat time.Duration
+
+	pingStop     chan struct{}
+	stopPingOnce sync.Once
+	pingSeq      atomic.Int64
+
+	pendingMu    sync.Mutex
+	pendingNonce string
+	pendingAt    time.Time
+
+	writeMu sync.Mutex
+
+	activeMu     sync.Mutex
+	active       map[string]*activeRunHandle
+	runsIdle     chan struct{}
+	shuttingDown bool
+}
+
+func (c *agentClient) serveSession(parent context.Context, conn *websocket.Conn, heartbeat time.Duration) error {
+	if heartbeat <= 0 {
+		heartbeat = defaultHeartbeat
+	}
+	sctx, cancel := context.WithCancel(context.Background())
+	s := &session{
+		client:    c,
+		conn:      conn,
+		ctx:       sctx,
+		cancel:    cancel,
+		heartbeat: heartbeat,
+		pingStop:  make(chan struct{}),
+		active:    make(map[string]*activeRunHandle),
+	}
+
+	readDone := make(chan error, 1)
+	go func() {
+		readDone <- s.readLoop()
+	}()
+	pingDone := make(chan struct{})
+	go func() {
+		defer close(pingDone)
+		s.pingLoop()
+	}()
+
+	var serveErr error
+	select {
+	case err := <-readDone:
+		serveErr = err
+		s.cancel()
+		s.cancelAllRuns("connection lost")
+		s.waitRuns(c.opts.GracefulTimeout)
+		_ = s.conn.CloseNow()
+	case <-parent.Done():
+		s.gracefulShutdown()
+		select {
+		case <-readDone:
+		case <-time.After(c.opts.CloseTimeout):
+			_ = s.conn.CloseNow()
+			select {
+			case <-readDone:
+			case <-time.After(c.opts.CloseTimeout):
+			}
+		}
+		serveErr = nil
+	}
+
+	s.stopPing()
+	s.cancel()
+	select {
+	case <-pingDone:
+	case <-time.After(c.opts.CloseTimeout):
+	}
+	_ = s.conn.CloseNow()
+	return serveErr
+}
+
+func (s *session) stopPing() {
+	s.stopPingOnce.Do(func() { close(s.pingStop) })
+}
+
+func (s *session) gracefulShutdown() {
+	s.activeMu.Lock()
+	s.shuttingDown = true
+	handles := make([]*activeRunHandle, 0, len(s.active))
+	for _, h := range s.active {
+		handles = append(handles, h)
+	}
+	s.activeMu.Unlock()
+
+	s.stopPing()
+	for _, h := range handles {
+		h.cancelWith("agent shutting down")
+	}
+	s.waitRuns(s.client.opts.GracefulTimeout)
+
+	closeDone := make(chan error, 1)
+	go func() {
+		closeDone <- s.conn.Close(websocket.StatusNormalClosure, "agent shutting down")
+	}()
+	select {
+	case <-closeDone:
+	case <-time.After(s.client.opts.CloseTimeout):
+		_ = s.conn.CloseNow()
+	}
+	s.cancel()
+}
+
+func (s *session) waitRuns(timeout time.Duration) bool {
+	if timeout <= 0 {
+		timeout = defaultGracefulTO
+	}
+	s.activeMu.Lock()
+	if len(s.active) == 0 {
+		s.activeMu.Unlock()
+		return true
+	}
+	idle := s.runsIdle
+	s.activeMu.Unlock()
+	if idle == nil {
+		return false
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-idle:
+		return true
+	case <-timer.C:
+		return false
+	}
+}
+
+func (s *session) writeFrame(frame *agentproto.Frame) error {
+	data, err := agentproto.Encode(frame)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(s.ctx, s.client.opts.WriteTimeout)
+	defer cancel()
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	return s.conn.Write(ctx, websocket.MessageText, data)
+}
+
+func (s *session) readLoop() error {
+	readTimeout := s.heartbeat * 3
+	if readTimeout <= 0 {
+		readTimeout = 3 * defaultHeartbeat
+	}
+	for {
+		frame, err := readConnFrame(s.ctx, s.conn, readTimeout)
+		if err != nil {
+			if s.ctx.Err() != nil {
+				return s.ctx.Err()
+			}
+			return err
+		}
+		switch frame.Type {
+		case agentproto.FramePing:
+			payload, err := agentproto.DecodePayload[agentproto.PingPayload](frame)
+			if err != nil {
+				return errors.New("invalid ping frame")
+			}
+			pong, err := agentproto.NewFrame(agentproto.FramePong, agentproto.PongPayload{Nonce: payload.Nonce})
+			if err != nil {
+				return errors.New("failed to encode pong frame")
+			}
+			if err := s.writeFrame(pong); err != nil {
+				if s.ctx.Err() != nil {
+					return s.ctx.Err()
+				}
+				return err
+			}
+		case agentproto.FramePong:
+			if _, err := agentproto.DecodePayload[agentproto.PongPayload](frame); err != nil {
+				return errors.New("invalid pong frame")
+			}
+			s.clearPendingPong()
+		case agentproto.FrameRunDispatch:
+			dispatch, err := agentproto.DecodePayload[agentproto.RunDispatchPayload](frame)
+			if err != nil {
+				s.client.logger.Warn("ignoring invalid run.dispatch frame",
+					"error", redactSecrets(err.Error(), s.client.cfg.Token))
+				continue
+			}
+			s.handleDispatch(dispatch)
+		case agentproto.FrameRunCancel:
+			payload, err := agentproto.DecodePayload[agentproto.RunCancelPayload](frame)
+			if err != nil {
+				s.client.logger.Warn("ignoring invalid run.cancel frame",
+					"error", redactSecrets(err.Error(), s.client.cfg.Token))
+				continue
+			}
+			s.cancelRun(payload.RunID, payload.Reason)
+		default:
+			// Ignore duplicate or unexpected server frames without tearing down
+			// an otherwise healthy control connection.
+		}
+	}
+}
+
+func (s *session) pingLoop() {
+	interval := s.heartbeat
+	if interval <= 0 {
+		interval = defaultHeartbeat
+	}
+	liveness := interval * 3
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-s.pingStop:
+			return
+		case now := <-ticker.C:
+			if s.pendingTimedOut(now, liveness) {
+				s.client.logger.Warn("agent heartbeat timeout waiting for pong")
+				s.cancel()
+				return
+			}
+			nonce := fmt.Sprintf("%d-%d", now.UnixNano(), s.pingSeq.Add(1))
+			frame, err := agentproto.NewFrame(agentproto.FramePing, agentproto.PingPayload{Nonce: nonce})
+			if err != nil {
+				s.cancel()
+				return
+			}
+			// Record the pending pong before writing so a fast server reply
+			// cannot clear an empty slot and then leave a stale pending entry.
+			s.markPendingPong(nonce, now)
+			if err := s.writeFrame(frame); err != nil {
+				if s.ctx.Err() == nil {
+					s.client.logger.Warn("failed to send heartbeat ping",
+						"error", redactSecrets(err.Error(), s.client.cfg.Token))
+				}
+				s.cancel()
+				return
+			}
+		}
+	}
+}
+
+func (s *session) markPendingPong(nonce string, now time.Time) {
+	s.pendingMu.Lock()
+	if s.pendingNonce == "" {
+		s.pendingNonce = nonce
+		s.pendingAt = now
+	}
+	s.pendingMu.Unlock()
+}
+
+func (s *session) clearPendingPong() {
+	s.pendingMu.Lock()
+	s.pendingNonce = ""
+	s.pendingAt = time.Time{}
+	s.pendingMu.Unlock()
+}
+
+func (s *session) pendingTimedOut(now time.Time, timeout time.Duration) bool {
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
+	return s.pendingNonce != "" && now.Sub(s.pendingAt) >= timeout
+}
+
+func (s *session) handleDispatch(dispatch agentproto.RunDispatchPayload) {
+	runCtx, cancel := context.WithCancel(s.ctx)
+	handle := &activeRunHandle{cancel: cancel}
+
+	s.activeMu.Lock()
+	if s.shuttingDown {
+		s.activeMu.Unlock()
+		cancel()
+		go s.sendRunResult(dispatch.RunID, "failed", -1, "", nil, "agent is shutting down", nil)
+		return
+	}
+	if _, exists := s.active[dispatch.RunID]; exists {
+		s.activeMu.Unlock()
+		cancel()
+		go s.sendRunResult(dispatch.RunID, "failed", -1, "", nil, "run id is already active", nil)
+		return
+	}
+	if len(s.active) == 0 {
+		s.runsIdle = make(chan struct{})
+	}
+	s.active[dispatch.RunID] = handle
+	s.activeMu.Unlock()
+
+	go func() {
+		defer cancel()
+		defer s.removeRun(dispatch.RunID, handle)
+		s.client.executeRun(runCtx, s, dispatch, handle)
+	}()
+}
+
+func (s *session) removeRun(runID string, handle *activeRunHandle) {
+	s.activeMu.Lock()
+	if s.active[runID] == handle {
+		delete(s.active, runID)
+		if len(s.active) == 0 && s.runsIdle != nil {
+			close(s.runsIdle)
+			s.runsIdle = nil
+		}
+	}
+	s.activeMu.Unlock()
+}
+
+func (s *session) cancelRun(runID, reason string) {
+	runID = strings.TrimSpace(runID)
+	if strings.TrimSpace(reason) == "" {
+		reason = "run canceled"
+	}
+	s.activeMu.Lock()
+	handle := s.active[runID]
+	s.activeMu.Unlock()
+	if handle == nil {
+		return
+	}
+	handle.cancelWith(reason)
+	s.client.logger.Info("run cancel requested", "run_id", runID,
+		"reason", redactSecrets(reason, s.client.cfg.Token))
+}
+
+func (s *session) cancelAllRuns(reason string) {
+	if strings.TrimSpace(reason) == "" {
+		reason = "connection lost"
+	}
+	s.activeMu.Lock()
+	handles := make([]*activeRunHandle, 0, len(s.active))
+	for _, h := range s.active {
+		handles = append(handles, h)
+	}
+	s.activeMu.Unlock()
+	for _, h := range handles {
+		h.cancelWith(reason)
+	}
+}
+
+func (s *session) sendRunEvent(runID string, ev core.Event, secrets []string) {
+	// Terminal state is carried exclusively by run.result so the Hub emits a
+	// single terminal event. Forward only non-terminal progress/status events.
+	if !shouldForwardEvent(ev.Type) {
+		return
+	}
+	payload := eventToProto(runID, ev, secrets)
+	frame, err := agentproto.NewFrame(agentproto.FrameRunEvent, payload)
+	if err != nil {
+		s.client.logger.Warn("failed to encode run.event frame", "run_id", runID)
+		return
+	}
+	if err := s.writeFrame(frame); err != nil {
+		if s.ctx.Err() == nil {
+			s.client.logger.Warn("failed to send run.event frame", "run_id", runID,
+				"error", redactSecrets(err.Error(), secrets...))
+		}
+		s.cancel()
+	}
+}
+
+func (s *session) sendRunResult(runID, status string, exitCode int, snapshotID string, summary json.RawMessage, errMsg string, secrets []string) {
+	allSecrets := append([]string{s.client.cfg.Token}, secrets...)
+	payload := agentproto.RunResultPayload{
+		RunID:      runID,
+		Status:     status,
+		ExitCode:   exitCode,
+		SnapshotID: snapshotID,
+		Summary:    summary,
+		Error:      redactSecrets(errMsg, allSecrets...),
+	}
+	frame, err := agentproto.NewFrame(agentproto.FrameRunResult, payload)
+	if err != nil {
+		payload.Summary = nil
+		frame, err = agentproto.NewFrame(agentproto.FrameRunResult, payload)
+	}
+	if err != nil {
+		s.client.logger.Warn("failed to encode run.result frame", "run_id", runID)
+		return
+	}
+	if err := s.writeFrame(frame); err != nil {
+		if s.ctx.Err() == nil {
+			s.client.logger.Warn("failed to send run.result frame", "run_id", runID,
+				"error", redactSecrets(err.Error(), allSecrets...))
+		}
+		s.cancel()
+	}
+}
+
+func (c *agentClient) executeRun(runCtx context.Context, s *session, dispatch agentproto.RunDispatchPayload, handle *activeRunHandle) {
+	secrets := dispatchSecrets(c.cfg.Token, dispatch)
+
+	if err := dispatch.Validate(); err != nil {
+		s.sendRunResult(dispatch.RunID, "failed", -1, "", nil, err.Error(), secrets)
+		return
+	}
+	if strings.TrimSpace(dispatch.Operation) != string(core.OperationBackup) {
+		msg := fmt.Sprintf("unsupported operation %q", dispatch.Operation)
+		s.sendRunResult(dispatch.RunID, "failed", -1, "", nil, msg, secrets)
+		return
+	}
+	location, err := resolveRepoLocation(c.cfg.ServerURL, dispatch.RepoURL, dispatch.RepoAuth)
+	if err != nil {
+		s.sendRunResult(dispatch.RunID, "failed", -1, "", nil, err.Error(), secrets)
+		return
+	}
+
+	repo := core.Repository{
+		Location: location,
+		Password: dispatch.ResticPassword,
+	}
+	sub := c.bus.SubscribeRun(runCtx, dispatch.RunID, 256)
+	defer sub.Close()
+
+	type backupOutcome struct {
+		result *core.BackupResult
+		err    error
+	}
+	resultCh := make(chan backupOutcome, 1)
+	go func() {
+		result, err := c.runner.Backup(runCtx, repo, core.BackupOptions{
+			RunID:    dispatch.RunID,
+			Paths:    append([]string(nil), dispatch.Sources...),
+			Excludes: append([]string(nil), dispatch.Excludes...),
+			Tags:     append([]string(nil), dispatch.Tags...),
+		})
+		resultCh <- backupOutcome{result: result, err: err}
+	}()
+
+	var outcome backupOutcome
+	gotResult := false
+	subCh := sub.C()
+	for !gotResult {
+		select {
+		case ev, ok := <-subCh:
+			if !ok {
+				subCh = nil
+				continue
+			}
+			s.sendRunEvent(dispatch.RunID, ev, secrets)
+		case outcome = <-resultCh:
+			gotResult = true
+		}
+	}
+	// The terminal core event is enqueued synchronously before Backup returns;
+	// drain it before sending run.result so events stay ordered.
+	for subCh != nil {
+		select {
+		case ev, ok := <-subCh:
+			if !ok {
+				subCh = nil
+				continue
+			}
+			s.sendRunEvent(dispatch.RunID, ev, secrets)
+		default:
+			subCh = nil
+		}
+	}
+
+	status, exitCode, snapshotID, summary, errMsg := classifyBackupOutcome(runCtx, outcome.result, outcome.err, handle.getReason())
+	s.sendRunResult(dispatch.RunID, status, exitCode, snapshotID, summary, errMsg, secrets)
+}
+
+func classifyBackupOutcome(runCtx context.Context, result *core.BackupResult, runErr error, cancelReason string) (status string, exitCode int, snapshotID string, summary json.RawMessage, errMsg string) {
+	exitCode = -1
+	if result != nil {
+		exitCode = result.ExitCode
+		snapshotID = result.SnapshotID
+		if result.Summary != nil {
+			if snapshotID == "" {
+				snapshotID = result.Summary.SnapshotID
+			}
+			if data, err := json.Marshal(result.Summary); err == nil {
+				summary = data
+			}
+		}
+		if snapshotID == "" && result.SnapshotID != "" {
+			snapshotID = result.SnapshotID
+		}
+	}
+	// A completed backup is terminal even if a late run.cancel raced with it:
+	// never let a late cancel override a successful result.
+	if result != nil && runErr == nil {
+		switch result.Status {
+		case core.StatusCompletedWithWarnings:
+			return "completed_with_warnings", result.ExitCode, snapshotID, summary, ""
+		case core.StatusCompleted:
+			return "completed", result.ExitCode, snapshotID, summary, ""
+		}
+	}
+	if runCtx.Err() != nil {
+		if strings.TrimSpace(cancelReason) == "" {
+			cancelReason = "run canceled"
+		}
+		return "canceled", exitCode, snapshotID, summary, cancelReason
+	}
+	if runErr != nil {
+		return "failed", exitCode, snapshotID, summary, runErr.Error()
+	}
+	if result == nil {
+		return "failed", -1, "", nil, "backup produced no result"
+	}
+	switch result.Status {
+	case core.StatusFailed:
+		return "failed", result.ExitCode, snapshotID, summary, "backup failed"
+	default:
+		return "failed", result.ExitCode, snapshotID, summary, fmt.Sprintf("backup ended with status %q", result.Status)
+	}
+}
+
+func shouldForwardEvent(typ core.EventType) bool {
+	switch typ {
+	case core.EventRunStarted, core.EventRunProgress, core.EventRunSummary, core.EventRunWarning,
+		core.EventType("run.log"):
+		return true
+	default:
+		// Includes core.EventRunCompleted, core.EventRunFailed and the
+		// canceled/interrupted terminal variants.
+		return false
+	}
+}
+
+func eventToProto(runID string, ev core.Event, secrets []string) agentproto.RunEventPayload {
+	payload := agentproto.RunEventPayload{
+		RunID:      runID,
+		Type:       string(ev.Type),
+		Timestamp:  ev.Time,
+		Repository: redactSecrets(ev.Repository, secrets...),
+		Operation:  string(ev.Operation),
+		Message:    redactSecrets(ev.Message, secrets...),
+		Level:      eventLevel(ev.Type),
+		SnapshotID: ev.SnapshotID,
+		Status:     string(ev.Status),
+		ExitCode:   ev.ExitCode,
+		Error:      redactSecrets(ev.Error, secrets...),
+		StepID:     ev.StepID,
+		Actor:      redactSecrets(ev.Actor, secrets...),
+	}
+	if ev.Progress != nil {
+		files := make([]string, 0, len(ev.Progress.CurrentFiles))
+		for _, file := range ev.Progress.CurrentFiles {
+			files = append(files, redactSecrets(file, secrets...))
+		}
+		payload.Progress = &agentproto.Progress{
+			PercentDone:    ev.Progress.PercentDone,
+			TotalFiles:     ev.Progress.TotalFiles,
+			FilesDone:      ev.Progress.FilesDone,
+			TotalBytes:     ev.Progress.TotalBytes,
+			BytesDone:      ev.Progress.BytesDone,
+			SecondsElapsed: ev.Progress.SecondsElapsed,
+			CurrentFiles:   files,
+		}
+	}
+	if ev.Summary != nil {
+		payload.Summary = &agentproto.BackupSummary{
+			FilesNew:            ev.Summary.FilesNew,
+			FilesChanged:        ev.Summary.FilesChanged,
+			FilesUnmodified:     ev.Summary.FilesUnmodified,
+			DirsNew:             ev.Summary.DirsNew,
+			DirsChanged:         ev.Summary.DirsChanged,
+			DirsUnmodified:      ev.Summary.DirsUnmodified,
+			DataBlobs:           ev.Summary.DataBlobs,
+			TreeBlobs:           ev.Summary.TreeBlobs,
+			DataAdded:           ev.Summary.DataAdded,
+			DataAddedPacked:     ev.Summary.DataAddedPacked,
+			TotalFilesProcessed: ev.Summary.TotalFilesProcessed,
+			TotalBytesProcessed: ev.Summary.TotalBytesProcessed,
+			TotalDuration:       ev.Summary.TotalDuration,
+			BackupStart:         ev.Summary.BackupStart,
+			BackupEnd:           ev.Summary.BackupEnd,
+			SnapshotID:          ev.Summary.SnapshotID,
+			DryRun:              ev.Summary.DryRun,
+		}
+	}
+	if len(ev.Warnings) > 0 {
+		payload.Warnings = make([]agentproto.Warning, 0, len(ev.Warnings))
+		for _, warning := range ev.Warnings {
+			payload.Warnings = append(payload.Warnings, agentproto.Warning{
+				Message: redactSecrets(warning.Message, secrets...),
+				During:  redactSecrets(warning.During, secrets...),
+				Item:    redactSecrets(warning.Item, secrets...),
+				Source:  redactSecrets(warning.Source, secrets...),
+			})
+		}
+	}
+	return payload
+}
+
+func eventLevel(typ core.EventType) string {
+	switch typ {
+	case core.EventRunWarning:
+		return "warning"
+	case core.EventRunFailed:
+		return "error"
+	default:
+		return "info"
+	}
+}
