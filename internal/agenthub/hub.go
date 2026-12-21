@@ -458,6 +458,10 @@ func (c *connection) waitReady(ctx context.Context) error {
 	}
 }
 
+// writeFrame writes a single frame to the shared WebSocket connection. Callers
+// must pass a connection-scoped context (or a deadline-bounded context that is
+// not canceled by a single run/request), because canceling the context passed
+// to websocket.Conn.Write permanently closes the underlying connection.
 func (c *connection) writeFrame(ctx context.Context, frame *agentproto.Frame) error {
 	data, err := agentproto.Encode(frame)
 	if err != nil {
@@ -922,7 +926,12 @@ func (h *Hub) RunBackup(ctx context.Context, req RunRequest) (RunOutcome, error)
 		})
 		return out, err
 	}
-	if err := conn.writeFrame(ctx, frame); err != nil {
+	// Use the connection-scoped context for the shared WebSocket write. A
+	// per-run cancellation racing with the write must not cancel Write itself,
+	// which makes coder/websocket permanently close the shared connection and
+	// tears down every other run multiplexed on it. WriteTimeout still bounds
+	// the write inside writeFrame.
+	if err := conn.writeFrame(conn.ctx, frame); err != nil {
 		out := h.completeRun(run, RunOutcome{
 			Status:   store.RunStatusFailed,
 			ErrorMsg: "dispatch to agent failed",
@@ -1327,7 +1336,12 @@ func (h *Hub) CancelRun(ctx context.Context, runID, reason string) error {
 	if err != nil {
 		return err
 	}
-	if err := run.conn.writeFrame(ctx, frame); err != nil {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
+	if err := run.conn.writeFrame(run.conn.ctx, frame); err != nil {
 		return fmt.Errorf("agenthub: send run.cancel: %w", err)
 	}
 	return nil
