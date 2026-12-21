@@ -163,9 +163,23 @@ func processFiles(files []string, opts ValidationOptions) (*Bundle, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w: read file: %v", file, ErrInvalidBundle, err)
 		}
+		if opts.FilePreprocessor != nil {
+			absPath, err := filepath.Abs(file)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w: resolve file path: %w", file, ErrInvalidBundle, err)
+			}
+			data, err = opts.FilePreprocessor(context.Background(), absPath, data)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w: preprocess file: %w", file, ErrInvalidBundle, err)
+			}
+		}
+		// Keep the discovered path (not absPath) so diagnostics remain stable.
 		sources = append(sources, YAMLSource{Path: file, Content: data})
 	}
-	return ParseFilesWithOptions(sources, opts)
+	// The preprocessor has already run for every file.
+	parseOpts := opts
+	parseOpts.FilePreprocessor = nil
+	return ParseFilesWithOptions(sources, parseOpts)
 }
 
 // ParseFilesWithOptions runs the same strict per-file parse and logical merge

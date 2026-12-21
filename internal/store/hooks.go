@@ -11,7 +11,7 @@ import (
 )
 
 const (
-	hookColumns       = `id, name, type, config_json, secret_ciphertext, enabled, created_at, updated_at`
+	hookColumns       = `id, name, type, config_json, secret_ciphertext, managed_by, enabled, created_at, updated_at`
 	hookSecretPurpose = "hook-secret"
 )
 
@@ -38,6 +38,10 @@ func (s *Store) CreateHook(ctx context.Context, params CreateHookParams) (*Hook,
 	if err != nil {
 		return nil, err
 	}
+	managedBy := strings.TrimSpace(params.ManagedBy)
+	if managedBy == "" {
+		managedBy = DefaultManagedBy
+	}
 	id, err := newID()
 	if err != nil {
 		return nil, err
@@ -55,8 +59,8 @@ func (s *Store) CreateHook(ctx context.Context, params CreateHookParams) (*Hook,
 	}
 	now := s.nowMillis()
 	if _, err := s.db.ExecContext(ctx, `INSERT INTO hooks (`+hookColumns+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		id, name, string(params.Type), configJSON, secretCiphertext, boolInt(params.Enabled), now, now,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		id, name, string(params.Type), configJSON, secretCiphertext, managedBy, boolInt(params.Enabled), now, now,
 	); err != nil {
 		return nil, fmt.Errorf("store: create hook %q: %w", name, classifyError(err))
 	}
@@ -129,6 +133,11 @@ func (s *Store) UpdateHook(ctx context.Context, id string, params UpdateHookPara
 		if params.Enabled != nil {
 			hook.Enabled = *params.Enabled
 		}
+		if params.ManagedBy != nil {
+			if hook.ManagedBy, err = validateText("hook managed_by", *params.ManagedBy); err != nil {
+				return err
+			}
+		}
 		if params.Secret != nil {
 			switch {
 			case len(params.Secret) == 0:
@@ -149,10 +158,10 @@ func (s *Store) UpdateHook(ctx context.Context, id string, params UpdateHookPara
 		}
 		hook.UpdatedAt = toTime(s.nowMillis())
 		if _, err := tx.ExecContext(ctx, `UPDATE hooks
-			SET name = ?, type = ?, config_json = ?, secret_ciphertext = ?, enabled = ?, updated_at = ?
+			SET name = ?, type = ?, config_json = ?, secret_ciphertext = ?, managed_by = ?, enabled = ?, updated_at = ?
 			WHERE id = ?`,
 			hook.Name, string(hook.Type), configJSON, nullableCiphertext(secretCiphertext),
-			boolInt(hook.Enabled), toMillis(hook.UpdatedAt), id,
+			hook.ManagedBy, boolInt(hook.Enabled), toMillis(hook.UpdatedAt), id,
 		); err != nil {
 			return fmt.Errorf("store: update hook %q: %w", id, classifyError(err))
 		}
@@ -214,7 +223,7 @@ func scanHook(row scanner, id string) (*Hook, secret.Ciphertext, error) {
 		createdAt, updated int64
 	)
 	if err := row.Scan(&hook.ID, &hook.Name, &hookType, &config, &secretCiphertext,
-		&enabled, &createdAt, &updated); err != nil {
+		&hook.ManagedBy, &enabled, &createdAt, &updated); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			if id == "" {
 				return nil, nil, ErrNotFound
