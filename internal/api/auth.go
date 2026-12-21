@@ -93,7 +93,7 @@ func hashAdminToken(token string) [sha256.Size]byte {
 // stream that can set headers instead.
 func (s *Server) requireAdmin(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !s.authEnabled || !underAPIPrefix(r.URL.Path) || isPublicOpenAPIDocumentRequest(r) {
+		if !s.authEnabled || !underAPIPrefix(r.URL.Path) || isPublicOpenAPIDocumentRequest(r) || isAgentWebSocketRequest(r) {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -132,6 +132,14 @@ func isPublicOpenAPIDocumentRequest(r *http.Request) bool {
 	default:
 		return false
 	}
+}
+
+// isAgentWebSocketRequest reports whether r targets the Agent WebSocket
+// endpoint. That endpoint authenticates with its own drey_ag_ Bearer token, so
+// it bypasses the human/admin bearer token middleware and is guarded inside
+// the agenthub Hub instead.
+func isAgentWebSocketRequest(r *http.Request) bool {
+	return r.Method == http.MethodGet && r.URL.Path == apiPrefix+"/agents/ws"
 }
 
 func bearerToken(r *http.Request) (string, bool) {

@@ -22,12 +22,14 @@
 package api
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"runtime"
 	"strings"
@@ -38,6 +40,7 @@ import (
 	"github.com/danielgtaylor/huma/v2/adapters/humachi"
 	"github.com/go-chi/chi/v5"
 
+	"github.com/haiquand/drey/internal/agenthub"
 	"github.com/haiquand/drey/internal/core"
 	"github.com/haiquand/drey/internal/store"
 )
@@ -95,6 +98,9 @@ type Config struct {
 	Schedules ScheduleNotifier
 	// Hooks performs synchronous hook tests. Optional.
 	Hooks HookTester
+	// AgentHub manages remote Agent WebSocket connections and remote runs.
+	// Optional: when nil, backups run on the Server host.
+	AgentHub *agenthub.Hub
 	// SnapshotCache caches per-repository snapshot counts and latest snapshot
 	// data. A fresh cache with core.DefaultSnapshotCacheTTL is created when nil.
 	SnapshotCache *core.SnapshotCache
@@ -133,6 +139,7 @@ type Server struct {
 	jobs                 JobRuntime
 	schedules            ScheduleNotifier
 	hooks                HookTester
+	agents               *agenthub.Hub
 	snapshotCache        *core.SnapshotCache
 	snapshotLoads        *snapshotFlightGroup
 	repoDir              string
@@ -196,6 +203,7 @@ func New(cfg Config) (*Server, error) {
 		jobs:                 cfg.Jobs,
 		schedules:            cfg.Schedules,
 		hooks:                cfg.Hooks,
+		agents:               cfg.AgentHub,
 		snapshotCache:        cfg.SnapshotCache,
 		snapshotLoads:        newSnapshotFlightGroup(),
 		repoDir:              cfg.RepoDir,
@@ -242,6 +250,9 @@ func (s *Server) buildRouter() http.Handler {
 	// is still behind the admin token because it lives under /api/v1.
 	r.Get(apiPrefix+"/repos/{repoID}/snapshots/{snapId}/file", s.handleDownloadSnapshotFile)
 	r.Get(apiPrefix+"/repos/{repoID}/snapshots/{snapId}/archive", s.handleDownloadSnapshotFile)
+	// Agent control-plane WebSocket is a plain chi handler outside the Huma JSON
+	// contract. It authenticates with its own drey_ag_ Bearer token inside the Hub.
+	r.Get(apiPrefix+"/agents/ws", s.handleAgentWS)
 
 	config := huma.DefaultConfig("Drey control plane API", s.specVersion)
 	config.OpenAPI.Info.Description = "Drey control plane. Repository passwords are always masked as *** and " +
@@ -467,6 +478,19 @@ func (r *statusRecorder) Flush() {
 
 // Unwrap lets http.ResponseController reach the underlying writer.
 func (r *statusRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
+
+// Hijack lets the WebSocket upgrade take over the connection while still
+// passing through the status recorder.
+func (r *statusRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	hijacker, ok := r.ResponseWriter.(http.Hijacker)
+	if !ok {
+		return nil, nil, errors.New("api: response writer does not support hijacking")
+	}
+	if r.status == 0 {
+		r.status = http.StatusSwitchingProtocols
+	}
+	return hijacker.Hijack()
+}
 
 // accessLog logs method, path, status and duration. It deliberately never logs
 // headers, query strings or bodies, so passwords and tokens cannot leak.

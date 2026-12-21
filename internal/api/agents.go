@@ -9,6 +9,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/haiquand/drey/internal/agenthub"
 	"github.com/haiquand/drey/internal/store"
 )
 
@@ -153,20 +154,25 @@ func (s *Server) registerAgentsOperations(api huma.API) {
 	}, s.deleteAgentGrant)
 }
 
-func toAgentResponse(agent *store.Agent) agentResponse {
+func (s *Server) toAgentResponse(agent *store.Agent) agentResponse {
+	hostname, osName, arch, version := agent.Hostname, agent.OS, agent.Arch, agent.Version
+	if s != nil && s.agents != nil {
+		if meta, ok := s.agents.AgentMetadata(agent.ID); ok {
+			hostname, osName, arch, version = meta.Hostname, meta.OS, meta.Arch, meta.Version
+		}
+	}
+	online := s != nil && s.agents != nil && s.agents.IsOnline(agent.ID)
 	return agentResponse{
 		ID:               agent.ID,
 		Name:             agent.Name,
 		TokenPrefix:      agent.TokenPrefix,
 		TokenFingerprint: agent.TokenFingerprint,
 		Masked:           agent.Masked(),
-		Hostname:         agent.Hostname,
-		OS:               agent.OS,
-		Arch:             agent.Arch,
-		Version:          agent.Version,
-		// No live WebSocket registry exists in Wave 1; online flips to true
-		// once the agenthub reports an active connection.
-		Online:           false,
+		Hostname:         hostname,
+		OS:               osName,
+		Arch:             arch,
+		Version:          version,
+		Online:           online,
 		LastSeenAt:       agent.LastSeenAt,
 		RevokedAt:        agent.RevokedAt,
 		GrantedRepoCount: agent.GrantedRepoCount,
@@ -192,7 +198,7 @@ func (s *Server) listAgents(ctx context.Context, _ *struct{}) (*agentListOutput,
 	}
 	out := make([]agentResponse, 0, len(agents))
 	for i := range agents {
-		out = append(out, toAgentResponse(&agents[i]))
+		out = append(out, s.toAgentResponse(&agents[i]))
 	}
 	return &agentListOutput{Body: agentListResponse{Agents: out}}, nil
 }
@@ -212,7 +218,7 @@ func (s *Server) createAgent(ctx context.Context, in *createAgentInput) (*agentO
 	if err != nil {
 		return nil, apiError(err)
 	}
-	response := toAgentResponse(agent)
+	response := s.toAgentResponse(agent)
 	response.Token = plaintext
 	return &agentOutput{Body: response}, nil
 }
@@ -222,7 +228,7 @@ func (s *Server) getAgent(ctx context.Context, in *agentIDInput) (*agentOutput, 
 	if err != nil {
 		return nil, apiError(err)
 	}
-	return &agentOutput{Body: toAgentResponse(agent)}, nil
+	return &agentOutput{Body: s.toAgentResponse(agent)}, nil
 }
 
 func (s *Server) deleteAgent(ctx context.Context, in *agentIDInput) (*deleteOutput, error) {
@@ -236,11 +242,14 @@ func (s *Server) revokeAgent(ctx context.Context, in *agentIDInput) (*agentOutpu
 	if err := s.store.RevokeAgent(ctx, in.AgentID); err != nil {
 		return nil, apiError(err)
 	}
+	if s.agents != nil {
+		s.agents.DisconnectAgent(in.AgentID, "agent token revoked")
+	}
 	agent, err := s.store.GetAgentByID(ctx, in.AgentID)
 	if err != nil {
 		return nil, apiError(err)
 	}
-	return &agentOutput{Body: toAgentResponse(agent)}, nil
+	return &agentOutput{Body: s.toAgentResponse(agent)}, nil
 }
 
 func (s *Server) listAgentGrants(ctx context.Context, in *agentIDInput) (*grantListOutput, error) {
@@ -294,4 +303,32 @@ func (s *Server) deleteAgentGrant(ctx context.Context, in *grantIDInput) (*delet
 		return nil, apiError(err)
 	}
 	return &deleteOutput{}, nil
+}
+
+// handleAgentWS mounts the remote Agent WebSocket control plane. Authentication
+// (Authorization: Bearer drey_ag_...) is performed by the Hub before the
+// WebSocket upgrade, so missing/invalid/revoked tokens receive a plain 401.
+func (s *Server) handleAgentWS(w http.ResponseWriter, r *http.Request) {
+	if s.agents == nil {
+		writeError(w, http.StatusServiceUnavailable, "agent_hub_unavailable", "remote agent hub is not configured")
+		return
+	}
+	s.agents.ServeWS(w, r)
+}
+
+func (s *Server) validateRemoteDispatch(ctx context.Context, agentID, repoID string) error {
+	if s.agents == nil {
+		return nil
+	}
+	err := s.agents.ValidateDispatch(ctx, agentID, repoID)
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, agenthub.ErrAgentOffline):
+		return huma.Error409Conflict("agent is offline")
+	case errors.Is(err, agenthub.ErrAgentNotGranted):
+		return huma.Error403Forbidden("agent is not authorized for this repository")
+	default:
+		return apiError(err)
+	}
 }

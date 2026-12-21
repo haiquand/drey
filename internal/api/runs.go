@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/haiquand/drey/internal/agenthub"
 	"github.com/haiquand/drey/internal/core"
 	"github.com/haiquand/drey/internal/store"
 )
@@ -69,6 +70,30 @@ func (s *Server) runBackup(ctx context.Context, cancel context.CancelFunc, runID
 		s.logger.Error("persist run result", "run_id", runID, "error", err)
 	}
 	s.invalidateSnapshots(repository.ID)
+}
+
+// runRemoteBackup dispatches a backup run to its bound remote Agent. The Hub
+// owns persistence, ephemeral token revocation and repository lock release for
+// the remote run.
+func (s *Server) runRemoteBackup(ctx context.Context, cancel context.CancelFunc, runID string, backup *store.Backup) {
+	defer s.wg.Done()
+	defer cancel()
+	defer s.unregisterRun(runID)
+	if s.agents == nil {
+		return
+	}
+	outcome, _ := s.agents.RunBackup(ctx, agenthub.RunRequest{
+		RunID:     runID,
+		AgentID:   backup.AgentID,
+		RepoID:    backup.RepoID,
+		Operation: string(core.OperationBackup),
+		Sources:   backup.Sources,
+		Excludes:  backup.Excludes,
+		Tags:      backup.Tags,
+	})
+	if outcome.Status == store.RunStatusCompleted || outcome.Status == store.RunStatusCompletedWithWarnings {
+		s.invalidateSnapshots(backup.RepoID)
+	}
 }
 
 func (s *Server) executeBackup(ctx context.Context, runID string, repository *store.Repository, password []byte, backup *store.Backup) (result *core.BackupResult, err error) {
@@ -224,7 +249,10 @@ func (s *Server) unregisterRun(runID string) {
 
 func (s *Server) isCancelable(runID string) bool {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	_, ok := s.cancels[runID]
-	return ok
+	s.mu.Unlock()
+	if ok {
+		return true
+	}
+	return s.agents != nil && s.agents.IsRunActive(runID)
 }

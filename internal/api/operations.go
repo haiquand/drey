@@ -14,6 +14,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/haiquand/drey/internal/agenthub"
 	"github.com/haiquand/drey/internal/core"
 	"github.com/haiquand/drey/internal/store"
 )
@@ -745,9 +746,18 @@ func (s *Server) StartBackup(ctx context.Context, backupID string) (*store.Run, 
 	if err != nil {
 		return nil, apiError(err)
 	}
-	password, err := s.store.DecryptRepositoryPassword(repository)
-	if err != nil {
-		return nil, apiError(err)
+
+	remote := strings.TrimSpace(backup.AgentID) != "" && s.agents != nil
+	var password []byte
+	if remote {
+		if err := s.validateRemoteDispatch(ctx, backup.AgentID, backup.RepoID); err != nil {
+			return nil, err
+		}
+	} else {
+		password, err = s.store.DecryptRepositoryPassword(repository)
+		if err != nil {
+			return nil, apiError(err)
+		}
 	}
 
 	s.mu.Lock()
@@ -767,9 +777,30 @@ func (s *Server) StartBackup(ctx context.Context, backupID string) (*store.Run, 
 		return nil, apiError(err)
 	}
 
-	runCtx, cancel := context.WithCancel(s.baseCtx)
-	if !s.registerRun(run.ID, cancel) {
-		cancel()
+	runCtx, ctxCancel := context.WithCancel(s.baseCtx)
+	if remote {
+		cancelRequest := func() {
+			if s.agents != nil {
+				_ = s.agents.CancelRun(context.Background(), run.ID, "cancel requested")
+			}
+		}
+		if !s.registerRun(run.ID, cancelRequest) {
+			ctxCancel()
+			_, _ = s.finishRun(context.Background(), run.ID, store.FinishRunParams{
+				Status:   store.RunStatusCanceled,
+				ErrorMsg: "server is shutting down",
+			})
+			return nil, huma.Error503ServiceUnavailable("server is shutting down")
+		}
+		validatedBackup := *backup
+		validatedBackup.Sources = sources
+		validatedBackup.Excludes = excludes
+		go s.runRemoteBackup(runCtx, ctxCancel, run.ID, &validatedBackup)
+		return run, nil
+	}
+
+	if !s.registerRun(run.ID, ctxCancel) {
+		ctxCancel()
 		_, _ = s.finishRun(context.Background(), run.ID, store.FinishRunParams{
 			Status:   store.RunStatusCanceled,
 			ErrorMsg: "server is shutting down",
@@ -780,7 +811,7 @@ func (s *Server) StartBackup(ctx context.Context, backupID string) (*store.Run, 
 	validatedBackup := *backup
 	validatedBackup.Sources = sources
 	validatedBackup.Excludes = excludes
-	go s.runBackup(runCtx, cancel, run.ID, repository, password, &validatedBackup)
+	go s.runBackup(runCtx, ctxCancel, run.ID, repository, password, &validatedBackup)
 
 	return run, nil
 }
@@ -837,12 +868,20 @@ func (s *Server) cancelRun(ctx context.Context, in *runIDInput) (*runOutput, err
 	s.mu.Lock()
 	cancel, ok := s.cancels[in.RunID]
 	s.mu.Unlock()
-	if !ok {
-		return nil, huma.Error409Conflict("run is not managed by this server")
+	if ok {
+		cancel()
+		s.logger.Info("run cancel requested", "run_id", in.RunID)
+		return &runOutput{Body: toRunResponse(run, false)}, nil
 	}
-	cancel()
-	s.logger.Info("run cancel requested", "run_id", in.RunID)
-	return &runOutput{Body: toRunResponse(run, false)}, nil
+	if s.agents != nil {
+		if err := s.agents.CancelRun(ctx, in.RunID, "cancel requested"); err == nil {
+			s.logger.Info("run cancel requested", "run_id", in.RunID)
+			return &runOutput{Body: toRunResponse(run, false)}, nil
+		} else if !errors.Is(err, agenthub.ErrRunNotActive) {
+			return nil, huma.Error500InternalServerError("run cancel could not be delivered")
+		}
+	}
+	return nil, huma.Error409Conflict("run is not managed by this server")
 }
 
 func parseRunLimit(value string) (int, error) {
