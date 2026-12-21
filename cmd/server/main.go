@@ -349,8 +349,13 @@ func runServer(ctx context.Context, args []string, getenv func(string) string, o
 	runner := core.NewRunner(core.RunnerConfig{ResticPath: cfg.resticPath, EventBus: bus})
 
 	adapter := restserver.NewStoreAdapter(st)
+	// Run-scoped ephemeral tokens are issued in memory and are kept available
+	// for the Wave 3 agent Hub; ChainAuthenticator accepts both them and
+	// persistent RepoToken credentials.
+	ephemeral := restserver.NewEphemeralTokenStore()
+	auth := restserver.NewChainAuthenticator(ephemeral, adapter)
 	restHandler, err := restserver.New(restserver.Options{
-		Authenticator:  adapter,
+		Authenticator:  auth,
 		Repositories:   adapter,
 		HandlerFactory: restserver.LocalRepoHandlerFactory{},
 	})
