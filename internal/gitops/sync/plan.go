@@ -201,10 +201,7 @@ func (e *Engine) Apply(ctx context.Context, req ApplyRequest) (*ApplyResult, err
 			persistErr = e.persistSyncState(ctx, cfg, params)
 		}
 		auditErr := e.recordAudit(ctx, cfg, "sync.apply", trigger, req.Actor, auditStatus, detail, clean, e.timestamp().Sub(start).Milliseconds())
-		causeErr := cause
-		if clean != cause.Error() {
-			causeErr = errors.New(clean)
-		}
+		causeErr := wrapRedactedError(cause, clean)
 		return nil, combineErrors(causeErr, persistErr, auditErr)
 	}
 
@@ -391,12 +388,9 @@ func (e *Engine) computePlan(ctx context.Context, cfg *store.GitSync) (*computed
 			return sops.DecryptBytesWithOptions(preCtx, absPath, raw, e.sopsOptions)
 		},
 	}
-	bundle, sopsFiles, decryptedScalars, err := scanBundle(ctx, pulled.WorkDir, cfg.ScanPaths, opts)
+	bundle, sopsFiles, err := scanBundle(ctx, pulled.WorkDir, cfg.ScanPaths, opts, red)
 	if err != nil {
 		return nil, red, red.err(wrapValidation(err))
-	}
-	for _, scalar := range decryptedScalars {
-		red.add(scalar)
 	}
 	if err := e.validateBundle(ctx, cfg, bundle, recording); err != nil {
 		return nil, red, red.err(wrapValidation(err))

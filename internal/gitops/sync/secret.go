@@ -2,7 +2,6 @@ package sync
 
 import (
 	"context"
-	"errors"
 	"regexp"
 	"strings"
 	stdsync "sync"
@@ -53,16 +52,30 @@ func (r *redactor) scrub(message string) string {
 
 var gitHeaderSanitizer = regexp.MustCompile(`(?i)(authorization\s*:\s*)([^\r\n]+)`)
 
+// redactedError carries a sanitized message while preserving errors.Is/As
+// traversal to the original error via Unwrap.
+type redactedError struct {
+	msg   string
+	cause error
+}
+
+func (e *redactedError) Error() string { return e.msg }
+func (e *redactedError) Unwrap() error { return e.cause }
+
+func wrapRedactedError(err error, clean string) error {
+	if err == nil || clean == err.Error() {
+		return err
+	}
+	return &redactedError{msg: clean, cause: err}
+}
+
 func (r *redactor) err(err error) error {
 	if err == nil {
 		return nil
 	}
 	message := err.Error()
 	clean := r.scrub(message)
-	if clean == message {
-		return err
-	}
-	return errors.New(clean)
+	return wrapRedactedError(err, clean)
 }
 
 // recordingResolver wraps declarative.SecretValueResolver so every resolved

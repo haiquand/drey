@@ -1317,3 +1317,189 @@ hooks:
 		"plain-header-secret", "plain-template-secret",
 		"plain-header-secret-two", "plain-template-secret-two")
 }
+
+func TestSOPSParseErrorSanitizesEchoedSecretAndPreservesSentinel(t *testing.T) {
+	env := newSyncEnv(t)
+	script := filepath.Join(t.TempDir(), "fake-sops.sh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\ncat \"$DREY_FAKE_SOPS_OUTPUT\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	plaintextPath := filepath.Join(t.TempDir(), "plain.yaml")
+	t.Setenv("DREY_FAKE_SOPS_OUTPUT", plaintextPath)
+	const secret = "sops-echoed-timezone-secret"
+	malformed := fmt.Sprintf(`version: 1
+jobs:
+  - name: broken
+    on:
+      cron: "0 2 * * *"
+      timezone: %s
+    steps:
+      - id: approve
+        uses: approval
+`, quoteYAML(secret))
+	if err := os.WriteFile(plaintextPath, []byte(malformed), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	env.gitRepo.commit(t, map[string]string{
+		"secret-bundle.yaml": "sops:\n  version: 3.8.1\n  age:\n    - recipient: age1test\n",
+	})
+	cfg := env.createSync("prod", nil)
+	engine := env.newEngine(WithSopsOptions(sops.Options{SopsBinary: script}))
+
+	_, err := engine.Plan(env.ctx, cfg.ID)
+	if err == nil {
+		t.Fatal("Plan() succeeded on malformed SOPS YAML, want error")
+	}
+	if strings.Contains(err.Error(), secret) {
+		t.Fatalf("returned error leaked SOPS secret: %v", err)
+	}
+	if !errors.Is(err, ErrValidation) {
+		t.Fatalf("error = %v, want errors.Is(ErrValidation)", err)
+	}
+	stored, err := env.st.GetGitSyncByID(env.ctx, cfg.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.LastStatus != store.GitSyncStatusFailed || stored.LastError == "" {
+		t.Fatalf("failed plan state status=%q error=%q", stored.LastStatus, stored.LastError)
+	}
+	if strings.Contains(stored.LastError, secret) {
+		t.Fatalf("last_error leaked SOPS secret: %s", stored.LastError)
+	}
+	audits, err := env.st.ListAudits(env.ctx, store.AuditFilter{Action: "sync.plan", Limit: 10})
+	if err != nil || len(audits) != 1 || audits[0].Status != store.AuditStatusFailed {
+		t.Fatalf("failed plan audits = %+v, %v", audits, err)
+	}
+	if strings.Contains(audits[0].ErrorMsg, secret) {
+		t.Fatalf("audit error_msg leaked SOPS secret: %s", audits[0].ErrorMsg)
+	}
+	rawDetail, _ := json.Marshal(audits[0].Detail)
+	if strings.Contains(string(rawDetail), secret) {
+		t.Fatalf("audit detail leaked SOPS secret: %s", rawDetail)
+	}
+}
+
+func TestSOPSCommonValuesDoNotOverRedactNonSOPSFieldsOrReasons(t *testing.T) {
+	env := newSyncEnv(t)
+	script := filepath.Join(t.TempDir(), "fake-sops.sh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\ncat \"$DREY_FAKE_SOPS_OUTPUT\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	plaintextPath := filepath.Join(t.TempDir(), "plain.yaml")
+	t.Setenv("DREY_FAKE_SOPS_OUTPUT", plaintextPath)
+	repoLocation := filepath.Join(t.TempDir(), "sops-repo")
+	sourcePath := filepath.Join(t.TempDir(), "plain-photos")
+	const sopsPassword = "sops-password-secret"
+	sopsPlaintext := fmt.Sprintf(`version: 1
+repositories:
+  - name: sops-repo
+    type: local
+    location: %s
+    password: %s
+`, quoteYAML(repoLocation), quoteYAML(sopsPassword))
+	if err := os.WriteFile(plaintextPath, []byte(sopsPlaintext), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	nonEmptyDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(nonEmptyDir, "keep.txt"), []byte("x"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	plainBundle := fmt.Sprintf(`version: 1
+repositories:
+  - name: warn-repo
+    type: local
+    location: %s
+    password: "plain-warn-password"
+sources:
+  - name: plain-source
+    paths:
+      - %s
+backups:
+  - name: plain-backup
+    repo_name: sops-repo
+    source_name: plain-source
+    tags: [production-tag-long]
+`, quoteYAML(nonEmptyDir), quoteYAML(sourcePath))
+	env.gitRepo.commit(t, map[string]string{
+		"10-sops.yaml":  "sops:\n  version: 3.8.1\n  age:\n    - recipient: age1test\n",
+		"20-plain.yaml": plainBundle,
+	})
+	cfg := env.createSync("prod", nil)
+	engine := env.newEngine(
+		WithSopsOptions(sops.Options{SopsBinary: script}),
+		WithAllowInitNonEmptyDir(true),
+	)
+	plan, err := engine.Plan(env.ctx, cfg.ID)
+	if err != nil {
+		t.Fatalf("Plan() error = %v", err)
+	}
+	rawPlan, _ := json.Marshal(plan)
+	stored, _ := env.st.GetGitSyncByID(env.ctx, cfg.ID)
+	if strings.Contains(string(rawPlan)+string(stored.LastPlan), sopsPassword) {
+		t.Fatalf("plan leaked SOPS password")
+	}
+	sourceItem := findPlanItem(t, plan, string(declarative.EntitySources), "plain-source")
+	if len(sourceItem.Fields) != 1 || sourceItem.Fields[0].Field != "paths" {
+		t.Fatalf("source fields = %+v", sourceItem.Fields)
+	}
+	paths, ok := sourceItem.Fields[0].New.([]string)
+	if !ok || len(paths) != 1 || paths[0] != sourcePath {
+		t.Fatalf("non-SOPS source paths were corrupted: %#v", sourceItem.Fields[0].New)
+	}
+	backupItem := findPlanItem(t, plan, string(declarative.EntityBackups), "plain-backup")
+	foundTags := false
+	for _, field := range backupItem.Fields {
+		if field.Field == "tags" {
+			foundTags = true
+			tags, ok := field.New.([]string)
+			if !ok || len(tags) != 1 || tags[0] != "production-tag-long" {
+				t.Fatalf("non-SOPS backup tags were corrupted: %#v", field.New)
+			}
+		}
+	}
+	if !foundTags {
+		t.Fatalf("backup plan missing tags field: %+v", backupItem.Fields)
+	}
+	warningItem := findPlanItem(t, plan, string(declarative.EntityRepositories), "warn-repo")
+	if warningItem.Action != ActionWarning || strings.Contains(warningItem.Reason, "***") ||
+		!strings.Contains(warningItem.Reason, "DREY_ALLOW_INIT_NONEMPTY_DIR") {
+		t.Fatalf("non-SOPS warning reason was corrupted: %+v", warningItem)
+	}
+	// Error paths must preserve the sentinel and readable confirm_repo_names text.
+	_, applyErr := engine.Apply(env.ctx, ApplyRequest{
+		SyncID: cfg.ID, ExpectedCommitSHA: plan.CommitSHA,
+	})
+	if !errors.Is(applyErr, ErrRepoConfirmationRequired) {
+		t.Fatalf("Apply() error = %v, want ErrRepoConfirmationRequired", applyErr)
+	}
+	msg := applyErr.Error()
+	if !strings.Contains(msg, "confirm_repo_names") || !strings.Contains(msg, "warn-repo") || strings.Contains(msg, "***") {
+		t.Fatalf("confirmation error message was corrupted: %s", msg)
+	}
+}
+
+func TestRedactedErrorPreservesSentinelErrors(t *testing.T) {
+	red := &redactor{}
+	red.add("super-secret-value")
+	sentinels := []error{
+		ErrValidation,
+		ErrManagedByConflict,
+		ErrRepoConfirmationRequired,
+		ErrDeleteConfirmationRequired,
+		ErrCommitMismatch,
+		ErrPlanHasConflicts,
+	}
+	for _, sentinel := range sentinels {
+		err := red.err(fmt.Errorf("%w: leaked super-secret-value", sentinel))
+		if !errors.Is(err, sentinel) {
+			t.Fatalf("redacted error %v does not match sentinel %v", err, sentinel)
+		}
+		if strings.Contains(err.Error(), "super-secret-value") || !strings.Contains(err.Error(), "***") {
+			t.Fatalf("redacted error = %q, want scrubbed message", err.Error())
+		}
+		wrapped := fmt.Errorf("outer: %w", err)
+		if !errors.Is(wrapped, sentinel) {
+			t.Fatalf("nested wrapped error %v lost sentinel %v", wrapped, sentinel)
+		}
+	}
+}

@@ -135,11 +135,6 @@ func validateRepoURL(raw string) (string, error) {
 			return "", fmt.Errorf("%w: repository url must not contain control characters", ErrUnsafeRepoURL)
 		}
 	}
-	// Git remote-helper syntax ("ext::...", "fd::...") executes arbitrary
-	// helpers; reject it outright.
-	if strings.Contains(repoURL, "::") {
-		return "", fmt.Errorf("%w: repository url must not use git remote-helper syntax", ErrUnsafeRepoURL)
-	}
 	if strings.Contains(repoURL, "://") {
 		parsed, err := url.Parse(repoURL)
 		if err != nil {
@@ -161,6 +156,12 @@ func validateRepoURL(raw string) (string, error) {
 			return "", fmt.Errorf("%w: repository url must include a host", ErrUnsafeRepoURL)
 		}
 		return repoURL, nil
+	}
+	// Non-scheme forms: reject git remote-helper syntax ("ext::...", "fd::...")
+	// before handling local filesystem paths. IPv6 literals only occur inside
+	// scheme URLs (handled above), so "::" here is always a remote helper.
+	if strings.Contains(repoURL, "::") {
+		return "", fmt.Errorf("%w: repository url must not use git remote-helper syntax", ErrUnsafeRepoURL)
 	}
 	// Local filesystem paths are allowed (POSIX/Windows absolute or relative),
 	// but colon-bearing scp-like/unknown-scheme strings are rejected.

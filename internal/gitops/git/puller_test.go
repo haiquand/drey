@@ -346,3 +346,26 @@ func TestPullerCleanupRemovesOnlyTargetWorkspace(t *testing.T) {
 		t.Fatal("Cleanup accepted traversal id")
 	}
 }
+
+func TestValidateRepoURLAllowsIPv6AndRejectsRemoteHelpers(t *testing.T) {
+	for _, raw := range []string{
+		"https://[::1]/repo.git",
+		"http://[2001:db8::1]:8080/repo.git",
+		"file:///tmp/repo.git",
+	} {
+		if got, err := validateRepoURL(raw); err != nil || got != raw {
+			t.Fatalf("validateRepoURL(%q) = %q, %v; want accepted", raw, got, err)
+		}
+	}
+	for _, raw := range []string{
+		"ext::sh -c id",
+		"fd::3",
+		"git@example.com:org/repo.git",
+		"ftp://example.com/repo.git",
+		"git://example.com/repo.git",
+	} {
+		if _, err := validateRepoURL(raw); err == nil {
+			t.Fatalf("validateRepoURL(%q) accepted unsafe URL", raw)
+		}
+	}
+}
