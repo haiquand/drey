@@ -13,6 +13,7 @@ test:
 smoke-test:
 	$(MAKE) web-build
 	$(MAKE) build-server
+	$(MAKE) build-agent
 	# Run through `mise exec` so the real mise-installed restic binary (not the
 	# shim) is on PATH; the smoke harness isolates HOME, which would otherwise
 	# make the shim re-install restic and pollute its JSON output.
@@ -63,6 +64,7 @@ ARCH_ENTRYPOINTS ?= ./cmd/desktop ./cmd/agent
 # Patterns are POSIX EREs matched against `go list` output: space-separated
 # lists, one ERE per word, so each is handed to `grep -E` on its own.
 ARCH_ENTRYPOINT_FORBIDDEN ?= ^github\.com/haiquand/drey/internal/restserver(/|$$)
+ARCH_AGENT_FORBIDDEN ?= ^github\.com/haiquand/drey/internal/(restserver|store|api|assets)(/|$$)
 # `internal/core` must stay a pure domain layer: no HTTP routers, no WebSocket
 # transport, no desktop/Wails shell, no restserver (patterns cover subpackages).
 ARCH_CORE_FORBIDDEN ?= ^net/http(/|$$)
@@ -74,6 +76,7 @@ ARCH_CORE_FORBIDDEN += ^github\.com/(go-chi/chi|gin-gonic/gin|labstack/echo|gofi
 check-arch:
 	@set -eu; set -f; \
 	entrypoint_patterns='$(ARCH_ENTRYPOINT_FORBIDDEN)'; \
+	agent_patterns='$(ARCH_AGENT_FORBIDDEN)'; \
 	core_patterns='$(ARCH_CORE_FORBIDDEN)'; \
 	check_forbidden() { \
 		kind="$$1"; deps="$$2"; patterns="$$3"; goos="$$4"; goarch="$$5"; mode="$$6"; \
@@ -94,12 +97,14 @@ check-arch:
 				esac; \
 				entrypoint_deps="$$(GOOS=$$goos GOARCH=$$goarch go list $$variant -f '{{join .Deps "\n"}}' $(ARCH_ENTRYPOINTS))"; \
 				check_forbidden entrypoints "$$entrypoint_deps" "$$entrypoint_patterns" "$$goos" "$$goarch" "$$mode"; \
+				agent_deps="$$(GOOS=$$goos GOARCH=$$goarch go list $$variant -f '{{join .Deps "\n"}}' ./cmd/agent)"; \
+				check_forbidden 'cmd/agent' "$$agent_deps" "$$agent_patterns" "$$goos" "$$goarch" "$$mode"; \
 				core_deps="$$(GOOS=$$goos GOARCH=$$goarch go list $$variant -deps -f '{{join .Deps "\n"}}' ./internal/core/...)"; \
 				check_forbidden 'internal/core' "$$core_deps" "$$core_patterns" "$$goos" "$$goarch" "$$mode"; \
 			done; \
 		done; \
 	done; \
-	echo "check-arch: OK (entrypoints isolated from internal/restserver; internal/core pure; GOOS=$(ARCH_GOOS) GOARCH=$(ARCH_GOARCH), incl. test binaries)"
+	echo "check-arch: OK (entrypoints isolated from internal/restserver; cmd/agent isolated from store/api/assets; internal/core pure; GOOS=$(ARCH_GOOS) GOARCH=$(ARCH_GOARCH), incl. test binaries)"
 
 # --- Contract consistency gate (issue #77) --------------------------------
 # Regenerates the Huma OpenAPI document and the generated TypeScript schema,

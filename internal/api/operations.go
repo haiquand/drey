@@ -14,6 +14,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/haiquand/drey/internal/agenthub"
 	"github.com/haiquand/drey/internal/core"
 	"github.com/haiquand/drey/internal/store"
 )
@@ -585,13 +586,19 @@ func (s *Server) createBackup(ctx context.Context, in *createBackupInput) (*back
 		requestedSources = source.Paths
 		requestedExcludes = source.Excludes
 	}
-	sources, err := validateBackupSources(requestedSources)
+	agentID := strings.TrimSpace(in.Body.AgentID)
+	sources, err := validateBackupSourcesForAgent(requestedSources, agentID)
 	if err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
 	}
 	excludes, err := validateBackupExcludes(requestedExcludes)
 	if err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
+	}
+	if agentID != "" {
+		if _, err := s.store.GetAgentByID(ctx, agentID); err != nil {
+			return nil, apiError(err)
+		}
 	}
 	schedule, err := scheduleFromRequest("backup", in.Body.Schedule)
 	if err != nil {
@@ -601,6 +608,7 @@ func (s *Server) createBackup(ctx context.Context, in *createBackupInput) (*back
 		Name:      name,
 		RepoID:    repoID,
 		SourceID:  sourceID,
+		AgentID:   agentID,
 		Sources:   sources,
 		Excludes:  excludes,
 		Tags:      in.Body.Tags,
@@ -628,8 +636,12 @@ func (s *Server) updateBackup(ctx context.Context, in *updateBackupInput) (*back
 		Tags:      in.Body.Tags,
 		Retention: in.Body.Retention,
 	}
+	effectiveAgentID := current.AgentID
+	if in.Body.AgentID != nil {
+		effectiveAgentID = strings.TrimSpace(*in.Body.AgentID)
+	}
 	if in.Body.Sources != nil {
-		sources, err := validateBackupSources(*in.Body.Sources)
+		sources, err := validateBackupSourcesForAgent(*in.Body.Sources, effectiveAgentID)
 		if err != nil {
 			return nil, huma.Error400BadRequest(err.Error())
 		}
@@ -650,7 +662,7 @@ func (s *Server) updateBackup(ctx context.Context, in *updateBackupInput) (*back
 			if err != nil {
 				return nil, apiError(err)
 			}
-			sources, err := validateBackupSources(source.Paths)
+			sources, err := validateBackupSourcesForAgent(source.Paths, effectiveAgentID)
 			if err != nil {
 				return nil, huma.Error400BadRequest("stored source has invalid paths: " + err.Error())
 			}
@@ -661,6 +673,15 @@ func (s *Server) updateBackup(ctx context.Context, in *updateBackupInput) (*back
 			params.Sources = &sources
 			params.Excludes = &excludes
 		}
+	}
+	if in.Body.AgentID != nil {
+		agentID := strings.TrimSpace(*in.Body.AgentID)
+		if agentID != "" {
+			if _, err := s.store.GetAgentByID(ctx, agentID); err != nil {
+				return nil, apiError(err)
+			}
+		}
+		params.AgentID = &agentID
 	}
 	if in.Body.Schedule != nil {
 		schedule, err := scheduleFromRequest("backup", mergeScheduleRequest(current.Schedule, in.Body.Schedule))
@@ -715,9 +736,10 @@ func (s *Server) StartBackup(ctx context.Context, backupID string) (*store.Run, 
 	if len(rawSources) == 0 {
 		return nil, huma.Error400BadRequest("backup has no sources to back up")
 	}
+	agentID := strings.TrimSpace(backup.AgentID)
 	// Backups can pre-date the validation rules or be inserted directly through the
 	// store, so the stored paths are re-checked before restic runs them.
-	sources, err := validateBackupSources(rawSources)
+	sources, err := validateBackupSourcesForAgent(rawSources, agentID)
 	if err != nil {
 		return nil, huma.Error400BadRequest("stored backup has invalid sources: " + err.Error())
 	}
@@ -729,9 +751,21 @@ func (s *Server) StartBackup(ctx context.Context, backupID string) (*store.Run, 
 	if err != nil {
 		return nil, apiError(err)
 	}
-	password, err := s.store.DecryptRepositoryPassword(repository)
-	if err != nil {
-		return nil, apiError(err)
+
+	remote := agentID != ""
+	var password []byte
+	if remote {
+		if s.agents == nil {
+			return nil, huma.Error503ServiceUnavailable("remote agent execution is not configured")
+		}
+		if err := s.validateRemoteDispatch(ctx, agentID, backup.RepoID); err != nil {
+			return nil, err
+		}
+	} else {
+		password, err = s.store.DecryptRepositoryPassword(repository)
+		if err != nil {
+			return nil, apiError(err)
+		}
 	}
 
 	s.mu.Lock()
@@ -744,15 +778,39 @@ func (s *Server) StartBackup(ctx context.Context, backupID string) (*store.Run, 
 	run, err := s.store.CreateRun(ctx, store.CreateRunParams{
 		BackupID:  &backup.ID,
 		RepoID:    backup.RepoID,
+		AgentID:   backup.AgentID,
 		Operation: string(core.OperationBackup),
 	})
 	if err != nil {
 		return nil, apiError(err)
 	}
 
-	runCtx, cancel := context.WithCancel(s.baseCtx)
-	if !s.registerRun(run.ID, cancel) {
-		cancel()
+	runCtx, ctxCancel := context.WithCancel(s.baseCtx)
+	if remote {
+		cancelRequest := func() {
+			// Cancel the run context so the Hub aborts a run that is still
+			// starting (for example waiting for the repository lock) and sends
+			// run.cancel with a grace period once it is active. The Hub also
+			// tracks pending cancels for runs not yet registered.
+			ctxCancel()
+		}
+		if !s.registerRun(run.ID, cancelRequest) {
+			ctxCancel()
+			_, _ = s.finishRun(context.Background(), run.ID, store.FinishRunParams{
+				Status:   store.RunStatusCanceled,
+				ErrorMsg: "server is shutting down",
+			})
+			return nil, huma.Error503ServiceUnavailable("server is shutting down")
+		}
+		validatedBackup := *backup
+		validatedBackup.Sources = sources
+		validatedBackup.Excludes = excludes
+		go s.runRemoteBackup(runCtx, ctxCancel, run.ID, &validatedBackup)
+		return run, nil
+	}
+
+	if !s.registerRun(run.ID, ctxCancel) {
+		ctxCancel()
 		_, _ = s.finishRun(context.Background(), run.ID, store.FinishRunParams{
 			Status:   store.RunStatusCanceled,
 			ErrorMsg: "server is shutting down",
@@ -763,7 +821,7 @@ func (s *Server) StartBackup(ctx context.Context, backupID string) (*store.Run, 
 	validatedBackup := *backup
 	validatedBackup.Sources = sources
 	validatedBackup.Excludes = excludes
-	go s.runBackup(runCtx, cancel, run.ID, repository, password, &validatedBackup)
+	go s.runBackup(runCtx, ctxCancel, run.ID, repository, password, &validatedBackup)
 
 	return run, nil
 }
@@ -820,12 +878,20 @@ func (s *Server) cancelRun(ctx context.Context, in *runIDInput) (*runOutput, err
 	s.mu.Lock()
 	cancel, ok := s.cancels[in.RunID]
 	s.mu.Unlock()
-	if !ok {
-		return nil, huma.Error409Conflict("run is not managed by this server")
+	if ok {
+		cancel()
+		s.logger.Info("run cancel requested", "run_id", in.RunID)
+		return &runOutput{Body: toRunResponse(run, false)}, nil
 	}
-	cancel()
-	s.logger.Info("run cancel requested", "run_id", in.RunID)
-	return &runOutput{Body: toRunResponse(run, false)}, nil
+	if s.agents != nil {
+		if err := s.agents.CancelRun(ctx, in.RunID, "cancel requested"); err == nil {
+			s.logger.Info("run cancel requested", "run_id", in.RunID)
+			return &runOutput{Body: toRunResponse(run, false)}, nil
+		} else if !errors.Is(err, agenthub.ErrRunNotActive) {
+			return nil, huma.Error500InternalServerError("run cancel could not be delivered")
+		}
+	}
+	return nil, huma.Error409Conflict("run is not managed by this server")
 }
 
 func parseRunLimit(value string) (int, error) {

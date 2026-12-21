@@ -3,9 +3,12 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"strings"
 	"time"
 
+	"github.com/haiquand/drey/internal/agenthub"
 	"github.com/haiquand/drey/internal/core"
 	"github.com/haiquand/drey/internal/store"
 )
@@ -14,6 +17,7 @@ type runResponse struct {
 	ID         string          `json:"id"`
 	BackupID   *string         `json:"backup_id,omitempty"`
 	RepoID     string          `json:"repo_id"`
+	AgentID    string          `json:"agent_id,omitempty"`
 	Operation  string          `json:"operation"`
 	Status     string          `json:"status"`
 	ExitCode   *int            `json:"exit_code,omitempty"`
@@ -38,6 +42,7 @@ func toRunResponse(run *store.Run, cancelable bool) runResponse {
 		ID:         run.ID,
 		BackupID:   run.BackupID,
 		RepoID:     run.RepoID,
+		AgentID:    run.AgentID,
 		Operation:  run.Operation,
 		Status:     string(run.Status),
 		ExitCode:   run.ExitCode,
@@ -68,6 +73,34 @@ func (s *Server) runBackup(ctx context.Context, cancel context.CancelFunc, runID
 	s.invalidateSnapshots(repository.ID)
 }
 
+// runRemoteBackup dispatches a backup run to its bound remote Agent. The Hub
+// owns persistence, ephemeral token revocation and repository lock release for
+// the remote run.
+func (s *Server) runRemoteBackup(ctx context.Context, cancel context.CancelFunc, runID string, backup *store.Backup) {
+	defer s.wg.Done()
+	defer cancel()
+	defer s.unregisterRun(runID)
+	if s.agents == nil {
+		_, _ = s.finishRun(context.Background(), runID, store.FinishRunParams{
+			Status:   store.RunStatusFailed,
+			ErrorMsg: "remote agent execution is not configured",
+		})
+		return
+	}
+	outcome, _ := s.agents.RunBackup(ctx, agenthub.RunRequest{
+		RunID:     runID,
+		AgentID:   backup.AgentID,
+		RepoID:    backup.RepoID,
+		Operation: string(core.OperationBackup),
+		Sources:   backup.Sources,
+		Excludes:  backup.Excludes,
+		Tags:      backup.Tags,
+	})
+	if outcome.Status == store.RunStatusCompleted || outcome.Status == store.RunStatusCompletedWithWarnings {
+		s.invalidateSnapshots(backup.RepoID)
+	}
+}
+
 func (s *Server) executeBackup(ctx context.Context, runID string, repository *store.Repository, password []byte, backup *store.Backup) (result *core.BackupResult, err error) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
@@ -78,6 +111,17 @@ func (s *Server) executeBackup(ctx context.Context, runID string, repository *st
 			s.logger.Error("backup runner panicked", "run_id", runID, "panic", detail)
 		}
 	}()
+	if strings.TrimSpace(backup.AgentID) != "" {
+		// A backup bound to a remote Agent must never silently execute on the
+		// Server host; callers route it through the AgentHub.
+		return &core.BackupResult{CommandResult: core.CommandResult{
+			RunID:     runID,
+			Operation: core.OperationBackup,
+			Status:    core.StatusFailed,
+			ExitCode:  -1,
+		}}, errors.New("remote agent execution is not configured")
+	}
+	paths := backup.Sources
 	pathStatus := core.CheckBackupPaths(backup.Sources)
 	missingWarnings := core.MissingPathWarnings(pathStatus.Missing)
 	if len(pathStatus.Existing) == 0 {
@@ -91,13 +135,14 @@ func (s *Server) executeBackup(ctx context.Context, runID string, repository *st
 			Warnings:  missingWarnings,
 		}}, core.NoExistingPathsError(pathStatus.Missing)
 	}
+	paths = pathStatus.Existing
 
 	result, err = s.restic.Backup(ctx, core.Repository{
 		Location: repository.Location,
 		Password: string(password),
 	}, core.BackupOptions{
 		RunID:    runID,
-		Paths:    pathStatus.Existing,
+		Paths:    paths,
 		Tags:     backup.Tags,
 		Excludes: backup.Excludes,
 	})
@@ -214,7 +259,10 @@ func (s *Server) unregisterRun(runID string) {
 
 func (s *Server) isCancelable(runID string) bool {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	_, ok := s.cancels[runID]
-	return ok
+	s.mu.Unlock()
+	if ok {
+		return true
+	}
+	return s.agents != nil && s.agents.IsRunActive(runID)
 }

@@ -22,6 +22,7 @@
 		repositoryName,
 		refreshRun,
 		runEventProgressPercent,
+		runNodeName,
 		runStatusMeta,
 		runWarnings,
 		selectRun,
@@ -295,6 +296,7 @@
 								</p>
 								<p class="mt-1 truncate text-xs text-slate-500 dark:text-slate-400">
 									{repositoryName(runsState.repositories, run.repo_id)} · {formatRunTime(run.started_at)}
+									{#if run.agent_id} · Agent {runNodeName(runsState.agents, run.agent_id)}{/if}
 								</p>
 							</button>
 						</li>
@@ -311,6 +313,11 @@
 							<div class="flex flex-wrap items-center gap-2">
 								<h2 class="text-xl font-semibold">{selected.operation} run</h2>
 								{#if selectedStatus}<Badge variant={selectedStatus.variant}>{selectedStatus.label}</Badge>{/if}
+								{#if selected.agent_id}
+									<Badge variant="default">
+										Agent: {runNodeName(runsState.agents, selected.agent_id)}
+									</Badge>
+								{/if}
 								<Badge variant={streamVariant(runsState.streamState)}>
 									{streamLabel(runsState.streamState)}
 								</Badge>
@@ -343,6 +350,12 @@
 								Repository
 							</dt>
 							<dd class="mt-1 text-sm">{repositoryName(runsState.repositories, selected.repo_id)}</dd>
+						</div>
+						<div>
+							<dt class="text-xs font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400">
+								Execution node
+							</dt>
+							<dd class="mt-1 text-sm">{runNodeName(runsState.agents, selected.agent_id)}</dd>
 						</div>
 						<div>
 							<dt class="text-xs font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400">

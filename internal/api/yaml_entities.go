@@ -397,21 +397,48 @@ func backupSpecFromStored(ctx context.Context, st *store.Store, backup *store.Ba
 	if err != nil {
 		return nil, huma.Error422UnprocessableEntity("backup references an unknown repository")
 	}
-	if strings.TrimSpace(backup.SourceID) == "" {
+	on := scheduleOnFromStored(&backup.Schedule)
+	agentName := ""
+	if strings.TrimSpace(backup.AgentID) != "" {
+		agent, err := st.GetAgentByID(ctx, backup.AgentID)
+		if err != nil {
+			return nil, huma.Error422UnprocessableEntity("backup references an unknown agent")
+		}
+		agentName = agent.Name
+	}
+	if strings.TrimSpace(backup.SourceID) != "" {
+		source, err := st.GetSource(ctx, backup.SourceID)
+		if err != nil {
+			return nil, huma.Error422UnprocessableEntity("backup references an unknown source")
+		}
+		return &declarative.BackupSpec{
+			Name:       backup.Name,
+			RepoName:   repository.Name,
+			SourceName: source.Name,
+			AgentName:  agentName,
+			Tags:       append([]string(nil), backup.Tags...),
+			Retention:  retentionSpecFromMap(backup.Retention),
+			On:         on,
+		}, nil
+	}
+	// Local backups without a bound source keep the historical error. Remote
+	// backups may be created from manual paths in the UI, so render those paths
+	// inline instead of rejecting them.
+	if strings.TrimSpace(backup.AgentID) == "" {
 		return nil, huma.Error422UnprocessableEntity("backup has no bound source and cannot be rendered as declarative YAML")
 	}
-	source, err := st.GetSource(ctx, backup.SourceID)
-	if err != nil {
-		return nil, huma.Error422UnprocessableEntity("backup references an unknown source")
+	if len(backup.Sources) == 0 {
+		return nil, huma.Error422UnprocessableEntity("backup has no source paths to render as declarative YAML")
 	}
-	on := scheduleOnFromStored(&backup.Schedule)
 	return &declarative.BackupSpec{
-		Name:       backup.Name,
-		RepoName:   repository.Name,
-		SourceName: source.Name,
-		Tags:       append([]string(nil), backup.Tags...),
-		Retention:  retentionSpecFromMap(backup.Retention),
-		On:         on,
+		Name:      backup.Name,
+		RepoName:  repository.Name,
+		Paths:     append([]string(nil), backup.Sources...),
+		Excludes:  append([]string(nil), backup.Excludes...),
+		AgentName: agentName,
+		Tags:      append([]string(nil), backup.Tags...),
+		Retention: retentionSpecFromMap(backup.Retention),
+		On:        on,
 	}, nil
 }
 
@@ -429,6 +456,7 @@ func (s *Server) importBackupYAML(ctx context.Context, in *entityYAMLBodyInput) 
 		Name:      spec.Name,
 		RepoID:    params.repoID,
 		SourceID:  params.sourceID,
+		AgentID:   params.agentID,
 		Sources:   params.sources,
 		Excludes:  params.excludes,
 		Tags:      spec.Tags,
@@ -462,6 +490,7 @@ func (s *Server) updateBackupYAML(ctx context.Context, in *entityYAMLIDInput) (*
 		Name:      &name,
 		RepoID:    &params.repoID,
 		SourceID:  &params.sourceID,
+		AgentID:   &params.agentID,
 		Sources:   &params.sources,
 		Excludes:  &params.excludes,
 		Tags:      &tags,
@@ -478,6 +507,7 @@ func (s *Server) updateBackupYAML(ctx context.Context, in *entityYAMLIDInput) (*
 type resolvedBackupParams struct {
 	repoID   string
 	sourceID string
+	agentID  string
 	sources  []string
 	excludes []string
 }
@@ -490,22 +520,61 @@ func (s *Server) backupParamsFromSpec(ctx context.Context, spec declarative.Back
 		}
 		return resolvedBackupParams{}, apiError(err)
 	}
-	source, err := s.store.GetSourceByName(ctx, spec.SourceName)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return resolvedBackupParams{}, huma.Error400BadRequest("backup references unknown source " + strconv.Quote(spec.SourceName))
+	// Resolve the agent before validating source paths: a remote backup must be
+	// validated with the OS-agnostic remote path rules, regardless of Server OS.
+	agentID := ""
+	if name := strings.TrimSpace(spec.AgentName); name != "" {
+		agent, err := s.store.GetAgentByName(ctx, name)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return resolvedBackupParams{}, huma.Error400BadRequest("backup references unknown agent " + strconv.Quote(name))
+			}
+			return resolvedBackupParams{}, apiError(err)
 		}
-		return resolvedBackupParams{}, apiError(err)
+		agentID = agent.ID
 	}
-	sources, err := validateBackupSources(source.Paths)
+	var (
+		sourceID    string
+		rawSources  []string
+		rawExcludes []string
+		sourceBound bool
+	)
+	if name := strings.TrimSpace(spec.SourceName); name != "" {
+		source, err := s.store.GetSourceByName(ctx, name)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return resolvedBackupParams{}, huma.Error400BadRequest("backup references unknown source " + strconv.Quote(name))
+			}
+			return resolvedBackupParams{}, apiError(err)
+		}
+		sourceID = source.ID
+		rawSources = source.Paths
+		rawExcludes = source.Excludes
+		sourceBound = true
+	} else if len(spec.Paths) > 0 {
+		rawSources = spec.Paths
+		rawExcludes = spec.Excludes
+	} else {
+		return resolvedBackupParams{}, huma.Error400BadRequest("backup must reference a source_name or declare paths")
+	}
+	sources, err := validateBackupSourcesForAgent(rawSources, agentID)
 	if err != nil {
-		return resolvedBackupParams{}, huma.Error400BadRequest("stored source has invalid paths: " + err.Error())
+		if sourceBound {
+			return resolvedBackupParams{}, huma.Error400BadRequest("stored source has invalid paths: " + err.Error())
+		}
+		return resolvedBackupParams{}, huma.Error400BadRequest("backup has invalid paths: " + err.Error())
 	}
-	excludes, err := validateBackupExcludes(source.Excludes)
+	excludes, err := validateBackupExcludes(rawExcludes)
 	if err != nil {
-		return resolvedBackupParams{}, huma.Error400BadRequest("stored source has invalid excludes: " + err.Error())
+		if sourceBound {
+			return resolvedBackupParams{}, huma.Error400BadRequest("stored source has invalid excludes: " + err.Error())
+		}
+		return resolvedBackupParams{}, huma.Error400BadRequest("backup has invalid excludes: " + err.Error())
 	}
-	return resolvedBackupParams{repoID: repository.ID, sourceID: source.ID, sources: sources, excludes: excludes}, nil
+	return resolvedBackupParams{
+		repoID: repository.ID, sourceID: sourceID, agentID: agentID,
+		sources: sources, excludes: excludes,
+	}, nil
 }
 
 // --- hook YAML --------------------------------------------------------------

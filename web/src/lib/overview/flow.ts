@@ -30,6 +30,7 @@ export interface OverviewIssue {
 export interface OverviewStats {
 	state: StateResponse | null;
 	counts: OverviewCounts;
+	onlineAgents: number;
 	pendingApprovals: JobRun[];
 	issues: OverviewIssue[];
 	warnings: string[];
@@ -53,6 +54,7 @@ export function createOverviewState(): OverviewState {
 		stats: {
 			state: null,
 			counts: { repositories: 0, backups: 0, runs: 0, snapshots: null },
+			onlineAgents: 0,
 			pendingApprovals: [],
 			issues: [],
 			warnings: [],
@@ -158,6 +160,7 @@ export async function loadOverview(state: OverviewState, api: OverviewApi): Prom
 		const snapshots = snapshot.snapshots_available ? snapshot.counts.snapshots : null;
 		state.stats = {
 			state: snapshot,
+			onlineAgents: snapshot.online_agents ?? 0,
 			counts: {
 				repositories: snapshot.counts.repos,
 				backups: snapshot.counts.backups,

@@ -75,7 +75,10 @@ func validateSourcePaths(paths []string) ([]string, error) {
 	if len(paths) == 0 {
 		return nil, errPathsRequired
 	}
-	return validateBackupSources(paths)
+	// Source definitions may be consumed by remote Agents on another OS, so a
+	// source accepts POSIX or Windows absolute paths. Local backups still
+	// revalidate the bound paths with local-only rules before execution.
+	return validateBackupSourcesMode(paths, true)
 }
 
 func (s *Server) registerSourceOperations(api huma.API) {

@@ -3,6 +3,7 @@ import type { components } from '$lib/api/schema';
 import type {
 	CreateBackupRequest,
 	Backup,
+	BackupAgent,
 	BackupApi,
 	Repository,
 	Run,
@@ -47,6 +48,11 @@ export function createBackupsApi(): BackupApi {
 		async listSources(): Promise<Source[]> {
 			const data = unwrap(await api.GET('/api/v1/sources'));
 			return data.sources ?? [];
+		},
+
+		async listAgents(): Promise<BackupAgent[]> {
+			const data = unwrap(await api.GET('/api/v1/agents'));
+			return data.agents ?? [];
 		},
 
 		async listBackups(): Promise<Backup[]> {

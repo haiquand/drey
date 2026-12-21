@@ -11,6 +11,7 @@ import {
 
 export type Backup = components['schemas']['BackupResponse'];
 export type Repository = components['schemas']['RepositoryResponse'];
+export type BackupAgent = Pick<components['schemas']['AgentResponse'], 'id' | 'name' | 'online' | 'revoked_at'>;
 export type Source = components['schemas']['SourceResponse'];
 export type Run = components['schemas']['RunResponse'];
 export type CreateBackupRequest = components['schemas']['CreateBackupRequest'];
@@ -39,12 +40,18 @@ export interface BackupFormValues {
 	tags: string;
 	retention: RetentionFields;
 	schedule: ScheduleFormValues;
+	/** Empty string means Local (Server); otherwise a registered Agent id. */
+	agentId?: string;
+	/** Newline/comma separated paths evaluated on the remote Agent host. */
+	remotePaths?: string;
 }
 
 export interface BackupPayload {
 	name: string;
 	repo_id: string;
-	source_id: string;
+	source_id?: string;
+	agent_id?: string;
+	sources?: string[];
 	tags: string[];
 	retention: Record<string, number>;
 	schedule: ScheduleRequest;
@@ -57,6 +64,7 @@ export type BackupValidation =
 export interface BackupApi {
 	listRepositories(): Promise<Repository[]>;
 	listSources(): Promise<Source[]>;
+	listAgents?(): Promise<BackupAgent[]>;
 	listBackups(): Promise<Backup[]>;
 	createBackup(input: CreateBackupRequest): Promise<Backup>;
 	updateBackup(id: string, input: UpdateBackupRequest): Promise<Backup>;
@@ -70,6 +78,7 @@ export interface BackupsState {
 	backups: Backup[];
 	repositories: Repository[];
 	sources: Source[];
+	agents: BackupAgent[];
 	mutating: boolean;
 	runningBackupId: string | null;
 }
@@ -81,6 +90,7 @@ export function createBackupsState(): BackupsState {
 		backups: [],
 		repositories: [],
 		sources: [],
+		agents: [],
 		mutating: false,
 		runningBackupId: null
 	};
@@ -95,6 +105,8 @@ export function emptyBackupForm(
 		name: '',
 		repoId,
 		sourceId,
+		agentId: '',
+		remotePaths: '',
 		tags: '',
 		retention: {
 			keepLast: '',
@@ -152,13 +164,37 @@ const RETENTION_FIELDS: { field: keyof RetentionFields; key: string; label: stri
 	{ field: 'keepYearly', key: 'keep_yearly', label: 'Keep yearly' }
 ];
 
+function isAbsoluteRemotePath(value: string): boolean {
+	return value.startsWith('/') || /^[A-Za-z]:[\\/]/.test(value);
+}
+
 export function buildBackupPayload(form: BackupFormValues): BackupValidation {
 	const name = form.name.trim();
 	if (!name) return { ok: false, error: 'Backup name is required.' };
 	const repoId = form.repoId.trim();
 	if (!repoId) return { ok: false, error: 'Choose a repository for this backup.' };
+	const agentId = (form.agentId ?? '').trim();
 	const sourceId = form.sourceId.trim();
-	if (!sourceId) return { ok: false, error: 'Choose a source for this backup.' };
+	let remotePaths: string[] = [];
+	if (agentId) {
+		remotePaths = parseBackupList(form.remotePaths ?? '');
+		if (remotePaths.length === 0) {
+			return { ok: false, error: 'Enter at least one remote source path.' };
+		}
+		for (const remotePath of remotePaths) {
+			if (CONTROL_CHARS.test(remotePath)) {
+				return { ok: false, error: 'Remote source paths must not contain control characters.' };
+			}
+			if (!isAbsoluteRemotePath(remotePath)) {
+				return { ok: false, error: 'Remote source paths must be absolute paths.' };
+			}
+			if (remotePath.split(/[\\/]/).includes('..')) {
+				return { ok: false, error: 'Remote source paths must not contain ".." segments.' };
+			}
+		}
+	} else if (!sourceId) {
+		return { ok: false, error: 'Choose a source for this backup.' };
+	}
 
 	const tags = parseBackupList(form.tags);
 	for (const tag of tags) {
@@ -176,6 +212,22 @@ export function buildBackupPayload(form: BackupFormValues): BackupValidation {
 
 	const schedule = buildScheduleRequest({ ...form.schedule, enabled: true });
 	if (!schedule.ok) return { ok: false, error: schedule.error };
+
+	if (agentId) {
+		return {
+			ok: true,
+			payload: {
+				name,
+				repo_id: repoId,
+				source_id: '',
+				agent_id: agentId,
+				sources: remotePaths,
+				tags,
+				retention,
+				schedule: schedule.payload
+			}
+		};
+	}
 
 	return {
 		ok: true,
@@ -218,6 +270,8 @@ export function backupToForm(backup: Backup, defaultTimezone = 'UTC'): BackupFor
 		name: backup.name,
 		repoId: backup.repo_id ?? '',
 		sourceId: backup.source_id ?? '',
+		agentId: backup.agent_id ?? '',
+		remotePaths: backup.agent_id ? (backup.sources ?? []).join('\n') : '',
 		tags: (backup.tags ?? []).join('\n'),
 		retention: fields,
 		schedule: { ...schedule, enabled: true }
@@ -264,16 +318,18 @@ export async function loadBackups(state: BackupsState, api: BackupApi): Promise<
 	state.loading = true;
 	state.error = null;
 	try {
-		const [backups, repositories, sources] = await Promise.all([
+		const [backups, repositories, sources, agents] = await Promise.all([
 			api.listBackups(),
 			api.listRepositories(),
-			api.listSources ? api.listSources() : Promise.resolve([])
+			api.listSources ? api.listSources() : Promise.resolve([]),
+			api.listAgents ? api.listAgents() : Promise.resolve([])
 		]);
 		state.backups = sortBackups(backups);
 		state.repositories = [...repositories].sort((left, right) =>
 			left.name.localeCompare(right.name)
 		);
 		state.sources = [...sources].sort((left, right) => left.name.localeCompare(right.name));
+		state.agents = [...agents].sort((left, right) => left.name.localeCompare(right.name));
 	} catch (error) {
 		state.error = describeError(error);
 	} finally {
@@ -319,7 +375,9 @@ export async function updateBackup(
 	state.mutating = true;
 	state.error = null;
 	try {
-		const updated = await api.updateBackup(backupId, validation.payload);
+		const updatePayload: BackupPayload = { ...validation.payload };
+		if (updatePayload.agent_id === undefined) updatePayload.agent_id = '';
+		const updated = await api.updateBackup(backupId, updatePayload);
 		state.backups = sortBackups(
 			state.backups.map((backup) => (backup.id === backupId ? updated : backup))
 		);

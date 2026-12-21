@@ -84,7 +84,10 @@ func (r RetentionSpec) IsZero() bool {
 type BackupSpec struct {
 	Name           string         `yaml:"name" json:"name"`
 	RepoName       string         `yaml:"repo_name" json:"repo_name"`
-	SourceName     string         `yaml:"source_name" json:"source_name"`
+	SourceName     string         `yaml:"source_name,omitempty" json:"source_name,omitempty"`
+	Paths          []string       `yaml:"paths,omitempty" json:"paths,omitempty"`
+	Excludes       []string       `yaml:"excludes,omitempty" json:"excludes,omitempty"`
+	AgentName      string         `yaml:"agent_name,omitempty" json:"agent_name,omitempty"`
 	Tags           []string       `yaml:"tags,omitempty" json:"tags,omitempty"`
 	Retention      RetentionSpec  `yaml:"retention,omitempty" json:"retention,omitempty"`
 	On             *job.JobOn     `yaml:"on,omitempty" json:"on,omitempty"`
@@ -235,6 +238,8 @@ func cloneBackups(in []BackupSpec) []BackupSpec {
 	out := make([]BackupSpec, len(in))
 	for i, b := range in {
 		out[i] = b
+		out[i].Paths = append([]string(nil), b.Paths...)
+		out[i].Excludes = append([]string(nil), b.Excludes...)
 		out[i].Tags = append([]string(nil), b.Tags...)
 		if b.On != nil {
 			on := *b.On

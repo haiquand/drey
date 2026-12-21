@@ -323,14 +323,14 @@ func singleEntityKind(raw map[string]*yaml.Node) (EntityKind, bool) {
 	if _, ok := raw["http"]; ok {
 		return EntityHooks, true
 	}
-	if _, ok := raw["paths"]; ok {
-		return EntitySources, true
-	}
 	if _, ok := raw["repo_name"]; ok {
 		return EntityBackups, true
 	}
 	if _, ok := raw["source_name"]; ok {
 		return EntityBackups, true
+	}
+	if _, ok := raw["paths"]; ok {
+		return EntitySources, true
 	}
 	for _, key := range []string{"type", "location", "password"} {
 		if _, ok := raw[key]; ok {
@@ -597,7 +597,7 @@ func (p *docParser) parseSource(item *yaml.Node, context string) (SourceSpec, er
 }
 
 func (p *docParser) parseBackup(item *yaml.Node, context string) (BackupSpec, error) {
-	fields, _, err := p.mapping(item, context, "name", "repo_name", "source_name", "tags", "retention", "on")
+	fields, _, err := p.mapping(item, context, "name", "repo_name", "source_name", "paths", "excludes", "agent_name", "tags", "retention", "on")
 	if err != nil {
 		return BackupSpec{}, err
 	}
@@ -608,7 +608,6 @@ func (p *docParser) parseBackup(item *yaml.Node, context string) (BackupSpec, er
 	}{
 		{"name", &spec.Name},
 		{"repo_name", &spec.RepoName},
-		{"source_name", &spec.SourceName},
 	} {
 		node, ok := fields[field.key]
 		if !ok {
@@ -621,6 +620,46 @@ func (p *docParser) parseBackup(item *yaml.Node, context string) (BackupSpec, er
 		*field.dst = strings.TrimSpace(text)
 		if *field.dst == "" {
 			return spec, p.invalid(node, "%s.%s must not be empty", context, field.key)
+		}
+	}
+	if node, ok := fields["source_name"]; ok {
+		text, err := p.nodeString(node, context+".source_name")
+		if err != nil {
+			return spec, err
+		}
+		spec.SourceName = strings.TrimSpace(text)
+		if spec.SourceName == "" {
+			return spec, p.invalid(node, "%s.source_name must not be empty", context)
+		}
+	}
+	if node, ok := fields["paths"]; ok {
+		paths, err := p.nodeTrimmedStringList(node, context+".paths")
+		if err != nil {
+			return spec, err
+		}
+		if len(paths) == 0 {
+			return spec, p.invalid(node, "%s.paths must not be empty", context)
+		}
+		spec.Paths = paths
+	}
+	if spec.SourceName == "" && len(spec.Paths) == 0 {
+		return spec, p.invalid(item, "%s.source_name or paths is required", context)
+	}
+	if node, ok := fields["excludes"]; ok {
+		excludes, err := p.nodeTrimmedStringList(node, context+".excludes")
+		if err != nil {
+			return spec, err
+		}
+		spec.Excludes = excludes
+	}
+	if node, ok := fields["agent_name"]; ok {
+		text, err := p.nodeString(node, context+".agent_name")
+		if err != nil {
+			return spec, err
+		}
+		spec.AgentName = strings.TrimSpace(text)
+		if spec.AgentName == "" {
+			return spec, p.invalid(node, "%s.agent_name must not be empty", context)
 		}
 	}
 	if node, ok := fields["tags"]; ok {

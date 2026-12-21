@@ -120,11 +120,23 @@ export const test = base.extend<
 	Record<string, never>,
 	{
 		server: DreyServer;
+		serverAgents: DreyServer;
 		serverDeclarativeYAML: DreyServer;
 		serverAllowNonEmptyInit: DreyServer;
 	}
 >({
 	server: [
+		async ({}, use) => {
+			const { server, cleanup } = await launchServer();
+			try {
+				await use(server);
+			} finally {
+				await cleanup();
+			}
+		},
+		{ scope: 'worker' }
+	],
+	serverAgents: [
 		async ({}, use) => {
 			const { server, cleanup } = await launchServer();
 			try {

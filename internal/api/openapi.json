@@ -1,6 +1,116 @@
 {
   "components": {
     "schemas": {
+      "AgentListResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/AgentListResponse.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "agents": {
+            "items": {
+              "$ref": "#/components/schemas/AgentResponse"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "agents"
+        ],
+        "type": "object"
+      },
+      "AgentResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/AgentResponse.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "arch": {
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "granted_repo_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "hostname": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "last_seen_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "masked": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "online": {
+            "type": "boolean"
+          },
+          "os": {
+            "type": "string"
+          },
+          "revoked_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "token": {
+            "type": "string"
+          },
+          "token_fingerprint": {
+            "type": "string"
+          },
+          "token_prefix": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "token_prefix",
+          "token_fingerprint",
+          "masked",
+          "hostname",
+          "os",
+          "arch",
+          "version",
+          "online",
+          "granted_repo_count",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
       "ApplyYAMLRequest": {
         "additionalProperties": false,
         "properties": {
@@ -102,6 +212,9 @@
             ],
             "format": "uri",
             "readOnly": true,
+            "type": "string"
+          },
+          "agent_id": {
             "type": "string"
           },
           "created_at": {
@@ -243,6 +356,39 @@
         },
         "type": "object"
       },
+      "CreateAgentRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/CreateAgentRequest.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "arch": {
+            "type": "string"
+          },
+          "hostname": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "os": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
       "CreateBackupRequest": {
         "additionalProperties": false,
         "properties": {
@@ -253,6 +399,9 @@
             ],
             "format": "uri",
             "readOnly": true,
+            "type": "string"
+          },
+          "agent_id": {
             "type": "string"
           },
           "excludes": {
@@ -700,6 +849,71 @@
           "path",
           "entries",
           "truncated"
+        ],
+        "type": "object"
+      },
+      "GrantListResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/GrantListResponse.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "grants": {
+            "items": {
+              "$ref": "#/components/schemas/GrantResponse"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "grants"
+        ],
+        "type": "object"
+      },
+      "GrantResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/GrantResponse.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "agent_id": {
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "permission": {
+            "type": "string"
+          },
+          "repo_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "agent_id",
+          "repo_id",
+          "permission",
+          "created_at"
         ],
         "type": "object"
       },
@@ -1377,6 +1591,9 @@
             "readOnly": true,
             "type": "string"
           },
+          "agent_id": {
+            "type": "string"
+          },
           "backup_id": {
             "type": "string"
           },
@@ -1853,6 +2070,10 @@
           "default_timezone": {
             "type": "string"
           },
+          "online_agents": {
+            "format": "int64",
+            "type": "integer"
+          },
           "recent_issues": {
             "items": {
               "$ref": "#/components/schemas/StateIssueResponse"
@@ -1907,6 +2128,7 @@
           "version",
           "allow_init_nonempty_dir",
           "default_timezone",
+          "online_agents",
           "repositories",
           "backups",
           "recent_runs",
@@ -2153,6 +2375,9 @@
             "readOnly": true,
             "type": "string"
           },
+          "agent_id": {
+            "type": "string"
+          },
           "excludes": {
             "items": {
               "type": "string"
@@ -2334,6 +2559,25 @@
               "type": "string"
             },
             "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "UpsertGrantRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/UpsertGrantRequest.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "permission": {
+            "description": "append_only (default) or full",
+            "type": "string"
           }
         },
         "type": "object"
@@ -2675,6 +2919,346 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/api/v1/agents": {
+      "get": {
+        "operationId": "listAgents",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentListResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List registered agents",
+        "tags": [
+          "agents"
+        ]
+      },
+      "post": {
+        "operationId": "createAgent",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateAgentRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentResponse"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Register an agent (plaintext drey_ag_ token returned once)",
+        "tags": [
+          "agents"
+        ]
+      }
+    },
+    "/api/v1/agents/{agentID}": {
+      "delete": {
+        "operationId": "deleteAgent",
+        "parameters": [
+          {
+            "description": "Agent id",
+            "in": "path",
+            "name": "agentID",
+            "required": true,
+            "schema": {
+              "description": "Agent id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Delete an unbound agent (409 when bound to a backup)",
+        "tags": [
+          "agents"
+        ]
+      },
+      "get": {
+        "operationId": "getAgent",
+        "parameters": [
+          {
+            "description": "Agent id",
+            "in": "path",
+            "name": "agentID",
+            "required": true,
+            "schema": {
+              "description": "Agent id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Get one agent",
+        "tags": [
+          "agents"
+        ]
+      }
+    },
+    "/api/v1/agents/{agentID}/grants": {
+      "get": {
+        "operationId": "listAgentGrants",
+        "parameters": [
+          {
+            "description": "Agent id",
+            "in": "path",
+            "name": "agentID",
+            "required": true,
+            "schema": {
+              "description": "Agent id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GrantListResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List repository grants of an agent",
+        "tags": [
+          "agents"
+        ]
+      }
+    },
+    "/api/v1/agents/{agentID}/grants/{repoID}": {
+      "delete": {
+        "operationId": "deleteAgentGrant",
+        "parameters": [
+          {
+            "description": "Agent id",
+            "in": "path",
+            "name": "agentID",
+            "required": true,
+            "schema": {
+              "description": "Agent id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Repository id",
+            "in": "path",
+            "name": "repoID",
+            "required": true,
+            "schema": {
+              "description": "Repository id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Revoke an agent's repository grant",
+        "tags": [
+          "agents"
+        ]
+      },
+      "put": {
+        "operationId": "upsertAgentGrant",
+        "parameters": [
+          {
+            "description": "Agent id",
+            "in": "path",
+            "name": "agentID",
+            "required": true,
+            "schema": {
+              "description": "Agent id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Repository id",
+            "in": "path",
+            "name": "repoID",
+            "required": true,
+            "schema": {
+              "description": "Repository id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpsertGrantRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GrantResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Grant or update an agent's repository permission",
+        "tags": [
+          "agents"
+        ]
+      }
+    },
+    "/api/v1/agents/{agentID}/revoke": {
+      "post": {
+        "operationId": "revokeAgent",
+        "parameters": [
+          {
+            "description": "Agent id",
+            "in": "path",
+            "name": "agentID",
+            "required": true,
+            "schema": {
+              "description": "Agent id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Revoke an agent token",
+        "tags": [
+          "agents"
+        ]
+      }
+    },
     "/api/v1/backups": {
       "get": {
         "operationId": "listBackups",

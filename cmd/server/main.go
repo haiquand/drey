@@ -20,6 +20,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -28,6 +29,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/haiquand/drey/internal/agenthub"
 	"github.com/haiquand/drey/internal/api"
 	"github.com/haiquand/drey/internal/assets"
 	"github.com/haiquand/drey/internal/core"
@@ -79,6 +81,7 @@ type config struct {
 	allowInitNonemptyDir bool
 	logLevel             slog.Level
 	shutdownTimeout      time.Duration
+	publicURL            string
 }
 
 func loadConfig(args []string, getenv func(string) string) (config, error) {
@@ -107,6 +110,11 @@ func loadConfig(args []string, getenv func(string) string) (config, error) {
 	if value := strings.TrimSpace(getenv("DREY_RESTIC_PATH")); value != "" {
 		cfg.resticPath = value
 	}
+	publicURL, err := normalizePublicURL(getenv("DREY_PUBLIC_URL"))
+	if err != nil {
+		return config{}, err
+	}
+	cfg.publicURL = publicURL
 	cfg.browseRoots = parseBrowseRoots(getenv("DREY_BROWSE_ROOTS"))
 	allowInitNonemptyDir, err := parseBoolEnv("DREY_ALLOW_INIT_NONEMPTY_DIR", getenv("DREY_ALLOW_INIT_NONEMPTY_DIR"))
 	if err != nil {
@@ -124,6 +132,7 @@ func loadConfig(args []string, getenv func(string) string) (config, error) {
 	fs.StringVar(&cfg.dataDir, "data-dir", cfg.dataDir, "root directory for Drey state (default "+defaultDataDir+")")
 	fs.StringVar(&cfg.dbPath, "db", cfg.dbPath, "path of the SQLite database (default <data-dir>/data/drey.db)")
 	fs.StringVar(&cfg.resticPath, "restic", cfg.resticPath, "restic binary to execute")
+	fs.StringVar(&cfg.publicURL, "public-url", cfg.publicURL, "public base URL advertised to remote Agents for built-in REST repositories")
 	fs.BoolVar(&cfg.allowInitNonemptyDir, "allow-init-nonempty-dir", cfg.allowInitNonemptyDir,
 		"allow declarative restic init in a non-empty non-repository directory after confirm_repo_name")
 	fs.StringVar(&logLevel, "log-level", logLevel, "log level (debug, info, warn, error)")
@@ -159,7 +168,38 @@ func loadConfig(args []string, getenv func(string) string) (config, error) {
 	case strings.TrimSpace(cfg.resticPath) == "":
 		return config{}, errors.New("restic path must not be empty")
 	}
+	publicURL, err = normalizePublicURL(cfg.publicURL)
+	if err != nil {
+		return config{}, err
+	}
+	cfg.publicURL = publicURL
 	return cfg, nil
+}
+
+// normalizePublicURL validates the optional base URL advertised to remote
+// Agents. An empty value selects relative /rest/<repo>/ URLs.
+func normalizePublicURL(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", nil
+	}
+	if strings.HasPrefix(trimmed, "rest:") {
+		trimmed = strings.TrimPrefix(trimmed, "rest:")
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil {
+		return "", fmt.Errorf("DREY_PUBLIC_URL is not a valid URL: %v", err)
+	}
+	if parsed.Scheme != "http" && parsed.Scheme != "https" {
+		return "", errors.New("DREY_PUBLIC_URL must be an http:// or https:// URL")
+	}
+	if parsed.Host == "" {
+		return "", errors.New("DREY_PUBLIC_URL must include a host")
+	}
+	if parsed.User != nil {
+		return "", errors.New("DREY_PUBLIC_URL must not embed credentials")
+	}
+	return strings.TrimRight(trimmed, "/"), nil
 }
 
 // ensureDataDirs creates every directory Drey owns under the configured data
@@ -346,18 +386,41 @@ func runServer(ctx context.Context, args []string, getenv func(string) string, o
 
 	bus := core.NewEventBus()
 	defer bus.Close()
-	runner := core.NewRunner(core.RunnerConfig{ResticPath: cfg.resticPath, EventBus: bus})
+	locker := core.NewRepoLocker()
+	runner := core.NewRunner(core.RunnerConfig{ResticPath: cfg.resticPath, EventBus: bus, Locker: locker})
 
 	adapter := restserver.NewStoreAdapter(st)
+	// Run-scoped ephemeral tokens are issued in memory and are kept available
+	// for the Wave 3 agent Hub; ChainAuthenticator accepts both them and
+	// persistent RepoToken credentials.
+	ephemeral := restserver.NewEphemeralTokenStore()
+	auth := restserver.NewChainAuthenticator(ephemeral, adapter)
 	restHandler, err := restserver.New(restserver.Options{
-		Authenticator:  adapter,
+		Authenticator:  auth,
 		Repositories:   adapter,
 		HandlerFactory: restserver.LocalRepoHandlerFactory{},
 	})
 	if err != nil {
 		return err
 	}
-	deps, err := newM3DependenciesWithOptions(st, runner, bus, restHandler, adminToken, cfg.repoDir, cfg.allowInitNonemptyDir, logger, cfg.browseRoots...)
+	snapshotCache := core.NewSnapshotCache(core.DefaultSnapshotCacheTTL, time.Now)
+	hub, err := agenthub.New(agenthub.Config{
+		Store:         st,
+		EventBus:      bus,
+		Ephemeral:     ephemeral,
+		Locker:        locker,
+		PublicURL:     cfg.publicURL,
+		ServerVersion: version.Version,
+		Logger:        logger,
+		SnapshotInvalidator: func(repoID string) {
+			snapshotCache.Delete(repoID)
+		},
+	})
+	if err != nil {
+		return err
+	}
+	defer hub.Close()
+	deps, err := newM3DependenciesWithAgentHub(st, runner, bus, restHandler, adminToken, cfg.repoDir, cfg.allowInitNonemptyDir, logger, hub, snapshotCache, cfg.browseRoots...)
 	if err != nil {
 		return err
 	}
@@ -387,6 +450,7 @@ func runServer(ctx context.Context, args []string, getenv func(string) string, o
 		"allow_init_nonempty_dir", cfg.allowInitNonemptyDir,
 		"restic", cfg.resticPath,
 		"rest_prefix", restHandler.Prefix(),
+		"public_url", cfg.publicURL,
 		"recovered_runs", recovered,
 		"key_fingerprint", key.Fingerprint(),
 		"admin_auth", adminToken != "",
@@ -411,6 +475,7 @@ func runServer(ctx context.Context, args []string, getenv func(string) string, o
 		// Cancel background runs, stop timers, drain hook deliveries and then
 		// drain in-flight HTTP requests.
 		apiServer.Close()
+		hub.Close()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.shutdownTimeout)
 		defer cancel()
 		if err := deps.runtime.Close(shutdownCtx); err != nil {

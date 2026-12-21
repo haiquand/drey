@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -264,5 +265,85 @@ func TestBackupExcludesValidation(t *testing.T) {
 				t.Fatalf("status = %d, want 400: %s", rec.Code, rec.Body.String())
 			}
 		})
+	}
+}
+
+func TestRemoteBackupSourcesValidationOSAgnostic(t *testing.T) {
+	env := newTestEnv(t)
+	repository := env.createRepositoryViaStore("remote-path-validation", "/srv/restic/remote-path-validation", "p")
+
+	agentRec := env.request(http.MethodPost, "/api/v1/agents", map[string]any{"name": "windows-agent"})
+	if agentRec.Code != http.StatusCreated {
+		t.Fatalf("create agent status = %d: %s", agentRec.Code, agentRec.Body.String())
+	}
+	var agent agentResponse
+	decodeBody(t, agentRec, &agent)
+
+	wantSources := []string{`C:\Users\Alice\Documents`, "D:/Data/photos", "/posix/data//nested/"}
+	wantCleaned := []string{`C:\Users\Alice\Documents`, "D:/Data/photos", "/posix/data/nested"}
+	created := env.request(http.MethodPost, "/api/v1/backups", map[string]any{
+		"name":     "remote-windows-paths",
+		"repo_id":  repository.ID,
+		"agent_id": agent.ID,
+		"sources":  wantSources,
+	})
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create remote backup status = %d, want 201: %s", created.Code, created.Body.String())
+	}
+	var createdBackup backupResponse
+	decodeBody(t, created, &createdBackup)
+	if len(createdBackup.Sources) != len(wantCleaned) {
+		t.Fatalf("sources = %v, want %v", createdBackup.Sources, wantCleaned)
+	}
+	for i, want := range wantCleaned {
+		if createdBackup.Sources[i] != want {
+			t.Fatalf("sources[%d] = %q, want %q", i, createdBackup.Sources[i], want)
+		}
+	}
+
+	patched := env.request(http.MethodPatch, "/api/v1/backups/"+createdBackup.ID, map[string]any{
+		"sources": []string{`E:\Archive\Data`, "C:/More/Data"},
+	})
+	if patched.Code != http.StatusOK {
+		t.Fatalf("patch remote windows sources status = %d, want 200: %s", patched.Code, patched.Body.String())
+	}
+	var patchedBackup backupResponse
+	decodeBody(t, patched, &patchedBackup)
+	if len(patchedBackup.Sources) != 2 || patchedBackup.Sources[0] != `E:\Archive\Data` ||
+		patchedBackup.Sources[1] != "C:/More/Data" {
+		t.Fatalf("patched remote sources = %v", patchedBackup.Sources)
+	}
+
+	for name, sources := range map[string][]string{
+		"drive relative":      {`C:relative`},
+		"windows traversal":   {`C:\Users\..\etc`},
+		"posix traversal":     {"/data/../etc"},
+		"relative path":       {"relative/path"},
+		"empty source string": {""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rec := env.request(http.MethodPost, "/api/v1/backups", map[string]any{
+				"name":     "remote-invalid-" + strings.ReplaceAll(name, " ", "-"),
+				"repo_id":  repository.ID,
+				"agent_id": agent.ID,
+				"sources":  sources,
+			})
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400: %s", rec.Code, rec.Body.String())
+			}
+		})
+	}
+
+	// Local backups keep strict filepath.IsAbs semantics: a Windows drive path
+	// must not be accepted on a non-Windows Server.
+	if runtime.GOOS != "windows" {
+		local := env.request(http.MethodPost, "/api/v1/backups", map[string]any{
+			"name":    "local-windows-path-rejected",
+			"repo_id": repository.ID,
+			"sources": []string{`C:\Users\Alice\Documents`},
+		})
+		if local.Code != http.StatusBadRequest {
+			t.Fatalf("local windows path status = %d, want 400: %s", local.Code, local.Body.String())
+		}
 	}
 }

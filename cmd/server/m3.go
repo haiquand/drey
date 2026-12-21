@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/haiquand/drey/internal/agenthub"
 	"github.com/haiquand/drey/internal/api"
 	"github.com/haiquand/drey/internal/core"
 	"github.com/haiquand/drey/internal/core/job"
@@ -36,15 +37,30 @@ func newM3DependenciesWithRepoDir(st *store.Store, runner *core.Runner, bus *cor
 }
 
 func newM3DependenciesWithOptions(st *store.Store, runner *core.Runner, bus *core.EventBus, restHandler interface{ InvalidateRepository(string) }, adminToken, repoDir string, allowInitNonemptyDir bool, logger *slog.Logger, browseRoots ...string) (*m3Dependencies, error) {
-	snapshotCache := core.NewSnapshotCache(core.DefaultSnapshotCacheTTL, time.Now)
+	return newM3DependenciesWithAgentHub(st, runner, bus, restHandler, adminToken, repoDir, allowInitNonemptyDir, logger, nil, nil, browseRoots...)
+}
+
+func newM3DependenciesWithAgentHub(st *store.Store, runner *core.Runner, bus *core.EventBus, restHandler interface{ InvalidateRepository(string) }, adminToken, repoDir string, allowInitNonemptyDir bool, logger *slog.Logger, hub *agenthub.Hub, snapshotCache *core.SnapshotCache, browseRoots ...string) (*m3Dependencies, error) {
+	if snapshotCache == nil {
+		snapshotCache = core.NewSnapshotCache(core.DefaultSnapshotCacheTTL, time.Now)
+	}
 	dispatcher := hooks.NewDispatcher(st,
 		hooks.WithLogger(logger),
 		hooks.WithAuditSink(recordHookFailure(st, bus, logger)),
 	)
 	state := &jobStateAdapter{st: st}
 	approvals := job.NewApprovalManager(job.ApprovalManagerConfig{Events: bus, State: &approvalStateAdapter{st: st}})
+	localStepRunner := &jobStepRunner{st: st, runner: runner, snapshotCache: snapshotCache}
+	var stepRunner job.StepRunner = localStepRunner
+	if hub != nil {
+		stepRunner = &job.StepRouter{
+			Local:   localStepRunner,
+			Remote:  &remoteJobStepRunner{st: st, hub: hub, snapshotCache: snapshotCache},
+			Targets: &backupAgentResolver{st: st},
+		}
+	}
 	engine := job.NewEngine(job.EngineConfig{
-		Runner:    &jobStepRunner{st: st, runner: runner, snapshotCache: snapshotCache},
+		Runner:    stepRunner,
 		State:     state,
 		Approvals: approvals,
 		Hooks:     &jobHookAdapter{st: st, dispatcher: dispatcher, logger: logger},
@@ -63,6 +79,7 @@ func newM3DependenciesWithOptions(st *store.Store, runner *core.Runner, bus *cor
 		Jobs:                 runtime,
 		Schedules:            sched,
 		Hooks:                dispatcher,
+		AgentHub:             hub,
 		SnapshotCache:        snapshotCache,
 		RepoDir:              repoDir,
 		AllowInitNonemptyDir: allowInitNonemptyDir,
@@ -80,6 +97,104 @@ func newM3DependenciesWithOptions(st *store.Store, runner *core.Runner, bus *cor
 		runtime: runtime, approvals: approvals,
 		hooks: dispatcher, scheduler: sched, apiServer: apiServer,
 	}, nil
+}
+
+// backupAgentResolver maps a backup id to its execution node for the pure job
+// StepRouter.
+type backupAgentResolver struct{ st *store.Store }
+
+func (r *backupAgentResolver) BackupAgentID(ctx context.Context, backupID string) (string, error) {
+	backup, err := r.st.GetBackup(ctx, backupID)
+	if err != nil {
+		return "", err
+	}
+	return backup.AgentID, nil
+}
+
+// remoteJobStepRunner executes backup job steps through the agenthub when the
+// target backup is bound to a remote Agent. check/forget never use this runner.
+type remoteJobStepRunner struct {
+	st            *store.Store
+	hub           *agenthub.Hub
+	snapshotCache *core.SnapshotCache
+}
+
+func (r *remoteJobStepRunner) RunStep(ctx context.Context, invocation job.StepInvocation) (job.StepResult, error) {
+	if invocation.Action != job.ActionBackup {
+		err := fmt.Errorf("job: remote runner does not support action %q", invocation.Action)
+		return job.StepResult{Status: job.StepFailed, Error: err.Error(), Err: err}, err
+	}
+	backupID := paramString(invocation.Params, "backup_id")
+	if backupID == "" {
+		err := errors.New("job: backup step requires backup_id")
+		return job.StepResult{Status: job.StepFailed, Error: err.Error(), Err: err}, err
+	}
+	backup, err := r.st.GetBackup(ctx, backupID)
+	if err != nil {
+		return job.StepResult{Status: job.StepFailed, Error: err.Error(), Err: err}, err
+	}
+	if strings.TrimSpace(backup.AgentID) == "" {
+		err := errors.New("job: backup is not bound to a remote agent")
+		return job.StepResult{Status: job.StepFailed, Error: err.Error(), Err: err}, err
+	}
+	sources := backup.Sources
+	excludes := backup.Excludes
+	if backup.SourceID != "" {
+		source, err := r.st.GetSource(ctx, backup.SourceID)
+		if err != nil {
+			return job.StepResult{Status: job.StepFailed, Error: err.Error(), Err: err}, err
+		}
+		sources = source.Paths
+		excludes = source.Excludes
+	}
+	if len(sources) == 0 {
+		err := errors.New("job: backup has no sources to back up")
+		return job.StepResult{Status: job.StepFailed, Error: err.Error(), Err: err}, err
+	}
+	legacyRun, err := r.st.CreateRun(ctx, store.CreateRunParams{
+		BackupID:  &backup.ID,
+		RepoID:    backup.RepoID,
+		AgentID:   backup.AgentID,
+		Operation: string(core.OperationBackup),
+	})
+	if err != nil {
+		return job.StepResult{Status: job.StepFailed, Error: err.Error(), Err: err}, err
+	}
+	outcome, runErr := r.hub.RunBackup(ctx, agenthub.RunRequest{
+		RunID:     legacyRun.ID,
+		AgentID:   backup.AgentID,
+		RepoID:    backup.RepoID,
+		Operation: string(core.OperationBackup),
+		Sources:   sources,
+		Excludes:  excludes,
+		Tags:      backup.Tags,
+	})
+	output := map[string]any{"run_id": legacyRun.ID}
+	if outcome.SnapshotID != "" {
+		output["snapshot_id"] = outcome.SnapshotID
+	}
+	message := strings.TrimSpace(outcome.ErrorMsg)
+	if runErr != nil && message == "" {
+		message = runErr.Error()
+	}
+	switch outcome.Status {
+	case store.RunStatusCompleted:
+		if r.snapshotCache != nil {
+			r.snapshotCache.Delete(backup.RepoID)
+		}
+		return job.StepResult{Status: job.StepCompleted, Output: output}, nil
+	case store.RunStatusCompletedWithWarnings:
+		if r.snapshotCache != nil {
+			r.snapshotCache.Delete(backup.RepoID)
+		}
+		return job.StepResult{Status: job.StepCompletedWithWarnings, Output: output}, nil
+	case store.RunStatusCanceled:
+		return job.StepResult{Status: job.StepCanceled, Error: message, Output: output}, nil
+	case store.RunStatusInterrupted:
+		return job.StepResult{Status: job.StepInterrupted, Error: message, Output: output}, nil
+	default:
+		return job.StepResult{Status: job.StepFailed, Error: message, Output: output}, nil
+	}
 }
 
 // recordHookFailure persists failed lifecycle hook deliveries as non-fatal

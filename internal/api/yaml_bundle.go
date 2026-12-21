@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -256,6 +257,16 @@ func (s *Server) validateBundleForPlanApply(ctx context.Context, bundle *declara
 			return err
 		}
 	}
+	for _, spec := range bundle.Backups {
+		if name := strings.TrimSpace(spec.AgentName); name != "" {
+			if _, err := s.store.GetAgentByName(ctx, name); err != nil {
+				if errors.Is(err, store.ErrNotFound) {
+					return huma.Error400BadRequest("backup references unknown agent " + strconv.Quote(name))
+				}
+				return apiError(err)
+			}
+		}
+	}
 	return s.preflightCompileJobs(ctx, bundle)
 }
 
@@ -496,7 +507,7 @@ func (s *Server) applyDeclarativeYAML(ctx context.Context, in *applyYAMLInput) (
 		if errors.Is(err, store.ErrNotFound) {
 			if _, err := s.store.CreateBackup(ctx, store.CreateBackupParams{
 				Name: spec.Name, RepoID: params.repoID, SourceID: params.sourceID,
-				Sources: params.sources, Excludes: params.excludes, Tags: spec.Tags,
+				AgentID: params.agentID, Sources: params.sources, Excludes: params.excludes, Tags: spec.Tags,
 				Retention: retentionMap(spec.Retention), Schedule: schedulePointerFromOn(spec.On),
 			}); err != nil {
 				return nil, apiError(err)
@@ -509,7 +520,7 @@ func (s *Server) applyDeclarativeYAML(ctx context.Context, in *applyYAMLInput) (
 		retention := retentionMap(spec.Retention)
 		if _, err := s.store.UpdateBackup(ctx, existing.ID, store.UpdateBackupParams{
 			Name: &name, RepoID: &params.repoID, SourceID: &params.sourceID,
-			Sources: &params.sources, Excludes: &params.excludes, Tags: &tags,
+			AgentID: &params.agentID, Sources: &params.sources, Excludes: &params.excludes, Tags: &tags,
 			Retention: &retention, Schedule: schedulePointerFromOn(spec.On),
 		}); err != nil {
 			return nil, apiError(err)
