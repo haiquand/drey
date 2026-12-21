@@ -8,6 +8,7 @@
 	import CopyButton from '$lib/components/CopyButton.svelte';
 	import EntityYamlDialog from '$lib/components/EntityYamlDialog.svelte';
 	import { api as apiClient } from '$lib/api/client';
+	import { agentName } from '$lib/agents/flow';
 	import { createBackupsApi } from '$lib/backups/client';
 	import {
 		boundSourcePaths,
@@ -174,9 +175,15 @@
 							<div class="flex flex-wrap items-center gap-2">
 								<h2 class="truncate text-lg font-semibold">{backup.name}</h2>
 								<Badge variant="muted">{repositoryName(backupsState.repositories, backup.repo_id)}</Badge>
-								<Badge variant="default">
-									Source: {sourceName(backupsState.sources, backup.source_id)}
-								</Badge>
+								{#if backup.agent_id}
+									<Badge variant="default">
+										Agent: {agentName(backupsState.agents, backup.agent_id)}
+									</Badge>
+								{:else}
+									<Badge variant="default">
+										Source: {sourceName(backupsState.sources, backup.source_id)}
+									</Badge>
+								{/if}
 							</div>
 							<div class="mt-2 flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
 								<span>Retention: {retentionSummary(backup.retention)}</span>
@@ -210,9 +217,22 @@
 					<div class="mt-5 grid gap-4 lg:grid-cols-3">
 						<div>
 							<p class="text-xs font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400">
-								Bound source
+								{backup.agent_id ? 'Remote execution node' : 'Bound source'}
 							</p>
-							{#if sourceForBackup(backupsState.sources, backup)}
+							{#if backup.agent_id}
+								<p class="mt-2 text-sm font-medium">
+									{agentName(backupsState.agents, backup.agent_id)}
+								</p>
+								{#if (backup.sources ?? []).length > 0}
+									<ul class="mt-2 space-y-1">
+										{#each backup.sources ?? [] as path (path)}
+											<li class="break-all font-mono text-xs text-slate-700 dark:text-slate-300">{path}</li>
+										{/each}
+									</ul>
+								{:else}
+									<p class="mt-2 text-xs text-slate-500 dark:text-slate-400">No remote paths configured</p>
+								{/if}
+							{:else if sourceForBackup(backupsState.sources, backup)}
 								<p class="mt-2 text-sm font-medium">
 									{sourceForBackup(backupsState.sources, backup)?.name}
 								</p>
@@ -223,14 +243,16 @@
 							{:else}
 								<p class="mt-2 text-xs text-amber-600 dark:text-amber-400">Source not bound</p>
 							{/if}
-							{#if boundSourcePaths(backupsState.sources, backup).length > 0}
-								<ul class="mt-2 space-y-1">
-									{#each boundSourcePaths(backupsState.sources, backup) as path (path)}
-										<li class="break-all font-mono text-xs text-slate-700 dark:text-slate-300">{path}</li>
-									{/each}
-								</ul>
-							{:else}
-								<p class="mt-2 text-xs text-slate-500 dark:text-slate-400">No paths configured</p>
+							{#if !backup.agent_id}
+								{#if boundSourcePaths(backupsState.sources, backup).length > 0}
+									<ul class="mt-2 space-y-1">
+										{#each boundSourcePaths(backupsState.sources, backup) as path (path)}
+											<li class="break-all font-mono text-xs text-slate-700 dark:text-slate-300">{path}</li>
+										{/each}
+									</ul>
+								{:else}
+									<p class="mt-2 text-xs text-slate-500 dark:text-slate-400">No paths configured</p>
+								{/if}
 							{/if}
 						</div>
 						<div>
@@ -274,6 +296,7 @@
 	backup={formTarget}
 	repositories={backupsState.repositories}
 	sources={backupsState.sources}
+	agents={backupsState.agents}
 	defaultTimezone={defaultTimezone}
 	saving={backupsState.mutating}
 	error={backupsState.error}
