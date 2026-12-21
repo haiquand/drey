@@ -1,6 +1,10 @@
 package declarative
 
-import "github.com/haiquand/drey/internal/core/job"
+import (
+	"context"
+
+	"github.com/haiquand/drey/internal/core/job"
+)
 
 // BundleYAMLSchemaVersion is the only supported Bundle/Job YAML schema version.
 const BundleYAMLSchemaVersion = 1
@@ -204,13 +208,22 @@ type YAMLSource struct {
 	Content []byte
 }
 
-// ValidationOptions controls Bundle validation.
+// FilePreprocessor transforms raw YAML bytes in memory before the scanner
+// parses them. It is optional and keeps decryption (for example whole-file SOPS
+// YAML) out of internal/core while preserving the discovered file path for
+// file:line diagnostics. absPath is resolved with filepath.Abs.
+type FilePreprocessor func(ctx context.Context, absPath string, raw []byte) ([]byte, error)
+
+// ValidationOptions controls Bundle validation and optional file preprocessing.
 type ValidationOptions struct {
 	// Resolver resolves or validates repository passwords and hook secrets.
 	// nil uses DefaultSecretResolver.
 	Resolver SecretValueResolver
 	// Lookup optionally resolves references against persisted state.
 	Lookup ReferenceLookupFunc
+	// FilePreprocessor optionally transforms each discovered file's bytes
+	// before parsing. nil leaves the raw bytes untouched.
+	FilePreprocessor FilePreprocessor
 }
 
 func cloneRepositories(in []RepositorySpec) []RepositorySpec {

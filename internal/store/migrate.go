@@ -544,6 +544,64 @@ var migrations = []migration{
 		},
 		data: migrateV7Data,
 	},
+	{
+		version: 8,
+		name:    "git syncs, audit logs and managed_by on backups and hooks",
+		statements: []string{
+			`CREATE TABLE IF NOT EXISTS git_syncs (
+				id                    TEXT PRIMARY KEY,
+				name                  TEXT NOT NULL UNIQUE CHECK (length(trim(name)) > 0),
+				repo_url              TEXT NOT NULL CHECK (length(trim(repo_url)) > 0),
+				branch                TEXT NOT NULL DEFAULT 'main' CHECK (length(trim(branch)) > 0),
+				scan_paths_json       TEXT NOT NULL DEFAULT '["."]',
+				auth_type             TEXT NOT NULL DEFAULT 'none' CHECK (auth_type IN ('none', 'token')),
+				auth_secret_sealed    BLOB,
+				webhook_secret_sealed BLOB,
+				poll_interval_sec     INTEGER NOT NULL DEFAULT 0,
+				auto_apply            INTEGER NOT NULL DEFAULT 0 CHECK (auto_apply IN (0, 1)),
+				auto_apply_deletes    INTEGER NOT NULL DEFAULT 0 CHECK (auto_apply_deletes IN (0, 1)),
+				enabled               INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+				last_commit_sha       TEXT NOT NULL DEFAULT '',
+				last_status           TEXT NOT NULL DEFAULT 'idle',
+				last_error            TEXT NOT NULL DEFAULT '',
+				last_plan_json        TEXT NOT NULL DEFAULT '',
+				last_synced_at        TEXT,
+				created_at            TEXT NOT NULL,
+				updated_at            TEXT NOT NULL
+			)`,
+			`CREATE TABLE IF NOT EXISTS audit_logs (
+				id            TEXT PRIMARY KEY,
+				actor         TEXT NOT NULL CHECK (length(trim(actor)) > 0),
+				action        TEXT NOT NULL CHECK (length(trim(action)) > 0),
+				resource_type TEXT NOT NULL CHECK (length(trim(resource_type)) > 0),
+				resource_id   TEXT NOT NULL DEFAULT '',
+				resource_name TEXT NOT NULL DEFAULT '',
+				trigger       TEXT NOT NULL DEFAULT 'manual',
+				status        TEXT NOT NULL CHECK (status IN ('succeeded', 'pending_approval', 'failed', 'noop')),
+				detail_json   TEXT NOT NULL DEFAULT '{}',
+				error_msg     TEXT NOT NULL DEFAULT '',
+				duration_ms   INTEGER NOT NULL DEFAULT 0,
+				created_at    TEXT NOT NULL
+			)`,
+			`CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at ON audit_logs(created_at DESC)`,
+			`CREATE INDEX IF NOT EXISTS idx_audit_logs_resource ON audit_logs(resource_type, resource_id, created_at DESC)`,
+		},
+		data: migrateV8Data,
+	},
+}
+
+// migrateV8Data adds managed_by to the backups and hooks tables. SQLite has no
+// ADD COLUMN IF NOT EXISTS, so the hook checks PRAGMA table_info first; combined
+// with CREATE TABLE IF NOT EXISTS in the statements above this makes the v8
+// upgrade safe to re-run.
+func migrateV8Data(ctx context.Context, tx *sql.Tx) error {
+	for _, table := range []string{"backups", "hooks"} {
+		if err := addColumnIfMissing(ctx, tx, table, "managed_by",
+			`ALTER TABLE `+table+` ADD COLUMN managed_by TEXT NOT NULL DEFAULT 'ui' CHECK (length(trim(managed_by)) > 0)`); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // migrateV7Data adds the nullable agent_id columns to the legacy tables and

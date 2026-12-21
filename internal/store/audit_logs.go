@@ -1,0 +1,222 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+)
+
+// DefaultAuditListLimit bounds ListAudits when the caller does not pass a limit.
+const DefaultAuditListLimit = 100
+
+// AuditStatus enumerates terminal audit result states.
+type AuditStatus string
+
+const (
+	AuditStatusSucceeded       AuditStatus = "succeeded"
+	AuditStatusPendingApproval AuditStatus = "pending_approval"
+	AuditStatusFailed          AuditStatus = "failed"
+	AuditStatusNoop            AuditStatus = "noop"
+)
+
+func (s AuditStatus) valid() bool {
+	switch s {
+	case AuditStatusSucceeded, AuditStatusPendingApproval, AuditStatusFailed, AuditStatusNoop:
+		return true
+	}
+	return false
+}
+
+// Audit triggers recorded in audit_logs.trigger.
+const (
+	AuditTriggerManual  = "manual"
+	AuditTriggerWebhook = "webhook"
+	AuditTriggerPoll    = "poll"
+	AuditTriggerSystem  = "system"
+)
+
+func validAuditTrigger(trigger string) bool {
+	switch trigger {
+	case AuditTriggerManual, AuditTriggerWebhook, AuditTriggerPoll, AuditTriggerSystem:
+		return true
+	}
+	return false
+}
+
+const auditLogColumns = `id, actor, action, resource_type, resource_id, resource_name, trigger, status, detail_json, error_msg, duration_ms, created_at`
+
+// AuditLog is one platform-wide control-plane audit record. Detail must never
+// contain plaintext secrets; callers are responsible for redacting before
+// recording.
+type AuditLog struct {
+	ID           string
+	Actor        string
+	Action       string
+	ResourceType string
+	ResourceID   string
+	ResourceName string
+	Trigger      string
+	Status       AuditStatus
+	Detail       map[string]any
+	ErrorMsg     string
+	DurationMs   int64
+	CreatedAt    time.Time
+}
+
+// RecordAuditParams describes an audit record to append.
+type RecordAuditParams struct {
+	Actor        string
+	Action       string
+	ResourceType string
+	ResourceID   string
+	ResourceName string
+	Trigger      string
+	Status       AuditStatus
+	Detail       map[string]any
+	ErrorMsg     string
+	DurationMs   int64
+}
+
+// AuditFilter narrows ListAudits. Empty fields match everything.
+type AuditFilter struct {
+	ResourceType string
+	ResourceID   string
+	Action       string
+	Limit        int
+}
+
+// RecordAudit appends one audit record and returns the stored row.
+func (s *Store) RecordAudit(ctx context.Context, params RecordAuditParams) (*AuditLog, error) {
+	actor, err := validateText("audit actor", params.Actor)
+	if err != nil {
+		return nil, err
+	}
+	action, err := validateText("audit action", params.Action)
+	if err != nil {
+		return nil, err
+	}
+	resourceType, err := validateText("audit resource_type", params.ResourceType)
+	if err != nil {
+		return nil, err
+	}
+	if !params.Status.valid() {
+		return nil, fmt.Errorf("%w: audit status %q must be succeeded, pending_approval, failed or noop",
+			ErrInvalid, string(params.Status))
+	}
+	trigger := strings.TrimSpace(params.Trigger)
+	if trigger == "" {
+		trigger = AuditTriggerManual
+	}
+	if !validAuditTrigger(trigger) {
+		return nil, fmt.Errorf("%w: audit trigger %q must be manual, webhook, poll or system",
+			ErrInvalid, trigger)
+	}
+	if params.DurationMs < 0 {
+		return nil, fmt.Errorf("%w: audit duration_ms must not be negative", ErrInvalid)
+	}
+	detail, err := normalizeObject("audit detail", params.Detail)
+	if err != nil {
+		return nil, err
+	}
+	detailJSON, err := marshalObject("audit detail", detail)
+	if err != nil {
+		return nil, err
+	}
+	id, err := newID()
+	if err != nil {
+		return nil, err
+	}
+	now := formatTextTimestamp(s.now())
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO audit_logs (`+auditLogColumns+`)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		id, actor, action, resourceType, strings.TrimSpace(params.ResourceID),
+		strings.TrimSpace(params.ResourceName), trigger, string(params.Status),
+		detailJSON, strings.TrimSpace(params.ErrorMsg), params.DurationMs, now,
+	); err != nil {
+		return nil, fmt.Errorf("store: record audit %q: %w", action, classifyError(err))
+	}
+	return s.getAuditLog(ctx, id)
+}
+
+func (s *Store) getAuditLog(ctx context.Context, id string) (*AuditLog, error) {
+	row := s.db.QueryRowContext(ctx, `SELECT `+auditLogColumns+` FROM audit_logs WHERE id = ?`, id)
+	return scanAuditLog(row, id)
+}
+
+// ListAudits returns matching audit records newest first.
+func (s *Store) ListAudits(ctx context.Context, filter AuditFilter) ([]AuditLog, error) {
+	limit := filter.Limit
+	if limit <= 0 {
+		limit = DefaultAuditListLimit
+	}
+	var conditions []string
+	var args []any
+	if value := strings.TrimSpace(filter.ResourceType); value != "" {
+		conditions = append(conditions, "resource_type = ?")
+		args = append(args, value)
+	}
+	if value := strings.TrimSpace(filter.ResourceID); value != "" {
+		conditions = append(conditions, "resource_id = ?")
+		args = append(args, value)
+	}
+	if value := strings.TrimSpace(filter.Action); value != "" {
+		conditions = append(conditions, "action = ?")
+		args = append(args, value)
+	}
+	query := `SELECT ` + auditLogColumns + ` FROM audit_logs`
+	if len(conditions) > 0 {
+		query += ` WHERE ` + strings.Join(conditions, " AND ")
+	}
+	query += ` ORDER BY created_at DESC, id DESC LIMIT ?`
+	args = append(args, limit)
+
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("store: list audits: %w", classifyError(err))
+	}
+	defer rows.Close()
+
+	logs := make([]AuditLog, 0, 8)
+	for rows.Next() {
+		entry, err := scanAuditLog(rows, "")
+		if err != nil {
+			return nil, err
+		}
+		logs = append(logs, *entry)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: list audits: %w", err)
+	}
+	return logs, nil
+}
+
+func scanAuditLog(row scanner, id string) (*AuditLog, error) {
+	var (
+		entry              AuditLog
+		status, detailJSON string
+		createdAt          string
+	)
+	if err := row.Scan(&entry.ID, &entry.Actor, &entry.Action, &entry.ResourceType,
+		&entry.ResourceID, &entry.ResourceName, &entry.Trigger, &status,
+		&detailJSON, &entry.ErrorMsg, &entry.DurationMs, &createdAt); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			if id == "" {
+				return nil, ErrNotFound
+			}
+			return nil, fmt.Errorf("store: audit log %q: %w", id, ErrNotFound)
+		}
+		return nil, fmt.Errorf("store: scan audit log: %w", err)
+	}
+	entry.Status = AuditStatus(status)
+	var err error
+	if entry.Detail, err = parseObject("audit detail", detailJSON); err != nil {
+		return nil, err
+	}
+	if entry.CreatedAt, err = parseTextTimestamp("audit log", "created_at", createdAt); err != nil {
+		return nil, err
+	}
+	return &entry, nil
+}
