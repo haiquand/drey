@@ -405,10 +405,19 @@ func backupSpecFromStored(ctx context.Context, st *store.Store, backup *store.Ba
 		return nil, huma.Error422UnprocessableEntity("backup references an unknown source")
 	}
 	on := scheduleOnFromStored(&backup.Schedule)
+	agentName := ""
+	if strings.TrimSpace(backup.AgentID) != "" {
+		agent, err := st.GetAgentByID(ctx, backup.AgentID)
+		if err != nil {
+			return nil, huma.Error422UnprocessableEntity("backup references an unknown agent")
+		}
+		agentName = agent.Name
+	}
 	return &declarative.BackupSpec{
 		Name:       backup.Name,
 		RepoName:   repository.Name,
 		SourceName: source.Name,
+		AgentName:  agentName,
 		Tags:       append([]string(nil), backup.Tags...),
 		Retention:  retentionSpecFromMap(backup.Retention),
 		On:         on,
@@ -429,6 +438,7 @@ func (s *Server) importBackupYAML(ctx context.Context, in *entityYAMLBodyInput) 
 		Name:      spec.Name,
 		RepoID:    params.repoID,
 		SourceID:  params.sourceID,
+		AgentID:   params.agentID,
 		Sources:   params.sources,
 		Excludes:  params.excludes,
 		Tags:      spec.Tags,
@@ -462,6 +472,7 @@ func (s *Server) updateBackupYAML(ctx context.Context, in *entityYAMLIDInput) (*
 		Name:      &name,
 		RepoID:    &params.repoID,
 		SourceID:  &params.sourceID,
+		AgentID:   &params.agentID,
 		Sources:   &params.sources,
 		Excludes:  &params.excludes,
 		Tags:      &tags,
@@ -478,6 +489,7 @@ func (s *Server) updateBackupYAML(ctx context.Context, in *entityYAMLIDInput) (*
 type resolvedBackupParams struct {
 	repoID   string
 	sourceID string
+	agentID  string
 	sources  []string
 	excludes []string
 }
@@ -505,7 +517,21 @@ func (s *Server) backupParamsFromSpec(ctx context.Context, spec declarative.Back
 	if err != nil {
 		return resolvedBackupParams{}, huma.Error400BadRequest("stored source has invalid excludes: " + err.Error())
 	}
-	return resolvedBackupParams{repoID: repository.ID, sourceID: source.ID, sources: sources, excludes: excludes}, nil
+	agentID := ""
+	if name := strings.TrimSpace(spec.AgentName); name != "" {
+		agent, err := s.store.GetAgentByName(ctx, name)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return resolvedBackupParams{}, huma.Error400BadRequest("backup references unknown agent " + strconv.Quote(name))
+			}
+			return resolvedBackupParams{}, apiError(err)
+		}
+		agentID = agent.ID
+	}
+	return resolvedBackupParams{
+		repoID: repository.ID, sourceID: source.ID, agentID: agentID,
+		sources: sources, excludes: excludes,
+	}, nil
 }
 
 // --- hook YAML --------------------------------------------------------------

@@ -4,6 +4,94 @@
  */
 
 export interface paths {
+    "/api/v1/agents": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List registered agents */
+        get: operations["listAgents"];
+        put?: never;
+        /** Register an agent (plaintext drey_ag_ token returned once) */
+        post: operations["createAgent"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agents/{agentID}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get one agent */
+        get: operations["getAgent"];
+        put?: never;
+        post?: never;
+        /** Delete an unbound agent (409 when bound to a backup) */
+        delete: operations["deleteAgent"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agents/{agentID}/grants": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List repository grants of an agent */
+        get: operations["listAgentGrants"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agents/{agentID}/grants/{repoID}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Grant or update an agent's repository permission */
+        put: operations["upsertAgentGrant"];
+        post?: never;
+        /** Revoke an agent's repository grant */
+        delete: operations["deleteAgentGrant"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agents/{agentID}/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Revoke an agent token */
+        post: operations["revokeAgent"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/backups": {
         parameters: {
             query?: never;
@@ -812,6 +900,44 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        AgentListResponse: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/AgentListResponse.json
+             */
+            readonly $schema?: string;
+            agents: components["schemas"]["AgentResponse"][] | null;
+        };
+        AgentResponse: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/AgentResponse.json
+             */
+            readonly $schema?: string;
+            arch: string;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: int64 */
+            granted_repo_count: number;
+            hostname: string;
+            id: string;
+            /** Format: date-time */
+            last_seen_at?: string;
+            masked: string;
+            name: string;
+            online: boolean;
+            os: string;
+            /** Format: date-time */
+            revoked_at?: string;
+            token?: string;
+            token_fingerprint: string;
+            token_prefix: string;
+            /** Format: date-time */
+            updated_at: string;
+            version: string;
+        };
         ApplyYAMLRequest: {
             /**
              * Format: uri
@@ -853,6 +979,7 @@ export interface components {
              * @example https://example.com/BackupResponse.json
              */
             readonly $schema?: string;
+            agent_id?: string;
             /** Format: date-time */
             created_at: string;
             excludes: string[] | null;
@@ -903,6 +1030,19 @@ export interface components {
             /** Format: int64 */
             tree_blobs?: number;
         };
+        CreateAgentRequest: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/CreateAgentRequest.json
+             */
+            readonly $schema?: string;
+            arch?: string;
+            hostname?: string;
+            name: string;
+            os?: string;
+            version?: string;
+        };
         CreateBackupRequest: {
             /**
              * Format: uri
@@ -910,6 +1050,7 @@ export interface components {
              * @example https://example.com/CreateBackupRequest.json
              */
             readonly $schema?: string;
+            agent_id?: string;
             excludes?: string[] | null;
             name: string;
             repo_id?: string;
@@ -1087,6 +1228,29 @@ export interface components {
             entries: components["schemas"]["FsTreeEntry"][] | null;
             path: string;
             truncated: boolean;
+        };
+        GrantListResponse: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/GrantListResponse.json
+             */
+            readonly $schema?: string;
+            grants: components["schemas"]["GrantResponse"][] | null;
+        };
+        GrantResponse: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/GrantResponse.json
+             */
+            readonly $schema?: string;
+            agent_id: string;
+            /** Format: date-time */
+            created_at: string;
+            id: string;
+            permission: string;
+            repo_id: string;
         };
         HookListResponse: {
             /**
@@ -1342,6 +1506,7 @@ export interface components {
              * @example https://example.com/RunResponse.json
              */
             readonly $schema?: string;
+            agent_id?: string;
             backup_id?: string;
             cancelable: boolean;
             error?: string;
@@ -1597,6 +1762,7 @@ export interface components {
              * @example https://example.com/UpdateBackupRequest.json
              */
             readonly $schema?: string;
+            agent_id?: string;
             excludes?: string[];
             name?: string;
             repo_id?: string;
@@ -1674,6 +1840,16 @@ export interface components {
             managed_by?: string;
             name?: string;
             paths?: string[];
+        };
+        UpsertGrantRequest: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/UpsertGrantRequest.json
+             */
+            readonly $schema?: string;
+            /** @description append_only (default) or full */
+            permission?: string;
         };
         ValidateRepositoryPathRequest: {
             /**
@@ -1783,6 +1959,264 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    listAgents: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentListResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    createAgent: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateAgentRequest"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    getAgent: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Agent id */
+                agentID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    deleteAgent: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Agent id */
+                agentID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    listAgentGrants: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Agent id */
+                agentID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GrantListResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    upsertAgentGrant: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Agent id */
+                agentID: string;
+                /** @description Repository id */
+                repoID: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpsertGrantRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GrantResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    deleteAgentGrant: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Agent id */
+                agentID: string;
+                /** @description Repository id */
+                repoID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    revokeAgent: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Agent id */
+                agentID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     listBackups: {
         parameters: {
             query?: never;

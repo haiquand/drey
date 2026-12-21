@@ -593,6 +593,12 @@ func (s *Server) createBackup(ctx context.Context, in *createBackupInput) (*back
 	if err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
 	}
+	agentID := strings.TrimSpace(in.Body.AgentID)
+	if agentID != "" {
+		if _, err := s.store.GetAgentByID(ctx, agentID); err != nil {
+			return nil, apiError(err)
+		}
+	}
 	schedule, err := scheduleFromRequest("backup", in.Body.Schedule)
 	if err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
@@ -601,6 +607,7 @@ func (s *Server) createBackup(ctx context.Context, in *createBackupInput) (*back
 		Name:      name,
 		RepoID:    repoID,
 		SourceID:  sourceID,
+		AgentID:   agentID,
 		Sources:   sources,
 		Excludes:  excludes,
 		Tags:      in.Body.Tags,
@@ -661,6 +668,15 @@ func (s *Server) updateBackup(ctx context.Context, in *updateBackupInput) (*back
 			params.Sources = &sources
 			params.Excludes = &excludes
 		}
+	}
+	if in.Body.AgentID != nil {
+		agentID := strings.TrimSpace(*in.Body.AgentID)
+		if agentID != "" {
+			if _, err := s.store.GetAgentByID(ctx, agentID); err != nil {
+				return nil, apiError(err)
+			}
+		}
+		params.AgentID = &agentID
 	}
 	if in.Body.Schedule != nil {
 		schedule, err := scheduleFromRequest("backup", mergeScheduleRequest(current.Schedule, in.Body.Schedule))
@@ -744,6 +760,7 @@ func (s *Server) StartBackup(ctx context.Context, backupID string) (*store.Run, 
 	run, err := s.store.CreateRun(ctx, store.CreateRunParams{
 		BackupID:  &backup.ID,
 		RepoID:    backup.RepoID,
+		AgentID:   backup.AgentID,
 		Operation: string(core.OperationBackup),
 	})
 	if err != nil {

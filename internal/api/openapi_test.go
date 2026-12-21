@@ -86,6 +86,11 @@ func TestOpenAPISpec(t *testing.T) {
 		"/api/v1/repos/{repoID}/unlock":                  {"post"},
 		"/api/v1/sources":                                {"get", "post"},
 		"/api/v1/sources/{id}":                           {"get", "put", "delete"},
+		"/api/v1/agents":                                 {"get", "post"},
+		"/api/v1/agents/{agentID}":                       {"get", "delete"},
+		"/api/v1/agents/{agentID}/revoke":                {"post"},
+		"/api/v1/agents/{agentID}/grants":                {"get"},
+		"/api/v1/agents/{agentID}/grants/{repoID}":       {"put", "delete"},
 		"/api/v1/fs/tree":                                {"get"},
 	}
 	for path, methods := range wantOperations {

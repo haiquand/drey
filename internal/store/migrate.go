@@ -512,6 +512,101 @@ var migrations = []migration{
 			`DROP TABLE _v6_backup_sources`,
 		},
 	},
+	{
+		version: 7,
+		name:    "agents, repository grants and agent attribution on backups and runs",
+		statements: []string{
+			`CREATE TABLE IF NOT EXISTS agents (
+				id                TEXT PRIMARY KEY,
+				name              TEXT NOT NULL UNIQUE CHECK (length(trim(name)) > 0),
+				token_prefix      TEXT NOT NULL,
+				token_fingerprint TEXT NOT NULL,
+				token_hash        TEXT NOT NULL UNIQUE,
+				hostname          TEXT NOT NULL DEFAULT '',
+				os                TEXT NOT NULL DEFAULT '',
+				arch              TEXT NOT NULL DEFAULT '',
+				version           TEXT NOT NULL DEFAULT '',
+				last_seen_at      TEXT,
+				revoked_at        TEXT,
+				created_at        TEXT NOT NULL,
+				updated_at        TEXT NOT NULL
+			)`,
+			`CREATE TABLE IF NOT EXISTS agent_repo_grants (
+				id         TEXT PRIMARY KEY,
+				agent_id   TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+				repo_id    TEXT NOT NULL REFERENCES repositories(id) ON DELETE CASCADE,
+				permission TEXT NOT NULL CHECK (permission IN ('append_only', 'full')),
+				created_at TEXT NOT NULL,
+				UNIQUE (agent_id, repo_id)
+			)`,
+			`CREATE INDEX IF NOT EXISTS idx_agent_repo_grants_agent_id ON agent_repo_grants(agent_id)`,
+			`CREATE INDEX IF NOT EXISTS idx_agent_repo_grants_repo_id ON agent_repo_grants(repo_id)`,
+		},
+		data: migrateV7Data,
+	},
+}
+
+// migrateV7Data adds the nullable agent_id columns to the legacy tables and
+// creates their indexes. SQLite has no ADD COLUMN IF NOT EXISTS, so the hook
+// checks PRAGMA table_info first; combined with CREATE TABLE IF NOT EXISTS in
+// the statements above this makes the v7 upgrade safe to re-run.
+func migrateV7Data(ctx context.Context, tx *sql.Tx) error {
+	if err := addColumnIfMissing(ctx, tx, "backups", "agent_id",
+		`ALTER TABLE backups ADD COLUMN agent_id TEXT REFERENCES agents(id) ON DELETE RESTRICT`); err != nil {
+		return err
+	}
+	if err := addColumnIfMissing(ctx, tx, "runs", "agent_id",
+		`ALTER TABLE runs ADD COLUMN agent_id TEXT`); err != nil {
+		return err
+	}
+	for _, stmt := range []string{
+		`CREATE INDEX IF NOT EXISTS idx_backups_agent_id ON backups(agent_id)`,
+		`CREATE INDEX IF NOT EXISTS idx_runs_agent_id ON runs(agent_id)`,
+	} {
+		if _, err := tx.ExecContext(ctx, stmt); err != nil {
+			return fmt.Errorf("create agent attribution index: %w", err)
+		}
+	}
+	return nil
+}
+
+func addColumnIfMissing(ctx context.Context, tx *sql.Tx, table, column, alter string) error {
+	rows, err := tx.QueryContext(ctx, `PRAGMA table_info(`+table+`)`)
+	if err != nil {
+		return fmt.Errorf("read columns of %s: %w", table, err)
+	}
+	found := false
+	for rows.Next() {
+		var (
+			cid        int
+			name       string
+			ctype      string
+			notNull    int
+			defaultV   sql.NullString
+			primaryKey int
+		)
+		if err := rows.Scan(&cid, &name, &ctype, &notNull, &defaultV, &primaryKey); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("scan columns of %s: %w", table, err)
+		}
+		if name == column {
+			found = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return fmt.Errorf("iterate columns of %s: %w", table, err)
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("close columns of %s: %w", table, err)
+	}
+	if found {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, alter); err != nil {
+		return fmt.Errorf("add column %s.%s: %w", table, column, err)
+	}
+	return nil
 }
 
 // legacyProcedureNamePlaceholder matches the v4 hook placeholder, including

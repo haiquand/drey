@@ -137,6 +137,79 @@ func (t RepoToken) Masked() string {
 	return t.TokenPrefix + "…"
 }
 
+// Agent is a registered remote execution node. TokenHash is the SHA-256 of the
+// plaintext drey_ag_ token and is never serialised; TokenPrefix and
+// TokenFingerprint are display-only metadata. GrantedRepoCount is the number of
+// repository grants bound to the agent.
+type Agent struct {
+	ID               string
+	Name             string
+	TokenPrefix      string
+	TokenFingerprint string
+	TokenHash        string `json:"-"`
+	Hostname         string
+	OS               string
+	Arch             string
+	Version          string
+	LastSeenAt       *time.Time
+	RevokedAt        *time.Time
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
+	GrantedRepoCount int
+}
+
+// Revoked reports whether the agent token has been revoked.
+func (a Agent) Revoked() bool { return a.RevokedAt != nil }
+
+// Masked returns the display form of the agent token, safe for lists and logs.
+func (a Agent) Masked() string {
+	if a.TokenPrefix == "" {
+		return "…"
+	}
+	return a.TokenPrefix + "…"
+}
+
+// CreateAgentParams describes a new agent registration. Name is required;
+// metadata fields default to empty strings.
+type CreateAgentParams struct {
+	Name     string
+	Hostname string
+	OS       string
+	Arch     string
+	Version  string
+}
+
+// GrantPermission enumerates the repository permissions an agent may hold.
+type GrantPermission string
+
+const (
+	// GrantPermissionAppendOnly allows writing snapshots but no deletion.
+	GrantPermissionAppendOnly GrantPermission = "append_only"
+	// GrantPermissionFull allows append and forget/prune operations.
+	GrantPermissionFull GrantPermission = "full"
+)
+
+func (p GrantPermission) valid() bool {
+	return p == GrantPermissionAppendOnly || p == GrantPermissionFull
+}
+
+// AgentRepoGrant authorizes one agent to use one repository with a permission.
+type AgentRepoGrant struct {
+	ID         string
+	AgentID    string
+	RepoID     string
+	Permission GrantPermission
+	CreatedAt  time.Time
+}
+
+// UpsertGrantParams describes a grant to create or update. Permission defaults
+// to append_only when empty.
+type UpsertGrantParams struct {
+	AgentID    string
+	RepoID     string
+	Permission GrantPermission
+}
+
 // Source describes a reusable set of backup source paths and excludes. It is
 // bound to backups via backups.source_id and survives independent of them.
 type Source struct {
@@ -173,6 +246,7 @@ type Backup struct {
 	Name      string
 	RepoID    string
 	SourceID  string
+	AgentID   string
 	Sources   []string
 	Excludes  []string
 	Tags      []string
@@ -187,6 +261,7 @@ type CreateBackupParams struct {
 	Name      string
 	RepoID    string
 	SourceID  string
+	AgentID   string
 	Sources   []string
 	Excludes  []string
 	Tags      []string
@@ -201,6 +276,7 @@ type UpdateBackupParams struct {
 	Name      *string
 	RepoID    *string
 	SourceID  *string
+	AgentID   *string
 	Sources   *[]string
 	Excludes  *[]string
 	Tags      *[]string
@@ -213,6 +289,7 @@ type Run struct {
 	ID         string
 	BackupID   *string
 	RepoID     string
+	AgentID    string
 	Operation  string
 	Status     RunStatus
 	ExitCode   *int
@@ -227,6 +304,7 @@ type Run struct {
 type CreateRunParams struct {
 	BackupID  *string
 	RepoID    string
+	AgentID   string
 	Operation string
 	Status    RunStatus
 	StartedAt time.Time

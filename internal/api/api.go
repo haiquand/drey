@@ -292,6 +292,7 @@ func (s *Server) buildRouter() http.Handler {
 	s.registerYAMLOperations(s.humaAPI)
 	s.registerSourceOperations(s.humaAPI)
 	s.registerFSOperations(s.humaAPI)
+	s.registerAgentsOperations(s.humaAPI)
 	return r
 }
 

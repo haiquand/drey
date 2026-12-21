@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-const runColumns = `id, backup_id, repo_id, operation, status, exit_code, snapshot_id, summary_json, error_msg, started_at, finished_at`
+const runColumns = `id, backup_id, repo_id, agent_id, operation, status, exit_code, snapshot_id, summary_json, error_msg, started_at, finished_at`
 
 // interruptedMessage is written into error_msg when a run is recovered after a
 // crash, unless the run already carried an error.
@@ -65,8 +65,8 @@ func (s *Store) CreateRun(ctx context.Context, params CreateRunParams) (*Run, er
 	}
 
 	if _, err := s.db.ExecContext(ctx, `INSERT INTO runs (`+runColumns+`)
-		VALUES (?, ?, ?, ?, ?, NULL, '', '{}', '', ?, NULL)`,
-		id, backupID, repoID, operation, string(status), toMillis(startedAt),
+		VALUES (?, ?, ?, ?, ?, ?, NULL, '', '{}', '', ?, NULL)`,
+		id, backupID, repoID, nullableStringID(params.AgentID), operation, string(status), toMillis(startedAt),
 	); err != nil {
 		return nil, fmt.Errorf("store: create run: %w", classifyError(err))
 	}
@@ -240,13 +240,14 @@ func scanRun(row scanner, id string) (*Run, error) {
 	var (
 		run        Run
 		backupID   sql.NullString
+		agentID    sql.NullString
 		status     string
 		exitCode   sql.NullInt64
 		summary    string
 		startedAt  int64
 		finishedAt sql.NullInt64
 	)
-	if err := row.Scan(&run.ID, &backupID, &run.RepoID, &run.Operation, &status, &exitCode,
+	if err := row.Scan(&run.ID, &backupID, &run.RepoID, &agentID, &run.Operation, &status, &exitCode,
 		&run.SnapshotID, &summary, &run.ErrorMsg, &startedAt, &finishedAt); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			if id == "" {
@@ -260,6 +261,9 @@ func scanRun(row scanner, id string) (*Run, error) {
 	if backupID.Valid {
 		backup := backupID.String
 		run.BackupID = &backup
+	}
+	if agentID.Valid {
+		run.AgentID = agentID.String
 	}
 	if exitCode.Valid {
 		code := int(exitCode.Int64)

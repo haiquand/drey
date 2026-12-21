@@ -304,6 +304,9 @@ func validateBackup(spec BackupSpec) error {
 	if spec.SourceName == "" {
 		return invalidAt(spec.SourceLocation, "backup %q source_name must not be empty", spec.Name)
 	}
+	if strings.TrimSpace(spec.AgentName) != spec.AgentName || hasControlChars(spec.AgentName) {
+		return invalidAt(spec.SourceLocation, "backup %q agent_name must not contain control characters or surrounding whitespace", spec.Name)
+	}
 	for i, tag := range spec.Tags {
 		if tag == "" {
 			return invalidAt(spec.SourceLocation, "backup %q tags[%d] must not be empty", spec.Name, i)
