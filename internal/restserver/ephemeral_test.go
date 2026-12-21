@@ -346,6 +346,28 @@ func TestEphemeralTokenStoreExpiryAndCleanup(t *testing.T) {
 	}
 }
 
+func TestEphemeralTokenStoreLenPrunesExpired(t *testing.T) {
+	start := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	clock := newTestClock(start)
+	store := NewEphemeralTokenStore(WithEphemeralClock(clock.Now))
+	if _, err := store.Issue("run-expired", "agent-1", "repo-1", "prod", false, 10*time.Second); err != nil {
+		t.Fatalf("Issue(expired) error = %v", err)
+	}
+	if _, err := store.Issue("run-live", "agent-1", "repo-1", "prod", false, time.Minute); err != nil {
+		t.Fatalf("Issue(live) error = %v", err)
+	}
+	clock.Advance(10 * time.Second)
+	if got := store.Len(); got != 1 {
+		t.Fatalf("Len() after expiry = %d, want 1 (Len must prune expired tokens)", got)
+	}
+	store.mu.Lock()
+	live := len(store.tokens)
+	store.mu.Unlock()
+	if live != 1 {
+		t.Fatalf("stored token count = %d, want 1 after Len pruned expired entries", live)
+	}
+}
+
 func TestEphemeralTokenStoreConcurrentAccess(t *testing.T) {
 	start := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
 	clock := newTestClock(start)

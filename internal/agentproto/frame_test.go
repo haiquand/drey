@@ -382,6 +382,24 @@ func TestNewFrameAndEncodeValidation(t *testing.T) {
 	}
 }
 
+func TestNewFrameAndValidateRejectInvalidRunResultSummary(t *testing.T) {
+	payload := RunResultPayload{
+		RunID:   "run-1",
+		Status:  "completed",
+		Summary: json.RawMessage("{"),
+	}
+	if err := payload.Validate(); err == nil {
+		t.Fatal("RunResultPayload.Validate() error = nil, want invalid summary error")
+	}
+	frame, err := NewFrame(FrameRunResult, payload)
+	if err == nil {
+		t.Fatalf("NewFrame(invalid summary) = %+v, want error", frame)
+	}
+	if !strings.Contains(err.Error(), "summary") {
+		t.Fatalf("NewFrame(invalid summary) error = %v, want summary validation error", err)
+	}
+}
+
 func TestDecodePayloadRejectsWrongType(t *testing.T) {
 	frame, err := NewFrame(FramePing, PingPayload{Nonce: "n"})
 	if err != nil {

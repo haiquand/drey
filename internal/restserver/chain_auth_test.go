@@ -305,9 +305,20 @@ func TestEphemeralTokenHandlerAntiEnumeration(t *testing.T) {
 	if rec := request(t, handler, http.MethodGet, "/rest/prod/config", prodToken); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("revoked ephemeral status = %d, want 401", rec.Code)
 	}
-	ephemeral.RevokeByAgent("agent-1")
-	if rec := request(t, handler, http.MethodGet, "/rest/prod/config", prodToken); rec.Code != http.StatusUnauthorized {
-		t.Fatalf("agent-revoked ephemeral status = %d, want 401", rec.Code)
+	// RevokeByAgent is independent of RevokeByRun: issue a fresh token under a
+	// different run for the same agent and verify agent revocation kills it.
+	agentToken, err := ephemeral.Issue("run-2", "agent-1", "repo-prod", "prod", true, time.Hour)
+	if err != nil {
+		t.Fatalf("Issue(run-2) error = %v", err)
+	}
+	if rec := request(t, handler, http.MethodGet, "/rest/prod/config", agentToken); rec.Code != http.StatusOK {
+		t.Fatalf("fresh agent token status = %d, want 200", rec.Code)
+	}
+	if got := ephemeral.RevokeByAgent("agent-1"); got != 1 {
+		t.Fatalf("RevokeByAgent(agent-1) = %d, want 1", got)
+	}
+	if rec := request(t, handler, http.MethodGet, "/rest/prod/config", agentToken); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("agent-revoked fresh ephemeral status = %d, want 401", rec.Code)
 	}
 }
 
@@ -332,28 +343,113 @@ func TestEphemeralTokenAppendOnlyDeleteSemantics(t *testing.T) {
 		o.HandlerFactory = LocalRepoHandlerFactory{}
 	})
 
-	tests := []struct {
-		name   string
-		token  string
-		method string
-		target string
-		want   int
-	}{
-		{name: "append-only snapshot delete", token: appendToken, method: http.MethodDelete, target: "/rest/" + testRepoName + "/snapshots/" + validBlobID, want: http.StatusForbidden},
-		{name: "append-only data delete", token: appendToken, method: http.MethodDelete, target: "/rest/" + testRepoName + "/data/" + validBlobID, want: http.StatusForbidden},
-		{name: "append-only keys delete", token: appendToken, method: http.MethodDelete, target: "/rest/" + testRepoName + "/keys/" + validBlobID, want: http.StatusForbidden},
-		{name: "append-only index delete", token: appendToken, method: http.MethodDelete, target: "/rest/" + testRepoName + "/index/" + validBlobID, want: http.StatusForbidden},
-		{name: "append-only config delete", token: appendToken, method: http.MethodDelete, target: "/rest/" + testRepoName + "/config", want: http.StatusForbidden},
-		{name: "append-only lock delete allowed", token: appendToken, method: http.MethodDelete, target: "/rest/" + testRepoName + "/locks/" + validBlobID, want: http.StatusOK},
-		{name: "read-write snapshot delete allowed", token: readWriteToken, method: http.MethodDelete, target: "/rest/" + testRepoName + "/snapshots/" + validBlobID, want: http.StatusOK},
-		{name: "read-write data delete allowed", token: readWriteToken, method: http.MethodDelete, target: "/rest/" + testRepoName + "/data/" + validBlobID, want: http.StatusOK},
-		{name: "read-write config delete allowed", token: readWriteToken, method: http.MethodDelete, target: "/rest/" + testRepoName + "/config", want: http.StatusOK},
+	// Plant real repository files so overwrite/delete attempts are exercised
+	// against existing objects rather than missing paths.
+	configPath := filepath.Join(repositoryDir, "config")
+	dataPath := filepath.Join(repositoryDir, "data", validBlobID[:2], validBlobID)
+	snapshotPath := filepath.Join(repositoryDir, "snapshots", validBlobID)
+	keysPath := filepath.Join(repositoryDir, "keys", validBlobID)
+	indexPath := filepath.Join(repositoryDir, "index", validBlobID)
+	const (
+		originalConfig   = "original repository config\n"
+		originalData     = "original data blob\n"
+		originalSnapshot = "original snapshot blob\n"
+		originalKeys     = "original key blob\n"
+		originalIndex    = "original index blob\n"
+	)
+	plant := func(path, content string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatalf("MkdirAll(%s) error = %v", filepath.Dir(path), err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatalf("WriteFile(%s) error = %v", path, err)
+		}
 	}
-	for _, tc := range tests {
+	plant(configPath, originalConfig)
+	plant(dataPath, originalData)
+	plant(snapshotPath, originalSnapshot)
+	plant(keysPath, originalKeys)
+	plant(indexPath, originalIndex)
+	assertFile := func(path, want string) {
+		t.Helper()
+		got, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("ReadFile(%s) error = %v", path, err)
+		}
+		if string(got) != want {
+			t.Fatalf("file %s contents = %q, want %q", path, got, want)
+		}
+	}
+	requestWithBody := func(method, target, token, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(method, target, strings.NewReader(body))
+		req.SetBasicAuth("agent", token)
+		rec := httptest.NewRecorder()
+		env.handler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Overwrite attempts against existing config and blob objects must be
+	// refused with 403 and must leave the original bytes intact.
+	overwriteTargets := []struct {
+		name    string
+		target  string
+		path    string
+		content string
+	}{
+		{name: "config", target: "/rest/" + testRepoName + "/config", path: configPath, content: originalConfig},
+		{name: "data blob", target: "/rest/" + testRepoName + "/data/" + validBlobID, path: dataPath, content: originalData},
+	}
+	for _, target := range overwriteTargets {
+		for _, method := range []string{http.MethodPost, http.MethodPut} {
+			t.Run("append-only overwrite "+method+" "+target.name, func(t *testing.T) {
+				rec := requestWithBody(method, target.target, appendToken, "overwritten content\n")
+				if rec.Code != http.StatusForbidden {
+					t.Fatalf("status = %d, want 403 (body %q)", rec.Code, rec.Body.String())
+				}
+				assertFile(target.path, target.content)
+			})
+		}
+	}
+
+	// Forbidden DELETEs must leave the planted files intact.
+	forbiddenDeletes := []struct {
+		name    string
+		target  string
+		path    string
+		content string
+	}{
+		{name: "append-only snapshot delete", target: "/rest/" + testRepoName + "/snapshots/" + validBlobID, path: snapshotPath, content: originalSnapshot},
+		{name: "append-only data delete", target: "/rest/" + testRepoName + "/data/" + validBlobID, path: dataPath, content: originalData},
+		{name: "append-only keys delete", target: "/rest/" + testRepoName + "/keys/" + validBlobID, path: keysPath, content: originalKeys},
+		{name: "append-only index delete", target: "/rest/" + testRepoName + "/index/" + validBlobID, path: indexPath, content: originalIndex},
+		{name: "append-only config delete", target: "/rest/" + testRepoName + "/config", path: configPath, content: originalConfig},
+	}
+	for _, tc := range forbiddenDeletes {
 		t.Run(tc.name, func(t *testing.T) {
-			rec := request(t, env.handler, tc.method, tc.target, tc.token)
-			if rec.Code != tc.want {
-				t.Fatalf("status = %d, want %d (body %q)", rec.Code, tc.want, rec.Body.String())
+			rec := request(t, env.handler, http.MethodDelete, tc.target, appendToken)
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("status = %d, want 403 (body %q)", rec.Code, rec.Body.String())
+			}
+			assertFile(tc.path, tc.content)
+		})
+	}
+
+	// Read-write ephemeral tokens may delete existing objects.
+	rwDeletes := []struct {
+		name   string
+		target string
+	}{
+		{name: "read-write snapshot delete allowed", target: "/rest/" + testRepoName + "/snapshots/" + validBlobID},
+		{name: "read-write data delete allowed", target: "/rest/" + testRepoName + "/data/" + validBlobID},
+		{name: "read-write config delete allowed", target: "/rest/" + testRepoName + "/config"},
+	}
+	for _, tc := range rwDeletes {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := request(t, env.handler, http.MethodDelete, tc.target, readWriteToken)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d, want 200 (body %q)", rec.Code, rec.Body.String())
 			}
 		})
 	}

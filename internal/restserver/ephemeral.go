@@ -228,6 +228,7 @@ func (s *EphemeralTokenStore) Len() int {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.pruneExpiredLocked(s.clockLocked())
 	return len(s.tokens)
 }
 

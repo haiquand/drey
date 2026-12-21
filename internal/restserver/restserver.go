@@ -228,6 +228,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// Only locally hosted repositories are reachable through this endpoint.
 		writeNotFound(w)
 		return
+	case principal.AppendOnly && r.Method == http.MethodPut:
+		// The restic REST protocol creates immutable objects with POST. In
+		// append-only mode a PUT overwrite attempt is refused with the same 403
+		// upstream uses for an existing-object POST, keeping the object intact.
+		writeForbidden(w)
+		return
 	}
 
 	handler, err := h.getOrCreateRepoHandler(repository, principal.AppendOnly)
@@ -430,6 +436,10 @@ func writeUnauthorized(w http.ResponseWriter) {
 
 func writeNotFound(w http.ResponseWriter) {
 	http.Error(w, http.StatusText(http.StatusNotFound), http.StatusNotFound)
+}
+
+func writeForbidden(w http.ResponseWriter) {
+	http.Error(w, http.StatusText(http.StatusForbidden), http.StatusForbidden)
 }
 
 func writeInternalError(w http.ResponseWriter) {
