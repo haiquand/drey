@@ -397,6 +397,116 @@ func TestBackupYAMLAgentNameResolvesAndRenders(t *testing.T) {
 	}
 }
 
+func TestBackupYAMLRemoteWindowsPathsAndManualRender(t *testing.T) {
+	env := newTestEnv(t)
+	repository := env.createRepositoryViaStore("win-yaml-repo", "/srv/restic/win-yaml", "p")
+	agentRec := env.request(http.MethodPost, "/api/v1/agents", map[string]any{"name": "win-agent"})
+	if agentRec.Code != http.StatusCreated {
+		t.Fatalf("create agent status = %d: %s", agentRec.Code, agentRec.Body.String())
+	}
+	var agent agentResponse
+	decodeBody(t, agentRec, &agent)
+
+	// Source YAML may target a remote Windows host from a POSIX Server.
+	sourceYAML := "version: 1\nname: win-source\npaths:\n  - 'C:\\Users\\Alice\\Documents'\n  - D:/Data/photos\nexcludes:\n  - '*.tmp'\n"
+	sourceRec := env.request(http.MethodPost, "/api/v1/sources/yaml", map[string]any{"yaml": sourceYAML})
+	if sourceRec.Code != http.StatusCreated {
+		t.Fatalf("import Windows source YAML status = %d: %s", sourceRec.Code, sourceRec.Body.String())
+	}
+
+	backupYAML := "version: 1\nname: win-backup\nrepo_name: " + repository.Name +
+		"\nsource_name: win-source\nagent_name: win-agent\n"
+	importRec := env.request(http.MethodPost, "/api/v1/backups/yaml", map[string]any{"yaml": backupYAML})
+	if importRec.Code != http.StatusCreated {
+		t.Fatalf("import remote Windows backup YAML status = %d: %s", importRec.Code, importRec.Body.String())
+	}
+	var imported backupResponse
+	decodeBody(t, importRec, &imported)
+	if imported.AgentID != agent.ID || imported.SourceID == "" {
+		t.Fatalf("imported backup = %+v", imported)
+	}
+	if len(imported.Sources) != 2 || imported.Sources[0] != `C:\Users\Alice\Documents` || imported.Sources[1] != "D:/Data/photos" {
+		t.Fatalf("imported sources = %v", imported.Sources)
+	}
+	renderRec := env.request(http.MethodGet, "/api/v1/backups/"+imported.ID+"/yaml", nil)
+	if renderRec.Code != http.StatusOK {
+		t.Fatalf("render bound remote backup status = %d: %s", renderRec.Code, renderRec.Body.String())
+	}
+	var rendered yamlDocumentResponse
+	decodeBody(t, renderRec, &rendered)
+	if !strings.Contains(rendered.YAML, "source_name: win-source") || !strings.Contains(rendered.YAML, "agent_name: win-agent") {
+		t.Fatalf("rendered bound remote backup YAML =\n%s", rendered.YAML)
+	}
+
+	// Bundle apply resolves agent_name before validating Windows source paths.
+	bundle := "version: 1\nsources:\n  - name: win-source-2\n    paths:\n      - 'E:\\Archive\\Data'\nbackups:\n  - name: win-backup-2\n    repo_name: " + repository.Name +
+		"\n    source_name: win-source-2\n    agent_name: win-agent\n"
+	applyRec := env.request(http.MethodPost, "/api/v1/yaml/apply", map[string]any{"yaml": bundle})
+	if applyRec.Code != http.StatusOK {
+		t.Fatalf("apply Windows source bundle status = %d: %s", applyRec.Code, applyRec.Body.String())
+	}
+	appliedBackup, err := env.store.GetBackupByName(t.Context(), "win-backup-2")
+	if err != nil {
+		t.Fatalf("GetBackupByName(win-backup-2) error = %v", err)
+	}
+	if appliedBackup.AgentID != agent.ID || len(appliedBackup.Sources) != 1 || appliedBackup.Sources[0] != `E:\Archive\Data` {
+		t.Fatalf("applied bundle backup = %+v", appliedBackup)
+	}
+
+	// Manual remote paths (no bound source) render inline instead of 422.
+	manualRec := env.request(http.MethodPost, "/api/v1/backups", map[string]any{
+		"name": "win-manual", "repo_id": repository.ID, "agent_id": agent.ID,
+		"sources": []string{`C:\Manual\Docs`, "E:/More/Data"}, "excludes": []string{"*.log"},
+	})
+	if manualRec.Code != http.StatusCreated {
+		t.Fatalf("create manual remote backup status = %d: %s", manualRec.Code, manualRec.Body.String())
+	}
+	var manual backupResponse
+	decodeBody(t, manualRec, &manual)
+	if manual.SourceID != "" {
+		t.Fatalf("manual remote backup source_id = %q, want empty", manual.SourceID)
+	}
+	manualYAMLRec := env.request(http.MethodGet, "/api/v1/backups/"+manual.ID+"/yaml", nil)
+	if manualYAMLRec.Code != http.StatusOK {
+		t.Fatalf("render manual remote backup YAML status = %d: %s", manualYAMLRec.Code, manualYAMLRec.Body.String())
+	}
+	var manualYAML yamlDocumentResponse
+	decodeBody(t, manualYAMLRec, &manualYAML)
+	for _, want := range []string{"paths:", `C:\Manual\Docs`, "E:/More/Data", "excludes:", "*.log", "agent_name: win-agent"} {
+		if !strings.Contains(manualYAML.YAML, want) {
+			t.Fatalf("manual remote backup YAML missing %q:\n%s", want, manualYAML.YAML)
+		}
+	}
+	if strings.Contains(manualYAML.YAML, "source_name:") {
+		t.Fatalf("manual remote backup YAML unexpectedly has source_name:\n%s", manualYAML.YAML)
+	}
+	issue96AssertFmtIdempotent(t, manualYAML.YAML)
+
+	// The rendered inline-path YAML can be applied back to the same backup.
+	updateRec := env.request(http.MethodPut, "/api/v1/backups/"+manual.ID+"/yaml", map[string]any{"yaml": manualYAML.YAML})
+	if updateRec.Code != http.StatusOK {
+		t.Fatalf("update manual remote backup from YAML status = %d: %s", updateRec.Code, updateRec.Body.String())
+	}
+	var updated backupResponse
+	decodeBody(t, updateRec, &updated)
+	if updated.SourceID != "" || len(updated.Sources) != len(manual.Sources) || updated.Sources[0] != manual.Sources[0] {
+		t.Fatalf("updated manual remote backup = %+v", updated)
+	}
+
+	// Local backups without a bound source keep the historical 422 behavior.
+	localManualRec := env.request(http.MethodPost, "/api/v1/backups", map[string]any{
+		"name": "local-manual", "repo_id": repository.ID, "sources": []string{"/local/data"},
+	})
+	if localManualRec.Code != http.StatusCreated {
+		t.Fatalf("create local manual backup status = %d: %s", localManualRec.Code, localManualRec.Body.String())
+	}
+	var localManual backupResponse
+	decodeBody(t, localManualRec, &localManual)
+	if rec := env.request(http.MethodGet, "/api/v1/backups/"+localManual.ID+"/yaml", nil); rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("render local manual backup status = %d, want 422: %s", rec.Code, rec.Body.String())
+	}
+}
+
 func TestRemoteBackupRejectedWithoutAgentHub(t *testing.T) {
 	env := newTestEnv(t)
 	repository := env.createRepositoryViaStore("no-hub-repo", "/srv/restic/no-hub", "p")

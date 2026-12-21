@@ -168,6 +168,28 @@ func (s *Store) DeleteAgent(ctx context.Context, id string) error {
 	return nil
 }
 
+// UpdateAgentMetadata persists the host metadata reported in an Agent hello
+// frame and refreshes its last-seen timestamp.
+func (s *Store) UpdateAgentMetadata(ctx context.Context, id, hostname, osName, arch, version string) error {
+	id = strings.TrimSpace(id)
+	now := formatAgentTime(s.now())
+	result, err := s.db.ExecContext(ctx,
+		`UPDATE agents SET hostname = ?, os = ?, arch = ?, version = ?, last_seen_at = ?, updated_at = ? WHERE id = ?`,
+		strings.TrimSpace(hostname), strings.TrimSpace(osName), strings.TrimSpace(arch), strings.TrimSpace(version),
+		now, now, id)
+	if err != nil {
+		return fmt.Errorf("store: update agent metadata %q: %w", id, classifyError(err))
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("store: update agent metadata %q: %w", id, err)
+	}
+	if affected == 0 {
+		return fmt.Errorf("store: agent %q: %w", id, ErrNotFound)
+	}
+	return nil
+}
+
 // TouchAgentSeen updates an agent's last-seen timestamp.
 func (s *Store) TouchAgentSeen(ctx context.Context, id string) error {
 	id = strings.TrimSpace(id)

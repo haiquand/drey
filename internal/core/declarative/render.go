@@ -371,7 +371,14 @@ func encodeBundle(bundle *Bundle) ([]byte, error) {
 func appendBackupFields(node *yaml.Node, spec BackupSpec) {
 	addMapKey(node, "name", stringNode(spec.Name))
 	addMapKey(node, "repo_name", stringNode(spec.RepoName))
-	addMapKey(node, "source_name", stringNode(spec.SourceName))
+	if spec.SourceName != "" {
+		addMapKey(node, "source_name", stringNode(spec.SourceName))
+	} else if len(spec.Paths) > 0 {
+		addMapKey(node, "paths", blockStringListNode(spec.Paths))
+		if len(spec.Excludes) > 0 {
+			addMapKey(node, "excludes", blockStringListNode(spec.Excludes))
+		}
+	}
 	if spec.AgentName != "" {
 		addMapKey(node, "agent_name", stringNode(spec.AgentName))
 	}

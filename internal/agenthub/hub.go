@@ -192,6 +192,7 @@ type Hub struct {
 	mu            sync.Mutex
 	conns         map[string]*connection
 	runs          map[string]*activeRun
+	starting      map[string]string
 	metadata      map[string]AgentMetadata
 	disconnecting map[string]struct{}
 	closed        bool
@@ -208,6 +209,7 @@ func New(cfg Config) (*Hub, error) {
 		cfg:           cfg,
 		conns:         make(map[string]*connection),
 		runs:          make(map[string]*activeRun),
+		starting:      make(map[string]string),
 		metadata:      make(map[string]AgentMetadata),
 		disconnecting: make(map[string]struct{}),
 	}, nil
@@ -291,7 +293,13 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 		conn.cleanup("agent revoked or deleted during handshake")
 		return
 	}
-	if err := h.touchAgent(agent.ID); err != nil {
+	meta := AgentMetadata{
+		Hostname: strings.TrimSpace(hello.Hostname),
+		OS:       strings.TrimSpace(hello.OS),
+		Arch:     strings.TrimSpace(hello.Arch),
+		Version:  strings.TrimSpace(hello.Version),
+	}
+	if err := h.updateAgentHello(agent.ID, meta); err != nil {
 		conn.cleanup("agent no longer registered")
 		return
 	}
@@ -313,12 +321,6 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 	if err := h.reverifyAgent(agent.ID, token); err != nil {
 		conn.cleanup("agent revoked or deleted during handshake")
 		return
-	}
-	meta := AgentMetadata{
-		Hostname: strings.TrimSpace(hello.Hostname),
-		OS:       strings.TrimSpace(hello.OS),
-		Arch:     strings.TrimSpace(hello.Arch),
-		Version:  strings.TrimSpace(hello.Version),
 	}
 	old, registered := h.registerConnection(conn, meta)
 	if !registered {
@@ -583,15 +585,44 @@ func (h *Hub) reverifyAgent(agentID, token string) error {
 	return nil
 }
 
-// AgentMetadata returns the last hello metadata reported by an Agent.
+// AgentMetadata returns the last hello metadata reported by an Agent. Live
+// metadata from the current connection wins; otherwise the persisted metadata
+// is used so offline agents (and fresh Hub instances after a restart) keep the
+// host information last reported in hello.
 func (h *Hub) AgentMetadata(agentID string) (AgentMetadata, bool) {
 	if h == nil {
 		return AgentMetadata{}, false
 	}
+	agentID = strings.TrimSpace(agentID)
 	h.mu.Lock()
-	defer h.mu.Unlock()
-	meta, ok := h.metadata[strings.TrimSpace(agentID)]
-	return meta, ok
+	meta, ok := h.metadata[agentID]
+	h.mu.Unlock()
+	if ok {
+		return meta, true
+	}
+	if h.cfg.Store == nil {
+		return AgentMetadata{}, false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	agent, err := h.cfg.Store.GetAgentByID(ctx, agentID)
+	if err != nil {
+		return AgentMetadata{}, false
+	}
+	meta = AgentMetadata{Hostname: agent.Hostname, OS: agent.OS, Arch: agent.Arch, Version: agent.Version}
+	if meta == (AgentMetadata{}) {
+		return AgentMetadata{}, false
+	}
+	return meta, true
+}
+
+func (h *Hub) updateAgentHello(agentID string, meta AgentMetadata) error {
+	if h == nil || h.cfg.Store == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return h.cfg.Store.UpdateAgentMetadata(ctx, agentID, meta.Hostname, meta.OS, meta.Arch, meta.Version)
 }
 
 func (h *Hub) touchAgent(agentID string) error {
@@ -711,6 +742,12 @@ func (h *Hub) RunBackup(ctx context.Context, req RunRequest) (RunOutcome, error)
 			errors.New("agenthub: run id is required")
 	}
 
+	h.beginStartingRun(req.RunID)
+	defer h.endStartingRun(req.RunID)
+	if outcome, err, canceled := h.abortStartingRun(ctx, req); canceled {
+		return outcome, err
+	}
+
 	// 1. Online + grant checks before touching locks or issuing credentials.
 	if err := h.ValidateDispatch(ctx, req.AgentID, req.RepoID); err != nil {
 		return h.failUnstartedRun(req, store.RunStatusFailed, err.Error()), err
@@ -732,14 +769,23 @@ func (h *Hub) RunBackup(ctx context.Context, req RunRequest) (RunOutcome, error)
 		return h.failUnstartedRun(req, store.RunStatusFailed, msg), err
 	}
 
+	if outcome, err, canceled := h.abortStartingRun(ctx, req); canceled {
+		return outcome, err
+	}
+
 	// 2. Serialize against local and other remote runs for the same repo.
 	release, err := h.acquireRepoLock(ctx, repository)
 	if err != nil {
 		status := store.RunStatusFailed
+		message := err.Error()
 		if errors.Is(ctx.Err(), context.Canceled) {
 			status = store.RunStatusCanceled
+			message = "run canceled"
+		} else if h.startingCancelPending(req.RunID) {
+			status = store.RunStatusCanceled
+			message = "run canceled"
 		}
-		return h.failUnstartedRun(req, status, err.Error()), err
+		return h.failUnstartedRun(req, status, message), err
 	}
 	releaseOwned := true
 	defer func() {
@@ -747,6 +793,9 @@ func (h *Hub) RunBackup(ctx context.Context, req RunRequest) (RunOutcome, error)
 			release()
 		}
 	}()
+	if outcome, err, canceled := h.abortStartingRun(ctx, req); canceled {
+		return outcome, err
+	}
 
 	conn := h.activeConnection(req.AgentID)
 	if conn == nil {
@@ -761,10 +810,16 @@ func (h *Hub) RunBackup(ctx context.Context, req RunRequest) (RunOutcome, error)
 		}
 		return h.failUnstartedRun(req, status, message), err
 	}
+	if outcome, err, canceled := h.abortStartingRun(ctx, req); canceled {
+		return outcome, err
+	}
 	// Revalidate after waiting for hello_ack so a revocation that raced with
 	// the handshake is rejected before issuing credentials or locking work.
 	if err := h.ValidateDispatch(ctx, req.AgentID, req.RepoID); err != nil {
 		return h.failUnstartedRun(req, store.RunStatusFailed, err.Error()), err
+	}
+	if outcome, err, canceled := h.abortStartingRun(ctx, req); canceled {
+		return outcome, err
 	}
 
 	password, err := h.cfg.Store.DecryptRepositoryPassword(repository)
@@ -835,8 +890,16 @@ func (h *Hub) RunBackup(ctx context.Context, req RunRequest) (RunOutcome, error)
 
 	// 3. Register ownership atomically against the current connection. A
 	// replacement connection that registered in the meantime must not receive
-	// (or be blocked by) this run.
+	// (or be blocked by) this run, and a cancel that arrived while waiting for
+	// the repository lock must prevent dispatch altogether.
 	h.mu.Lock()
+	if _, canceled := h.pendingStartingCancelLocked(req.RunID); canceled || ctx.Err() != nil {
+		h.mu.Unlock()
+		if repoAuth != nil {
+			h.cfg.Ephemeral.RevokeByRun(req.RunID)
+		}
+		return h.failUnstartedRun(req, store.RunStatusCanceled, "run canceled"), context.Canceled
+	}
 	if h.closed || h.conns[req.AgentID] != conn {
 		h.mu.Unlock()
 		if repoAuth != nil {
@@ -845,11 +908,20 @@ func (h *Hub) RunBackup(ctx context.Context, req RunRequest) (RunOutcome, error)
 		return h.failUnstartedRun(req, store.RunStatusInterrupted, ErrAgentOffline.Error()), ErrAgentOffline
 	}
 	h.runs[req.RunID] = run
+	delete(h.starting, req.RunID)
 	releaseOwned = false
 	h.mu.Unlock()
 
 	// 4. Dispatch. If the write fails, complete the run immediately so locks
-	// and ephemeral tokens are released.
+	// and ephemeral tokens are released. A cancellation that raced with
+	// registration must not dispatch.
+	if err := ctx.Err(); err != nil {
+		out := h.completeRun(run, RunOutcome{
+			Status:   store.RunStatusCanceled,
+			ErrorMsg: "run canceled",
+		})
+		return out, err
+	}
 	if err := conn.writeFrame(ctx, frame); err != nil {
 		out := h.completeRun(run, RunOutcome{
 			Status:   store.RunStatusFailed,
@@ -898,6 +970,46 @@ func (h *Hub) RunBackup(ctx context.Context, req RunRequest) (RunOutcome, error)
 		})
 		return out, ctx.Err()
 	}
+}
+
+func (h *Hub) beginStartingRun(runID string) {
+	h.mu.Lock()
+	if h.starting == nil {
+		h.starting = make(map[string]string)
+	}
+	h.starting[runID] = ""
+	h.mu.Unlock()
+}
+
+func (h *Hub) endStartingRun(runID string) {
+	h.mu.Lock()
+	delete(h.starting, runID)
+	h.mu.Unlock()
+}
+
+func (h *Hub) pendingStartingCancelLocked(runID string) (string, bool) {
+	reason, ok := h.starting[runID]
+	if !ok || strings.TrimSpace(reason) == "" {
+		return "", false
+	}
+	return strings.TrimSpace(reason), true
+}
+
+func (h *Hub) startingCancelPending(runID string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	_, canceled := h.pendingStartingCancelLocked(runID)
+	return canceled
+}
+
+func (h *Hub) abortStartingRun(ctx context.Context, req RunRequest) (RunOutcome, error, bool) {
+	if h.startingCancelPending(req.RunID) {
+		return h.failUnstartedRun(req, store.RunStatusCanceled, "run canceled"), context.Canceled, true
+	}
+	if err := ctx.Err(); err != nil {
+		return h.failUnstartedRun(req, store.RunStatusCanceled, "run canceled"), err, true
+	}
+	return RunOutcome{}, nil, false
 }
 
 func (h *Hub) acquireRepoLock(ctx context.Context, repository *store.Repository) (func(), error) {
@@ -1039,8 +1151,8 @@ func (h *Hub) handleRunEvent(conn *connection, payload agentproto.RunEventPayloa
 		Status:     core.Status(strings.TrimSpace(payload.Status)),
 		ExitCode:   payload.ExitCode,
 		Error:      sanitizeSecrets(payload.Error, secrets...),
-		StepID:     payload.StepID,
-		Actor:      payload.Actor,
+		StepID:     sanitizeSecrets(payload.StepID, secrets...),
+		Actor:      sanitizeSecrets(payload.Actor, secrets...),
 	}
 	if payload.Progress != nil {
 		ev.Progress = &core.Progress{
@@ -1184,21 +1296,30 @@ func coreSummaryFromProto(summary *agentproto.BackupSummary) *core.BackupSummary
 	}
 }
 
-// CancelRun asks the owning Agent connection to cancel an in-flight run.
+// CancelRun asks the owning Agent connection to cancel an in-flight run. A run
+// that is still starting (for example waiting for the repository lock) records
+// a pending cancel so it is aborted before dispatch instead of silently
+// dropping the request.
 func (h *Hub) CancelRun(ctx context.Context, runID, reason string) error {
 	if h == nil {
 		return ErrRunNotActive
 	}
 	runID = strings.TrimSpace(runID)
-	h.mu.Lock()
-	run := h.runs[runID]
-	h.mu.Unlock()
-	if run == nil {
-		return ErrRunNotActive
-	}
 	if strings.TrimSpace(reason) == "" {
 		reason = "canceled by operator"
 	}
+	h.mu.Lock()
+	run := h.runs[runID]
+	if run == nil {
+		if _, starting := h.starting[runID]; starting {
+			h.starting[runID] = reason
+			h.mu.Unlock()
+			return nil
+		}
+		h.mu.Unlock()
+		return ErrRunNotActive
+	}
+	h.mu.Unlock()
 	frame, err := agentproto.NewFrame(agentproto.FrameRunCancel, agentproto.RunCancelPayload{
 		RunID:  run.runID,
 		Reason: reason,

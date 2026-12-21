@@ -174,6 +174,32 @@ func TestAgentListTouchRevokeDelete(t *testing.T) {
 	_ = betaToken
 }
 
+func TestAgentUpdateMetadata(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	agent, _, err := s.CreateAgent(ctx, CreateAgentParams{Name: "metadata-agent"})
+	if err != nil {
+		t.Fatalf("CreateAgent() error = %v", err)
+	}
+	if err := s.UpdateAgentMetadata(ctx, agent.ID, " edge-host ", "windows", "amd64", "3.2.1"); err != nil {
+		t.Fatalf("UpdateAgentMetadata() error = %v", err)
+	}
+	updated, err := s.GetAgentByID(ctx, agent.ID)
+	if err != nil {
+		t.Fatalf("GetAgentByID() error = %v", err)
+	}
+	if updated.Hostname != "edge-host" || updated.OS != "windows" ||
+		updated.Arch != "amd64" || updated.Version != "3.2.1" {
+		t.Fatalf("updated metadata = %+v", updated)
+	}
+	if updated.LastSeenAt == nil {
+		t.Fatal("UpdateAgentMetadata did not set last_seen_at")
+	}
+	if err := s.UpdateAgentMetadata(ctx, "missing", "h", "linux", "amd64", "1"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("UpdateAgentMetadata(missing) error = %v, want ErrNotFound", err)
+	}
+}
+
 func TestAgentTokenRevocationVerification(t *testing.T) {
 	s := openTestStore(t)
 	ctx := context.Background()

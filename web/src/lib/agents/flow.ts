@@ -286,6 +286,10 @@ export async function saveGrant(
 	state.grantsError = null;
 	try {
 		const saved = await api.upsertGrant(agentId, repoId, permission);
+		// Invalidate any in-flight grants load so its stale response (and its
+		// loading reset) cannot overwrite the freshly persisted grant.
+		grantsGuardFor(state).next();
+		state.grantsLoading = false;
 		if (state.grantsAgentId === agentId) {
 			state.grants = [
 				...state.grants.filter(
@@ -314,6 +318,10 @@ export async function deleteGrant(
 	state.grantsError = null;
 	try {
 		await api.deleteGrant(agentId, repoId);
+		// Same race protection as saveGrant: a load started before this delete
+		// must not resurrect the removed grant or reset the loading state.
+		grantsGuardFor(state).next();
+		state.grantsLoading = false;
 		if (state.grantsAgentId === agentId) {
 			state.grants = state.grants.filter(
 				(grant) => !(grant.agent_id === agentId && grant.repo_id === repoId)

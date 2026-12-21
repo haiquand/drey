@@ -1012,6 +1012,185 @@ func TestRunCancelContextWaitsForAgentResultDuringGrace(t *testing.T) {
 	release()
 }
 
+func TestCancelWhileWaitingForRepoLockPreventsDispatch(t *testing.T) {
+	env := newHubEnv(t)
+	conn := env.connectAgent(env.token)
+	defer conn.CloseNow()
+
+	// Hold the repository lock so RunBackup blocks in acquireRepoLock.
+	releaseLock, err := env.locker.Acquire(t.Context(), repoLockKey(env.repo.Location))
+	if err != nil {
+		t.Fatalf("Acquire(lock) error = %v", err)
+	}
+
+	run := env.createRun(env.agent.ID)
+	type result struct {
+		out RunOutcome
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		out, err := env.hub.RunBackup(context.Background(), RunRequest{
+			RunID: run.ID, AgentID: env.agent.ID, RepoID: env.repo.ID,
+			Operation: "backup", Sources: []string{"/remote"},
+		})
+		done <- result{out: out, err: err}
+	}()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		env.hub.mu.Lock()
+		_, starting := env.hub.starting[run.ID]
+		env.hub.mu.Unlock()
+		if starting {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("RunBackup did not enter the starting phase")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	if err := env.hub.CancelRun(context.Background(), run.ID, "operator cancel"); err != nil {
+		t.Fatalf("CancelRun(starting run) error = %v, want nil", err)
+	}
+	releaseLock()
+
+	var res result
+	select {
+	case res = <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("RunBackup did not abort after cancel while waiting for repo lock")
+	}
+	if res.out.Status != store.RunStatusCanceled {
+		t.Fatalf("outcome = %+v, want canceled", res.out)
+	}
+	stored, err := env.store.GetRun(t.Context(), run.ID)
+	if err != nil {
+		t.Fatalf("GetRun() error = %v", err)
+	}
+	if stored.Status != store.RunStatusCanceled {
+		t.Fatalf("stored status = %q, want canceled", stored.Status)
+	}
+	if env.ephemeral.Len() != 0 {
+		t.Fatalf("ephemeral tokens issued for canceled run: %d", env.ephemeral.Len())
+	}
+	if env.hub.IsRunActive(run.ID) {
+		t.Fatal("canceled run is still active")
+	}
+
+	// No run.dispatch frame may reach the Agent after the cancel.
+	readCtx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	if _, data, err := conn.Read(readCtx); err == nil {
+		t.Fatalf("unexpected frame after cancel while waiting for lock: %s", data)
+	}
+	if _, err := env.locker.Acquire(t.Context(), repoLockKey(env.repo.Location)); err != nil {
+		t.Fatalf("repository lock was not released: %v", err)
+	}
+}
+
+func TestHelloMetadataPersistsAcrossFreshHub(t *testing.T) {
+	env := newHubEnv(t)
+	conn := env.connectAgent(env.token)
+	defer conn.CloseNow()
+
+	stored, err := env.store.GetAgentByID(t.Context(), env.agent.ID)
+	if err != nil {
+		t.Fatalf("GetAgentByID() error = %v", err)
+	}
+	if stored.Hostname != "edge-host" || stored.OS != "linux" || stored.Arch != "arm64" || stored.Version != "1.0.0" {
+		t.Fatalf("persisted hello metadata = %+v", stored)
+	}
+	if stored.LastSeenAt == nil {
+		t.Fatal("hello did not update last_seen_at")
+	}
+
+	fresh, err := New(Config{Store: env.store})
+	if err != nil {
+		t.Fatalf("New(fresh hub) error = %v", err)
+	}
+	defer fresh.Close()
+	if fresh.IsOnline(env.agent.ID) {
+		t.Fatal("fresh hub unexpectedly reports agent online")
+	}
+	meta, ok := fresh.AgentMetadata(env.agent.ID)
+	if !ok || meta.Hostname != "edge-host" || meta.OS != "linux" || meta.Arch != "arm64" || meta.Version != "1.0.0" {
+		t.Fatalf("fresh hub metadata = %+v ok=%v", meta, ok)
+	}
+}
+
+func TestRunEventRedactsSecretsFromActorAndStepID(t *testing.T) {
+	env := newHubEnv(t)
+	conn := env.connectAgent(env.token)
+	defer conn.CloseNow()
+
+	sub := env.events.SubscribeRun(t.Context(), "", 16)
+	defer sub.Close()
+
+	run := env.createRun(env.agent.ID)
+	done := make(chan RunOutcome, 1)
+	go func() {
+		out, _ := env.hub.RunBackup(context.Background(), RunRequest{
+			RunID: run.ID, AgentID: env.agent.ID, RepoID: env.repo.ID,
+			Operation: "backup", Sources: []string{"/remote"},
+		})
+		done <- out
+	}()
+
+	dispatchFrame := env.read(conn, 2*time.Second)
+	if dispatchFrame.Type != agentproto.FrameRunDispatch {
+		t.Fatalf("dispatch frame type = %q", dispatchFrame.Type)
+	}
+	dispatch, err := agentproto.DecodePayload[agentproto.RunDispatchPayload](dispatchFrame)
+	if err != nil {
+		t.Fatalf("decode dispatch: %v", err)
+	}
+	if dispatch.RepoAuth == nil {
+		t.Fatal("dispatch missing repo_auth ephemeral token")
+	}
+	secretPassword := dispatch.ResticPassword
+	secretToken := dispatch.RepoAuth.Token
+
+	env.write(conn, agentproto.FrameRunEvent, agentproto.RunEventPayload{
+		RunID: run.ID, Type: "run.progress", Operation: "backup",
+		Message: "progress",
+		Actor:   "agent:" + secretPassword,
+		StepID:  "step:" + secretToken,
+	})
+
+	var events []core.Event
+	deadline := time.After(2 * time.Second)
+	for {
+		select {
+		case ev := <-sub.C():
+			if ev.RunID == run.ID {
+				events = append(events, ev)
+				goto assert
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for bridged run event")
+		}
+	}
+assert:
+	ev := events[0]
+	if strings.Contains(ev.Actor, secretPassword) || strings.Contains(ev.StepID, secretToken) {
+		t.Fatalf("event leaked secrets in Actor/StepID: actor=%q step=%q", ev.Actor, ev.StepID)
+	}
+	if ev.Actor != "agent:***" || ev.StepID != "step:***" {
+		t.Fatalf("event Actor/StepID = %q/%q, want redacted", ev.Actor, ev.StepID)
+	}
+
+	env.write(conn, agentproto.FrameRunResult, agentproto.RunResultPayload{
+		RunID: run.ID, Status: "completed", ExitCode: 0,
+	})
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for remote run completion")
+	}
+}
+
 func TestRunCancelContextGraceTimeoutForcesCanceled(t *testing.T) {
 	env := newHubEnv(t, func(cfg *Config) {
 		cfg.CancelGraceTimeout = 120 * time.Millisecond

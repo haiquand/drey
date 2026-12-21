@@ -312,6 +312,61 @@ describe('agents state flow', () => {
 		expect(state.grantsLoading).toBe(false);
 	});
 
+	it('prevents a slow grants load from overwriting a completed saveGrant', async () => {
+		const api = createFakeApi();
+		const state = createAgentsState();
+		await loadAgents(state, api);
+
+		const slow = deferred<AgentGrant[]>();
+		vi.mocked(api.listGrants).mockImplementationOnce(() => slow.promise);
+		const loading = loadGrants(state, api, 'agent-1');
+		expect(state.grantsLoading).toBe(true);
+
+		const saved = await saveGrant(state, api, 'agent-1', 'repo-2', 'full');
+		expect(saved?.repo_id).toBe('repo-2');
+		expect(state.grants.map((item) => item.repo_id)).toEqual(['repo-2']);
+		expect(state.agents[0].granted_repo_count).toBe(1);
+		expect(state.grantsLoading).toBe(false);
+
+		// The older load resolves with stale data and must be ignored entirely.
+		slow.resolve([
+			grant({ id: 'stale-grant', agent_id: 'agent-1', repo_id: 'repo-1', permission: 'append_only' })
+		]);
+		await loading;
+
+		expect(state.grants.map((item) => item.repo_id)).toEqual(['repo-2']);
+		expect(state.grants[0].permission).toBe('full');
+		expect(state.agents[0].granted_repo_count).toBe(1);
+		expect(state.grantsLoading).toBe(false);
+	});
+
+	it('prevents a slow grants load from resurrecting a deleted grant', async () => {
+		const api = createFakeApi();
+		const state = createAgentsState();
+		await loadAgents(state, api);
+		await loadGrants(state, api, 'agent-1');
+		state.agents[0].granted_repo_count = 1;
+
+		const slow = deferred<AgentGrant[]>();
+		vi.mocked(api.listGrants).mockImplementationOnce(() => slow.promise);
+		const loading = loadGrants(state, api, 'agent-1');
+		expect(state.grantsLoading).toBe(true);
+
+		expect(await deleteGrant(state, api, 'agent-1', 'repo-1')).toBe(true);
+		expect(state.grants).toEqual([]);
+		expect(state.agents[0].granted_repo_count).toBe(0);
+		expect(state.grantsLoading).toBe(false);
+
+		slow.resolve([
+			grant({ id: 'stale-grant', agent_id: 'agent-1', repo_id: 'repo-1', permission: 'full' })
+		]);
+		await loading;
+
+		expect(state.grants).toEqual([]);
+		expect(state.agents[0].granted_repo_count).toBe(0);
+		expect(state.grantsLoading).toBe(false);
+	});
+
 	it('recomputes granted_repo_count only from grants of the active agent', async () => {
 		const api = createFakeApi();
 		const state = createAgentsState();

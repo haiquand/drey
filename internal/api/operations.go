@@ -662,7 +662,7 @@ func (s *Server) updateBackup(ctx context.Context, in *updateBackupInput) (*back
 			if err != nil {
 				return nil, apiError(err)
 			}
-			sources, err := validateBackupSources(source.Paths)
+			sources, err := validateBackupSourcesForAgent(source.Paths, effectiveAgentID)
 			if err != nil {
 				return nil, huma.Error400BadRequest("stored source has invalid paths: " + err.Error())
 			}
@@ -788,9 +788,11 @@ func (s *Server) StartBackup(ctx context.Context, backupID string) (*store.Run, 
 	runCtx, ctxCancel := context.WithCancel(s.baseCtx)
 	if remote {
 		cancelRequest := func() {
-			if s.agents != nil {
-				_ = s.agents.CancelRun(context.Background(), run.ID, "cancel requested")
-			}
+			// Cancel the run context so the Hub aborts a run that is still
+			// starting (for example waiting for the repository lock) and sends
+			// run.cancel with a grace period once it is active. The Hub also
+			// tracks pending cancels for runs not yet registered.
+			ctxCancel()
 		}
 		if !s.registerRun(run.ID, cancelRequest) {
 			ctxCancel()

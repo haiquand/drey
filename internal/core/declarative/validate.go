@@ -104,6 +104,12 @@ func prepareBundle(bundle *Bundle) (*Bundle, error) {
 		spec.Name = strings.TrimSpace(spec.Name)
 		spec.RepoName = strings.TrimSpace(spec.RepoName)
 		spec.SourceName = strings.TrimSpace(spec.SourceName)
+		for j := range spec.Paths {
+			spec.Paths[j] = strings.TrimSpace(spec.Paths[j])
+		}
+		for j := range spec.Excludes {
+			spec.Excludes[j] = strings.TrimSpace(spec.Excludes[j])
+		}
 		for j := range spec.Tags {
 			spec.Tags[j] = strings.TrimSpace(spec.Tags[j])
 		}
@@ -301,8 +307,27 @@ func validateBackup(spec BackupSpec) error {
 	if spec.RepoName == "" {
 		return invalidAt(spec.SourceLocation, "backup %q repo_name must not be empty", spec.Name)
 	}
-	if spec.SourceName == "" {
-		return invalidAt(spec.SourceLocation, "backup %q source_name must not be empty", spec.Name)
+	if spec.SourceName == "" && len(spec.Paths) == 0 {
+		return invalidAt(spec.SourceLocation, "backup %q source_name or paths must not be empty", spec.Name)
+	}
+	if spec.SourceName != "" && len(spec.Paths) > 0 {
+		return invalidAt(spec.SourceLocation, "backup %q cannot specify both source_name and paths", spec.Name)
+	}
+	for i, path := range spec.Paths {
+		if path == "" {
+			return invalidAt(spec.SourceLocation, "backup %q paths[%d] must not be empty", spec.Name, i)
+		}
+		if hasControlChars(path) {
+			return invalidAt(spec.SourceLocation, "backup %q paths[%d] must not contain control characters", spec.Name, i)
+		}
+	}
+	for i, exclude := range spec.Excludes {
+		if exclude == "" {
+			return invalidAt(spec.SourceLocation, "backup %q excludes[%d] must not be empty", spec.Name, i)
+		}
+		if hasControlChars(exclude) {
+			return invalidAt(spec.SourceLocation, "backup %q excludes[%d] must not contain control characters", spec.Name, i)
+		}
 	}
 	if strings.TrimSpace(spec.AgentName) != spec.AgentName || hasControlChars(spec.AgentName) {
 		return invalidAt(spec.SourceLocation, "backup %q agent_name must not contain control characters or surrounding whitespace", spec.Name)
@@ -477,7 +502,7 @@ func validateReferences(bundle *Bundle, lookup ReferenceLookupFunc) error {
 			return fmt.Errorf("%s: %w: backup %q references unknown repository %q",
 				backup.SourceLocation.String(), ErrMissingReference, backup.Name, backup.RepoName)
 		}
-		if !exists(EntitySources, sourceSet, backup.SourceName) {
+		if backup.SourceName != "" && !exists(EntitySources, sourceSet, backup.SourceName) {
 			return fmt.Errorf("%s: %w: backup %q references unknown source %q",
 				backup.SourceLocation.String(), ErrMissingReference, backup.Name, backup.SourceName)
 		}
