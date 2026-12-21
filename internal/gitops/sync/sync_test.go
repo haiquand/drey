@@ -1379,6 +1379,87 @@ jobs:
 	}
 }
 
+func TestSOPSParseErrorSanitizesNonStringSecretScalarAndPreservesSentinel(t *testing.T) {
+	cases := map[string]struct {
+		yamlValue string
+		rawSecret string
+	}{
+		"oversized int": {
+			yamlValue: "!!int 9223372036854775808",
+			rawSecret: "9223372036854775808",
+		},
+		"invalid bool": {
+			yamlValue: "!!bool definitely-not-a-bool",
+			rawSecret: "definitely-not-a-bool",
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			env := newSyncEnv(t)
+			script := filepath.Join(t.TempDir(), "fake-sops.sh")
+			if err := os.WriteFile(script, []byte("#!/bin/sh\ncat \"$DREY_FAKE_SOPS_OUTPUT\"\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			plaintextPath := filepath.Join(t.TempDir(), "plain.yaml")
+			t.Setenv("DREY_FAKE_SOPS_OUTPUT", plaintextPath)
+			malformed := fmt.Sprintf(`version: 1
+jobs:
+  - name: broken
+    on:
+      cron: "0 2 * * *"
+      timezone: UTC
+    steps:
+      - id: run
+        uses: backup
+        with:
+          backup_name: photos-daily
+          token: %s
+`, tc.yamlValue)
+			if err := os.WriteFile(plaintextPath, []byte(malformed), 0o640); err != nil {
+				t.Fatal(err)
+			}
+			env.gitRepo.commit(t, map[string]string{
+				"secret-bundle.yaml": "sops:\n  version: 3.8.1\n  age:\n    - recipient: age1test\n",
+			})
+			cfg := env.createSync("prod", nil)
+			engine := env.newEngine(WithSopsOptions(sops.Options{SopsBinary: script}))
+
+			_, err := engine.Plan(env.ctx, cfg.ID)
+			if err == nil {
+				t.Fatal("Plan() succeeded on malformed SOPS YAML, want error")
+			}
+			if strings.Contains(err.Error(), tc.rawSecret) {
+				t.Fatalf("returned error leaked SOPS secret: %v", err)
+			}
+			if !errors.Is(err, ErrValidation) {
+				t.Fatalf("error = %v, want errors.Is(ErrValidation)", err)
+			}
+			stored, err := env.st.GetGitSyncByID(env.ctx, cfg.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if stored.LastStatus != store.GitSyncStatusFailed || stored.LastError == "" {
+				t.Fatalf("failed plan state status=%q error=%q", stored.LastStatus, stored.LastError)
+			}
+			if strings.Contains(stored.LastError, tc.rawSecret) {
+				t.Fatalf("last_error leaked SOPS secret: %s", stored.LastError)
+			}
+			audits, err := env.st.ListAudits(env.ctx, store.AuditFilter{Action: "sync.plan", Limit: 10})
+			if err != nil || len(audits) != 1 || audits[0].Status != store.AuditStatusFailed {
+				t.Fatalf("failed plan audits = %+v, %v", audits, err)
+			}
+			if strings.Contains(audits[0].ErrorMsg, tc.rawSecret) {
+				t.Fatalf("audit error_msg leaked SOPS secret: %s", audits[0].ErrorMsg)
+			}
+			rawDetail, _ := json.Marshal(audits[0].Detail)
+			if strings.Contains(string(rawDetail), tc.rawSecret) {
+				t.Fatalf("audit detail leaked SOPS secret: %s", rawDetail)
+			}
+			assertNoSecretsInAudits(t, env.st, tc.rawSecret)
+		})
+	}
+}
+
 func TestSOPSCommonValuesDoNotOverRedactNonSOPSFieldsOrReasons(t *testing.T) {
 	env := newSyncEnv(t)
 	script := filepath.Join(t.TempDir(), "fake-sops.sh")

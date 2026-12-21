@@ -167,9 +167,10 @@ func isSecretFieldKey(key string) bool {
 		strings.HasSuffix(k, "_private_key")
 }
 
-// collectSOPSSecrets returns only high-confidence secret string values from a
-// decrypted SOPS YAML document: values under secret-bearing keys plus long
-// leaf string values. Mapping keys, booleans and numbers are never collected.
+// collectSOPSSecrets returns high-confidence secret scalar values from a
+// decrypted SOPS YAML document: non-null scalar values under secret-bearing
+// keys regardless of YAML tag, plus long leaf string values elsewhere.
+// Mapping keys are never collected, and non-secret paths only accept strings.
 func collectSOPSSecrets(src []byte) []string {
 	decoder := yaml.NewDecoder(bytes.NewReader(src))
 	var document yaml.Node
@@ -211,11 +212,14 @@ func collectSOPSSecrets(src []byte) []string {
 		case yaml.AliasNode:
 			walk(node.Alias, parentKey, inSecret)
 		case yaml.ScalarNode:
-			if node.Tag != "!!str" || strings.TrimSpace(node.Value) == "" {
+			if node.Tag == "!!null" || strings.TrimSpace(node.Value) == "" {
 				return
 			}
 			if inSecret {
 				add(node.Value)
+				return
+			}
+			if node.Tag != "!!str" {
 				return
 			}
 			if _, excluded := nonSecretLeafKeys[strings.ToLower(strings.TrimSpace(parentKey))]; excluded {
@@ -230,8 +234,9 @@ func collectSOPSSecrets(src []byte) []string {
 	return out
 }
 
-// collectAllYAMLStrings returns every string scalar value (never mapping
-// keys). It is used only to sanitize parse-error diagnostics for SOPS files.
+// collectAllYAMLStrings returns every non-null scalar value regardless of YAML
+// tag (never mapping keys). It is used only to sanitize parse-error diagnostics
+// for SOPS files.
 func collectAllYAMLStrings(src []byte) []string {
 	decoder := yaml.NewDecoder(bytes.NewReader(src))
 	var document yaml.Node
@@ -257,7 +262,7 @@ func collectAllYAMLStrings(src []byte) []string {
 		case yaml.AliasNode:
 			walk(node.Alias)
 		case yaml.ScalarNode:
-			if node.Tag != "!!str" || strings.TrimSpace(node.Value) == "" {
+			if node.Tag == "!!null" || strings.TrimSpace(node.Value) == "" {
 				return
 			}
 			if _, dup := seen[node.Value]; dup {
