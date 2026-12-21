@@ -32,35 +32,38 @@ const (
 	defaultBackoffCap      = 30 * time.Second
 	defaultAuthBackoffBase = 30 * time.Second
 	defaultAuthBackoffCap  = 5 * time.Minute
+	defaultBackoffReset    = 60 * time.Second
 )
 
 // agentOptions contains tunables for the WebSocket client. Production uses
 // defaultAgentOptions; tests may shorten timeouts/backoff.
 type agentOptions struct {
-	DialTimeout     time.Duration
-	HelloTimeout    time.Duration
-	WriteTimeout    time.Duration
-	GracefulTimeout time.Duration
-	CloseTimeout    time.Duration
-	BackoffBase     time.Duration
-	BackoffCap      time.Duration
-	AuthBackoffBase time.Duration
-	AuthBackoffCap  time.Duration
-	RandFloat64     func() float64
+	DialTimeout       time.Duration
+	HelloTimeout      time.Duration
+	WriteTimeout      time.Duration
+	GracefulTimeout   time.Duration
+	CloseTimeout      time.Duration
+	BackoffBase       time.Duration
+	BackoffCap        time.Duration
+	AuthBackoffBase   time.Duration
+	AuthBackoffCap    time.Duration
+	BackoffResetAfter time.Duration
+	RandFloat64       func() float64
 }
 
 func defaultAgentOptions() agentOptions {
 	return agentOptions{
-		DialTimeout:     defaultDialTimeout,
-		HelloTimeout:    defaultHelloTO,
-		WriteTimeout:    defaultWriteTO,
-		GracefulTimeout: defaultGracefulTO,
-		CloseTimeout:    defaultCloseTO,
-		BackoffBase:     defaultBackoffBase,
-		BackoffCap:      defaultBackoffCap,
-		AuthBackoffBase: defaultAuthBackoffBase,
-		AuthBackoffCap:  defaultAuthBackoffCap,
-		RandFloat64:     rand.Float64,
+		DialTimeout:       defaultDialTimeout,
+		HelloTimeout:      defaultHelloTO,
+		WriteTimeout:      defaultWriteTO,
+		GracefulTimeout:   defaultGracefulTO,
+		CloseTimeout:      defaultCloseTO,
+		BackoffBase:       defaultBackoffBase,
+		BackoffCap:        defaultBackoffCap,
+		AuthBackoffBase:   defaultAuthBackoffBase,
+		AuthBackoffCap:    defaultAuthBackoffCap,
+		BackoffResetAfter: defaultBackoffReset,
+		RandFloat64:       rand.Float64,
 	}
 }
 
@@ -93,6 +96,9 @@ func normalizeAgentOptions(opts agentOptions) agentOptions {
 	if opts.AuthBackoffCap <= 0 {
 		opts.AuthBackoffCap = defaults.AuthBackoffCap
 	}
+	if opts.BackoffResetAfter <= 0 {
+		opts.BackoffResetAfter = defaults.BackoffResetAfter
+	}
 	if opts.RandFloat64 == nil {
 		opts.RandFloat64 = defaults.RandFloat64
 	}
@@ -115,6 +121,7 @@ func newAgentClient(cfg config, logger *slog.Logger, opts agentOptions) *agentCl
 	bus := core.NewEventBus()
 	runner := core.NewRunner(core.RunnerConfig{
 		ResticPath: cfg.ResticPath,
+		Env:        resticScrubEnv(),
 		EventBus:   bus,
 	})
 	return &agentClient{
@@ -141,11 +148,14 @@ func (c *agentClient) run(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return nil
 		}
-		connected, authRejected, err := c.connectAndServe(ctx)
+		connected, healthyFor, authRejected, err := c.connectAndServe(ctx)
 		if ctx.Err() != nil {
 			return nil
 		}
-		if connected {
+		// Only reset backoff attempts after the connection stayed healthy for
+		// a sustained threshold. A handshake followed by an immediate drop
+		// must keep backing off up to the cap to avoid reconnect storms.
+		if connected && healthyFor >= c.opts.BackoffResetAfter {
 			normalAttempt = 0
 			authAttempt = 0
 		}
@@ -182,10 +192,10 @@ func (c *agentClient) run(ctx context.Context) error {
 	}
 }
 
-func (c *agentClient) connectAndServe(ctx context.Context) (handshakeOK bool, authRejected bool, err error) {
+func (c *agentClient) connectAndServe(ctx context.Context) (connected bool, healthyFor time.Duration, authRejected bool, err error) {
 	conn, authRejected, err := c.dial(ctx)
 	if err != nil {
-		return false, authRejected, err
+		return false, 0, authRejected, err
 	}
 	closed := false
 	defer func() {
@@ -207,27 +217,27 @@ func (c *agentClient) connectAndServe(ctx context.Context) (handshakeOK bool, au
 		Capabilities: []string{"restic.backup"},
 	})
 	if err != nil {
-		return false, false, errors.New("failed to encode hello frame")
+		return false, 0, false, errors.New("failed to encode hello frame")
 	}
 	if err := writeConnFrame(ctx, conn, hello, c.opts.WriteTimeout); err != nil {
 		if ctx.Err() != nil {
-			return false, false, ctx.Err()
+			return false, 0, false, ctx.Err()
 		}
-		return false, false, fmt.Errorf("send hello failed: %s", redactSecrets(err.Error(), c.cfg.Token))
+		return false, 0, false, fmt.Errorf("send hello failed: %s", redactSecrets(err.Error(), c.cfg.Token))
 	}
 	ackFrame, err := readConnFrame(ctx, conn, c.opts.HelloTimeout)
 	if err != nil {
 		if ctx.Err() != nil {
-			return false, false, ctx.Err()
+			return false, 0, false, ctx.Err()
 		}
-		return false, false, fmt.Errorf("wait for hello_ack failed: %s", redactSecrets(err.Error(), c.cfg.Token))
+		return false, 0, false, fmt.Errorf("wait for hello_ack failed: %s", redactSecrets(err.Error(), c.cfg.Token))
 	}
 	if ackFrame.Type != agentproto.FrameHelloAck {
-		return false, false, fmt.Errorf("expected hello_ack, got %s", ackFrame.Type)
+		return false, 0, false, fmt.Errorf("expected hello_ack, got %s", ackFrame.Type)
 	}
 	ack, err := agentproto.DecodePayload[agentproto.HelloAckPayload](ackFrame)
 	if err != nil {
-		return false, false, errors.New("invalid hello_ack frame")
+		return false, 0, false, errors.New("invalid hello_ack frame")
 	}
 	heartbeat := time.Duration(ack.HeartbeatIntervalSec) * time.Second
 	if heartbeat <= 0 {
@@ -241,12 +251,14 @@ func (c *agentClient) connectAndServe(ctx context.Context) (handshakeOK bool, au
 		"hostname", hostname,
 	)
 
+	servedSince := time.Now()
 	serveErr := c.serveSession(ctx, conn, heartbeat)
+	healthyFor = time.Since(servedSince)
 	closed = true
 	if ctx.Err() != nil {
-		return true, false, nil
+		return true, healthyFor, false, nil
 	}
-	return true, false, serveErr
+	return true, healthyFor, false, serveErr
 }
 
 func clientVersion() string {

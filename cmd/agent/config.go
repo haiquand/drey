@@ -167,6 +167,17 @@ func loadTokenFile(cfg *config, path string) error {
 	return nil
 }
 
+// resticScrubEnv returns explicit empty overrides for agent credentials so
+// internal/core's buildResticEnv drops inherited entries before spawning
+// restic. The child process must never see DREY_AGENT_TOKEN or the token-file
+// path in its environment.
+func resticScrubEnv() []string {
+	return []string{
+		"DREY_AGENT_TOKEN=",
+		"DREY_AGENT_TOKEN_FILE=",
+	}
+}
+
 func normalizeServerURL(raw string) (*url.URL, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {

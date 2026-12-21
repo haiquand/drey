@@ -59,8 +59,8 @@ type session struct {
 
 	activeMu     sync.Mutex
 	active       map[string]*activeRunHandle
+	runsIdle     chan struct{}
 	shuttingDown bool
-	wg           sync.WaitGroup
 }
 
 func (c *agentClient) serveSession(parent context.Context, conn *websocket.Conn, heartbeat time.Duration) error {
@@ -151,18 +151,27 @@ func (s *session) gracefulShutdown() {
 	s.cancel()
 }
 
-func (s *session) waitRuns(timeout time.Duration) {
+func (s *session) waitRuns(timeout time.Duration) bool {
 	if timeout <= 0 {
 		timeout = defaultGracefulTO
 	}
-	done := make(chan struct{})
-	go func() {
-		s.wg.Wait()
-		close(done)
-	}()
+	s.activeMu.Lock()
+	if len(s.active) == 0 {
+		s.activeMu.Unlock()
+		return true
+	}
+	idle := s.runsIdle
+	s.activeMu.Unlock()
+	if idle == nil {
+		return false
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
 	select {
-	case <-done:
-	case <-time.After(timeout):
+	case <-idle:
+		return true
+	case <-timer.C:
+		return false
 	}
 }
 
@@ -315,12 +324,13 @@ func (s *session) handleDispatch(dispatch agentproto.RunDispatchPayload) {
 		go s.sendRunResult(dispatch.RunID, "failed", -1, "", nil, "run id is already active", nil)
 		return
 	}
+	if len(s.active) == 0 {
+		s.runsIdle = make(chan struct{})
+	}
 	s.active[dispatch.RunID] = handle
-	s.wg.Add(1)
 	s.activeMu.Unlock()
 
 	go func() {
-		defer s.wg.Done()
 		defer cancel()
 		defer s.removeRun(dispatch.RunID, handle)
 		s.client.executeRun(runCtx, s, dispatch, handle)
@@ -331,6 +341,10 @@ func (s *session) removeRun(runID string, handle *activeRunHandle) {
 	s.activeMu.Lock()
 	if s.active[runID] == handle {
 		delete(s.active, runID)
+		if len(s.active) == 0 && s.runsIdle != nil {
+			close(s.runsIdle)
+			s.runsIdle = nil
+		}
 	}
 	s.activeMu.Unlock()
 }
@@ -367,6 +381,11 @@ func (s *session) cancelAllRuns(reason string) {
 }
 
 func (s *session) sendRunEvent(runID string, ev core.Event, secrets []string) {
+	// Terminal state is carried exclusively by run.result so the Hub emits a
+	// single terminal event. Forward only non-terminal progress/status events.
+	if !shouldForwardEvent(ev.Type) {
+		return
+	}
 	payload := eventToProto(runID, ev, secrets)
 	frame, err := agentproto.NewFrame(agentproto.FrameRunEvent, payload)
 	if err != nil {
@@ -501,6 +520,16 @@ func classifyBackupOutcome(runCtx context.Context, result *core.BackupResult, ru
 			snapshotID = result.SnapshotID
 		}
 	}
+	// A completed backup is terminal even if a late run.cancel raced with it:
+	// never let a late cancel override a successful result.
+	if result != nil && runErr == nil {
+		switch result.Status {
+		case core.StatusCompletedWithWarnings:
+			return "completed_with_warnings", result.ExitCode, snapshotID, summary, ""
+		case core.StatusCompleted:
+			return "completed", result.ExitCode, snapshotID, summary, ""
+		}
+	}
 	if runCtx.Err() != nil {
 		if strings.TrimSpace(cancelReason) == "" {
 			cancelReason = "run canceled"
@@ -514,14 +543,22 @@ func classifyBackupOutcome(runCtx context.Context, result *core.BackupResult, ru
 		return "failed", -1, "", nil, "backup produced no result"
 	}
 	switch result.Status {
-	case core.StatusCompletedWithWarnings:
-		return "completed_with_warnings", result.ExitCode, snapshotID, summary, ""
-	case core.StatusCompleted:
-		return "completed", result.ExitCode, snapshotID, summary, ""
 	case core.StatusFailed:
 		return "failed", result.ExitCode, snapshotID, summary, "backup failed"
 	default:
 		return "failed", result.ExitCode, snapshotID, summary, fmt.Sprintf("backup ended with status %q", result.Status)
+	}
+}
+
+func shouldForwardEvent(typ core.EventType) bool {
+	switch typ {
+	case core.EventRunStarted, core.EventRunProgress, core.EventRunSummary, core.EventRunWarning,
+		core.EventType("run.log"):
+		return true
+	default:
+		// Includes core.EventRunCompleted, core.EventRunFailed and the
+		// canceled/interrupted terminal variants.
+		return false
 	}
 }
 

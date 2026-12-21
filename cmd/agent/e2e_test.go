@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -42,6 +43,10 @@ func emitFakeRestic(v any) {
 // single test process can drive warnings (exit 3), slow/cancel, fail and
 // success runs.
 func fakeResticMain(args []string) int {
+	if os.Getenv("DREY_AGENT_TOKEN") != "" || os.Getenv("DREY_AGENT_TOKEN_FILE") != "" {
+		fmt.Fprintln(os.Stderr, "fake restic: agent credentials leaked into child environment")
+		return 90
+	}
 	if len(args) == 0 || args[0] != "backup" {
 		fmt.Fprintln(os.Stderr, "fake restic: unsupported command")
 		return 2
@@ -438,8 +443,11 @@ func runE2EScenario(ws *websocket.Conn, obs *observed) error {
 
 func TestAgentEndToEndProtocolRunsCancelExit3AndSanitization(t *testing.T) {
 	t.Setenv("DREY_TEST_FAKE_RESTIC", "1")
-
 	token := "drey_ag_e2e_super_secret_token"
+	// Simulate the daemon inheriting DREY_AGENT_TOKEN / DREY_AGENT_TOKEN_FILE
+	// from its environment; restic children must never see either value.
+	t.Setenv("DREY_AGENT_TOKEN", token)
+	t.Setenv("DREY_AGENT_TOKEN_FILE", filepath.Join(t.TempDir(), "agent-token"))
 	forbidden := []string{
 		token, "drey_ag_", "drey_ep_",
 		"restic_pw_warnings", "drey_ep_token_warnings",
@@ -534,10 +542,18 @@ func TestAgentEndToEndProtocolRunsCancelExit3AndSanitization(t *testing.T) {
 		t.Fatalf("agent did not answer hub ping with pong: %v", obs.pongs)
 	}
 
-	requiredWarnEvents := []string{"run.started", "run.progress", "run.summary", "run.warning", "run.completed"}
+	requiredWarnEvents := []string{"run.started", "run.progress", "run.summary", "run.warning"}
 	for _, typ := range requiredWarnEvents {
 		if !eventSeen(obs, "run-warn", typ) {
 			t.Fatalf("missing event %s for warnings run; got %+v", typ, obs.events["run-warn"])
+		}
+	}
+	// Terminal state must come only from run.result, never run.event.
+	for runID := range obs.events {
+		for _, terminal := range []string{"run.completed", "run.failed", "run.canceled", "run.interrupted"} {
+			if eventSeen(obs, runID, terminal) {
+				t.Fatalf("agent forwarded terminal event %q for %s; events=%+v", terminal, runID, obs.events[runID])
+			}
 		}
 	}
 	if res := obs.results["run-cancel"]; res.Status != "canceled" {
@@ -809,5 +825,96 @@ func TestAgentGracefulShutdownCancelsActiveRun(t *testing.T) {
 	}
 	if elapsed := time.Since(start); elapsed > 3*time.Second {
 		t.Fatalf("graceful shutdown took %v, want under 3s", elapsed)
+	}
+}
+
+func TestAgentRapidPostHandshakeDropsStillBackOff(t *testing.T) {
+	token := "drey_ag_drop_secret_token"
+	var accepted atomic.Int32
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		accepted.Add(1)
+		if r.Header.Get("Authorization") != "Bearer "+token {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{
+			InsecureSkipVerify: true,
+			CompressionMode:    websocket.CompressionDisabled,
+		})
+		if err != nil {
+			return
+		}
+		defer ws.CloseNow()
+		frame, err := hubReadFrame(context.Background(), ws, 2*time.Second)
+		if err != nil || frame.Type != agentproto.FrameHello {
+			return
+		}
+		if _, err := agentproto.DecodePayload[agentproto.HelloPayload](frame); err != nil {
+			return
+		}
+		_ = hubWriteFrame(context.Background(), ws, agentproto.FrameHelloAck, agentproto.HelloAckPayload{
+			AgentID:              "agent-drop",
+			AgentName:            "drop-agent",
+			HeartbeatIntervalSec: 30,
+			ServerVersion:        "test-server",
+		}, 2*time.Second)
+		// Drop immediately after handshake without waiting for a healthy period.
+	})
+	server := httptest.NewServer(handler)
+	defer server.Close()
+	serverURL, err := url.Parse(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	opts := defaultAgentOptions()
+	opts.DialTimeout = time.Second
+	opts.HelloTimeout = time.Second
+	opts.WriteTimeout = 500 * time.Millisecond
+	opts.GracefulTimeout = 500 * time.Millisecond
+	opts.CloseTimeout = 500 * time.Millisecond
+	opts.BackoffBase = 10 * time.Millisecond
+	opts.BackoffCap = 40 * time.Millisecond
+	opts.BackoffResetAfter = time.Hour
+	opts.RandFloat64 = func() float64 { return 0 }
+
+	logBuf := &lockedBuffer{}
+	logger := slog.New(slog.NewTextHandler(logBuf, nil))
+	client := newAgentClient(config{
+		ServerURL:  serverURL,
+		Token:      token,
+		ResticPath: "restic",
+	}, logger, opts)
+	defer client.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	runDone := make(chan error, 1)
+	go func() { runDone <- client.run(ctx) }()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for accepted.Load() < 3 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if accepted.Load() < 3 {
+		cancel()
+		t.Fatalf("accepted connections = %d, want at least 3", accepted.Load())
+	}
+	cancel()
+	select {
+	case err := <-runDone:
+		if err != nil {
+			t.Fatalf("run() error = %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("run() did not stop after cancel")
+	}
+	logs := logBuf.String()
+	if !strings.Contains(logs, "retry_in=8ms") || !strings.Contains(logs, "retry_in=16ms") {
+		t.Fatalf("rapid post-handshake drops did not increase backoff:\n%s", logs)
+	}
+	for _, needle := range []string{token, "drey_ag_"} {
+		if strings.Contains(logs, needle) {
+			t.Fatalf("logs leaked %q: %s", needle, logs)
+		}
 	}
 }
