@@ -390,7 +390,7 @@ func TestEphemeralTokenAppendOnlyDeleteSemantics(t *testing.T) {
 		return rec
 	}
 
-	// Overwrite attempts against existing config and blob objects must be
+	// POST overwrite attempts against existing config and blob objects must be
 	// refused with 403 and must leave the original bytes intact.
 	overwriteTargets := []struct {
 		name    string
@@ -402,11 +402,29 @@ func TestEphemeralTokenAppendOnlyDeleteSemantics(t *testing.T) {
 		{name: "data blob", target: "/rest/" + testRepoName + "/data/" + validBlobID, path: dataPath, content: originalData},
 	}
 	for _, target := range overwriteTargets {
-		for _, method := range []string{http.MethodPost, http.MethodPut} {
-			t.Run("append-only overwrite "+method+" "+target.name, func(t *testing.T) {
-				rec := requestWithBody(method, target.target, appendToken, "overwritten content\n")
-				if rec.Code != http.StatusForbidden {
-					t.Fatalf("status = %d, want 403 (body %q)", rec.Code, rec.Body.String())
+		t.Run("append-only POST overwrite "+target.name, func(t *testing.T) {
+			rec := requestWithBody(http.MethodPost, target.target, appendToken, "overwritten content\n")
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("status = %d, want 403 (body %q)", rec.Code, rec.Body.String())
+			}
+			assertFile(target.path, target.content)
+		})
+	}
+
+	// PUT is unsupported by the restic REST protocol: both append-only and
+	// full-access tokens get 405 and existing object bytes stay intact.
+	for _, target := range overwriteTargets {
+		for _, tc := range []struct {
+			name  string
+			token string
+		}{
+			{name: "append-only", token: appendToken},
+			{name: "full-access", token: readWriteToken},
+		} {
+			t.Run(tc.name+" PUT "+target.name, func(t *testing.T) {
+				rec := requestWithBody(http.MethodPut, target.target, tc.token, "overwritten content\n")
+				if rec.Code != http.StatusMethodNotAllowed {
+					t.Fatalf("status = %d, want 405 (body %q)", rec.Code, rec.Body.String())
 				}
 				assertFile(target.path, target.content)
 			})
@@ -454,23 +472,39 @@ func TestEphemeralTokenAppendOnlyDeleteSemantics(t *testing.T) {
 		})
 	}
 
-	// Append-only tokens can create and delete lock files for `restic unlock`.
+	// Append-only tokens can create and delete lock files for `restic unlock`:
+	// locks/ must not be blocked with 403.
 	server := httptest.NewServer(env.handler)
 	defer server.Close()
 	lockPath, lockID, err := plantStaleLock(t, server.URL, testRepoName, repositoryDir, appendToken)
 	if err != nil {
-		t.Fatalf("plantStaleLock(append ephemeral) error = %v", err)
+		t.Fatalf("plantStaleLock(append ephemeral POST) error = %v", err)
 	}
 	if _, err := os.Stat(lockPath); err != nil {
 		t.Fatalf("planted lock file missing: %v", err)
 	}
 	if rec := request(t, env.handler, http.MethodDelete, "/rest/"+testRepoName+"/locks/"+lockID, appendToken); rec.Code != http.StatusOK {
-		t.Fatalf("append-only lock delete status = %d, want 200", rec.Code)
+		t.Fatalf("append-only lock delete status = %d, want 200 (body %q)", rec.Code, rec.Body.String())
 	}
 	if _, err := os.Stat(lockPath); err == nil {
 		t.Fatalf("lock %s still exists after delete", lockID)
 	} else if !os.IsNotExist(err) {
 		t.Fatalf("stat lock file: %v", err)
+	}
+	// PUT on locks/ behaves identically for append-only and full-access tokens.
+	for _, tc := range []struct {
+		name  string
+		token string
+	}{
+		{name: "append-only", token: appendToken},
+		{name: "full-access", token: readWriteToken},
+	} {
+		t.Run("locks PUT "+tc.name, func(t *testing.T) {
+			rec := requestWithBody(http.MethodPut, "/rest/"+testRepoName+"/locks/"+validBlobID, tc.token, "lock overwrite\n")
+			if rec.Code != http.StatusMethodNotAllowed {
+				t.Fatalf("status = %d, want 405 (body %q)", rec.Code, rec.Body.String())
+			}
+		})
 	}
 
 	// Revoking the ephemeral token immediately blocks further lock deletes.
