@@ -3,8 +3,17 @@
 	import Alert from '$lib/components/Alert.svelte';
 	import Button from '$lib/components/Button.svelte';
 	import Card from '$lib/components/Card.svelte';
+	import DetachConfirmDialog from '$lib/components/DetachConfirmDialog.svelte';
+	import ManagedByBadge from '$lib/components/ManagedByBadge.svelte';
 	import { CodeBlock } from '$lib/components/ui/code-block';
+	import { api as apiClient } from '$lib/api/client';
 	import { createJobsApi } from '$lib/jobs/client';
+	import { createSyncsApi } from '$lib/syncs/client';
+	import {
+		describeError as describeSyncError,
+		gitManagedTitle,
+		isGitManaged
+	} from '$lib/syncs/flow';
 	import {
 		createJobYamlState,
 		createJobsState,
@@ -17,11 +26,17 @@
 	import JobYamlDialog from '../JobYamlDialog.svelte';
 
 	const api = createJobsApi();
+	const syncClient = createSyncsApi();
 	const yamlState = $state<JobYamlState>(createJobYamlState());
 	const jobsState = $state<JobsState>(createJobsState());
 	const jobId = $derived(page.params.id ?? '');
 	let loadedId = $state('');
 	let editOpen = $state(false);
+	let jobName = $state('');
+	let managedBy = $state('');
+	let detachOpen = $state(false);
+	let detachBusy = $state(false);
+	let detachError = $state<string | null>(null);
 
 	$effect(() => {
 		const id = jobId;
@@ -32,7 +47,40 @@
 
 	async function load(id: string): Promise<void> {
 		if (!id) return;
-		await loadJobYaml(yamlState, api, id);
+		await Promise.all([loadJobYaml(yamlState, api, id), loadJobMeta(id)]);
+	}
+
+	async function loadJobMeta(id: string): Promise<void> {
+		try {
+			const { data, error, response } = await apiClient.GET('/api/v1/jobs/{id}', {
+				params: { path: { id } }
+			});
+			if (error || !response.ok || !data) return;
+			jobName = data.name;
+			managedBy = data.managed_by;
+		} catch {
+			// The YAML loader already surfaces connection errors.
+		}
+	}
+
+	function requestDetach(): void {
+		detachError = null;
+		detachOpen = true;
+	}
+
+	async function confirmDetach(): Promise<void> {
+		if (!jobId) return;
+		detachBusy = true;
+		detachError = null;
+		try {
+			await syncClient.detachJob(jobId);
+			detachOpen = false;
+			await loadJobMeta(jobId);
+		} catch (error) {
+			detachError = describeSyncError(error);
+		} finally {
+			detachBusy = false;
+		}
 	}
 
 	async function refresh(): Promise<void> {
@@ -67,9 +115,24 @@
 			</a>
 			<h1 class="mt-2 text-2xl font-semibold tracking-tight">Job YAML</h1>
 			<p class="mt-1 break-all font-mono text-xs text-slate-500 dark:text-slate-400">{jobId || 'unknown job'}</p>
+			<div class="mt-2 flex flex-wrap items-center gap-2">
+				{#if jobName}<span class="text-sm font-medium">{jobName}</span>{/if}
+				<ManagedByBadge managedBy={managedBy} />
+			</div>
 		</div>
 		<div class="flex flex-wrap gap-2">
-			<Button onclick={openEdit}>Edit YAML</Button>
+			{#if isGitManaged(managedBy)}
+				<Button variant="secondary" onclick={requestDetach}>Detach to UI</Button>
+			{/if}
+			<Button
+				disabled={isGitManaged(managedBy)}
+				title={isGitManaged(managedBy)
+					? gitManagedTitle(managedBy)
+					: 'Edit job YAML'}
+				onclick={openEdit}
+			>
+				Edit YAML
+			</Button>
 			<Button variant="outline" onclick={refresh} disabled={yamlState.loading}>
 				{yamlState.loading ? 'Refreshing…' : 'Refresh'}
 			</Button>
@@ -96,6 +159,16 @@
 		</div>
 	</Card>
 </div>
+
+<DetachConfirmDialog
+	bind:open={detachOpen}
+	entityKind="job"
+	entityName={jobName || jobId}
+	managedBy={managedBy}
+	busy={detachBusy}
+	error={detachError}
+	onConfirm={confirmDetach}
+/>
 
 <JobYamlDialog
 	bind:open={editOpen}

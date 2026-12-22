@@ -4,7 +4,15 @@
 	import Badge from '$lib/components/Badge.svelte';
 	import Button from '$lib/components/Button.svelte';
 	import Card from '$lib/components/Card.svelte';
+	import DetachConfirmDialog from '$lib/components/DetachConfirmDialog.svelte';
+	import ManagedByBadge from '$lib/components/ManagedByBadge.svelte';
 	import { createJobsApi } from '$lib/jobs/client';
+	import { createSyncsApi } from '$lib/syncs/client';
+	import {
+		describeError as describeSyncError,
+		gitManagedTitle,
+		isGitManaged
+	} from '$lib/syncs/flow';
 	import {
 		createJobRunPoller,
 		createJobRunState,
@@ -31,6 +39,7 @@
 	import JobYamlDialog from './JobYamlDialog.svelte';
 
 	const api = createJobsApi();
+	const syncClient = createSyncsApi();
 	const jobsState = $state<JobsState>(createJobsState());
 	const runsState = $state<JobRunState>(createJobRunState());
 
@@ -39,6 +48,10 @@
 	let yamlTarget = $state<Job | null>(null);
 	let deleteOpen = $state(false);
 	let deleteTarget = $state<Job | null>(null);
+	let detachOpen = $state(false);
+	let detachTarget = $state<Job | null>(null);
+	let detachBusy = $state(false);
+	let detachError = $state<string | null>(null);
 	let poller: JobRunPoller | null = null;
 	let destroyed = false;
 
@@ -124,6 +137,28 @@
 		}
 	}
 
+	function requestDetach(job: Job): void {
+		detachError = null;
+		detachTarget = job;
+		detachOpen = true;
+	}
+
+	async function confirmDetach(): Promise<void> {
+		if (!detachTarget) return;
+		detachBusy = true;
+		detachError = null;
+		try {
+			await syncClient.detachJob(detachTarget.id);
+			detachTarget = null;
+			detachOpen = false;
+			await loadJobs(jobsState, api);
+		} catch (error) {
+			detachError = describeSyncError(error);
+		} finally {
+			detachBusy = false;
+		}
+	}
+
 	async function runNow(job: Job): Promise<void> {
 		const result = await runJob(jobsState, api, job.id);
 		if (result) {
@@ -204,6 +239,7 @@
 								<td class="py-3 pr-3">
 									<p class="font-medium">{job.name}</p>
 									<p class="mt-0.5 font-mono text-xs text-slate-500 dark:text-slate-400">{job.id}</p>
+									<div class="mt-1"><ManagedByBadge managedBy={job.managed_by} /></div>
 								</td>
 								<td class="py-3 pr-3"><Badge variant="default">{job.mode}</Badge></td>
 								<td class="py-3 pr-3 text-xs text-slate-600 dark:text-slate-300">{jobSummary(job)}</td>
@@ -219,12 +255,37 @@
 										>
 											{jobsState.runningId === job.id ? 'Starting…' : 'Run'}
 										</Button>
-										<Button variant="outline" size="sm" onclick={() => openEdit(job)}>Edit</Button>
+										<Button
+											variant="outline"
+											size="sm"
+											disabled={isGitManaged(job.managed_by)}
+											title={isGitManaged(job.managed_by)
+												? gitManagedTitle(job.managed_by)
+												: 'Edit job YAML'}
+											onclick={() => openEdit(job)}
+										>
+											Edit
+										</Button>
+										{#if isGitManaged(job.managed_by)}
+											<Button variant="secondary" size="sm" onclick={() => requestDetach(job)}>
+												Detach to UI
+											</Button>
+										{/if}
 										<a
 											class="inline-flex h-8 items-center rounded-lg border border-slate-300 px-3 text-xs font-medium hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
 											href={`/jobs/${encodeURIComponent(job.id)}`}
 										>View YAML</a>
-										<Button variant="danger" size="sm" onclick={() => requestDelete(job)}>Delete</Button>
+										<Button
+											variant="danger"
+											size="sm"
+											disabled={isGitManaged(job.managed_by)}
+											title={isGitManaged(job.managed_by)
+												? gitManagedTitle(job.managed_by)
+												: 'Delete job'}
+											onclick={() => requestDelete(job)}
+										>
+											Delete
+										</Button>
 									</div>
 								</td>
 							</tr>
@@ -307,6 +368,16 @@
 	error={jobsState.error}
 	onSave={submitYaml}
 	onFormat={validateYaml}
+/>
+
+<DetachConfirmDialog
+	bind:open={detachOpen}
+	entityKind="job"
+	entityName={detachTarget?.name ?? ''}
+	managedBy={detachTarget?.managed_by ?? ''}
+	busy={detachBusy}
+	error={detachError}
+	onConfirm={confirmDetach}
 />
 
 <ConfirmDialog
