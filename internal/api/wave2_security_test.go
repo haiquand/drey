@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/haiquand/drey/internal/core"
+	"github.com/haiquand/drey/internal/store"
 )
 
 func TestSelfBackupSourceValidationRejectsRepositoryAndDataDir(t *testing.T) {
@@ -374,7 +375,69 @@ func TestExecuteBackupDefenseInDepthRejectsSelfBackup(t *testing.T) {
 			t.Fatalf("executeBackup(%s) result = %+v, want failed", name, result)
 		}
 	}
+	safeDir := filepath.Join(base, "safe-source")
+	if err := os.MkdirAll(safeDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	source, err := env.store.CreateSource(context.Background(), store.CreateSourceParams{
+		Name: "exec-mismatch-source", Paths: []string{safeDir},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mismatched, err := env.store.CreateBackup(context.Background(), store.CreateBackupParams{
+		Name: "exec-mismatch-backup", RepoID: repository.ID, SourceID: source.ID, Sources: []string{dataDir},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := env.server.executeBackup(context.Background(), "run-guard-mismatch", repository, []byte("p"), mismatched)
+	if err == nil {
+		t.Fatal("executeBackup(SourceID set with mismatched data-dir Sources) error = nil, want self-backup rejection")
+	}
+	if result == nil || result.Status != core.StatusFailed {
+		t.Fatalf("executeBackup(mismatch) result = %+v, want failed", result)
+	}
 	if _, _, _, backups := env.restic.counts(); backups != 0 {
 		t.Fatalf("executeBackup invoked restic %d times, want 0", backups)
+	}
+}
+
+func TestBundlePreflightRejectsSourceAtBundleDeclaredRepository(t *testing.T) {
+	base := t.TempDir()
+	bundleRepoDir := filepath.Join(base, "bundle-declared-repo")
+	bundle := fmt.Sprintf(`version: 1
+repositories:
+  - name: bundle-preflight-repo
+    type: local
+    location: %q
+    password: "bundle-preflight-password"
+sources:
+  - name: bundle-preflight-source
+    paths:
+      - %q
+`, bundleRepoDir, bundleRepoDir)
+
+	env := newTestEnv(t)
+	for _, endpoint := range []string{"/api/v1/yaml/plan", "/api/v1/yaml/apply"} {
+		rec := env.request(http.MethodPost, endpoint, map[string]any{"yaml": bundle})
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("%s source at bundle-declared repo status = %d, want 400: %s", endpoint, rec.Code, rec.Body.String())
+		}
+		if !strings.Contains(rec.Body.String(), "conflicts with protected Drey state path") {
+			t.Fatalf("%s error missing containment detail: %s", endpoint, rec.Body.String())
+		}
+	}
+	if _, err := env.store.GetRepositoryByName(context.Background(), "bundle-preflight-repo"); err == nil {
+		t.Fatal("rejected bundle persisted its repository")
+	}
+	if _, err := env.store.GetSourceByName(context.Background(), "bundle-preflight-source"); err == nil {
+		t.Fatal("rejected bundle persisted its source")
+	}
+	if initCalls, verifyCalls, _, _ := env.restic.counts(); initCalls != 0 || verifyCalls != 0 {
+		t.Fatalf("rejected bundle ran restic init/verify = %d/%d, want 0/0", initCalls, verifyCalls)
+	}
+	if _, err := os.Stat(bundleRepoDir); !os.IsNotExist(err) {
+		t.Fatalf("rejected bundle touched the repository directory: %v", err)
 	}
 }

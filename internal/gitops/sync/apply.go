@@ -330,7 +330,7 @@ func (r *applyRunner) applySource(ctx context.Context, spec declarative.SourceSp
 	}
 	paths := normalizeStrings(spec.Paths)
 	excludes := normalizeStrings(spec.Excludes)
-	if err := r.engine.validateSourceContainment(ctx, paths); err != nil {
+	if err := r.engine.validateBundleSourceContainment(ctx, r.computed.bundle, paths); err != nil {
 		return fmt.Errorf("source %q: %w", spec.Name, err)
 	}
 	if existing == nil {

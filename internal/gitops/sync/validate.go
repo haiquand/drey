@@ -480,7 +480,7 @@ func (e *Engine) validateBundle(ctx context.Context, cfg *store.GitSync, bundle 
 		if err != nil {
 			return fmt.Errorf("source %q: %w", spec.Name, err)
 		}
-		if err := e.validateSourceContainment(ctx, paths); err != nil {
+		if err := e.validateBundleSourceContainment(ctx, bundle, paths); err != nil {
 			return fmt.Errorf("source %q: %w", spec.Name, err)
 		}
 		excludes, err := validateExcludes(spec.Excludes)
