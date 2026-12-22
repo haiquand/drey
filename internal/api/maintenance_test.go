@@ -427,8 +427,9 @@ func TestUnlockFailureIsSanitized(t *testing.T) {
 	}
 }
 
-func TestMaintenanceRoutesRequireAdminToken(t *testing.T) {
-	env := newTestEnv(t, func(cfg *Config) { cfg.AdminToken = testAdminToken })
+func TestMaintenanceRoutesRequireOwnerAuth(t *testing.T) {
+	env := newTestEnv(t)
+	ownerToken := env.initializeOwner(t)
 	repository := env.createRepositoryViaStore("maintenance-auth", "/srv/restic/auth", "p")
 	const snapshotID = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
@@ -445,7 +446,7 @@ func TestMaintenanceRoutesRequireAdminToken(t *testing.T) {
 		if got := env.request(method, path, nil).Code; got != http.StatusUnauthorized {
 			t.Fatalf("%s status = %d, want 401", path, got)
 		}
-		if got := env.requestWithToken(method, path, testAdminToken).Code; got == http.StatusUnauthorized {
+		if got := env.requestWithToken(method, path, ownerToken).Code; got == http.StatusUnauthorized {
 			t.Fatalf("%s authed status = 401, want a non-auth response", path)
 		}
 	}

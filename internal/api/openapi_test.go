@@ -57,6 +57,9 @@ func TestOpenAPISpec(t *testing.T) {
 		"/api/v1/auth/setup":                             {"post"},
 		"/api/v1/auth/login":                             {"post"},
 		"/api/v1/auth/logout":                            {"post"},
+		"/api/v1/auth/password":                          {"post"},
+		"/api/v1/auth/tokens":                            {"get", "post"},
+		"/api/v1/auth/tokens/{id}":                       {"delete"},
 		"/api/v1/backups/pause-all":                      {"post"},
 		"/api/v1/backups/resume-all":                     {"post"},
 		"/api/v1/state":                                  {"get"},
@@ -214,7 +217,8 @@ func TestOpenAPIEndpointIsServed(t *testing.T) {
 // TestOpenAPIEndpointSchemaDocumentsArePublic proves the schema-only OpenAPI
 // document is reachable by the public /docs UI even when admin auth is enabled.
 func TestOpenAPIEndpointSchemaDocumentsArePublic(t *testing.T) {
-	env := newTestEnv(t, func(cfg *Config) { cfg.AdminToken = testAdminToken })
+	env := newTestEnv(t)
+	ownerToken := env.initializeOwner(t)
 	if rec := env.request(http.MethodGet, "/api/v1/openapi.json", nil); rec.Code != http.StatusOK {
 		t.Fatalf("unauthenticated document status = %d, want 200", rec.Code)
 	}
@@ -224,7 +228,7 @@ func TestOpenAPIEndpointSchemaDocumentsArePublic(t *testing.T) {
 	if rec := env.request(http.MethodGet, "/api/v1/state", nil); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("unauthenticated state status = %d, want 401", rec.Code)
 	}
-	if rec := env.requestWithToken(http.MethodGet, "/api/v1/state", testAdminToken); rec.Code != http.StatusOK {
+	if rec := env.requestWithToken(http.MethodGet, "/api/v1/state", ownerToken); rec.Code != http.StatusOK {
 		t.Fatalf("authenticated state status = %d, want 200", rec.Code)
 	}
 }

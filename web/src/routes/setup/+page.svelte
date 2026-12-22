@@ -22,6 +22,7 @@
 	let username = $state('');
 	let password = $state('');
 	let confirmPassword = $state('');
+	let setupToken = $state('');
 	let showPassword = $state(false);
 	let submitted = $state(false);
 
@@ -48,7 +49,7 @@
 		event.preventDefault();
 		submitted = true;
 		if (!canSubmit) return;
-		const ok = await auth.setup(username, password);
+		const ok = await auth.setup(username, password, setupToken);
 		if (ok) await goto('/', { replaceState: true });
 	}
 </script>
@@ -90,6 +91,22 @@
 					</p>
 				{/if}
 			</div>
+
+			{#if auth.setupTokenRequired}
+				<div class="space-y-1.5">
+					<Label for="setup-token">{i18n.t('auth.setup.token')}</Label>
+					<Input
+						id="setup-token"
+						name="setup-token"
+						type="password"
+						bind:value={setupToken}
+						autocomplete="off"
+						placeholder="••••••••"
+						required
+					/>
+					<p class="px-2 text-xs text-muted-foreground">{i18n.t('auth.setup.tokenHint')}</p>
+				</div>
+			{/if}
 
 			<div class="space-y-1.5">
 				<Label for="setup-password">{i18n.t('auth.setup.password')}</Label>

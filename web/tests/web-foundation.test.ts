@@ -1,21 +1,30 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { compile } from 'svelte/compiler';
+// @ts-expect-error node builtins are available in the vitest runtime
+import { readFileSync } from 'node:fs';
+// @ts-expect-error node builtins are available in the vitest runtime
+import { fileURLToPath } from 'node:url';
 import inputSource from '../src/lib/components/Input.svelte?raw';
 import layoutSource from '../src/routes/+layout.svelte?raw';
 import { theme } from '../src/lib/theme.svelte';
-import { clearStoredToken, getStoredToken, setStoredToken } from '../src/lib/api/token';
 import { auth } from '../src/lib/auth.svelte';
-import {
-	authErrorMessage,
-	performLogin,
-	performRestore,
-	type AuthState,
-	type AuthVersionResult
-} from '../src/lib/auth-flow';
 
-function newState(): AuthState {
-	return { token: null, loading: false, error: null };
-}
+const clientSource = readFileSync(
+	fileURLToPath(new URL('../src/lib/api/client.ts', import.meta.url)),
+	'utf8'
+);
+const authStoreSource = readFileSync(
+	fileURLToPath(new URL('../src/lib/auth.svelte.ts', import.meta.url)),
+	'utf8'
+);
+const sseSource = readFileSync(
+	fileURLToPath(new URL('../src/lib/runs/sse.ts', import.meta.url)),
+	'utf8'
+);
+const snapshotDownloadSource = readFileSync(
+	fileURLToPath(new URL('../src/lib/snapshots/download.ts', import.meta.url)),
+	'utf8'
+);
 
 function storageDenied(): never {
 	throw new DOMException('The operation is insecure.', 'SecurityError');
@@ -69,81 +78,27 @@ describe('Input component', () => {
 	});
 });
 
-describe('auth flow', () => {
-	it('sends the supplied token, never an empty value', async () => {
-		const state = newState();
-		const request = vi.fn(async (_token: string): Promise<AuthVersionResult> => ({ status: 200 }));
-		const store = vi.fn();
-		await expect(performLogin(state, '  supplied-token  ', request, store)).resolves.toBe(true);
-		expect(request).toHaveBeenCalledWith('supplied-token');
-		expect(store).toHaveBeenCalledWith('supplied-token');
-		expect(state.token).toBe('supplied-token');
-		expect(state.loading).toBe(false);
-	});
-
-	it('treats an empty-body 401 as a failure', async () => {
-		const state = newState();
-		const store = vi.fn();
-		await expect(performLogin(state, 'bad-token', async () => ({ status: 401 }), store)).resolves.toBe(false);
-		expect(store).not.toHaveBeenCalled();
-		expect(state.token).toBeNull();
-		expect(state.loading).toBe(false);
-		expect(state.error).toBe('Invalid or expired admin token.');
-	});
-
-	it('unwinds loading and reports network failures', async () => {
-		const state = newState();
-		const store = vi.fn();
-		await expect(
-			performLogin(state, 'token', async () => {
-				throw new Error('offline');
-			}, store)
-		).resolves.toBe(false);
-		expect(store).not.toHaveBeenCalled();
-		expect(state.loading).toBe(false);
-		expect(state.error).toContain('Cannot reach the control plane');
-	});
-
-	it('does not store a token after a 5xx response', async () => {
-		const state = newState();
-		const store = vi.fn();
-		await expect(
-			performLogin(state, 'token', async () => ({ status: 503, error: { title: 'Unavailable' } }), store)
-		).resolves.toBe(false);
-		expect(store).not.toHaveBeenCalled();
-		expect(state.loading).toBe(false);
-		expect(state.error).toBe('Unavailable');
-	});
-
-	it('only clears a stored token after a 401 during restore', async () => {
-		const clear401 = vi.fn();
-		const state401 = newState();
-		await performRestore(state401, () => 'stored', clear401, async () => ({ status: 401 }));
-		expect(clear401).toHaveBeenCalledOnce();
-		expect(state401.token).toBeNull();
-		expect(state401.loading).toBe(false);
-
-		const clear500 = vi.fn();
-		const state500 = newState();
-		await performRestore(state500, () => 'stored', clear500, async () => ({ status: 500 }));
-		expect(clear500).not.toHaveBeenCalled();
-		expect(state500.token).toBeNull();
-		expect(state500.loading).toBe(false);
-		expect(state500.error).toContain('HTTP 500');
-
-		const clearNetwork = vi.fn();
-		const stateNetwork = newState();
-		await performRestore(stateNetwork, () => 'stored', clearNetwork, async () => {
-			throw new Error('offline');
-		});
-		expect(clearNetwork).not.toHaveBeenCalled();
-		expect(stateNetwork.loading).toBe(false);
-		expect(stateNetwork.error).toContain('Cannot reach the control plane');
-	});
-
-	it('maps empty-body error statuses without treating them as success', () => {
-		expect(authErrorMessage(401)).toBe('Invalid or expired admin token.');
-		expect(authErrorMessage(503)).toContain('HTTP 503');
+describe('cookie-only auth production code', () => {
+	it('never reads or stores owner tokens in browser storage', () => {
+		for (const [name, source] of Object.entries({
+			clientSource,
+			sseSource,
+			snapshotDownloadSource
+		})) {
+			expect(source, name).not.toContain('localStorage');
+			expect(source, name).not.toContain('drey.admin.token');
+			expect(source, name).not.toContain('getStoredToken');
+		}
+		// Auth init only removes the legacy key once; it never reads or writes it.
+		expect(authStoreSource).toContain('removeItem(LEGACY_TOKEN_KEY)');
+		expect(authStoreSource).not.toContain('getItem');
+		expect(authStoreSource).not.toContain('setItem');
+		expect(authStoreSource).not.toContain('getStoredToken');
+		expect(clientSource).toContain("credentials: 'include'");
+		expect(sseSource).toContain("credentials: 'include'");
+		expect(snapshotDownloadSource).toContain("credentials: 'include'");
+		expect(sseSource).not.toContain('Authorization');
+		expect(snapshotDownloadSource).not.toContain('Authorization');
 	});
 });
 
@@ -205,135 +160,7 @@ describe('theme boot hardening', () => {
 	});
 });
 
-describe('token storage helpers', () => {
-	const originalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
-
-	afterEach(() => {
-		if (originalStorage) {
-			Object.defineProperty(globalThis, 'localStorage', originalStorage);
-		} else {
-			Reflect.deleteProperty(globalThis, 'localStorage');
-		}
-	});
-
-	it('reads, writes and clears the stored token normally', () => {
-		const storage = installStorage();
-
-		setStoredToken('normal-token');
-		expect(storage.getItem('drey.admin.token')).toBe('normal-token');
-		expect(getStoredToken()).toBe('normal-token');
-
-		clearStoredToken();
-		expect(storage.getItem('drey.admin.token')).toBeNull();
-		expect(getStoredToken()).toBeNull();
-	});
-
-	it('treats an unavailable localStorage object as no storage', () => {
-		Object.defineProperty(globalThis, 'localStorage', { value: undefined, configurable: true });
-
-		expect(getStoredToken()).toBeNull();
-		expect(() => setStoredToken('unused')).not.toThrow();
-		expect(() => clearStoredToken()).not.toThrow();
-	});
-
-	it('never throws when resolving the localStorage getter itself throws SecurityError', () => {
-		Object.defineProperty(globalThis, 'localStorage', {
-			get() {
-				storageDenied();
-			},
-			configurable: true
-		});
-
-		expect(getStoredToken()).toBeNull();
-		expect(() => setStoredToken('unused')).not.toThrow();
-		expect(() => clearStoredToken()).not.toThrow();
-	});
-});
-
-describe('auth loading unwinds when storage throws', () => {
-	afterEach(() => {
-		vi.unstubAllGlobals();
-		vi.unstubAllEnvs();
-	});
-
-	it('treats a denied stored-token read as no token, not a network error', async () => {
-		vi.stubGlobal('localStorage', throwingStorage());
-		const state = newState();
-		const request = vi.fn(async (): Promise<AuthVersionResult> => ({ status: 200 }));
-
-		await expect(performRestore(state, getStoredToken, clearStoredToken, request)).resolves.toBeUndefined();
-
-		expect(request).not.toHaveBeenCalled();
-		expect(state.loading).toBe(false);
-		expect(state.token).toBeNull();
-		expect(state.error).toBeNull();
-	});
-
-	it('stays silent when the stored-token callback itself throws SecurityError', async () => {
-		const state = newState();
-		const clear = vi.fn();
-
-		await performRestore(
-			state,
-			() => {
-				throw new DOMException('storage denied', 'SecurityError');
-			},
-			clear,
-			async () => ({ status: 200 })
-		);
-
-		expect(clear).not.toHaveBeenCalled();
-		expect(state.loading).toBe(false);
-		expect(state.token).toBeNull();
-		expect(state.error).toBeNull();
-	});
-
-	it('reports an unexpected stored-token failure as a network error', async () => {
-		const state = newState();
-
-		await performRestore(
-			state,
-			() => {
-				throw new Error('unexpected');
-			},
-			vi.fn(),
-			async () => ({ status: 200 })
-		);
-
-		expect(state.loading).toBe(false);
-		expect(state.error).toContain('Cannot reach the control plane');
-	});
-
-	it('logs out without throwing when storage removal is denied', async () => {
-		vi.resetModules();
-		vi.stubEnv('VITE_API_BASE_URL', 'http://localhost');
-		vi.stubGlobal('localStorage', throwingStorage());
-		const fetchMock = vi.fn(async () => new Response(null, { status: 204 }));
-		vi.stubGlobal('fetch', fetchMock);
-		const { auth: freshAuth } = await import('../src/lib/auth.svelte');
-		freshAuth.token = 'in-memory-token';
-		freshAuth.error = 'previous error';
-
-		await expect(freshAuth.logout()).resolves.toBeUndefined();
-		expect(fetchMock).toHaveBeenCalledOnce();
-		expect(freshAuth.token).toBeNull();
-		expect(freshAuth.error).toBeNull();
-		expect(() => clearStoredToken()).not.toThrow();
-	});
-
-	it('falls back to an in-memory session when persisting the token is denied', async () => {
-		vi.stubGlobal('localStorage', throwingStorage());
-		const state = newState();
-
-		await expect(performLogin(state, 'token', async () => ({ status: 200 }), setStoredToken)).resolves.toBe(true);
-
-		expect(state.loading).toBe(false);
-		expect(state.token).toBe('token');
-		expect(getStoredToken()).toBeNull();
-	});
-});
-
-describe('API client auth middleware', () => {
+describe('API client cookie middleware', () => {
 	beforeEach(() => {
 		vi.unstubAllGlobals();
 		vi.unstubAllEnvs();
@@ -341,16 +168,34 @@ describe('API client auth middleware', () => {
 		vi.stubEnv('VITE_API_BASE_URL', 'http://localhost');
 	});
 
-	it('keeps an explicit Authorization header even with a stale stored token', async () => {
+	it('sends credentials include and ignores stale localStorage tokens', async () => {
 		const storage = installStorage();
 		storage.setItem('drey.admin.token', 'stale-token');
-		const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-			const request = new Request(input, init);
-			return new Response(JSON.stringify({ component: 'drey-server', version: 'test', go_version: 'go' }), {
-				status: 200,
-				headers: { 'content-type': 'application/json' }
-			});
-		});
+		const fetchMock = vi.fn(
+			async (_input: RequestInfo | URL, _init?: RequestInit) =>
+				new Response(JSON.stringify({ component: 'drey-server', version: 'test', go_version: 'go' }), {
+					status: 200,
+					headers: { 'content-type': 'application/json' }
+				})
+		);
+		vi.stubGlobal('fetch', fetchMock);
+		const { api } = await import('../src/lib/api/client');
+
+		await api.GET('/api/v1/version');
+		const sent = fetchMock.mock.calls[0]?.[0] as Request;
+		expect(sent.credentials).toBe('include');
+		expect(sent.headers.get('Authorization')).toBeNull();
+		expect(sent.url).toBe('http://localhost/api/v1/version');
+	});
+
+	it('keeps an explicit Authorization header when supplied by a caller', async () => {
+		const fetchMock = vi.fn(
+			async (_input: RequestInfo | URL, _init?: RequestInit) =>
+				new Response(JSON.stringify({ component: 'drey-server', version: 'test', go_version: 'go' }), {
+					status: 200,
+					headers: { 'content-type': 'application/json' }
+				})
+		);
 		vi.stubGlobal('fetch', fetchMock);
 		const { api } = await import('../src/lib/api/client');
 
@@ -359,29 +204,149 @@ describe('API client auth middleware', () => {
 		expect(sent.headers.get('Authorization')).toBe('Bearer supplied-token');
 	});
 
-	it('clears the stored token and invokes the unauthorized handler on 401', async () => {
-		const storage = installStorage();
-		storage.setItem('drey.admin.token', 'stale-token');
+	it('invokes the unauthorized handler on 401 but not on 5xx', async () => {
 		const unauthorized = vi.fn();
-		vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 401 })));
+		const fetchMock = vi.fn(async () => new Response(null, { status: 401 }));
+		vi.stubGlobal('fetch', fetchMock);
 		const { api, setUnauthorizedHandler } = await import('../src/lib/api/client');
 		setUnauthorizedHandler(unauthorized);
 
-		await api.GET('/api/v1/version', { headers: { Authorization: 'Bearer stale-token' } });
-		expect(storage.getItem('drey.admin.token')).toBeNull();
+		await api.GET('/api/v1/version');
 		expect(unauthorized).toHaveBeenCalledOnce();
+
+		unauthorized.mockClear();
+		fetchMock.mockResolvedValue(new Response(null, { status: 503 }));
+		await api.GET('/api/v1/version');
+		expect(unauthorized).not.toHaveBeenCalled();
 	});
 
-	it('does not clear the stored token on 5xx', async () => {
-		const storage = installStorage();
-		storage.setItem('drey.admin.token', 'stored-token');
+	it('does not treat a 401 from login as an expired session', async () => {
 		const unauthorized = vi.fn();
-		vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 503 })));
+		const fetchMock = vi.fn(
+			async () =>
+				new Response(JSON.stringify({ title: 'Unauthorized', detail: 'invalid' }), {
+					status: 401,
+					headers: { 'content-type': 'application/json' }
+				})
+		);
+		vi.stubGlobal('fetch', fetchMock);
 		const { api, setUnauthorizedHandler } = await import('../src/lib/api/client');
 		setUnauthorizedHandler(unauthorized);
 
-		await api.GET('/api/v1/version', { headers: { Authorization: 'Bearer stored-token' } });
-		expect(storage.getItem('drey.admin.token')).toBe('stored-token');
+		await api.POST('/api/v1/auth/login', { body: { username: 'owner', password: 'wrong' } });
 		expect(unauthorized).not.toHaveBeenCalled();
 	});
 });
+
+describe('AuthStore cookie flow', () => {
+	beforeEach(() => {
+		vi.unstubAllGlobals();
+		vi.unstubAllEnvs();
+		vi.resetModules();
+		vi.stubEnv('VITE_API_BASE_URL', 'http://localhost');
+	});
+
+	afterEach(() => {
+		vi.unstubAllGlobals();
+	});
+
+	it('restores auth status, removes legacy stored token and exposes setup token requirement', async () => {
+		const storage = installStorage();
+		storage.setItem('drey.admin.token', 'stale-legacy-token');
+		const fetchMock = vi.fn(
+			async (_input: RequestInfo | URL, _init?: RequestInit) =>
+				new Response(
+					JSON.stringify({
+						initialized: true,
+						auth_enabled: true,
+						setup_token_required: true,
+						authenticated: true,
+						username: 'owner'
+					}),
+					{ status: 200, headers: { 'content-type': 'application/json' } }
+				)
+		);
+		vi.stubGlobal('fetch', fetchMock);
+		const { auth: freshAuth } = await import('../src/lib/auth.svelte');
+		await freshAuth.restore();
+		expect(freshAuth.loading).toBe(false);
+		expect(freshAuth.initialized).toBe(true);
+		expect(freshAuth.setupTokenRequired).toBe(true);
+		expect(freshAuth.authenticated).toBe(true);
+		expect(freshAuth.username).toBe('owner');
+		expect(storage.getItem('drey.admin.token')).toBeNull();
+		const sent = fetchMock.mock.calls[0]?.[0] as Request;
+		expect(sent.credentials).toBe('include');
+	});
+
+	it('submits setup token and relies on the cookie session without storing a token', async () => {
+		let body: Record<string, unknown> = {};
+		let credentials = '';
+		const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+			const request = new Request(input, init);
+			body = JSON.parse(await request.text()) as Record<string, unknown>;
+			credentials = request.credentials;
+			return new Response(JSON.stringify({ username: 'owner' }), {
+				status: 200,
+				headers: { 'content-type': 'application/json' }
+			});
+		});
+		vi.stubGlobal('fetch', fetchMock);
+		vi.stubGlobal('localStorage', throwingStorage());
+		const { auth: freshAuth } = await import('../src/lib/auth.svelte');
+
+		await expect(freshAuth.setup('owner', 'owner-password-123', ' setup-secret ')).resolves.toBe(true);
+		expect(body).toEqual({
+			username: 'owner',
+			password: 'owner-password-123',
+			setup_token: 'setup-secret'
+		});
+		expect(credentials).toBe('include');
+		expect(freshAuth.authenticated).toBe(true);
+		expect(freshAuth.username).toBe('owner');
+	});
+
+	it('logs out through the cookie endpoint and clears local state', async () => {
+		vi.stubGlobal('localStorage', throwingStorage());
+		const fetchMock = vi.fn(
+			async (_input: RequestInfo | URL, _init?: RequestInit) =>
+				new Response(JSON.stringify({}), {
+					status: 200,
+					headers: { 'content-type': 'application/json' }
+				})
+		);
+		vi.stubGlobal('fetch', fetchMock);
+		const { auth: freshAuth } = await import('../src/lib/auth.svelte');
+		freshAuth.authenticated = true;
+		freshAuth.username = 'owner';
+		freshAuth.error = 'previous error';
+
+		await expect(freshAuth.logout()).resolves.toBeUndefined();
+		expect(fetchMock).toHaveBeenCalledOnce();
+		const sent = fetchMock.mock.calls[0]?.[0] as Request;
+		expect(sent.credentials).toBe('include');
+		expect(freshAuth.authenticated).toBe(false);
+		expect(freshAuth.username).toBe('');
+		expect(freshAuth.error).toBeNull();
+		expect(freshAuth.loading).toBe(false);
+	});
+
+	it('maps auth errors to stable error codes', async () => {
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(
+				async () =>
+					new Response(JSON.stringify({ detail: 'too many login attempts; try again later' }), {
+						status: 429,
+						headers: { 'content-type': 'application/problem+json' }
+					})
+			)
+		);
+		const { auth: freshAuth } = await import('../src/lib/auth.svelte');
+		await expect(freshAuth.login('owner', 'wrong-password')).resolves.toBe(false);
+		expect(freshAuth.error).toBe('auth.error.rateLimited');
+	});
+});
+
+// Keep the exported singleton referenced so tree-shaking does not mask wiring.
+void auth;

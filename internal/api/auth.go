@@ -9,10 +9,11 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
+	"net"
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -22,19 +23,13 @@ import (
 )
 
 const (
-	// EnvAdminToken holds the single-admin bearer token directly.
-	EnvAdminToken = "DREY_ADMIN_TOKEN"
-	// EnvAdminTokenFile points at a file holding the admin bearer token.
-	EnvAdminTokenFile = "DREY_ADMIN_TOKEN_FILE"
+	// EnvSetupToken optionally gates the first-run owner setup endpoint.
+	EnvSetupToken = "DREY_SETUP_TOKEN"
 
 	// SessionCookieName is the HttpOnly cookie holding the owner session token.
 	SessionCookieName = "drey_session"
 
-	// maxAdminTokenFileBytes bounds how much is read from EnvAdminTokenFile.
-	maxAdminTokenFileBytes = 4096
-	// minAdminTokenBytes is the minimum length accepted for an admin token.
-	minAdminTokenBytes = 16
-	// bearerScheme is the Authorization scheme used by the admin token.
+	// bearerScheme is the Authorization scheme used by owner sessions and PATs.
 	bearerScheme = "bearer"
 
 	// minOwnerPasswordBytes is the minimum accepted owner password length.
@@ -49,73 +44,157 @@ const (
 	// failure timing does not reveal whether the account exists. It hashes the
 	// placeholder "drey-invalid-password-placeholder" with bcrypt cost 10.
 	dummyPasswordHash = "$2a$10$0orT6O1OolbHbUa4j5CTvOdAOaly8BePQUzx23yqUD14/NCR6SHE6"
+
+	// loginRateLimit is the number of failed login attempts allowed per IP in
+	// loginRateWindow before returning 429.
+	loginRateLimit = 10
+	// loginRateWindow is the rolling rate-limit window.
+	loginRateWindow = time.Minute
 )
 
-// LoadAdminTokenFromEnv resolves the single-admin bearer token from
-// DREY_ADMIN_TOKEN or DREY_ADMIN_TOKEN_FILE.
-//
-// An empty token means "authentication disabled" and is returned as ("", nil).
-// Configuring both sources at once is rejected. The file is read through a
-// bounded reader and the token is trimmed, so a trailing newline from
-// `openssl rand -hex 32 > token.txt` is accepted. The token is never logged.
-func LoadAdminTokenFromEnv(getenv func(string) string, openFile func(string) (io.ReadCloser, error)) (string, error) {
+// LoadSetupTokenFromEnv resolves the optional DREY_SETUP_TOKEN gate. An empty
+// value disables the gate. The token is never logged.
+func LoadSetupTokenFromEnv(getenv func(string) string) (string, error) {
 	if getenv == nil {
 		getenv = os.Getenv
 	}
-	if openFile == nil {
-		openFile = func(path string) (io.ReadCloser, error) { return os.Open(path) }
-	}
-	inline := strings.TrimSpace(getenv(EnvAdminToken))
-	path := strings.TrimSpace(getenv(EnvAdminTokenFile))
-	switch {
-	case inline == "" && path == "":
+	token := strings.TrimSpace(getenv(EnvSetupToken))
+	if token == "" {
 		return "", nil
-	case inline != "" && path != "":
-		return "", fmt.Errorf("set only one of %s or %s", EnvAdminToken, EnvAdminTokenFile)
-	case inline != "":
-		return validateAdminToken(inline)
-	}
-
-	file, err := openFile(path)
-	if err != nil {
-		return "", fmt.Errorf("cannot open admin token file: %v", err)
-	}
-	defer func() { _ = file.Close() }()
-	material, err := io.ReadAll(io.LimitReader(file, maxAdminTokenFileBytes+1))
-	if err != nil {
-		return "", fmt.Errorf("cannot read admin token file: %v", err)
-	}
-	if len(material) > maxAdminTokenFileBytes {
-		return "", fmt.Errorf("admin token file exceeds %d bytes", maxAdminTokenFileBytes)
-	}
-	return validateAdminToken(strings.TrimSpace(string(material)))
-}
-
-func validateAdminToken(token string) (string, error) {
-	if len(token) < minAdminTokenBytes {
-		return "", fmt.Errorf("admin token must be at least %d bytes; generate one with `openssl rand -hex 32` and set %s or %s",
-			minAdminTokenBytes, EnvAdminToken, EnvAdminTokenFile)
 	}
 	if hasControlChars(token) {
-		return "", fmt.Errorf("admin token must not contain control characters; use a single line from `openssl rand -hex 32`")
+		return "", fmt.Errorf("%s must not contain control characters", EnvSetupToken)
 	}
 	return token, nil
 }
 
-func hashAdminToken(token string) [sha256.Size]byte {
+func hashSetupToken(token string) [sha256.Size]byte {
 	return sha256.Sum256([]byte(token))
+}
+
+// requestMeta is per-request transport metadata needed by auth handlers. It
+// carries no credentials.
+type requestMeta struct {
+	Secure   bool
+	ClientIP string
+}
+
+type requestMetaContextKey struct{}
+
+func withRequestMeta(ctx context.Context, meta requestMeta) context.Context {
+	return context.WithValue(ctx, requestMetaContextKey{}, meta)
+}
+
+func requestMetaFrom(ctx context.Context) requestMeta {
+	meta, _ := ctx.Value(requestMetaContextKey{}).(requestMeta)
+	return meta
+}
+
+// isSecureRequest reports whether the browser reached us over HTTPS, either
+// directly or through a trusted reverse proxy setting X-Forwarded-Proto.
+func isSecureRequest(r *http.Request) bool {
+	if r.TLS != nil || strings.EqualFold(r.URL.Scheme, "https") {
+		return true
+	}
+	forwarded := r.Header.Get("X-Forwarded-Proto")
+	if comma := strings.IndexByte(forwarded, ','); comma >= 0 {
+		forwarded = forwarded[:comma]
+	}
+	return strings.EqualFold(strings.TrimSpace(forwarded), "https")
+}
+
+func clientIP(r *http.Request) string {
+	remote := strings.TrimSpace(r.RemoteAddr)
+	if host, _, err := net.SplitHostPort(remote); err == nil {
+		host = strings.TrimSpace(host)
+		if host != "" {
+			return host
+		}
+	}
+	if remote == "" {
+		return "unknown"
+	}
+	return remote
+}
+
+// loginRateLimiter is a lightweight in-memory failed-login limiter keyed by IP.
+type loginRateLimiter struct {
+	mu       sync.Mutex
+	attempts map[string][]time.Time
+	limit    int
+	window   time.Duration
+	now      func() time.Time
+}
+
+func newLoginRateLimiter(limit int, window time.Duration) *loginRateLimiter {
+	return &loginRateLimiter{
+		attempts: make(map[string][]time.Time),
+		limit:    limit,
+		window:   window,
+		now:      time.Now,
+	}
+}
+
+func (l *loginRateLimiter) currentTime() time.Time {
+	if l.now != nil {
+		return l.now()
+	}
+	return time.Now()
+}
+
+func (l *loginRateLimiter) pruneLocked(key string, now time.Time) []time.Time {
+	cutoff := now.Add(-l.window)
+	existing := l.attempts[key]
+	kept := existing[:0]
+	for _, at := range existing {
+		if at.After(cutoff) {
+			kept = append(kept, at)
+		}
+	}
+	if len(kept) == 0 {
+		delete(l.attempts, key)
+		return nil
+	}
+	l.attempts[key] = kept
+	return kept
+}
+
+func (l *loginRateLimiter) Blocked(key string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := l.currentTime()
+	kept := l.pruneLocked(key, now)
+	return len(kept) >= l.limit
+}
+
+func (l *loginRateLimiter) RecordFailure(key string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := l.currentTime()
+	kept := l.pruneLocked(key, now)
+	kept = append(kept, now)
+	l.attempts[key] = kept
+	// Opportunistic cleanup so a spray of spoofed IPs cannot grow unbounded.
+	if len(l.attempts) > 1024 {
+		for candidate := range l.attempts {
+			l.pruneLocked(candidate, now)
+		}
+	}
 }
 
 // requestAuth is the authenticated identity resolved by requireAdmin for one
 // request. It never stores plaintext tokens or hashes in logs or responses.
 type requestAuth struct {
 	Authenticated   bool
-	ViaAdminToken   bool
+	ViaBearer       bool
+	ViaCookie       bool
+	ViaPAT          bool
 	Username        string
 	SessionID       string
-	SessionToken    string // raw cookie/bearer token for logout revocation
+	SessionToken    string // hashed owner session token for logout revocation
+	PATID           string
 	CookieSessionID string
-	CookieToken     string
+	CookieToken     string // hashed cookie session token for logout revocation
 }
 
 type requestAuthContextKey struct{}
@@ -146,18 +225,37 @@ func isLogoutRequest(r *http.Request) bool {
 	return r.Method == http.MethodPost && r.URL.Path == apiPrefix+"/auth/logout"
 }
 
+func isOwnerAPITokenRoute(path string) bool {
+	return path == apiPrefix+"/auth/tokens" || strings.HasPrefix(path, apiPrefix+"/auth/tokens/")
+}
+
+func isPublicAuthMutation(r *http.Request) bool {
+	if r.Method != http.MethodPost {
+		return false
+	}
+	switch r.URL.Path {
+	case apiPrefix + "/auth/setup", apiPrefix + "/auth/login":
+		return true
+	default:
+		return false
+	}
+}
+
 // requireAdmin enforces authentication on /api/v1 requests. Authentication is
-// active when either DREY_ADMIN_TOKEN/DREY_ADMIN_TOKEN_FILE is configured or
-// the single owner account has been initialized. It accepts:
-//   - Authorization: Bearer <DREY_ADMIN_TOKEN>
-//   - Authorization: Bearer <owner session token>
+// active once the single owner account has been initialized. It accepts:
 //   - Cookie: drey_session=<owner session token>
+//   - Authorization: Bearer <owner session token>
+//   - Authorization: Bearer drey_pat_<personal access token>
 //
 // The schema-only OpenAPI document routes, the public auth status/setup/login
 // endpoints, /docs and the Agent WebSocket (which authenticates with its own
 // drey_ag_ token) are the only deliberate exceptions.
 func (s *Server) requireAdmin(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r = r.WithContext(withRequestMeta(r.Context(), requestMeta{
+			Secure:   isSecureRequest(r),
+			ClientIP: clientIP(r),
+		}))
 		if !underAPIPrefix(r.URL.Path) {
 			next.ServeHTTP(w, r)
 			return
@@ -186,9 +284,49 @@ func (s *Server) requireAdmin(next http.Handler) http.Handler {
 			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 			return
 		}
-		authRequired := s.tokenAuthConfigured || initialized
-		if (authRequired || isLogoutRequest(r)) && !info.Authenticated {
+		// Owner API token management is never available before setup and always
+		// requires an authenticated owner identity.
+		if isOwnerAPITokenRoute(r.URL.Path) && (!initialized || !info.Authenticated) {
 			writeUnauthorized(w)
+			return
+		}
+		// DREY_SETUP_TOKEN is the bootstrap secret. Until the owner exists it
+		// gates every non-public /api/v1 route, not just POST /auth/setup.
+		if !initialized && s.setupTokenConfigured {
+			writeUnauthorized(w)
+			return
+		}
+		if (initialized || isLogoutRequest(r)) && !info.Authenticated {
+			writeUnauthorized(w)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// cookieCrossOriginProtection applies Go's stdlib CSRF protection to mutating
+// /api/v1 requests authenticated only by the session cookie. Bearer/PAT
+// requests, safe methods, /hooks/*, /rest/* and the Agent WebSocket are never
+// blocked.
+func (s *Server) cookieCrossOriginProtection(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !underAPIPrefix(r.URL.Path) || isAgentWebSocketRequest(r) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		switch r.Method {
+		case http.MethodGet, http.MethodHead, http.MethodOptions:
+			next.ServeHTTP(w, r)
+			return
+		}
+		info := requestAuthFrom(r.Context())
+		cookieAuthenticated := info.Authenticated && info.ViaCookie && !info.ViaBearer
+		if !isPublicAuthMutation(r) && !cookieAuthenticated {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if err := s.crossOrigin.Check(r); err != nil {
+			writeError(w, http.StatusForbidden, "cross_origin_forbidden", "cross-origin request rejected")
 			return
 		}
 		next.ServeHTTP(w, r)
@@ -198,26 +336,29 @@ func (s *Server) requireAdmin(next http.Handler) http.Handler {
 func (s *Server) resolveRequestAuth(ctx context.Context, r *http.Request) (requestAuth, error) {
 	var info requestAuth
 
-	// Admin bearer token. Constant-time comparison against the configured hash.
-	if token, ok := bearerToken(r); ok && s.tokenAuthConfigured {
-		candidate := hashAdminToken(token)
-		if subtle.ConstantTimeCompare(candidate[:], s.adminTokenHash[:]) == 1 {
-			info.Authenticated = true
-			info.ViaAdminToken = true
-		}
-	}
-
-	// Owner session via Bearer. Skip when the bearer already matched the admin
-	// token so the admin token is never looked up as a session hash. Only an
-	// invalid or expired session means "not authenticated"; any other store
-	// error (for example a transient SQLITE_BUSY) propagates so middleware logs
-	// it and returns 500 instead of masking it as a 401.
-	if !info.ViaAdminToken {
-		if token, ok := bearerToken(r); ok {
+	if token, ok := bearerToken(r); ok {
+		if strings.HasPrefix(token, store.OwnerAPITokenScheme) {
+			pat, err := s.store.VerifyOwnerAPIToken(ctx, token)
+			switch {
+			case err == nil:
+				info.Authenticated = true
+				info.ViaBearer = true
+				info.ViaPAT = true
+				info.PATID = pat.ID
+				if err := s.store.TouchOwnerAPIToken(ctx, pat.ID, time.Now()); err != nil {
+					s.logger.Error("touch owner API token", "error", err)
+				}
+			case isTokenRejection(err):
+				// Fall through to cookie authentication or 401.
+			default:
+				return requestAuth{}, fmt.Errorf("verify owner API token: %w", err)
+			}
+		} else {
 			session, username, err := s.verifyOwnerSessionToken(ctx, token)
 			switch {
 			case err == nil:
 				info.Authenticated = true
+				info.ViaBearer = true
 				info.Username = username
 				info.SessionID = session.ID
 				info.SessionToken = session.TokenHash
@@ -229,8 +370,8 @@ func (s *Server) resolveRequestAuth(ctx context.Context, r *http.Request) (reque
 		}
 	}
 
-	// Owner session via the drey_session cookie. Resolve it even when the admin
-	// bearer token authenticated the request so logout can revoke both.
+	// Owner session via the drey_session cookie. Resolve it even when a bearer
+	// token authenticated the request so logout can revoke both sessions.
 	if cookie, err := r.Cookie(SessionCookieName); err == nil && strings.TrimSpace(cookie.Value) != "" {
 		token := strings.TrimSpace(cookie.Value)
 		session, username, err := s.verifyOwnerSessionToken(ctx, token)
@@ -238,6 +379,7 @@ func (s *Server) resolveRequestAuth(ctx context.Context, r *http.Request) (reque
 		case err == nil:
 			info.CookieSessionID = session.ID
 			info.CookieToken = session.TokenHash
+			info.ViaCookie = true
 			if !info.Authenticated {
 				info.Authenticated = true
 				info.Username = username
@@ -251,6 +393,14 @@ func (s *Server) resolveRequestAuth(ctx context.Context, r *http.Request) (reque
 		}
 	}
 
+	if info.ViaPAT && info.Username == "" {
+		if account, err := s.store.GetOwnerAccount(ctx); err == nil {
+			info.Username = account.Username
+		} else if !errors.Is(err, store.ErrNotFound) {
+			return requestAuth{}, fmt.Errorf("load owner account: %w", err)
+		}
+	}
+
 	return info, nil
 }
 
@@ -258,6 +408,10 @@ func (s *Server) resolveRequestAuth(ctx context.Context, r *http.Request) (reque
 // unauthenticated outcome rather than a store failure.
 func isSessionRejection(err error) bool {
 	return errors.Is(err, store.ErrSessionInvalid) || errors.Is(err, store.ErrSessionExpired)
+}
+
+func isTokenRejection(err error) bool {
+	return errors.Is(err, store.ErrTokenInvalid) || errors.Is(err, store.ErrTokenRevoked)
 }
 
 func (s *Server) verifyOwnerSessionToken(ctx context.Context, token string) (*store.OwnerSession, string, error) {
@@ -284,8 +438,8 @@ func underAPIPrefix(path string) bool {
 
 // isPublicOpenAPIDocumentRequest reports whether r targets one of Huma's
 // schema-only OpenAPI document routes. These documents contain no secrets and
-// must be readable by the public /docs UI, which cannot attach the admin Bearer
-// token. Exact path matching keeps every other /api/v1 route protected.
+// must be readable by the public /docs UI. Exact path matching keeps every other
+// /api/v1 route protected.
 func isPublicOpenAPIDocumentRequest(r *http.Request) bool {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		return false
@@ -303,8 +457,7 @@ func isPublicOpenAPIDocumentRequest(r *http.Request) bool {
 
 // isAgentWebSocketRequest reports whether r targets the Agent WebSocket
 // endpoint. That endpoint authenticates with its own drey_ag_ Bearer token, so
-// it bypasses the human/admin bearer token middleware and is guarded inside
-// the agenthub Hub instead.
+// it bypasses the human auth middleware and is guarded inside the agenthub Hub.
 func isAgentWebSocketRequest(r *http.Request) bool {
 	return r.Method == http.MethodGet && r.URL.Path == apiPrefix+"/agents/ws"
 }
@@ -321,17 +474,17 @@ func bearerToken(r *http.Request) (string, bool) {
 
 func writeUnauthorized(w http.ResponseWriter) {
 	w.Header().Set("WWW-Authenticate", `Bearer realm="drey"`)
-	writeError(w, http.StatusUnauthorized, "unauthorized", "invalid or missing admin token")
+	writeError(w, http.StatusUnauthorized, "unauthorized", "invalid or missing credentials")
 }
 
 // --- owner auth API ---------------------------------------------------------
 
 type authStatusResponse struct {
-	Initialized         bool   `json:"initialized"`
-	AuthEnabled         bool   `json:"auth_enabled"`
-	TokenAuthConfigured bool   `json:"token_auth_configured"`
-	Authenticated       bool   `json:"authenticated"`
-	Username            string `json:"username"`
+	Initialized        bool   `json:"initialized"`
+	AuthEnabled        bool   `json:"auth_enabled"`
+	SetupTokenRequired bool   `json:"setup_token_required"`
+	Authenticated      bool   `json:"authenticated"`
+	Username           string `json:"username"`
 }
 
 type authStatusOutput struct{ Body authStatusResponse }
@@ -341,13 +494,22 @@ type authCredentialsRequest struct {
 	Password string `json:"password"`
 }
 
+type authSetupRequest struct {
+	Username   string `json:"username"`
+	Password   string `json:"password"`
+	SetupToken string `json:"setup_token,omitempty"`
+}
+
+type authSetupInput struct {
+	Body authSetupRequest
+}
+
 type authCredentialsInput struct {
 	Body authCredentialsRequest
 }
 
 type authSessionResponse struct {
 	Username string `json:"username"`
-	Token    string `json:"token"`
 }
 
 type authSessionOutput struct {
@@ -356,6 +518,20 @@ type authSessionOutput struct {
 }
 
 type authLogoutOutput struct {
+	SetCookie []http.Cookie `header:"Set-Cookie"`
+	Body      struct{}
+}
+
+type authPasswordRequest struct {
+	CurrentPassword string `json:"current_password"`
+	NewPassword     string `json:"new_password"`
+}
+
+type authPasswordInput struct {
+	Body authPasswordRequest
+}
+
+type authPasswordOutput struct {
 	SetCookie []http.Cookie `header:"Set-Cookie"`
 	Body      struct{}
 }
@@ -391,11 +567,19 @@ func (s *Server) registerAuthOperations(api huma.API) {
 		Summary:     "Sign out and revoke the current session",
 		Tags:        []string{"auth"},
 	}, s.logoutOwner)
+	huma.Register(api, huma.Operation{
+		OperationID:  "changeOwnerPassword",
+		Method:       http.MethodPost,
+		Path:         apiPrefix + "/auth/password",
+		Summary:      "Change the owner password and revoke all sessions",
+		Tags:         []string{"auth"},
+		MaxBodyBytes: MaxRequestBodyBytes,
+	}, s.changeOwnerPassword)
+	s.registerOwnerTokenOperations(api)
 }
 
 func (s *Server) getAuthStatus(ctx context.Context, _ *struct{}) (*authStatusOutput, error) {
 	initialized := false
-	username := ""
 	account, err := s.store.GetOwnerAccount(ctx)
 	switch {
 	case err == nil:
@@ -405,26 +589,39 @@ func (s *Server) getAuthStatus(ctx context.Context, _ *struct{}) (*authStatusOut
 		return nil, apiError(err)
 	}
 	info := requestAuthFrom(ctx)
+	username := ""
 	if info.Authenticated && account != nil {
 		username = account.Username
 	}
-	authEnabled := s.tokenAuthConfigured || initialized
 	return &authStatusOutput{Body: authStatusResponse{
-		Initialized:         initialized,
-		AuthEnabled:         authEnabled,
-		TokenAuthConfigured: s.tokenAuthConfigured,
-		Authenticated:       info.Authenticated,
-		Username:            username,
+		Initialized:        initialized,
+		AuthEnabled:        initialized,
+		SetupTokenRequired: s.setupTokenConfigured,
+		Authenticated:      info.Authenticated,
+		Username:           username,
 	}}, nil
 }
 
-func (s *Server) setupOwner(ctx context.Context, in *authCredentialsInput) (*authSessionOutput, error) {
+func (s *Server) setupOwner(ctx context.Context, in *authSetupInput) (*authSessionOutput, error) {
+	meta := requestMetaFrom(ctx)
+	if s.loginLimiter.Blocked(meta.ClientIP) {
+		return nil, huma.Error429TooManyRequests("too many setup attempts; try again later")
+	}
+	s.authMu.Lock()
+	defer s.authMu.Unlock()
 	initialized, err := s.store.IsOwnerInitialized(ctx)
 	if err != nil {
 		return nil, apiError(err)
 	}
 	if initialized {
 		return nil, huma.Error409Conflict("owner account is already initialized")
+	}
+	if s.setupTokenConfigured {
+		provided := hashSetupToken(in.Body.SetupToken)
+		if subtle.ConstantTimeCompare(provided[:], s.setupTokenHash[:]) != 1 {
+			s.loginLimiter.RecordFailure(meta.ClientIP)
+			return nil, huma.Error403Forbidden("invalid setup token")
+		}
 	}
 	username := strings.TrimSpace(in.Body.Username)
 	if username == "" {
@@ -462,12 +659,22 @@ func (s *Server) setupOwner(ctx context.Context, in *authCredentialsInput) (*aut
 		Detail:       map[string]any{"username": account.Username},
 	})
 	return &authSessionOutput{
-		SetCookie: []http.Cookie{newSessionCookie(token, expiresAt)},
-		Body:      authSessionResponse{Username: account.Username, Token: token},
+		SetCookie: []http.Cookie{newSessionCookie(token, expiresAt, meta.Secure)},
+		Body:      authSessionResponse{Username: account.Username},
 	}, nil
 }
 
 func (s *Server) loginOwner(ctx context.Context, in *authCredentialsInput) (*authSessionOutput, error) {
+	meta := requestMetaFrom(ctx)
+	if s.loginLimiter.Blocked(meta.ClientIP) {
+		return nil, huma.Error429TooManyRequests("too many login attempts; try again later")
+	}
+	s.authMu.Lock()
+	defer s.authMu.Unlock()
+	fail := func() (*authSessionOutput, error) {
+		s.loginLimiter.RecordFailure(meta.ClientIP)
+		return nil, huma.Error401Unauthorized("invalid username or password")
+	}
 	username := strings.TrimSpace(in.Body.Username)
 	password := in.Body.Password
 	account, err := s.store.GetOwnerAccount(ctx)
@@ -478,14 +685,14 @@ func (s *Server) loginOwner(ctx context.Context, in *authCredentialsInput) (*aut
 		// Burn a bcrypt comparison so unknown-account timing matches a wrong
 		// password, and always return the same 401.
 		_ = bcrypt.CompareHashAndPassword([]byte(dummyPasswordHash), []byte(password))
-		return nil, huma.Error401Unauthorized("invalid username or password")
+		return fail()
 	}
 	if username == "" || username != account.Username {
 		_ = bcrypt.CompareHashAndPassword([]byte(dummyPasswordHash), []byte(password))
-		return nil, huma.Error401Unauthorized("invalid username or password")
+		return fail()
 	}
 	if err := bcrypt.CompareHashAndPassword([]byte(account.PasswordHash), []byte(password)); err != nil {
-		return nil, huma.Error401Unauthorized("invalid username or password")
+		return fail()
 	}
 	token, expiresAt, err := s.issueOwnerSession(ctx, account.Username)
 	if err != nil {
@@ -502,8 +709,8 @@ func (s *Server) loginOwner(ctx context.Context, in *authCredentialsInput) (*aut
 		Detail:       map[string]any{"username": account.Username},
 	})
 	return &authSessionOutput{
-		SetCookie: []http.Cookie{newSessionCookie(token, expiresAt)},
-		Body:      authSessionResponse{Username: account.Username, Token: token},
+		SetCookie: []http.Cookie{newSessionCookie(token, expiresAt, meta.Secure)},
+		Body:      authSessionResponse{Username: account.Username},
 	}, nil
 }
 
@@ -537,7 +744,48 @@ func (s *Server) logoutOwner(ctx context.Context, _ *struct{}) (*authLogoutOutpu
 		Detail:       map[string]any{},
 	})
 	return &authLogoutOutput{
-		SetCookie: []http.Cookie{clearSessionCookie()},
+		SetCookie: []http.Cookie{clearSessionCookie(requestMetaFrom(ctx).Secure)},
+		Body:      struct{}{},
+	}, nil
+}
+
+// changeOwnerPassword verifies the current password, updates the bcrypt hash
+// and atomically revokes every existing owner session. The current session is
+// revoked too: the caller receives a cleared cookie and must sign in again with
+// the new password.
+func (s *Server) changeOwnerPassword(ctx context.Context, in *authPasswordInput) (*authPasswordOutput, error) {
+	s.authMu.Lock()
+	defer s.authMu.Unlock()
+	account, err := s.store.GetOwnerAccount(ctx)
+	if err != nil {
+		return nil, apiError(err)
+	}
+	if err := bcrypt.CompareHashAndPassword([]byte(account.PasswordHash), []byte(in.Body.CurrentPassword)); err != nil {
+		return nil, huma.Error401Unauthorized("current password is incorrect")
+	}
+	if err := validateOwnerPassword(in.Body.NewPassword); err != nil {
+		return nil, huma.Error400BadRequest(err.Error())
+	}
+	passwordHash, err := bcrypt.GenerateFromPassword([]byte(in.Body.NewPassword), bcrypt.DefaultCost)
+	if err != nil {
+		return nil, huma.Error400BadRequest("password could not be hashed")
+	}
+	updated, revocations, err := s.store.UpdateOwnerPasswordAndRevokeSessions(ctx, string(passwordHash))
+	if err != nil {
+		return nil, apiError(err)
+	}
+	s.recordAudit(ctx, store.RecordAuditParams{
+		Actor:        updated.Username,
+		Action:       "owner.password_change",
+		ResourceType: "owner_account",
+		ResourceID:   "1",
+		ResourceName: updated.Username,
+		Trigger:      store.AuditTriggerManual,
+		Status:       store.AuditStatusSucceeded,
+		Detail:       map[string]any{"revoked_sessions": revocations},
+	})
+	return &authPasswordOutput{
+		SetCookie: []http.Cookie{clearSessionCookie(requestMetaFrom(ctx).Secure)},
 		Body:      struct{}{},
 	}, nil
 }
@@ -583,25 +831,27 @@ func hashOwnerSessionToken(token string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func newSessionCookie(token string, expiresAt time.Time) http.Cookie {
+func newSessionCookie(token string, expiresAt time.Time, secure bool) http.Cookie {
 	return http.Cookie{
 		Name:     SessionCookieName,
 		Value:    token,
 		Path:     "/",
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
+		Secure:   secure,
 		Expires:  expiresAt.UTC(),
 		MaxAge:   int(ownerSessionTTL / time.Second),
 	}
 }
 
-func clearSessionCookie() http.Cookie {
+func clearSessionCookie(secure bool) http.Cookie {
 	return http.Cookie{
 		Name:     SessionCookieName,
 		Value:    "",
 		Path:     "/",
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
+		Secure:   secure,
 		Expires:  time.Unix(1, 0).UTC(),
 		MaxAge:   -1,
 	}

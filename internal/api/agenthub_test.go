@@ -186,28 +186,29 @@ func TestAgentWebSocketReflectsOnlineStateAndRevokeKick(t *testing.T) {
 	}
 }
 
-func TestAgentWebSocketBypassesAdminAuthWithOwnToken(t *testing.T) {
-	env := newAPIHubEnv(t, func(cfg *Config) { cfg.AdminToken = testAdminToken })
-	agent, token := env.createAgentViaAPIWithAdmin(t, "admin-ws-agent")
+func TestAgentWebSocketBypassesOwnerAuthWithOwnToken(t *testing.T) {
+	env := newAPIHubEnv(t)
+	ownerToken := env.initializeOwner(t)
+	agent, token := env.createAgentViaAPIWithOwner(t, "admin-ws-agent", ownerToken)
 	_ = agent
 
 	conn := env.dialAgent(token)
 	defer conn.CloseNow()
 
 	if rec := env.request(http.MethodGet, "/api/v1/state", nil); rec.Code != http.StatusUnauthorized {
-		t.Fatalf("state without admin token status = %d, want 401", rec.Code)
+		t.Fatalf("state without owner auth status = %d, want 401", rec.Code)
 	}
-	if rec := env.requestWithToken(http.MethodGet, "/api/v1/state", testAdminToken); rec.Code != http.StatusOK {
-		t.Fatalf("state with admin token status = %d, want 200", rec.Code)
+	if rec := env.requestWithToken(http.MethodGet, "/api/v1/state", ownerToken); rec.Code != http.StatusOK {
+		t.Fatalf("state with owner auth status = %d, want 200", rec.Code)
 	}
 }
 
-func (e *apiHubEnv) createAgentViaAPIWithAdmin(t *testing.T, name string) (agentResponse, string) {
+func (e *apiHubEnv) createAgentViaAPIWithOwner(t *testing.T, name, ownerToken string) (agentResponse, string) {
 	t.Helper()
 	body, _ := json.Marshal(map[string]any{"name": name})
 	req, _ := http.NewRequest(http.MethodPost, e.http.URL+"/api/v1/agents", strings.NewReader(string(body)))
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+testAdminToken)
+	req.Header.Set("Cookie", SessionCookieName+"="+ownerToken)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatalf("create agent request error = %v", err)

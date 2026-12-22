@@ -422,21 +422,15 @@ describe('entity YAML OpenAPI client', () => {
 		vi.stubEnv('VITE_API_BASE_URL', 'http://localhost');
 	});
 
-	function installTokenStorage() {
-		const storage = {
-			getItem: (key: string) => (key === 'drey.admin.token' ? 'stored-token' : null),
-			setItem: vi.fn(),
-			removeItem: vi.fn(),
-			clear: vi.fn(),
-			key: vi.fn(),
-			length: 1
-		} as unknown as Storage;
-		Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true });
-	}
 
 	it('wires entity GET/POST/PUT, format, plan, apply and state endpoints', async () => {
-		installTokenStorage();
-		const requests: { method: string; url: string; body: string; auth: string | null }[] = [];
+		const requests: {
+			method: string;
+			url: string;
+			body: string;
+			auth: string | null;
+			credentials: string;
+		}[] = [];
 		vi.stubGlobal(
 			'fetch',
 			vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -447,7 +441,8 @@ describe('entity YAML OpenAPI client', () => {
 					method: request.method,
 					url: request.url,
 					body,
-					auth: request.headers.get('Authorization')
+					auth: request.headers.get('Authorization'),
+					credentials: request.credentials
 				});
 				if (request.url.endsWith('/api/v1/state')) {
 					return new Response(JSON.stringify({ allow_init_nonempty_dir: true }), {
@@ -514,7 +509,7 @@ describe('entity YAML OpenAPI client', () => {
 			'POST http://localhost/api/v1/yaml/apply',
 			'GET http://localhost/api/v1/state'
 		]);
-		expect(requests.every((item) => item.auth === 'Bearer stored-token')).toBe(true);
+		expect(requests.every((item) => item.auth === null && item.credentials === 'include')).toBe(true);
 		expect(JSON.parse(requests[4].body)).toEqual({
 			yaml: REPO_YAML,
 			confirm_repo_name: 'non-empty'
@@ -528,7 +523,6 @@ describe('entity YAML OpenAPI client', () => {
 	});
 
 	it('surfaces 409 confirmation details as thrown errors', async () => {
-		installTokenStorage();
 		vi.stubGlobal(
 			'fetch',
 			vi.fn(

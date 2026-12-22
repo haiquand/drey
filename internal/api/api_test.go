@@ -273,8 +273,9 @@ func TestDocsEndpointServesHTML(t *testing.T) {
 	}
 }
 
-func TestDocsAndOpenAPIDocumentsStayPublicBehindAdminToken(t *testing.T) {
-	env := newTestEnv(t, func(cfg *Config) { cfg.AdminToken = testAdminToken })
+func TestDocsAndOpenAPIDocumentsStayPublicBehindOwnerAuth(t *testing.T) {
+	env := newTestEnv(t)
+	env.initializeOwner(t)
 
 	docs := env.request(http.MethodGet, "/docs", nil)
 	if docs.Code != http.StatusOK {
@@ -372,6 +373,61 @@ func (e *testEnv) requestContext(ctx context.Context, method, path string) *http
 	rec := httptest.NewRecorder()
 	e.server.Router().ServeHTTP(rec, req)
 	return rec
+}
+
+// initializeOwner creates the single owner account and returns the session
+// token set in the drey_session cookie.
+func (e *testEnv) initializeOwner(t *testing.T) string {
+	t.Helper()
+	rec := e.request(http.MethodPost, "/api/v1/auth/setup", map[string]any{
+		"username": "owner",
+		"password": "owner-password-123",
+	})
+	if rec.Code != http.StatusOK {
+		e.t.Fatalf("initializeOwner setup status = %d: %s", rec.Code, rec.Body.String())
+	}
+	for _, cookie := range rec.Result().Cookies() {
+		if cookie.Name == SessionCookieName && cookie.Value != "" {
+			return cookie.Value
+		}
+	}
+	e.t.Fatal("initializeOwner did not receive drey_session cookie")
+	return ""
+}
+
+func (e *testEnv) requestWithHeaders(method, path string, body any, headers map[string]string) *httptest.ResponseRecorder {
+	e.t.Helper()
+	var reader io.Reader
+	switch value := body.(type) {
+	case nil:
+	case string:
+		reader = strings.NewReader(value)
+	default:
+		encoded, err := json.Marshal(value)
+		if err != nil {
+			e.t.Fatalf("json.Marshal(%T) error = %v", body, err)
+		}
+		reader = bytes.NewReader(encoded)
+	}
+	req := httptest.NewRequest(method, path, reader)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	for key, value := range headers {
+		req.Header.Set(key, value)
+	}
+	rec := httptest.NewRecorder()
+	e.server.Router().ServeHTTP(rec, req)
+	return rec
+}
+
+func (e *testEnv) requestWithCookie(method, path, token string, body any) *httptest.ResponseRecorder {
+	e.t.Helper()
+	headers := map[string]string{}
+	if token != "" {
+		headers["Cookie"] = SessionCookieName + "=" + token
+	}
+	return e.requestWithHeaders(method, path, body, headers)
 }
 
 func (e *testEnv) requestWithToken(method, path, token string) *httptest.ResponseRecorder {

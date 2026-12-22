@@ -116,13 +116,12 @@ function problemMessage(body: string, status: number): string {
 	} catch {
 		// Not a problem+json body; fall through to the status message.
 	}
-	if (status === 401) return 'Your admin token is no longer valid. Sign in again.';
+	if (status === 401) return 'Your session is no longer valid. Sign in again.';
 	return `Run event stream failed with HTTP ${status}.`;
 }
 
 export interface StreamRunEventsOptions {
 	runID: string;
-	token: string | null;
 	fetchImpl?: typeof fetch;
 	baseUrl?: string;
 	signal?: AbortSignal;
@@ -131,17 +130,15 @@ export interface StreamRunEventsOptions {
 }
 
 /**
- * Consume `/api/v1/runs/{id}/events` with an authenticated fetch stream.
- * EventSource cannot send the required Authorization header, so we read the
- * response body incrementally and abort the reader when the caller unmounts or
- * switches runs.
+ * Consume `/api/v1/runs/{id}/events` with the HttpOnly session cookie.
+ * EventSource cannot send arbitrary headers or be aborted cleanly, so we read
+ * the response body incrementally and abort the reader when the caller unmounts
+ * or switches runs.
  */
 export async function streamRunEvents(options: StreamRunEventsOptions): Promise<void> {
-	const token = options.token?.trim();
 	const fetchImpl = options.fetchImpl ?? fetch;
 	const url = runEventsUrl(options.runID, options.baseUrl);
 	const headers: Record<string, string> = { Accept: 'text/event-stream' };
-	if (token) headers.Authorization = `Bearer ${token}`;
 
 	let response: Response;
 	try {

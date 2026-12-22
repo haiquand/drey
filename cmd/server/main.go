@@ -317,8 +317,8 @@ func newMux(apiHandler, restHandler, spaHandler http.Handler) *http.ServeMux {
 // newHandler wires the control plane and the restic REST backend together. The
 // restserver handler is passed to the API so repository changes evict its cached
 // protocol handlers.
-func newHandler(st *store.Store, runner *core.Runner, bus *core.EventBus, restHandler *restserver.Handler, adminToken string, logger *slog.Logger) (http.Handler, *api.Server, error) {
-	deps, err := newM3Dependencies(st, runner, bus, restHandler, adminToken, logger)
+func newHandler(st *store.Store, runner *core.Runner, bus *core.EventBus, restHandler *restserver.Handler, setupToken string, logger *slog.Logger) (http.Handler, *api.Server, error) {
+	deps, err := newM3Dependencies(st, runner, bus, restHandler, setupToken, logger)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -378,9 +378,9 @@ func runServer(ctx context.Context, args []string, getenv func(string) string, o
 		return err
 	}
 
-	// The single-admin bearer token is optional; absence disables /api/v1 auth.
-	// Only its length is logged, never the token itself.
-	adminToken, err := api.LoadAdminTokenFromEnv(getenv, nil)
+	// Optional first-run setup gate. Only whether it is configured is logged,
+	// never the token itself.
+	setupToken, err := api.LoadSetupTokenFromEnv(getenv)
 	if err != nil {
 		return err
 	}
@@ -421,7 +421,7 @@ func runServer(ctx context.Context, args []string, getenv func(string) string, o
 		return err
 	}
 	defer hub.Close()
-	deps, err := newM3DependenciesWithGitOps(st, runner, bus, restHandler, adminToken, cfg.repoDir, cfg.allowInitNonemptyDir, logger, hub, snapshotCache, cfg.dataDir, cfg.publicURL, cfg.browseRoots...)
+	deps, err := newM3DependenciesWithGitOps(st, runner, bus, restHandler, setupToken, cfg.repoDir, cfg.allowInitNonemptyDir, logger, hub, snapshotCache, cfg.dataDir, cfg.publicURL, cfg.browseRoots...)
 	if err != nil {
 		return err
 	}
@@ -461,7 +461,7 @@ func runServer(ctx context.Context, args []string, getenv func(string) string, o
 		"public_url", cfg.publicURL,
 		"recovered_runs", recovered,
 		"key_fingerprint", key.Fingerprint(),
-		"admin_auth", adminToken != "",
+		"setup_token_configured", setupToken != "",
 	)
 
 	ln, err := net.Listen("tcp", cfg.listen)

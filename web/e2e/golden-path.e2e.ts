@@ -137,7 +137,7 @@ async function expandTreeFolder(page: import('@playwright/test').Page, name: str
 }
 
 test.describe.serial('Drey golden paths', () => {
-	test('Path 1: admin token login and real overview stats', async ({ page, server }) => {
+	test('Path 1: owner cookie login and real overview stats', async ({ page, server }) => {
 		await login(page, server);
 		const { data: state } = await apiRequest<StateResponse>(server, 'GET', '/api/v1/state');
 		const expected = [
