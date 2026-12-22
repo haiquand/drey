@@ -14,6 +14,8 @@ import (
 	"github.com/haiquand/drey/internal/api"
 	"github.com/haiquand/drey/internal/core"
 	"github.com/haiquand/drey/internal/core/job"
+	"github.com/haiquand/drey/internal/gitops/git"
+	gitopssync "github.com/haiquand/drey/internal/gitops/sync"
 	"github.com/haiquand/drey/internal/hooks"
 	"github.com/haiquand/drey/internal/scheduler"
 	"github.com/haiquand/drey/internal/store"
@@ -21,11 +23,12 @@ import (
 )
 
 type m3Dependencies struct {
-	runtime   *jobRuntime
-	approvals *job.ApprovalManager
-	hooks     *hooks.Dispatcher
-	scheduler *scheduler.Scheduler
-	apiServer *api.Server
+	runtime    *jobRuntime
+	approvals  *job.ApprovalManager
+	hooks      *hooks.Dispatcher
+	scheduler  *scheduler.Scheduler
+	syncPoller *scheduler.SyncPoller
+	apiServer  *api.Server
 }
 
 func newM3Dependencies(st *store.Store, runner *core.Runner, bus *core.EventBus, restHandler interface{ InvalidateRepository(string) }, adminToken string, logger *slog.Logger) (*m3Dependencies, error) {
@@ -41,6 +44,10 @@ func newM3DependenciesWithOptions(st *store.Store, runner *core.Runner, bus *cor
 }
 
 func newM3DependenciesWithAgentHub(st *store.Store, runner *core.Runner, bus *core.EventBus, restHandler interface{ InvalidateRepository(string) }, adminToken, repoDir string, allowInitNonemptyDir bool, logger *slog.Logger, hub *agenthub.Hub, snapshotCache *core.SnapshotCache, browseRoots ...string) (*m3Dependencies, error) {
+	return newM3DependenciesWithGitOps(st, runner, bus, restHandler, adminToken, repoDir, allowInitNonemptyDir, logger, hub, snapshotCache, "", "", browseRoots...)
+}
+
+func newM3DependenciesWithGitOps(st *store.Store, runner *core.Runner, bus *core.EventBus, restHandler interface{ InvalidateRepository(string) }, adminToken, repoDir string, allowInitNonemptyDir bool, logger *slog.Logger, hub *agenthub.Hub, snapshotCache *core.SnapshotCache, dataDir, publicURL string, browseRoots ...string) (*m3Dependencies, error) {
 	if snapshotCache == nil {
 		snapshotCache = core.NewSnapshotCache(core.DefaultSnapshotCacheTTL, time.Now)
 	}
@@ -71,6 +78,51 @@ func newM3DependenciesWithAgentHub(st *store.Store, runner *core.Runner, bus *co
 		_ = dispatcher.Close()
 		return nil, err
 	}
+	engineOpts := []gitopssync.Option{
+		gitopssync.WithAllowInitNonEmptyDir(allowInitNonemptyDir),
+		gitopssync.WithRepoInitializer(func(ctx context.Context, repo core.Repository) error {
+			_, err := runner.Init(ctx, repo, core.InitOptions{})
+			return err
+		}),
+		gitopssync.WithRepoVerifier(func(ctx context.Context, repo core.Repository) error {
+			_, err := runner.VerifyExisting(ctx, repo)
+			return err
+		}),
+		gitopssync.WithOnRepoChanged(func(ctx context.Context, name string) {
+			if restHandler != nil {
+				restHandler.InvalidateRepository(name)
+			}
+			if snapshotCache != nil {
+				if repository, err := st.GetRepositoryByName(ctx, name); err == nil {
+					snapshotCache.Delete(repository.ID)
+				}
+			}
+		}),
+		gitopssync.WithOnScheduleChanged(func(ctx context.Context) {
+			if err := sched.Reload(ctx); err != nil && !errors.Is(err, scheduler.ErrNotStarted) {
+				logger.Error("scheduler: reload schedules failed", "error", err)
+			}
+		}),
+	}
+	var puller *git.Puller
+	if strings.TrimSpace(dataDir) != "" {
+		puller = git.NewPuller(dataDir)
+		engineOpts = append(engineOpts, gitopssync.WithPuller(puller), gitopssync.WithDataDir(dataDir))
+	}
+	syncEngine, err := gitopssync.New(st, engineOpts...)
+	if err != nil {
+		_ = dispatcher.Close()
+		return nil, err
+	}
+	syncPoller, err := scheduler.NewSyncPoller(st, syncEngine, scheduler.WithSyncPollerLogger(logger))
+	if err != nil {
+		_ = dispatcher.Close()
+		return nil, err
+	}
+	var syncCleaner api.SyncWorkspaceCleaner
+	if puller != nil {
+		syncCleaner = puller
+	}
 	apiServer, err := api.New(api.Config{
 		Store:                st,
 		Restic:               runner,
@@ -79,6 +131,10 @@ func newM3DependenciesWithAgentHub(st *store.Store, runner *core.Runner, bus *co
 		Jobs:                 runtime,
 		Schedules:            sched,
 		Hooks:                dispatcher,
+		GitSyncs:             syncEngine,
+		SyncWorkspaceCleaner: syncCleaner,
+		Syncs:                syncPoller,
+		PublicURL:            publicURL,
 		AgentHub:             hub,
 		SnapshotCache:        snapshotCache,
 		RepoDir:              repoDir,
@@ -95,7 +151,7 @@ func newM3DependenciesWithAgentHub(st *store.Store, runner *core.Runner, bus *co
 	runtime.backupStarter = apiServer
 	return &m3Dependencies{
 		runtime: runtime, approvals: approvals,
-		hooks: dispatcher, scheduler: sched, apiServer: apiServer,
+		hooks: dispatcher, scheduler: sched, syncPoller: syncPoller, apiServer: apiServer,
 	}, nil
 }
 

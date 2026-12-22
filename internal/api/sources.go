@@ -166,6 +166,13 @@ func (s *Server) createSource(ctx context.Context, in *createSourceInput) (*sour
 }
 
 func (s *Server) updateSource(ctx context.Context, in *updateSourceInput) (*sourceOutput, error) {
+	current, err := s.store.GetSource(ctx, in.ID)
+	if err != nil {
+		return nil, apiError(err)
+	}
+	if err := rejectGitManaged("source", current.Name, current.ManagedBy); err != nil {
+		return nil, err
+	}
 	params := store.UpdateSourceParams{}
 	if in.Body.Name != nil {
 		name, err := requiredText("name", *in.Body.Name)
@@ -203,6 +210,13 @@ func (s *Server) updateSource(ctx context.Context, in *updateSourceInput) (*sour
 }
 
 func (s *Server) deleteSource(ctx context.Context, in *sourceIDInput) (*deleteOutput, error) {
+	current, err := s.store.GetSource(ctx, in.ID)
+	if err != nil {
+		return nil, apiError(err)
+	}
+	if err := rejectGitManaged("source", current.Name, current.ManagedBy); err != nil {
+		return nil, err
+	}
 	if err := s.store.DeleteSource(ctx, in.ID); err != nil {
 		return nil, apiError(err)
 	}

@@ -303,6 +303,7 @@ func newMux(apiHandler, restHandler, spaHandler http.Handler) *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.Handle("/rest/", restHandler)
 	mux.Handle("/api/", apiHandler)
+	mux.Handle("/hooks/", apiHandler)
 	mux.Handle("/healthz", apiHandler)
 	mux.Handle("/openapi.json", apiHandler)
 	mux.Handle("/docs", apiHandler)
@@ -420,7 +421,7 @@ func runServer(ctx context.Context, args []string, getenv func(string) string, o
 		return err
 	}
 	defer hub.Close()
-	deps, err := newM3DependenciesWithAgentHub(st, runner, bus, restHandler, adminToken, cfg.repoDir, cfg.allowInitNonemptyDir, logger, hub, snapshotCache, cfg.browseRoots...)
+	deps, err := newM3DependenciesWithGitOps(st, runner, bus, restHandler, adminToken, cfg.repoDir, cfg.allowInitNonemptyDir, logger, hub, snapshotCache, cfg.dataDir, cfg.publicURL, cfg.browseRoots...)
 	if err != nil {
 		return err
 	}
@@ -430,6 +431,13 @@ func runServer(ctx context.Context, args []string, getenv func(string) string, o
 		_ = deps.hooks.Close()
 		_ = deps.runtime.Close(context.Background())
 		return fmt.Errorf("start scheduler: %w", err)
+	}
+	if err := deps.syncPoller.Start(ctx); err != nil {
+		deps.apiServer.Close()
+		_ = deps.scheduler.Stop(context.Background())
+		_ = deps.hooks.Close()
+		_ = deps.runtime.Close(context.Background())
+		return fmt.Errorf("start sync poller: %w", err)
 	}
 	handler := newMux(apiServer.Router(), restHandler, assets.Handler())
 
@@ -483,6 +491,9 @@ func runServer(ctx context.Context, args []string, getenv func(string) string, o
 		}
 		if err := deps.scheduler.Stop(shutdownCtx); err != nil {
 			logger.Warn("scheduler shutdown incomplete", "error", err)
+		}
+		if err := deps.syncPoller.Stop(shutdownCtx); err != nil {
+			logger.Warn("sync poller shutdown incomplete", "error", err)
 		}
 		if err := deps.hooks.Close(); err != nil {
 			logger.Warn("hook dispatcher shutdown incomplete", "error", err)

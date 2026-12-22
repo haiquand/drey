@@ -359,12 +359,64 @@ func (s *Server) planDeclarativeYAML(ctx context.Context, in *planYAMLInput) (*y
 	return &yamlPlanOutput{Body: plan}, nil
 }
 
+func (s *Server) checkBundleGitLocks(ctx context.Context, bundle *declarative.Bundle) error {
+	for _, spec := range bundle.Repositories {
+		if existing, err := s.store.GetRepositoryByName(ctx, spec.Name); err == nil {
+			if err := rejectGitManaged("repository", existing.Name, existing.ManagedBy); err != nil {
+				return err
+			}
+		} else if !errors.Is(err, store.ErrNotFound) {
+			return apiError(err)
+		}
+	}
+	for _, spec := range bundle.Sources {
+		if existing, err := s.store.GetSourceByName(ctx, spec.Name); err == nil {
+			if err := rejectGitManaged("source", existing.Name, existing.ManagedBy); err != nil {
+				return err
+			}
+		} else if !errors.Is(err, store.ErrNotFound) {
+			return apiError(err)
+		}
+	}
+	for _, spec := range bundle.Hooks {
+		if existing, err := s.store.GetHookByName(ctx, spec.Name); err == nil {
+			if err := rejectGitManaged("hook", existing.Name, existing.ManagedBy); err != nil {
+				return err
+			}
+		} else if !errors.Is(err, store.ErrNotFound) {
+			return apiError(err)
+		}
+	}
+	for _, spec := range bundle.Backups {
+		if existing, err := s.store.GetBackupByName(ctx, spec.Name); err == nil {
+			if err := rejectGitManaged("backup", existing.Name, existing.ManagedBy); err != nil {
+				return err
+			}
+		} else if !errors.Is(err, store.ErrNotFound) {
+			return apiError(err)
+		}
+	}
+	for _, spec := range bundle.Jobs {
+		if existing, err := s.store.GetJobByName(ctx, spec.Name); err == nil {
+			if err := rejectGitManaged("job", existing.Name, existing.ManagedBy); err != nil {
+				return err
+			}
+		} else if !errors.Is(err, store.ErrNotFound) {
+			return apiError(err)
+		}
+	}
+	return nil
+}
+
 func (s *Server) applyDeclarativeYAML(ctx context.Context, in *applyYAMLInput) (*yamlApplyOutput, error) {
 	bundle, err := parseBundleRequest(ctx, s, in.Body.YAML, in.Body.Files)
 	if err != nil {
 		return nil, err
 	}
 	if err := s.validateBundleForPlanApply(ctx, bundle); err != nil {
+		return nil, err
+	}
+	if err := s.checkBundleGitLocks(ctx, bundle); err != nil {
 		return nil, err
 	}
 

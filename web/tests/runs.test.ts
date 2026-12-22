@@ -59,6 +59,7 @@ function backup(overrides: Partial<Backup> = {}): Backup {
 		id: 'backup-1',
 		name: 'nightly',
 		repo_id: 'repo-1',
+		managed_by: 'ui',
 		sources: ['/home/drey'],
 		excludes: null,
 		tags: null,

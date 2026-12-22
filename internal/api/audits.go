@@ -1,0 +1,173 @@
+package api
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/danielgtaylor/huma/v2"
+
+	"github.com/haiquand/drey/internal/store"
+)
+
+const maxAuditListLimit = 500
+
+type auditResponse struct {
+	ID           string         `json:"id"`
+	Actor        string         `json:"actor"`
+	Action       string         `json:"action"`
+	ResourceType string         `json:"resource_type"`
+	ResourceID   string         `json:"resource_id"`
+	ResourceName string         `json:"resource_name"`
+	Trigger      string         `json:"trigger"`
+	Status       string         `json:"status"`
+	Detail       map[string]any `json:"detail"`
+	ErrorMsg     string         `json:"error_msg"`
+	DurationMS   int64          `json:"duration_ms"`
+	CreatedAt    time.Time      `json:"created_at"`
+}
+
+type auditListResponse struct {
+	Audits []auditResponse `json:"audits"`
+}
+
+type auditListOutput struct{ Body auditListResponse }
+
+type listAuditsInput struct {
+	ResourceType string `query:"resource_type" doc:"Filter by resource type"`
+	ResourceID   string `query:"resource_id" doc:"Filter by resource id"`
+	Action       string `query:"action" doc:"Filter by action"`
+	Limit        string `query:"limit" doc:"Maximum number of audit records (1-500, default 100)"`
+}
+
+type syncAuditInput struct {
+	ID    string `path:"id" doc:"Git sync id"`
+	Limit string `query:"limit" doc:"Maximum number of audit records (1-500, default 100)"`
+}
+
+func toAuditResponse(entry *store.AuditLog) auditResponse {
+	detail := entry.Detail
+	if detail == nil {
+		detail = map[string]any{}
+	}
+	return auditResponse{
+		ID:           entry.ID,
+		Actor:        entry.Actor,
+		Action:       entry.Action,
+		ResourceType: entry.ResourceType,
+		ResourceID:   entry.ResourceID,
+		ResourceName: entry.ResourceName,
+		Trigger:      entry.Trigger,
+		Status:       string(entry.Status),
+		Detail:       detail,
+		ErrorMsg:     entry.ErrorMsg,
+		DurationMS:   entry.DurationMs,
+		CreatedAt:    entry.CreatedAt,
+	}
+}
+
+func parseAuditLimit(value string) (int, error) {
+	raw := strings.TrimSpace(value)
+	if raw == "" {
+		return store.DefaultAuditListLimit, nil
+	}
+	limit, err := strconv.Atoi(raw)
+	if err != nil {
+		return 0, fmt.Errorf("limit must be an integer")
+	}
+	if limit < 1 || limit > maxAuditListLimit {
+		return 0, fmt.Errorf("limit must be between 1 and %d", maxAuditListLimit)
+	}
+	return limit, nil
+}
+
+func (s *Server) registerAuditOperations(api huma.API) {
+	huma.Register(api, huma.Operation{
+		OperationID: "listAudits",
+		Method:      http.MethodGet,
+		Path:        apiPrefix + "/audits",
+		Summary:     "Query the unified control-plane audit log",
+		Tags:        []string{"audits"},
+	}, s.listAudits)
+}
+
+func (s *Server) listAudits(ctx context.Context, in *listAuditsInput) (*auditListOutput, error) {
+	limit, err := parseAuditLimit(in.Limit)
+	if err != nil {
+		return nil, huma.Error400BadRequest(err.Error())
+	}
+	entries, err := s.store.ListAudits(ctx, store.AuditFilter{
+		ResourceType: in.ResourceType,
+		ResourceID:   in.ResourceID,
+		Action:       in.Action,
+		Limit:        limit,
+	})
+	if err != nil {
+		return nil, apiError(err)
+	}
+	out := make([]auditResponse, 0, len(entries))
+	for i := range entries {
+		out = append(out, toAuditResponse(&entries[i]))
+	}
+	return &auditListOutput{Body: auditListResponse{Audits: out}}, nil
+}
+
+func (s *Server) listSyncAudits(ctx context.Context, in *syncAuditInput) (*auditListOutput, error) {
+	if _, err := s.store.GetGitSyncByID(ctx, in.ID); err != nil {
+		return nil, apiError(err)
+	}
+	limit, err := parseAuditLimit(in.Limit)
+	if err != nil {
+		return nil, huma.Error400BadRequest(err.Error())
+	}
+	entries, err := s.store.ListAudits(ctx, store.AuditFilter{
+		ResourceType: "git_sync",
+		ResourceID:   strings.TrimSpace(in.ID),
+		Limit:        limit,
+	})
+	if err != nil {
+		return nil, apiError(err)
+	}
+	out := make([]auditResponse, 0, len(entries))
+	for i := range entries {
+		out = append(out, toAuditResponse(&entries[i]))
+	}
+	return &auditListOutput{Body: auditListResponse{Audits: out}}, nil
+}
+
+// recordAudit writes one control-plane audit entry. Callers must only pass
+// secret-free detail maps; failures are logged and never surface secrets.
+func (s *Server) recordAudit(ctx context.Context, params store.RecordAuditParams) {
+	if strings.TrimSpace(params.Actor) == "" {
+		params.Actor = "admin"
+	}
+	if strings.TrimSpace(params.Trigger) == "" {
+		params.Trigger = store.AuditTriggerManual
+	}
+	if params.Status == "" {
+		params.Status = store.AuditStatusSucceeded
+	}
+	if _, err := s.store.RecordAudit(ctx, params); err != nil {
+		s.logger.Error("audit record failed",
+			"action", params.Action,
+			"resource_type", params.ResourceType,
+			"resource_id", params.ResourceID,
+			"error", err)
+	}
+}
+
+func (s *Server) recordAdminAudit(ctx context.Context, action, resourceType, resourceID, resourceName string, detail map[string]any) {
+	s.recordAudit(ctx, store.RecordAuditParams{
+		Actor:        "admin",
+		Action:       action,
+		ResourceType: resourceType,
+		ResourceID:   resourceID,
+		ResourceName: resourceName,
+		Trigger:      store.AuditTriggerManual,
+		Status:       store.AuditStatusSucceeded,
+		Detail:       detail,
+	})
+}

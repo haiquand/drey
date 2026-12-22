@@ -41,6 +41,7 @@ function hook(overrides: Partial<Hook> = {}): Hook {
 		},
 		has_secret: true,
 		enabled: true,
+		managed_by: 'ui',
 		created_at: CREATED_AT,
 		updated_at: CREATED_AT,
 		...overrides

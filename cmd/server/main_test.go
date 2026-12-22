@@ -267,7 +267,7 @@ func TestNewMuxMountsRESTAPIAndSPASeparately(t *testing.T) {
 	})
 	mux := newMux(apiHandler, restHandler, spaHandler)
 
-	for _, path := range []string{"/healthz", "/api/v1/version", "/openapi.json", "/docs", "/schemas/example"} {
+	for _, path := range []string{"/healthz", "/api/v1/version", "/openapi.json", "/docs", "/schemas/example", "/hooks/github/sync/demo"} {
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
 		if rec.Code != http.StatusOK || !strings.HasPrefix(rec.Body.String(), "api:") {
@@ -286,8 +286,8 @@ func TestNewMuxMountsRESTAPIAndSPASeparately(t *testing.T) {
 	if rec.Code != http.StatusNoContent {
 		t.Fatalf("rest route status = %d, want 204", rec.Code)
 	}
-	if apiCalls != 5 || restCalls != 1 || spaCalls != 3 {
-		t.Fatalf("api/rest/spa calls = %d/%d/%d, want 5/1/3", apiCalls, restCalls, spaCalls)
+	if apiCalls != 6 || restCalls != 1 || spaCalls != 3 {
+		t.Fatalf("api/rest/spa calls = %d/%d/%d, want 6/1/3", apiCalls, restCalls, spaCalls)
 	}
 }
 

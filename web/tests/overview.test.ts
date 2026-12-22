@@ -19,6 +19,7 @@ function state(overrides: Partial<StateResponse> = {}): StateResponse {
 		default_repo_dir: '/var/lib/drey/restic-repos',
 		default_timezone: 'UTC',
 		online_agents: 0,
+		pending_sync_count: 0,
 		repositories: [
 			{
 				id: 'repo-1',
@@ -176,6 +177,7 @@ describe('overview state', () => {
 					name: 'nightly-source-backup',
 					repo_id: 'repo-1',
 					source_id: 'source-1',
+					managed_by: 'ui',
 					sources: ['/missing/path'],
 					excludes: [],
 					tags: [],

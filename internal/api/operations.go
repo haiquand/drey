@@ -422,6 +422,12 @@ func (s *Server) createRepository(ctx context.Context, in *createRepositoryInput
 	}
 	s.invalidateRepo(created.Name)
 	s.invalidateSnapshots(created.ID)
+	s.recordAdminAudit(ctx, "repo.create", "repository", created.ID, created.Name, map[string]any{
+		"name":       created.Name,
+		"type":       string(created.Type),
+		"origin":     string(created.Origin),
+		"managed_by": created.ManagedBy,
+	})
 	return &repositoryOutput{Body: toRepositoryResponse(created)}, nil
 }
 
@@ -429,6 +435,9 @@ func (s *Server) updateRepository(ctx context.Context, in *updateRepositoryInput
 	current, err := s.store.GetRepository(ctx, in.RepoID)
 	if err != nil {
 		return nil, apiError(err)
+	}
+	if err := rejectGitManaged("repository", current.Name, current.ManagedBy); err != nil {
+		return nil, err
 	}
 	params := store.UpdateRepositoryParams{ManagedBy: trimmedPointer(in.Body.ManagedBy)}
 	if in.Body.Name != nil {
@@ -469,11 +478,20 @@ func (s *Server) deleteRepository(ctx context.Context, in *deleteRepositoryInput
 	if err != nil {
 		return nil, apiError(err)
 	}
+	if err := rejectGitManaged("repository", repository.Name, repository.ManagedBy); err != nil {
+		return nil, err
+	}
 	if err := s.store.DeleteRepository(ctx, in.RepoID); err != nil {
 		return nil, apiError(err)
 	}
 	s.invalidateRepo(repository.Name)
 	s.invalidateSnapshots(repository.ID)
+	s.recordAdminAudit(ctx, "repo.delete", "repository", repository.ID, repository.Name, map[string]any{
+		"name":       repository.Name,
+		"type":       string(repository.Type),
+		"origin":     string(repository.Origin),
+		"managed_by": repository.ManagedBy,
+	})
 	return &deleteOutput{}, nil
 }
 
@@ -505,6 +523,12 @@ func (s *Server) createRepoToken(ctx context.Context, in *createTokenInput) (*to
 	if err != nil {
 		return nil, apiError(err)
 	}
+	s.recordAdminAudit(ctx, "token.create", "repo_token", token.ID, token.Name, map[string]any{
+		"repo_id":     token.RepoID,
+		"name":        token.Name,
+		"prefix":      token.TokenPrefix,
+		"append_only": token.AppendOnly,
+	})
 	response := toTokenResponse(token)
 	response.Token = plaintext
 	return &tokenOutput{Body: response}, nil
@@ -523,6 +547,10 @@ func (s *Server) revokeRepoToken(ctx context.Context, in *revokeTokenInput) (*de
 	if err := s.store.RevokeRepoToken(ctx, in.TokenID); err != nil {
 		return nil, apiError(err)
 	}
+	s.recordAdminAudit(ctx, "token.revoke", "repo_token", token.ID, token.Name, map[string]any{
+		"repo_id": token.RepoID,
+		"name":    token.Name,
+	})
 	return &deleteOutput{}, nil
 }
 
@@ -609,6 +637,7 @@ func (s *Server) createBackup(ctx context.Context, in *createBackupInput) (*back
 		RepoID:    repoID,
 		SourceID:  sourceID,
 		AgentID:   agentID,
+		ManagedBy: strings.TrimSpace(in.Body.ManagedBy),
 		Sources:   sources,
 		Excludes:  excludes,
 		Tags:      in.Body.Tags,
@@ -627,12 +656,16 @@ func (s *Server) updateBackup(ctx context.Context, in *updateBackupInput) (*back
 	if err != nil {
 		return nil, apiError(err)
 	}
+	if err := rejectGitManaged("backup", current.Name, current.ManagedBy); err != nil {
+		return nil, err
+	}
 	if current.SourceID != "" && in.Body.SourceID == nil && (in.Body.Sources != nil || in.Body.Excludes != nil) {
 		return nil, huma.Error400BadRequest("backup sources and excludes are managed by the bound source; clear source_id to edit them manually")
 	}
 	params := store.UpdateBackupParams{
 		Name:      trimmedPointer(in.Body.Name),
 		RepoID:    trimmedPointer(in.Body.RepoID),
+		ManagedBy: trimmedPointer(in.Body.ManagedBy),
 		Tags:      in.Body.Tags,
 		Retention: in.Body.Retention,
 	}
@@ -699,6 +732,13 @@ func (s *Server) updateBackup(ctx context.Context, in *updateBackupInput) (*back
 }
 
 func (s *Server) deleteBackup(ctx context.Context, in *backupIDInput) (*deleteOutput, error) {
+	current, err := s.store.GetBackup(ctx, in.BackupID)
+	if err != nil {
+		return nil, apiError(err)
+	}
+	if err := rejectGitManaged("backup", current.Name, current.ManagedBy); err != nil {
+		return nil, err
+	}
 	if err := s.store.DeleteBackup(ctx, in.BackupID); err != nil {
 		return nil, apiError(err)
 	}

@@ -92,6 +92,18 @@ func TestOpenAPISpec(t *testing.T) {
 		"/api/v1/agents/{agentID}/grants":                {"get"},
 		"/api/v1/agents/{agentID}/grants/{repoID}":       {"put", "delete"},
 		"/api/v1/fs/tree":                                {"get"},
+		"/api/v1/syncs":                                  {"get", "post"},
+		"/api/v1/syncs/{id}":                             {"get", "patch", "delete"},
+		"/api/v1/syncs/{id}/rotate-webhook-secret":       {"post"},
+		"/api/v1/syncs/{id}/plan":                        {"post"},
+		"/api/v1/syncs/{id}/apply":                       {"post"},
+		"/api/v1/syncs/{id}/audits":                      {"get"},
+		"/api/v1/audits":                                 {"get"},
+		"/api/v1/repos/{repoID}/detach":                  {"post"},
+		"/api/v1/sources/{id}/detach":                    {"post"},
+		"/api/v1/backups/{backupID}/detach":              {"post"},
+		"/api/v1/hooks/{id}/detach":                      {"post"},
+		"/api/v1/jobs/{id}/detach":                       {"post"},
 	}
 	for path, methods := range wantOperations {
 		item, ok := paths[path].(map[string]any)

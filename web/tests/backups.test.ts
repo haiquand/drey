@@ -61,6 +61,7 @@ function backup(overrides: Partial<Backup> = {}): Backup {
 		name: 'nightly',
 		repo_id: 'repo-1',
 		source_id: 'source-1',
+		managed_by: 'ui',
 		sources: ['/home/drey/documents', '/srv/data'],
 		excludes: ['*.tmp'],
 		tags: ['nightly'],
