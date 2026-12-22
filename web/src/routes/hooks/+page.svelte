@@ -4,8 +4,16 @@
 	import Badge from '$lib/components/Badge.svelte';
 	import Button from '$lib/components/Button.svelte';
 	import Card from '$lib/components/Card.svelte';
+	import DetachConfirmDialog from '$lib/components/DetachConfirmDialog.svelte';
 	import EntityYamlDialog from '$lib/components/EntityYamlDialog.svelte';
+	import ManagedByBadge from '$lib/components/ManagedByBadge.svelte';
 	import { createHooksApi } from '$lib/hooks/client';
+	import { createSyncsApi } from '$lib/syncs/client';
+	import {
+		describeError as describeSyncError,
+		gitManagedTitle,
+		isGitManaged
+	} from '$lib/syncs/flow';
 	import {
 		createHook,
 		createHooksState,
@@ -24,6 +32,7 @@
 	import HookFormDialog from './HookFormDialog.svelte';
 
 	const api = createHooksApi();
+	const syncClient = createSyncsApi();
 	const hooksState = $state<HooksState>(createHooksState());
 
 	let formOpen = $state(false);
@@ -34,6 +43,10 @@
 	let yamlDialogOpen = $state(false);
 	let yamlDialogMode = $state<'view' | 'edit' | 'import'>('import');
 	let yamlTarget = $state<Hook | null>(null);
+	let detachOpen = $state(false);
+	let detachTarget = $state<Hook | null>(null);
+	let detachBusy = $state(false);
+	let detachError = $state<string | null>(null);
 
 	onMount(() => {
 		void loadHooks(hooksState, api);
@@ -99,6 +112,28 @@
 		if (deleted) {
 			deleteTarget = null;
 			deleteOpen = false;
+		}
+	}
+
+	function requestDetach(hook: Hook): void {
+		detachError = null;
+		detachTarget = hook;
+		detachOpen = true;
+	}
+
+	async function confirmDetach(): Promise<void> {
+		if (!detachTarget) return;
+		detachBusy = true;
+		detachError = null;
+		try {
+			await syncClient.detachHook(detachTarget.id);
+			detachTarget = null;
+			detachOpen = false;
+			await loadHooks(hooksState, api);
+		} catch (error) {
+			detachError = describeSyncError(error);
+		} finally {
+			detachBusy = false;
 		}
 	}
 
@@ -184,6 +219,7 @@
 								<td class="py-3 pr-3">
 									<p class="font-medium">{hook.name}</p>
 									<p class="mt-0.5 font-mono text-xs text-slate-500 dark:text-slate-400">{hook.id}</p>
+									<div class="mt-1"><ManagedByBadge managedBy={hook.managed_by} /></div>
 								</td>
 								<td class="py-3 pr-3">
 									<div class="flex flex-wrap items-center gap-2">
@@ -218,11 +254,44 @@
 										<Button variant="outline" size="sm" onclick={() => openYamlDialog(hook, 'view')}>
 											View YAML
 										</Button>
-										<Button variant="outline" size="sm" onclick={() => openYamlDialog(hook, 'edit')}>
+										<Button
+											variant="outline"
+											size="sm"
+											disabled={isGitManaged(hook.managed_by)}
+											title={isGitManaged(hook.managed_by)
+												? gitManagedTitle(hook.managed_by)
+												: 'Edit hook YAML'}
+											onclick={() => openYamlDialog(hook, 'edit')}
+										>
 											Edit YAML
 										</Button>
-										<Button variant="outline" size="sm" onclick={() => openEdit(hook)}>Edit</Button>
-										<Button variant="danger" size="sm" onclick={() => requestDelete(hook)}>Delete</Button>
+										{#if isGitManaged(hook.managed_by)}
+											<Button variant="secondary" size="sm" onclick={() => requestDetach(hook)}>
+												Detach to UI
+											</Button>
+										{/if}
+										<Button
+											variant="outline"
+											size="sm"
+											disabled={isGitManaged(hook.managed_by)}
+											title={isGitManaged(hook.managed_by)
+												? gitManagedTitle(hook.managed_by)
+												: 'Edit hook'}
+											onclick={() => openEdit(hook)}
+										>
+											Edit
+										</Button>
+										<Button
+											variant="danger"
+											size="sm"
+											disabled={isGitManaged(hook.managed_by)}
+											title={isGitManaged(hook.managed_by)
+												? gitManagedTitle(hook.managed_by)
+												: 'Delete hook'}
+											onclick={() => requestDelete(hook)}
+										>
+											Delete
+										</Button>
 									</div>
 								</td>
 							</tr>
@@ -253,6 +322,16 @@
 	entityId={yamlTarget?.id ?? null}
 	entityName={yamlTarget?.name ?? null}
 	onSaved={refreshAfterYaml}
+/>
+
+<DetachConfirmDialog
+	bind:open={detachOpen}
+	entityKind="hook"
+	entityName={detachTarget?.name ?? ''}
+	managedBy={detachTarget?.managed_by ?? ''}
+	busy={detachBusy}
+	error={detachError}
+	onConfirm={confirmDetach}
 />
 
 <ConfirmDialog

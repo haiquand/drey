@@ -17,7 +17,8 @@
 		{ href: '/jobs', label: 'Jobs' },
 		{ href: '/hooks', label: 'Hooks' },
 		{ href: '/runs', label: 'Runs' },
-		{ href: '/snapshots', label: 'Snapshots' }
+		{ href: '/snapshots', label: 'Snapshots' },
+		{ href: '/syncs', label: 'Syncs' }
 	];
 	const activePath = $derived(page.url.pathname);
 	const activeItem = $derived(

@@ -5,8 +5,16 @@
 	import Button from '$lib/components/Button.svelte';
 	import Card from '$lib/components/Card.svelte';
 	import CopyButton from '$lib/components/CopyButton.svelte';
+	import DetachConfirmDialog from '$lib/components/DetachConfirmDialog.svelte';
 	import EntityYamlDialog from '$lib/components/EntityYamlDialog.svelte';
+	import ManagedByBadge from '$lib/components/ManagedByBadge.svelte';
 	import { api } from '$lib/api/client';
+	import { createSyncsApi } from '$lib/syncs/client';
+	import {
+		describeError as describeSyncError,
+		gitManagedTitle,
+		isGitManaged
+	} from '$lib/syncs/flow';
 	import { createRepositoriesApi } from '$lib/repositories/client';
 	import {
 		MASKED_PASSWORD,
@@ -33,6 +41,7 @@
 	import TokenRevealDialog from './TokenRevealDialog.svelte';
 
 	const client = createRepositoriesApi();
+	const syncClient = createSyncsApi();
 	let repoState = $state<RepositoriesState>(createRepositoriesState());
 	const selected = $derived(selectedRepository(repoState));
 
@@ -51,6 +60,10 @@
 	let yamlDialogOpen = $state(false);
 	let yamlDialogMode = $state<'view' | 'edit' | 'import'>('import');
 	let yamlTarget = $state<Repository | null>(null);
+	let detachOpen = $state(false);
+	let detachTarget = $state<Repository | null>(null);
+	let detachBusy = $state(false);
+	let detachError = $state<string | null>(null);
 
 	const dateFormatter = new Intl.DateTimeFormat(undefined, {
 		dateStyle: 'medium',
@@ -163,6 +176,28 @@
 		await selectRepository(repoState, client, id);
 	}
 
+	function requestDetach(repository: Repository): void {
+		detachError = null;
+		detachTarget = repository;
+		detachOpen = true;
+	}
+
+	async function confirmDetach(): Promise<void> {
+		if (!detachTarget) return;
+		detachBusy = true;
+		detachError = null;
+		try {
+			await syncClient.detachRepository(detachTarget.id);
+			detachTarget = null;
+			detachOpen = false;
+			await loadRepositories(repoState, client);
+		} catch (error) {
+			detachError = describeSyncError(error);
+		} finally {
+			detachBusy = false;
+		}
+	}
+
 	function openTokenCreate(): void {
 		repoState.tokensError = null;
 		tokenCreateOpen = true;
@@ -262,8 +297,9 @@
 								<span class="mt-1 block truncate font-mono text-xs text-slate-500 dark:text-slate-400">
 									{repository.location}
 								</span>
-								<span class="mt-1 block truncate text-xs text-slate-500 dark:text-slate-400">
+								<span class="mt-1 flex flex-wrap items-center gap-1 text-xs text-slate-500 dark:text-slate-400">
 									Managed by {repository.managed_by}
+									<ManagedByBadge managedBy={repository.managed_by} />
 								</span>
 							</button>
 							<div class="flex shrink-0 flex-col items-end gap-2 p-2">
@@ -279,10 +315,23 @@
 									<Button
 										variant="outline"
 										size="sm"
+										disabled={isGitManaged(repository.managed_by)}
+										title={isGitManaged(repository.managed_by)
+											? gitManagedTitle(repository.managed_by)
+											: 'Edit repository YAML'}
 										onclick={() => openYamlDialog(repository, 'edit')}
 									>
 										Edit YAML
 									</Button>
+									{#if isGitManaged(repository.managed_by)}
+										<Button
+											variant="secondary"
+											size="sm"
+											onclick={() => requestDetach(repository)}
+										>
+											Detach to UI
+										</Button>
+									{/if}
 								</div>
 							</div>
 						</li>
@@ -301,11 +350,37 @@
 								<Badge variant="muted">{selected.type}</Badge>
 								<Badge variant={originVariant(selected.origin)}>{selected.origin}</Badge>
 								<Badge variant="default">{selected.managed_by}</Badge>
+								<ManagedByBadge managedBy={selected.managed_by} />
 							</div>
 						</div>
-						<div class="flex gap-2">
-							<Button variant="outline" size="sm" onclick={openEdit}>Edit</Button>
-							<Button variant="danger" size="sm" onclick={requestDelete}>Delete</Button>
+						<div class="flex flex-wrap gap-2">
+							{#if isGitManaged(selected.managed_by)}
+								<Button variant="secondary" size="sm" onclick={() => requestDetach(selected)}>
+									Detach to UI
+								</Button>
+							{/if}
+							<Button
+								variant="outline"
+								size="sm"
+								disabled={isGitManaged(selected.managed_by)}
+								title={isGitManaged(selected.managed_by)
+									? gitManagedTitle(selected.managed_by)
+									: 'Edit repository'}
+								onclick={openEdit}
+							>
+								Edit
+							</Button>
+							<Button
+								variant="danger"
+								size="sm"
+								disabled={isGitManaged(selected.managed_by)}
+								title={isGitManaged(selected.managed_by)
+									? gitManagedTitle(selected.managed_by)
+									: 'Delete repository'}
+								onclick={requestDelete}
+							>
+								Delete
+							</Button>
 						</div>
 					</div>
 
@@ -346,7 +421,10 @@
 							<dt class="text-xs font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400">
 								Managed by
 							</dt>
-							<dd class="mt-1 text-sm">{selected.managed_by}</dd>
+							<dd class="mt-1 flex flex-wrap items-center gap-2 text-sm">
+								{selected.managed_by}
+								<ManagedByBadge managedBy={selected.managed_by} />
+							</dd>
 						</div>
 						<div>
 							<dt class="text-xs font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400">
@@ -421,6 +499,16 @@
 	entityId={yamlTarget?.id ?? null}
 	entityName={yamlTarget?.name ?? null}
 	onSaved={refreshAfterYaml}
+/>
+
+<DetachConfirmDialog
+	bind:open={detachOpen}
+	entityKind="repository"
+	entityName={detachTarget?.name ?? ''}
+	managedBy={detachTarget?.managed_by ?? ''}
+	busy={detachBusy}
+	error={detachError}
+	onConfirm={confirmDetach}
 />
 
 <ConfirmDialog

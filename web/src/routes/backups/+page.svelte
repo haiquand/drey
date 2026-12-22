@@ -6,10 +6,18 @@
 	import Button from '$lib/components/Button.svelte';
 	import Card from '$lib/components/Card.svelte';
 	import CopyButton from '$lib/components/CopyButton.svelte';
+	import DetachConfirmDialog from '$lib/components/DetachConfirmDialog.svelte';
 	import EntityYamlDialog from '$lib/components/EntityYamlDialog.svelte';
+	import ManagedByBadge from '$lib/components/ManagedByBadge.svelte';
 	import { api as apiClient } from '$lib/api/client';
 	import { agentName } from '$lib/agents/flow';
 	import { createBackupsApi } from '$lib/backups/client';
+	import { createSyncsApi } from '$lib/syncs/client';
+	import {
+		describeError as describeSyncError,
+		gitManagedTitle,
+		isGitManaged
+	} from '$lib/syncs/flow';
 	import {
 		boundSourcePaths,
 		createBackup,
@@ -31,6 +39,7 @@
 	import BackupFormDialog from './BackupFormDialog.svelte';
 
 	const api = createBackupsApi();
+	const syncClient = createSyncsApi();
 	const backupsState = $state<BackupsState>(createBackupsState());
 
 	let formOpen = $state(false);
@@ -42,6 +51,10 @@
 	let yamlDialogOpen = $state(false);
 	let yamlDialogMode = $state<'view' | 'edit' | 'import'>('import');
 	let yamlTarget = $state<Backup | null>(null);
+	let detachOpen = $state(false);
+	let detachTarget = $state<Backup | null>(null);
+	let detachBusy = $state(false);
+	let detachError = $state<string | null>(null);
 
 	onMount(() => {
 		void Promise.all([loadBackups(backupsState, api), loadDefaultTimezone()]);
@@ -111,6 +124,28 @@
 		if (deleted) {
 			deleteTarget = null;
 			deleteOpen = false;
+		}
+	}
+
+	function requestDetach(backup: Backup): void {
+		detachError = null;
+		detachTarget = backup;
+		detachOpen = true;
+	}
+
+	async function confirmDetach(): Promise<void> {
+		if (!detachTarget) return;
+		detachBusy = true;
+		detachError = null;
+		try {
+			await syncClient.detachBackup(detachTarget.id);
+			detachTarget = null;
+			detachOpen = false;
+			await loadBackups(backupsState, api);
+		} catch (error) {
+			detachError = describeSyncError(error);
+		} finally {
+			detachBusy = false;
 		}
 	}
 
@@ -184,6 +219,7 @@
 										Source: {sourceName(backupsState.sources, backup.source_id)}
 									</Badge>
 								{/if}
+								<ManagedByBadge managedBy={backup.managed_by} />
 							</div>
 							<div class="mt-2 flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
 								<span>Retention: {retentionSummary(backup.retention)}</span>
@@ -206,11 +242,44 @@
 							<Button variant="outline" size="sm" onclick={() => openYamlDialog(backup, 'view')}>
 								View YAML
 							</Button>
-							<Button variant="outline" size="sm" onclick={() => openYamlDialog(backup, 'edit')}>
+							<Button
+								variant="outline"
+								size="sm"
+								disabled={isGitManaged(backup.managed_by)}
+								title={isGitManaged(backup.managed_by)
+									? gitManagedTitle(backup.managed_by)
+									: 'Edit backup YAML'}
+								onclick={() => openYamlDialog(backup, 'edit')}
+							>
 								Edit YAML
 							</Button>
-							<Button variant="outline" size="sm" onclick={() => openEdit(backup)}>Edit</Button>
-							<Button variant="danger" size="sm" onclick={() => requestDelete(backup)}>Delete</Button>
+							{#if isGitManaged(backup.managed_by)}
+								<Button variant="secondary" size="sm" onclick={() => requestDetach(backup)}>
+									Detach to UI
+								</Button>
+							{/if}
+							<Button
+								variant="outline"
+								size="sm"
+								disabled={isGitManaged(backup.managed_by)}
+								title={isGitManaged(backup.managed_by)
+									? gitManagedTitle(backup.managed_by)
+									: 'Edit backup'}
+								onclick={() => openEdit(backup)}
+							>
+								Edit
+							</Button>
+							<Button
+								variant="danger"
+								size="sm"
+								disabled={isGitManaged(backup.managed_by)}
+								title={isGitManaged(backup.managed_by)
+									? gitManagedTitle(backup.managed_by)
+									: 'Delete backup'}
+								onclick={() => requestDelete(backup)}
+							>
+								Delete
+							</Button>
 						</div>
 					</div>
 
@@ -310,6 +379,16 @@
 	entityId={yamlTarget?.id ?? null}
 	entityName={yamlTarget?.name ?? null}
 	onSaved={refreshAfterYaml}
+/>
+
+<DetachConfirmDialog
+	bind:open={detachOpen}
+	entityKind="backup"
+	entityName={detachTarget?.name ?? ''}
+	managedBy={detachTarget?.managed_by ?? ''}
+	busy={detachBusy}
+	error={detachError}
+	onConfirm={confirmDetach}
 />
 
 <ConfirmDialog
