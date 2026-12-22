@@ -1,65 +1,23 @@
 package api
 
 import (
+	"context"
 	"fmt"
-	"path/filepath"
 	"strings"
 
+	"github.com/haiquand/drey/internal/core"
 	"github.com/haiquand/drey/internal/store"
 )
 
-// canonicalContainmentPath resolves path for containment checks. It uses
-// filepath.EvalSymlinks on the path (or on its nearest existing ancestor when
-// the leaf does not exist yet) and falls back to filepath.Abs + Clean, so a
-// symlink cannot disguise a source that contains Drey's data or repository.
+// canonicalContainmentPath and pathsOverlap keep package-local test seams while
+// the authoritative implementation lives in internal/core so REST, YAML,
+// bundle and GitOps sync enforce identical containment rules.
 func canonicalContainmentPath(path string) string {
-	trimmed := strings.TrimSpace(path)
-	if trimmed == "" {
-		return ""
-	}
-	abs, err := filepath.Abs(trimmed)
-	if err != nil {
-		abs = filepath.Clean(trimmed)
-	}
-	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
-		return filepath.Clean(resolved)
-	}
-	current := filepath.Clean(abs)
-	var suffix []string
-	for {
-		parent := filepath.Dir(current)
-		if parent == current {
-			break
-		}
-		suffix = append([]string{filepath.Base(current)}, suffix...)
-		if resolved, err := filepath.EvalSymlinks(parent); err == nil {
-			parts := append([]string{resolved}, suffix...)
-			return filepath.Clean(filepath.Join(parts...))
-		}
-		current = parent
-	}
-	return filepath.Clean(abs)
+	return core.CanonicalContainmentPath(path)
 }
 
-// pathsOverlap reports whether a and b are equal or one contains the other.
 func pathsOverlap(a, b string) bool {
-	if a == "" || b == "" {
-		return false
-	}
-	a = filepath.Clean(a)
-	b = filepath.Clean(b)
-	if a == b {
-		return true
-	}
-	rel, err := filepath.Rel(a, b)
-	if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel) {
-		return true
-	}
-	rel, err = filepath.Rel(b, a)
-	if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel) {
-		return true
-	}
-	return false
+	return core.PathsOverlap(a, b)
 }
 
 func protectedDreyPaths(repository *store.Repository, dataDir, repoDir string) []string {
@@ -76,27 +34,7 @@ func protectedDreyPaths(repository *store.Repository, dataDir, repoDir string) [
 }
 
 func validateSourceContainment(sources []string, protected []string) error {
-	normalizedProtected := make([]string, 0, len(protected))
-	for _, candidate := range protected {
-		if canonical := canonicalContainmentPath(candidate); canonical != "" {
-			normalizedProtected = append(normalizedProtected, canonical)
-		}
-	}
-	if len(normalizedProtected) == 0 {
-		return nil
-	}
-	for _, source := range sources {
-		normalizedSource := canonicalContainmentPath(source)
-		if normalizedSource == "" {
-			continue
-		}
-		for _, candidate := range normalizedProtected {
-			if pathsOverlap(normalizedSource, candidate) {
-				return fmt.Errorf("source path %q conflicts with protected Drey state path %q; a backup source must not contain or be inside the target local repository or data directory", source, candidate)
-			}
-		}
-	}
-	return nil
+	return core.ValidateSourceContainment(sources, protected)
 }
 
 // validateBackupSourcesNotSelf rejects local backup sources that overlap the
@@ -111,4 +49,23 @@ func (s *Server) validateBackupSourcesNotSelf(repository *store.Repository, agen
 
 func (s *Server) validateSourcePathsAgainstDataDir(paths []string) error {
 	return validateSourceContainment(paths, protectedDreyPaths(nil, s.dataDir, s.repoDir))
+}
+
+// validateSourcePathsAgainstDreyState additionally protects every configured
+// local repository path, so a source cannot be saved pointing at a repository
+// before any backup references it.
+func (s *Server) validateSourcePathsAgainstDreyState(ctx context.Context, paths []string) error {
+	protected := protectedDreyPaths(nil, s.dataDir, s.repoDir)
+	if s.store != nil {
+		repositories, err := s.store.ListRepositories(ctx)
+		if err != nil {
+			return fmt.Errorf("list repositories: %w", err)
+		}
+		for i := range repositories {
+			if repositories[i].Type == store.RepoTypeLocal && strings.TrimSpace(repositories[i].Location) != "" {
+				protected = append(protected, repositories[i].Location)
+			}
+		}
+	}
+	return validateSourceContainment(paths, protected)
 }

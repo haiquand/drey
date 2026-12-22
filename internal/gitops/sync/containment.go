@@ -1,0 +1,96 @@
+package sync
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	"github.com/haiquand/drey/internal/core"
+	"github.com/haiquand/drey/internal/core/declarative"
+	"github.com/haiquand/drey/internal/store"
+)
+
+// validateSourceContainment guards GitOps-declared sources against including
+// DREY_DATA_DIR or any configured local repository path.
+func (e *Engine) validateSourceContainment(ctx context.Context, paths []string) error {
+	protected := make([]string, 0, 2)
+	if e != nil && strings.TrimSpace(e.dataDir) != "" {
+		protected = append(protected, e.dataDir)
+	}
+	if e != nil && e.store != nil {
+		repositories, err := e.store.ListRepositories(ctx)
+		if err != nil {
+			return fmt.Errorf("%w: cannot list repositories: %v", ErrValidation, err)
+		}
+		for i := range repositories {
+			if repositories[i].Type == store.RepoTypeLocal && strings.TrimSpace(repositories[i].Location) != "" {
+				protected = append(protected, repositories[i].Location)
+			}
+		}
+	}
+	if err := core.ValidateSourceContainment(paths, protected); err != nil {
+		return fmt.Errorf("%w: %v", ErrValidation, err)
+	}
+	return nil
+}
+
+func (e *Engine) backupProtectedPaths(ctx context.Context, bundle *declarative.Bundle, spec declarative.BackupSpec, remote bool) []string {
+	if remote {
+		return nil
+	}
+	protected := make([]string, 0, 2)
+	if e != nil && strings.TrimSpace(e.dataDir) != "" {
+		protected = append(protected, e.dataDir)
+	}
+	var (
+		repoType store.RepoType
+		location string
+		found    bool
+	)
+	if bundle != nil {
+		for i := range bundle.Repositories {
+			if bundle.Repositories[i].Name == spec.RepoName {
+				repoType = store.RepoType(bundle.Repositories[i].Type)
+				location = bundle.Repositories[i].Location
+				found = true
+				break
+			}
+		}
+	}
+	if !found && e != nil && e.store != nil {
+		if repo, err := e.store.GetRepositoryByName(ctx, spec.RepoName); err == nil {
+			repoType = repo.Type
+			location = repo.Location
+			found = true
+		}
+	}
+	if found && repoType == store.RepoTypeLocal && strings.TrimSpace(location) != "" {
+		protected = append(protected, location)
+	}
+	return protected
+}
+
+func (e *Engine) validateBackupContainment(ctx context.Context, bundle *declarative.Bundle, spec declarative.BackupSpec, paths []string, remote bool) error {
+	protected := e.backupProtectedPaths(ctx, bundle, spec, remote)
+	if err := core.ValidateSourceContainment(paths, protected); err != nil {
+		return fmt.Errorf("%w: backup %q: %v", ErrValidation, spec.Name, err)
+	}
+	return nil
+}
+
+func (e *Engine) validateAppliedBackupContainment(repository *store.Repository, paths []string, remote bool) error {
+	if remote {
+		return nil
+	}
+	protected := make([]string, 0, 2)
+	if e != nil && strings.TrimSpace(e.dataDir) != "" {
+		protected = append(protected, e.dataDir)
+	}
+	if repository != nil && repository.Type == store.RepoTypeLocal && strings.TrimSpace(repository.Location) != "" {
+		protected = append(protected, repository.Location)
+	}
+	if err := core.ValidateSourceContainment(paths, protected); err != nil {
+		return fmt.Errorf("%w: %v", ErrValidation, err)
+	}
+	return nil
+}

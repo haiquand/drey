@@ -138,6 +138,27 @@ func (s *Server) executeBackup(ctx context.Context, runID string, repository *st
 			ExitCode:  -1,
 		}}, errors.New("remote agent execution is not configured")
 	}
+	validationSources := backup.Sources
+	if strings.TrimSpace(backup.SourceID) != "" {
+		source, sourceErr := s.store.GetSource(ctx, backup.SourceID)
+		if sourceErr != nil {
+			return &core.BackupResult{CommandResult: core.CommandResult{
+				RunID:     runID,
+				Operation: core.OperationBackup,
+				Status:    core.StatusFailed,
+				ExitCode:  -1,
+			}}, sourceErr
+		}
+		validationSources = source.Paths
+	}
+	if guardErr := s.validateBackupSourcesNotSelf(repository, backup.AgentID, validationSources); guardErr != nil {
+		return &core.BackupResult{CommandResult: core.CommandResult{
+			RunID:     runID,
+			Operation: core.OperationBackup,
+			Status:    core.StatusFailed,
+			ExitCode:  -1,
+		}}, guardErr
+	}
 	paths := backup.Sources
 	pathStatus := core.CheckBackupPaths(backup.Sources)
 	missingWarnings := core.MissingPathWarnings(pathStatus.Missing)

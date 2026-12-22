@@ -230,3 +230,151 @@ func TestWebhookOversizeAndBadSignatureDedup(t *testing.T) {
 		t.Fatalf("plans = %d, want 1", plans)
 	}
 }
+
+func TestYAMLAndBundleSelfBackupPathsRejected(t *testing.T) {
+	base := t.TempDir()
+	dataDir := filepath.Join(base, "drey-data")
+	if err := os.MkdirAll(dataDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	repoDir := filepath.Join(base, "restic", "yaml-target")
+	if err := os.MkdirAll(repoDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	safeDir := filepath.Join(base, "safe")
+	if err := os.MkdirAll(safeDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	env := newTestEnv(t, func(cfg *Config) { cfg.DataDir = dataDir })
+	repository := env.createRepositoryViaStore("yaml-self-repo", repoDir, "p")
+
+	sourceYAML := func(name, path string) string {
+		return fmt.Sprintf("version: 1\nname: %s\npaths:\n  - %q\n", name, path)
+	}
+	for name, path := range map[string]string{
+		"data-dir": dataDir,
+		"repo-dir": repoDir,
+	} {
+		rec := env.request(http.MethodPost, "/api/v1/sources/yaml", map[string]any{
+			"yaml": sourceYAML("yaml-bad-"+name, path),
+		})
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("import source YAML (%s) status = %d, want 400: %s", name, rec.Code, rec.Body.String())
+		}
+	}
+
+	safeSourceRec := env.request(http.MethodPost, "/api/v1/sources", map[string]any{
+		"name": "yaml-safe-source", "paths": []string{safeDir},
+	})
+	if safeSourceRec.Code != http.StatusCreated {
+		t.Fatalf("create safe source status = %d: %s", safeSourceRec.Code, safeSourceRec.Body.String())
+	}
+	var safeSource sourceResponse
+	decodeBody(t, safeSourceRec, &safeSource)
+	for name, path := range map[string]string{"data-dir": dataDir, "repo-dir": repoDir} {
+		rec := env.request(http.MethodPut, "/api/v1/sources/"+safeSource.ID+"/yaml", map[string]any{
+			"yaml": sourceYAML("yaml-safe-source", path),
+		})
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("update source YAML (%s) status = %d, want 400: %s", name, rec.Code, rec.Body.String())
+		}
+	}
+	storedSource, err := env.store.GetSource(context.Background(), safeSource.ID)
+	if err != nil || len(storedSource.Paths) != 1 || storedSource.Paths[0] != safeDir {
+		t.Fatalf("rejected source YAML mutated stored source: %+v, %v", storedSource, err)
+	}
+
+	backupYAML := func(name, repoName string, manualPaths []string, sourceName string) string {
+		out := fmt.Sprintf("version: 1\nname: %s\nrepo_name: %s\n", name, repoName)
+		if sourceName != "" {
+			out += "source_name: " + sourceName + "\n"
+		}
+		if len(manualPaths) > 0 {
+			out += "paths:\n"
+			for _, p := range manualPaths {
+				out += fmt.Sprintf("  - %q\n", p)
+			}
+		}
+		return out
+	}
+	for name, path := range map[string]string{"data-dir": dataDir, "repo-dir": repoDir} {
+		rec := env.request(http.MethodPost, "/api/v1/backups/yaml", map[string]any{
+			"yaml": backupYAML("yaml-bad-backup-"+name, repository.Name, []string{path}, ""),
+		})
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("import backup YAML (%s) status = %d, want 400: %s", name, rec.Code, rec.Body.String())
+		}
+	}
+	safeBackupRec := env.request(http.MethodPost, "/api/v1/backups", map[string]any{
+		"name": "yaml-safe-backup", "repo_id": repository.ID, "sources": []string{safeDir},
+	})
+	if safeBackupRec.Code != http.StatusCreated {
+		t.Fatalf("create safe backup status = %d: %s", safeBackupRec.Code, safeBackupRec.Body.String())
+	}
+	var safeBackup backupResponse
+	decodeBody(t, safeBackupRec, &safeBackup)
+	updateRec := env.request(http.MethodPut, "/api/v1/backups/"+safeBackup.ID+"/yaml", map[string]any{
+		"yaml": backupYAML("yaml-safe-backup", repository.Name, []string{repoDir}, ""),
+	})
+	if updateRec.Code != http.StatusBadRequest {
+		t.Fatalf("update backup YAML pointing at repo status = %d, want 400: %s", updateRec.Code, updateRec.Body.String())
+	}
+
+	bundleRepoDir := filepath.Join(base, "bundle-repo")
+	bundle := fmt.Sprintf(`version: 1
+repositories:
+  - name: bundle-self-repo
+    type: local
+    location: %q
+    password: "bundle-password"
+sources:
+  - name: bundle-self-source
+    paths:
+      - %q
+backups:
+  - name: bundle-self-backup
+    repo_name: bundle-self-repo
+    source_name: bundle-self-source
+`, bundleRepoDir, bundleRepoDir)
+	for _, endpoint := range []string{"/api/v1/yaml/plan", "/api/v1/yaml/apply"} {
+		rec := env.request(http.MethodPost, endpoint, map[string]any{"yaml": bundle})
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("%s self-backup bundle status = %d, want 400: %s", endpoint, rec.Code, rec.Body.String())
+		}
+	}
+	if _, err := env.store.GetBackupByName(context.Background(), "bundle-self-backup"); err == nil {
+		t.Fatal("rejected self-backup bundle persisted a backup")
+	}
+	if _, err := env.store.GetSourceByName(context.Background(), "bundle-self-source"); err == nil {
+		t.Fatal("rejected self-backup bundle persisted a source")
+	}
+}
+
+func TestExecuteBackupDefenseInDepthRejectsSelfBackup(t *testing.T) {
+	base := t.TempDir()
+	dataDir := filepath.Join(base, "data")
+	repoDir := filepath.Join(base, "repo")
+	for _, dir := range []string{dataDir, repoDir} {
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			t.Fatal(err)
+		}
+	}
+	env := newTestEnv(t, func(cfg *Config) { cfg.DataDir = dataDir })
+	repository := env.createRepositoryViaStore("exec-self-repo", repoDir, "p")
+	for name, paths := range map[string][]string{
+		"repo":     {repoDir},
+		"data-dir": {dataDir},
+	} {
+		backup := env.createBackupViaStore("exec-self-"+name, repository, paths...)
+		result, err := env.server.executeBackup(context.Background(), "run-guard-"+name, repository, []byte("p"), backup)
+		if err == nil {
+			t.Fatalf("executeBackup(%s) error = nil, want self-backup rejection", name)
+		}
+		if result == nil || result.Status != core.StatusFailed {
+			t.Fatalf("executeBackup(%s) result = %+v, want failed", name, result)
+		}
+	}
+	if _, _, _, backups := env.restic.counts(); backups != 0 {
+		t.Fatalf("executeBackup invoked restic %d times, want 0", backups)
+	}
+}

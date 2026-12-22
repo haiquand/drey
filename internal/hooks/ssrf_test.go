@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -178,6 +180,56 @@ func TestDispatcherRefusesRedirects(t *testing.T) {
 	if targetHits.Load() != 0 {
 		t.Fatalf("redirect target was followed %d times", targetHits.Load())
 	}
+}
+
+type failingCustomTransport struct {
+	calls atomic.Int64
+}
+
+func (f *failingCustomTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	f.calls.Add(1)
+	return nil, errors.New("custom transport should not be called")
+}
+
+func TestCustomNonHTTPTransportFailsClosedAndTLSHooksAreCleared(t *testing.T) {
+	custom := &failingCustomTransport{}
+	d := NewDispatcher(nil, WithHTTPClient(&http.Client{Transport: custom}), WithAllowedHosts(AllowedHostsLoopback), WithTimeout(time.Second))
+	defer func() { _ = d.Close() }()
+	if _, err := d.TestConfig(context.Background(), Config{URL: "https://example.com/hook", Method: MethodPost}, nil); err == nil {
+		t.Fatal("custom RoundTripper unexpectedly succeeded")
+	} else if !errors.Is(err, ErrBlockedHost) || !errors.Is(err, ErrTransport) {
+		t.Fatalf("custom RoundTripper error = %v, want ErrBlockedHost/ErrTransport", err)
+	}
+	if custom.calls.Load() != 0 {
+		t.Fatalf("custom RoundTripper was called %d times, want 0", custom.calls.Load())
+	}
+
+	base := &http.Transport{
+		Proxy: http.ProxyURL(mustParseURL(t, "http://proxy.invalid:3128")),
+		DialTLSContext: func(context.Context, string, string) (net.Conn, error) {
+			return nil, errors.New("custom DialTLSContext should be cleared")
+		},
+		DialTLS: func(string, string) (net.Conn, error) {
+			return nil, errors.New("custom DialTLS should be cleared")
+		},
+	}
+	hardened, ok := newHardenedTransport(base, AllowedHostsExternal).(*http.Transport)
+	if !ok || hardened == nil {
+		t.Fatal("newHardenedTransport() did not return *http.Transport")
+	}
+	if hardened.Proxy != nil || hardened.DialTLS != nil || hardened.DialTLSContext != nil || hardened.DialContext == nil {
+		t.Fatalf("hardened transport kept unsafe hooks: proxy=%v dialTLS=%v dialTLSContext=%v dialContext=%v",
+			hardened.Proxy != nil, hardened.DialTLS != nil, hardened.DialTLSContext != nil, hardened.DialContext != nil)
+	}
+}
+
+func mustParseURL(t *testing.T, raw string) *url.URL {
+	t.Helper()
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		t.Fatalf("url.Parse(%q) error = %v", raw, err)
+	}
+	return parsed
 }
 
 func TestDrainResponseBodyCapsAt4096(t *testing.T) {

@@ -239,18 +239,29 @@ func (s *Server) preflightCompileJobs(ctx context.Context, bundle *declarative.B
 }
 
 func (s *Server) validateBundleForPlanApply(ctx context.Context, bundle *declarative.Bundle) error {
+	repoSpecs := make(map[string]declarative.RepositorySpec, len(bundle.Repositories))
 	for _, spec := range bundle.Repositories {
-		if _, _, err := s.validateDeclarativeRepository(spec); err != nil {
+		repoType, location, err := s.validateDeclarativeRepository(spec)
+		if err != nil {
 			return err
 		}
+		spec.Type = string(repoType)
+		spec.Location = location
+		repoSpecs[spec.Name] = spec
 	}
+	sourcePathsByName := make(map[string][]string, len(bundle.Sources))
 	for _, spec := range bundle.Sources {
-		if _, err := validateSourcePaths(spec.Paths); err != nil {
+		paths, err := validateSourcePaths(spec.Paths)
+		if err != nil {
+			return huma.Error400BadRequest("source " + spec.Name + ": " + err.Error())
+		}
+		if err := s.validateSourcePathsAgainstDreyState(ctx, paths); err != nil {
 			return huma.Error400BadRequest("source " + spec.Name + ": " + err.Error())
 		}
 		if _, err := validateBackupExcludes(spec.Excludes); err != nil {
 			return huma.Error400BadRequest("source " + spec.Name + ": " + err.Error())
 		}
+		sourcePathsByName[spec.Name] = paths
 	}
 	for _, spec := range bundle.Hooks {
 		if _, err := hookConfigFromSpec(spec); err != nil {
@@ -258,6 +269,7 @@ func (s *Server) validateBundleForPlanApply(ctx context.Context, bundle *declara
 		}
 	}
 	for _, spec := range bundle.Backups {
+		remote := false
 		if name := strings.TrimSpace(spec.AgentName); name != "" {
 			if _, err := s.store.GetAgentByName(ctx, name); err != nil {
 				if errors.Is(err, store.ErrNotFound) {
@@ -265,6 +277,45 @@ func (s *Server) validateBundleForPlanApply(ctx context.Context, bundle *declara
 				}
 				return apiError(err)
 			}
+			remote = true
+		}
+		if remote {
+			continue
+		}
+		// Resolve the target repository from the bundle first, then stored rows.
+		var repoType store.RepoType
+		var repoLocation string
+		if repoSpec, ok := repoSpecs[spec.RepoName]; ok {
+			repoType = store.RepoType(repoSpec.Type)
+			repoLocation = repoSpec.Location
+		} else if repository, err := s.store.GetRepositoryByName(ctx, spec.RepoName); err == nil {
+			repoType = repository.Type
+			repoLocation = repository.Location
+		} else if !errors.Is(err, store.ErrNotFound) {
+			return apiError(err)
+		}
+		var backupPaths []string
+		if name := strings.TrimSpace(spec.SourceName); name != "" {
+			if paths, ok := sourcePathsByName[name]; ok {
+				backupPaths = paths
+			} else if source, err := s.store.GetSourceByName(ctx, name); err == nil {
+				backupPaths = source.Paths
+			} else if !errors.Is(err, store.ErrNotFound) {
+				return apiError(err)
+			}
+		} else if len(spec.Paths) > 0 {
+			paths, err := validateBackupSourcesMode(spec.Paths, false)
+			if err != nil {
+				return huma.Error400BadRequest("backup " + spec.Name + ": " + err.Error())
+			}
+			backupPaths = paths
+		}
+		protected := protectedDreyPaths(nil, s.dataDir, s.repoDir)
+		if repoType == store.RepoTypeLocal && strings.TrimSpace(repoLocation) != "" {
+			protected = append(protected, repoLocation)
+		}
+		if err := validateSourceContainment(backupPaths, protected); err != nil {
+			return huma.Error400BadRequest("backup " + spec.Name + ": " + err.Error())
 		}
 	}
 	return s.preflightCompileJobs(ctx, bundle)
@@ -481,6 +532,9 @@ func (s *Server) applyDeclarativeYAML(ctx context.Context, in *applyYAMLInput) (
 	for _, spec := range bundle.Sources {
 		paths, err := validateSourcePaths(spec.Paths)
 		if err != nil {
+			return nil, huma.Error400BadRequest("source " + spec.Name + ": " + err.Error())
+		}
+		if err := s.validateSourcePathsAgainstDreyState(ctx, paths); err != nil {
 			return nil, huma.Error400BadRequest("source " + spec.Name + ": " + err.Error())
 		}
 		excludes, err := validateBackupExcludes(spec.Excludes)

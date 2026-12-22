@@ -380,6 +380,13 @@ func TestValidateRepoURLAllowsApprovedSchemesAndRejectsRemoteHelpers(t *testing.
 		"ssh://user:pass@example.com/repo.git",
 		"--upload-pack=evil",
 		"-oProxyCommand=evil",
+		"ssh://-oProxyCommand=evil/repo",
+		"ssh://-oProxyCommand=evil@example.com/repo",
+		"ssh://%2DoProxyCommand=evil@example.com/repo",
+		"ssh://git@-evil/repo",
+		"https://-evil/repo.git",
+		"git://-evil/repo.git",
+		"https://%2Devil/repo.git",
 	} {
 		if _, err := validateRepoURL(raw); err == nil {
 			t.Fatalf("validateRepoURL(%q) accepted unsafe URL", raw)

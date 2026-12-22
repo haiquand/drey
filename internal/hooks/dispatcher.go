@@ -69,8 +69,10 @@ func (e Event) Failed() bool { return e.Err != nil }
 // Option customises a Dispatcher.
 type Option func(*Dispatcher)
 
-// WithHTTPClient injects the HTTP client used for deliveries. The dispatcher
-// refuses redirects unless the supplied client overrides CheckRedirect.
+// WithHTTPClient injects the HTTP client used for deliveries. CheckRedirect is
+// always replaced with a redirect-refusing policy, and custom non-
+// *http.Transport RoundTrippers fail closed rather than bypassing the
+// Dialer.Control egress checks.
 func WithHTTPClient(client *http.Client) Option {
 	return func(d *Dispatcher) { d.client = client }
 }
@@ -193,11 +195,18 @@ func newHTTPClient(base *http.Client, mode AllowedHosts) *http.Client {
 	return base
 }
 
+type rejectingRoundTripper struct{}
+
+func (rejectingRoundTripper) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, fmt.Errorf("%w: custom HTTP transport is not allowed", ErrBlockedHost)
+}
+
 // newHardenedTransport returns a transport whose Dialer validates each resolved
 // IP via net.Dialer.Control. Proxies are disabled so the checked address is
 // always the destination rather than an intermediary that could reach internal
-// hosts on the caller's behalf. A custom non-*http.Transport RoundTripper (test
-// doubles) is preserved unchanged.
+// hosts on the caller's behalf. TLS dial hooks are cleared before installing the
+// checked DialContext, and custom non-*http.Transport RoundTrippers fail closed
+// instead of bypassing the egress policy.
 func newHardenedTransport(base http.RoundTripper, mode AllowedHosts) http.RoundTripper {
 	var transport *http.Transport
 	switch typed := base.(type) {
@@ -210,9 +219,12 @@ func newHardenedTransport(base http.RoundTripper, mode AllowedHosts) http.RoundT
 	case *http.Transport:
 		transport = typed.Clone()
 	default:
-		return base
+		return rejectingRoundTripper{}
 	}
 	transport.Proxy = nil
+	transport.Dial = nil
+	transport.DialTLS = nil
+	transport.DialTLSContext = nil
 	dialer := &net.Dialer{
 		Timeout:   30 * time.Second,
 		KeepAlive: 30 * time.Second,

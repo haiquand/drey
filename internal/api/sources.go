@@ -155,7 +155,7 @@ func (s *Server) createSource(ctx context.Context, in *createSourceInput) (*sour
 	if err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
 	}
-	if err := s.validateSourcePathsAgainstDataDir(paths); err != nil {
+	if err := s.validateSourcePathsAgainstDreyState(ctx, paths); err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
 	}
 	excludes, err := validateBackupExcludes(in.Body.Excludes)
@@ -192,7 +192,7 @@ func (s *Server) updateSource(ctx context.Context, in *updateSourceInput) (*sour
 		if err != nil {
 			return nil, huma.Error400BadRequest(err.Error())
 		}
-		if err := s.validateSourcePathsAgainstDataDir(paths); err != nil {
+		if err := s.validateSourcePathsAgainstDreyState(ctx, paths); err != nil {
 			return nil, huma.Error400BadRequest(err.Error())
 		}
 		params.Paths = &paths

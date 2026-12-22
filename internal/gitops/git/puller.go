@@ -176,6 +176,9 @@ func validateRepoURL(raw string) (string, error) {
 		if parsed.Scheme == "" {
 			return "", fmt.Errorf("%w: repository url must include a scheme", ErrUnsafeRepoURL)
 		}
+		if hostStartsWithDash(parsed.Host) || hostStartsWithDash(parsed.Hostname()) {
+			return "", fmt.Errorf("%w: repository url host must not start with '-'", ErrUnsafeRepoURL)
+		}
 		switch strings.ToLower(parsed.Scheme) {
 		case "https", "git":
 			if parsed.User != nil {
@@ -183,10 +186,14 @@ func validateRepoURL(raw string) (string, error) {
 			}
 		case "ssh":
 			// Allow the conventional `ssh://git@host/...` username while still
-			// rejecting embedded passwords/tokens.
+			// rejecting embedded passwords/tokens and option-like usernames.
 			if parsed.User != nil {
-				if _, hasPassword := parsed.User.Password(); hasPassword || strings.TrimSpace(parsed.User.Username()) == "" {
+				username := strings.TrimSpace(parsed.User.Username())
+				if _, hasPassword := parsed.User.Password(); hasPassword || username == "" {
 					return "", fmt.Errorf("%w: repository url must not embed credentials", ErrUnsafeRepoURL)
+				}
+				if strings.HasPrefix(username, "-") {
+					return "", fmt.Errorf("%w: repository url username must not start with '-'", ErrUnsafeRepoURL)
 				}
 			}
 		case "file":
@@ -222,6 +229,18 @@ func validateRepoURL(raw string) (string, error) {
 		return "", fmt.Errorf("%w: repository url must use https, ssh, git or a local filesystem path", ErrUnsafeRepoURL)
 	}
 	return validateLocalRepoPath(repoURL)
+}
+
+// hostStartsWithDash rejects host or username forms that normalize to an
+// option-like value starting with '-' (for example ssh://-oProxyCommand=evil,
+// ssh://git@-evil, bracket-wrapped hosts, or percent-decoded usernames).
+func hostStartsWithDash(value string) bool {
+	host := strings.TrimSpace(value)
+	host = strings.TrimPrefix(host, "[")
+	if idx := strings.IndexByte(host, ']'); idx >= 0 {
+		host = host[:idx]
+	}
+	return strings.HasPrefix(host, "-")
 }
 
 func isWindowsAbsoluteURLPath(value string) bool {
