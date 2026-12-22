@@ -225,6 +225,22 @@ func isLogoutRequest(r *http.Request) bool {
 	return r.Method == http.MethodPost && r.URL.Path == apiPrefix+"/auth/logout"
 }
 
+func isOwnerAPITokenRoute(path string) bool {
+	return path == apiPrefix+"/auth/tokens" || strings.HasPrefix(path, apiPrefix+"/auth/tokens/")
+}
+
+func isPublicAuthMutation(r *http.Request) bool {
+	if r.Method != http.MethodPost {
+		return false
+	}
+	switch r.URL.Path {
+	case apiPrefix + "/auth/setup", apiPrefix + "/auth/login":
+		return true
+	default:
+		return false
+	}
+}
+
 // requireAdmin enforces authentication on /api/v1 requests. Authentication is
 // active once the single owner account has been initialized. It accepts:
 //   - Cookie: drey_session=<owner session token>
@@ -268,6 +284,18 @@ func (s *Server) requireAdmin(next http.Handler) http.Handler {
 			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 			return
 		}
+		// Owner API token management is never available before setup and always
+		// requires an authenticated owner identity.
+		if isOwnerAPITokenRoute(r.URL.Path) && (!initialized || !info.Authenticated) {
+			writeUnauthorized(w)
+			return
+		}
+		// DREY_SETUP_TOKEN is the bootstrap secret. Until the owner exists it
+		// gates every non-public /api/v1 route, not just POST /auth/setup.
+		if !initialized && s.setupTokenConfigured {
+			writeUnauthorized(w)
+			return
+		}
 		if (initialized || isLogoutRequest(r)) && !info.Authenticated {
 			writeUnauthorized(w)
 			return
@@ -292,7 +320,8 @@ func (s *Server) cookieCrossOriginProtection(next http.Handler) http.Handler {
 			return
 		}
 		info := requestAuthFrom(r.Context())
-		if !info.Authenticated || !info.ViaCookie || info.ViaBearer {
+		cookieAuthenticated := info.Authenticated && info.ViaCookie && !info.ViaBearer
+		if !isPublicAuthMutation(r) && !cookieAuthenticated {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -574,6 +603,12 @@ func (s *Server) getAuthStatus(ctx context.Context, _ *struct{}) (*authStatusOut
 }
 
 func (s *Server) setupOwner(ctx context.Context, in *authSetupInput) (*authSessionOutput, error) {
+	meta := requestMetaFrom(ctx)
+	if s.loginLimiter.Blocked(meta.ClientIP) {
+		return nil, huma.Error429TooManyRequests("too many setup attempts; try again later")
+	}
+	s.authMu.Lock()
+	defer s.authMu.Unlock()
 	initialized, err := s.store.IsOwnerInitialized(ctx)
 	if err != nil {
 		return nil, apiError(err)
@@ -584,6 +619,7 @@ func (s *Server) setupOwner(ctx context.Context, in *authSetupInput) (*authSessi
 	if s.setupTokenConfigured {
 		provided := hashSetupToken(in.Body.SetupToken)
 		if subtle.ConstantTimeCompare(provided[:], s.setupTokenHash[:]) != 1 {
+			s.loginLimiter.RecordFailure(meta.ClientIP)
 			return nil, huma.Error403Forbidden("invalid setup token")
 		}
 	}
@@ -622,9 +658,8 @@ func (s *Server) setupOwner(ctx context.Context, in *authSetupInput) (*authSessi
 		Status:       store.AuditStatusSucceeded,
 		Detail:       map[string]any{"username": account.Username},
 	})
-	secure := requestMetaFrom(ctx).Secure
 	return &authSessionOutput{
-		SetCookie: []http.Cookie{newSessionCookie(token, expiresAt, secure)},
+		SetCookie: []http.Cookie{newSessionCookie(token, expiresAt, meta.Secure)},
 		Body:      authSessionResponse{Username: account.Username},
 	}, nil
 }
@@ -634,6 +669,8 @@ func (s *Server) loginOwner(ctx context.Context, in *authCredentialsInput) (*aut
 	if s.loginLimiter.Blocked(meta.ClientIP) {
 		return nil, huma.Error429TooManyRequests("too many login attempts; try again later")
 	}
+	s.authMu.Lock()
+	defer s.authMu.Unlock()
 	fail := func() (*authSessionOutput, error) {
 		s.loginLimiter.RecordFailure(meta.ClientIP)
 		return nil, huma.Error401Unauthorized("invalid username or password")
@@ -717,6 +754,8 @@ func (s *Server) logoutOwner(ctx context.Context, _ *struct{}) (*authLogoutOutpu
 // revoked too: the caller receives a cleared cookie and must sign in again with
 // the new password.
 func (s *Server) changeOwnerPassword(ctx context.Context, in *authPasswordInput) (*authPasswordOutput, error) {
+	s.authMu.Lock()
+	defer s.authMu.Unlock()
 	account, err := s.store.GetOwnerAccount(ctx)
 	if err != nil {
 		return nil, apiError(err)

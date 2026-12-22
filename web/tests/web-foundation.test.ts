@@ -82,7 +82,6 @@ describe('cookie-only auth production code', () => {
 	it('never reads or stores owner tokens in browser storage', () => {
 		for (const [name, source] of Object.entries({
 			clientSource,
-			authStoreSource,
 			sseSource,
 			snapshotDownloadSource
 		})) {
@@ -90,6 +89,11 @@ describe('cookie-only auth production code', () => {
 			expect(source, name).not.toContain('drey.admin.token');
 			expect(source, name).not.toContain('getStoredToken');
 		}
+		// Auth init only removes the legacy key once; it never reads or writes it.
+		expect(authStoreSource).toContain('removeItem(LEGACY_TOKEN_KEY)');
+		expect(authStoreSource).not.toContain('getItem');
+		expect(authStoreSource).not.toContain('setItem');
+		expect(authStoreSource).not.toContain('getStoredToken');
 		expect(clientSource).toContain("credentials: 'include'");
 		expect(sseSource).toContain("credentials: 'include'");
 		expect(snapshotDownloadSource).toContain("credentials: 'include'");
@@ -246,7 +250,9 @@ describe('AuthStore cookie flow', () => {
 		vi.unstubAllGlobals();
 	});
 
-	it('restores auth status including setup token requirement', async () => {
+	it('restores auth status, removes legacy stored token and exposes setup token requirement', async () => {
+		const storage = installStorage();
+		storage.setItem('drey.admin.token', 'stale-legacy-token');
 		const fetchMock = vi.fn(
 			async (_input: RequestInfo | URL, _init?: RequestInit) =>
 				new Response(
@@ -268,6 +274,7 @@ describe('AuthStore cookie flow', () => {
 		expect(freshAuth.setupTokenRequired).toBe(true);
 		expect(freshAuth.authenticated).toBe(true);
 		expect(freshAuth.username).toBe('owner');
+		expect(storage.getItem('drey.admin.token')).toBeNull();
 		const sent = fetchMock.mock.calls[0]?.[0] as Request;
 		expect(sent.credentials).toBe('include');
 	});

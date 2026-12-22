@@ -1,6 +1,18 @@
 import { api, setUnauthorizedHandler } from './api/client';
 import type { components } from './api/schema';
 
+const LEGACY_TOKEN_KEY = 'drey.admin.token';
+
+function clearLegacyStoredToken(): void {
+	try {
+		const storage = globalThis.localStorage;
+		if (!storage) return;
+		storage.removeItem(LEGACY_TOKEN_KEY);
+	} catch {
+		// Storage can be denied in restricted browsers; nothing to clean up.
+	}
+}
+
 type ErrorModel = components['schemas']['ErrorModel'];
 type AuthStatus = components['schemas']['AuthStatusResponse'];
 type AuthSession = components['schemas']['AuthSessionResponse'];
@@ -71,6 +83,7 @@ class AuthStore {
 	}
 
 	async restore(): Promise<void> {
+		clearLegacyStoredToken();
 		this.loading = true;
 		this.error = null;
 		try {

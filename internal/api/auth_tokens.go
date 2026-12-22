@@ -59,6 +59,23 @@ func toOwnerAPITokenResponse(token *store.OwnerAPIToken) ownerAPITokenResponse {
 	}
 }
 
+// requireInitializedOwnerAuth is a defense-in-depth check for every token CRUD
+// handler: the middleware already gates these routes, but the handlers must
+// never mint/revoke a durable credential without an authenticated owner.
+func (s *Server) requireInitializedOwnerAuth(ctx context.Context) error {
+	if !requestAuthFrom(ctx).Authenticated {
+		return huma.Error401Unauthorized("authentication required")
+	}
+	initialized, err := s.store.IsOwnerInitialized(ctx)
+	if err != nil {
+		return apiError(err)
+	}
+	if !initialized {
+		return huma.Error401Unauthorized("owner account is not initialized")
+	}
+	return nil
+}
+
 func (s *Server) registerOwnerTokenOperations(api huma.API) {
 	huma.Register(api, huma.Operation{
 		OperationID: "listOwnerAPITokens",
@@ -87,6 +104,9 @@ func (s *Server) registerOwnerTokenOperations(api huma.API) {
 }
 
 func (s *Server) listOwnerAPITokens(ctx context.Context, _ *struct{}) (*ownerAPITokenListOutput, error) {
+	if err := s.requireInitializedOwnerAuth(ctx); err != nil {
+		return nil, err
+	}
 	tokens, err := s.store.ListOwnerAPITokens(ctx)
 	if err != nil {
 		return nil, apiError(err)
@@ -101,6 +121,9 @@ func (s *Server) listOwnerAPITokens(ctx context.Context, _ *struct{}) (*ownerAPI
 // createOwnerAPIToken mints a drey_pat_ token and returns the plaintext exactly
 // once. Listings only ever expose prefix and fingerprint metadata.
 func (s *Server) createOwnerAPIToken(ctx context.Context, in *createOwnerAPITokenInput) (*ownerAPITokenOutput, error) {
+	if err := s.requireInitializedOwnerAuth(ctx); err != nil {
+		return nil, err
+	}
 	name := strings.TrimSpace(in.Body.Name)
 	if name == "" {
 		return nil, huma.Error400BadRequest("name must not be empty")
@@ -120,6 +143,9 @@ func (s *Server) createOwnerAPIToken(ctx context.Context, in *createOwnerAPIToke
 }
 
 func (s *Server) revokeOwnerAPIToken(ctx context.Context, in *revokeOwnerAPITokenInput) (*deleteOutput, error) {
+	if err := s.requireInitializedOwnerAuth(ctx); err != nil {
+		return nil, err
+	}
 	token, err := s.store.GetOwnerAPIToken(ctx, in.TokenID)
 	if err != nil {
 		return nil, apiError(err)

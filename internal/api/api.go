@@ -170,6 +170,7 @@ type Server struct {
 	setupTokenConfigured bool
 	crossOrigin          *http.CrossOriginProtection
 	loginLimiter         *loginRateLimiter
+	authMu               sync.Mutex
 	logger               *slog.Logger
 	shutdownTimeout      time.Duration
 

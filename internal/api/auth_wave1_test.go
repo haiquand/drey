@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -403,6 +404,187 @@ func TestAuthTokenResponsesNeverIncludeSecretFields(t *testing.T) {
 	if _, ok := listed.Tokens[0]["token_hash"]; ok {
 		t.Fatalf("list exposed token_hash: %v", listed.Tokens[0])
 	}
+}
+
+func TestPreInitTokenRoutesAndSetupTokenGate(t *testing.T) {
+	t.Run("token routes require owner auth before initialization", func(t *testing.T) {
+		env := newTestEnv(t)
+		requests := []struct {
+			method, path string
+			body         any
+		}{
+			{http.MethodGet, "/api/v1/auth/tokens", nil},
+			{http.MethodPost, "/api/v1/auth/tokens", map[string]any{"name": "preinit"}},
+			{http.MethodDelete, "/api/v1/auth/tokens/missing", nil},
+		}
+		for _, tc := range requests {
+			rec := env.request(tc.method, tc.path, tc.body)
+			if rec.Code != http.StatusUnauthorized {
+				t.Fatalf("%s %s status = %d, want 401: %s", tc.method, tc.path, rec.Code, rec.Body.String())
+			}
+		}
+		tokens, err := env.store.ListOwnerAPITokens(context.Background())
+		if err != nil || len(tokens) != 0 {
+			t.Fatalf("pre-init tokens persisted: %+v, %v", tokens, err)
+		}
+	})
+
+	t.Run("DREY_SETUP_TOKEN gates non-public API before setup", func(t *testing.T) {
+		env := newTestEnv(t, func(cfg *Config) { cfg.SetupToken = "setup-gate-secret" })
+		for _, tc := range []struct {
+			method, path string
+			body         any
+		}{
+			{http.MethodGet, "/api/v1/auth/tokens", nil},
+			{http.MethodPost, "/api/v1/auth/tokens", map[string]any{"name": "preinit"}},
+			{http.MethodGet, "/api/v1/state", nil},
+			{http.MethodPost, "/api/v1/sources", map[string]any{"name": "preinit-source", "paths": []string{"/data"}}},
+		} {
+			rec := env.request(tc.method, tc.path, tc.body)
+			if rec.Code != http.StatusUnauthorized {
+				t.Fatalf("%s %s status = %d, want 401: %s", tc.method, tc.path, rec.Code, rec.Body.String())
+			}
+		}
+		status := env.request(http.MethodGet, "/api/v1/auth/status", nil)
+		if status.Code != http.StatusOK {
+			t.Fatalf("public status status = %d, want 200", status.Code)
+		}
+		var st authStatusResponse
+		decodeBody(t, status, &st)
+		if !st.SetupTokenRequired || st.Initialized {
+			t.Fatalf("pre-init setup token status = %+v", st)
+		}
+	})
+}
+
+func TestSetupIPRateLimit(t *testing.T) {
+	env := newTestEnv(t, func(cfg *Config) { cfg.SetupToken = "setup-gate-secret" })
+	attempt := func(ip, token string) int {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/setup",
+			strings.NewReader(`{"username":"owner","password":"owner-password-123","setup_token":"`+token+`"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.RemoteAddr = ip + ":4321"
+		rec := httptest.NewRecorder()
+		env.server.Router().ServeHTTP(rec, req)
+		return rec.Code
+	}
+	for i := 1; i <= loginRateLimit; i++ {
+		if code := attempt("203.0.113.20", "wrong"); code != http.StatusForbidden {
+			t.Fatalf("failed setup attempt %d status = %d, want 403", i, code)
+		}
+	}
+	if code := attempt("203.0.113.20", "setup-gate-secret"); code != http.StatusTooManyRequests {
+		t.Fatalf("rate-limited setup status = %d, want 429", code)
+	}
+	if code := attempt("203.0.113.21", "setup-gate-secret"); code != http.StatusOK {
+		t.Fatalf("other IP setup status = %d, want 200", code)
+	}
+}
+
+func TestCrossOriginProtectionCoversSetupAndLogin(t *testing.T) {
+	env := newTestEnv(t)
+	crossSetup := env.requestWithHeaders(http.MethodPost, "/api/v1/auth/setup", map[string]any{
+		"username": "owner", "password": "owner-password-123",
+	}, map[string]string{
+		"Sec-Fetch-Site": "cross-site",
+		"Origin":         "https://evil.example",
+	})
+	if crossSetup.Code != http.StatusForbidden {
+		t.Fatalf("cross-origin setup status = %d, want 403: %s", crossSetup.Code, crossSetup.Body.String())
+	}
+	env.initializeOwner(t)
+	crossLogin := env.requestWithHeaders(http.MethodPost, "/api/v1/auth/login", map[string]any{
+		"username": "owner", "password": "owner-password-123",
+	}, map[string]string{
+		"Sec-Fetch-Site": "cross-site",
+		"Origin":         "https://evil.example",
+	})
+	if crossLogin.Code != http.StatusForbidden {
+		t.Fatalf("cross-origin login status = %d, want 403: %s", crossLogin.Code, crossLogin.Body.String())
+	}
+	sameLogin := env.requestWithHeaders(http.MethodPost, "/api/v1/auth/login", map[string]any{
+		"username": "owner", "password": "owner-password-123",
+	}, map[string]string{
+		"Sec-Fetch-Site": "same-origin",
+		"Origin":         "http://example.com",
+	})
+	if sameLogin.Code != http.StatusOK {
+		t.Fatalf("same-origin login status = %d, want 200: %s", sameLogin.Code, sameLogin.Body.String())
+	}
+}
+
+func TestPasswordChangeRaceNoOldSessionSurvives(t *testing.T) {
+	env := newTestEnv(t)
+	ownerToken := env.initializeOwner(t)
+
+	const parallelLogins = 12
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	codes := make([]int, parallelLogins)
+	tokens := make([]string, parallelLogins)
+	for i := 0; i < parallelLogins; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-start
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login",
+				strings.NewReader(`{"username":"owner","password":"owner-password-123"}`))
+			req.Header.Set("Content-Type", "application/json")
+			req.RemoteAddr = "198.51.100.7:4321"
+			rec := httptest.NewRecorder()
+			env.server.Router().ServeHTTP(rec, req)
+			codes[idx] = rec.Code
+			if rec.Code == http.StatusOK {
+				for _, cookie := range rec.Result().Cookies() {
+					if cookie.Name == SessionCookieName {
+						tokens[idx] = cookie.Value
+					}
+				}
+			}
+		}(i)
+	}
+
+	var changeRec *httptest.ResponseRecorder
+	changeDone := make(chan struct{})
+	go func() {
+		defer close(changeDone)
+		<-start
+		changeRec = env.requestWithCookie(http.MethodPost, "/api/v1/auth/password", ownerToken, map[string]any{
+			"current_password": "owner-password-123",
+			"new_password":     "new-owner-password-456",
+		})
+	}()
+	close(start)
+	wg.Wait()
+	<-changeDone
+	if changeRec.Code != http.StatusOK {
+		t.Fatalf("password change status = %d: %s", changeRec.Code, changeRec.Body.String())
+	}
+
+	// No session created by an old-password login may survive the change.
+	sessions, err := env.store.ListOwnerSessions(context.Background())
+	if err != nil || len(sessions) != 0 {
+		t.Fatalf("sessions survived password change: %+v, %v", sessions, err)
+	}
+	for i, token := range tokens {
+		if token == "" {
+			continue
+		}
+		if rec := env.requestWithCookie(http.MethodGet, "/api/v1/state", token, nil); rec.Code != http.StatusUnauthorized {
+			t.Fatalf("old-password session %d survived (status %d)", i, rec.Code)
+		}
+	}
+	if rec := env.request(http.MethodPost, "/api/v1/auth/login", map[string]any{
+		"username": "owner", "password": "owner-password-123",
+	}); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("old password login after change status = %d, want 401", rec.Code)
+	}
+	if rec := env.request(http.MethodPost, "/api/v1/auth/login", map[string]any{
+		"username": "owner", "password": "new-owner-password-456",
+	}); rec.Code != http.StatusOK {
+		t.Fatalf("new password login status = %d: %s", rec.Code, rec.Body.String())
+	}
+	_ = codes
 }
 
 func hashString(value string) string {

@@ -21,7 +21,7 @@ api.use({
 			const url = response.url || request.url;
 			// A 401 from the login endpoint is an expected bad-credentials
 			// response, not an expired session.
-			if (!/\/api\/v1\/auth\/login(?:$|[?#])/.test(url)) {
+			if (!/\/api\/v1\/auth\/(?:login|password)(?:$|[?#])/.test(url)) {
 				unauthorizedHandler?.();
 			}
 		}
