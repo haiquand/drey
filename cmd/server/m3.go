@@ -85,7 +85,7 @@ func newM3DependenciesWithGitOps(st *store.Store, runner *core.Runner, bus *core
 	if hub != nil {
 		stepRunner = &job.StepRouter{
 			Local:   localStepRunner,
-			Remote:  &remoteJobStepRunner{st: st, hub: hub, snapshotCache: snapshotCache},
+			Remote:  &remoteJobStepRunner{st: st, hub: hub, snapshotCache: snapshotCache, logger: logger},
 			Targets: &backupAgentResolver{st: st},
 		}
 	}
@@ -187,6 +187,14 @@ type remoteJobStepRunner struct {
 	st            *store.Store
 	hub           *agenthub.Hub
 	snapshotCache *core.SnapshotCache
+	logger        *slog.Logger
+}
+
+func (r *remoteJobStepRunner) log() *slog.Logger {
+	if r.logger != nil {
+		return r.logger
+	}
+	return slog.Default()
 }
 
 func (r *remoteJobStepRunner) RunStep(ctx context.Context, invocation job.StepInvocation) (job.StepResult, error) {
@@ -239,6 +247,13 @@ func (r *remoteJobStepRunner) RunStep(ctx context.Context, invocation job.StepIn
 		Excludes:  excludes,
 		Tags:      backup.Tags,
 	})
+	// Persist the sanitized Agent output through the same path as local job
+	// steps. Older agents omit Output, so fall back to the terminal error.
+	logContent := outcome.Output
+	if logContent == "" && outcome.ErrorMsg != "" {
+		logContent = outcome.ErrorMsg
+	}
+	persistJobRunLog(r.st, r.log(), legacyRun.ID, backup.ID, logContent)
 	output := map[string]any{"run_id": legacyRun.ID}
 	if outcome.SnapshotID != "" {
 		output["snapshot_id"] = outcome.SnapshotID
@@ -688,20 +703,32 @@ func (r *jobStepRunner) log() *slog.Logger {
 }
 
 func (r *jobStepRunner) persistRunLog(runID, backupID, content, password string) {
+	persistJobRunLog(r.st, r.log(), runID, backupID, content, password)
+}
+
+// persistJobRunLog stores a complete backup process log for a job step. It is
+// shared by the local and remote job runners so secret redaction, the timeout
+// bound and the >256KB warning never diverge. Content is never truncated.
+func persistJobRunLog(st *store.Store, logger *slog.Logger, runID, backupID, content string, secrets ...string) {
 	if content == "" {
 		return
 	}
-	if password != "" {
-		content = strings.ReplaceAll(content, password, "***")
+	for _, secret := range secrets {
+		if secret != "" {
+			content = strings.ReplaceAll(content, secret, "***")
+		}
+	}
+	if logger == nil {
+		logger = slog.Default()
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if _, err := r.st.PutRunLog(ctx, runID, content); err != nil {
-		r.log().Error("persist run log", "run_id", runID, "error", err)
+	if _, err := st.PutRunLog(ctx, runID, content); err != nil {
+		logger.Error("persist run log", "run_id", runID, "error", err)
 		return
 	}
 	if size := len([]byte(content)); size > store.RunLogSizeWarnThreshold {
-		r.log().Warn("run log exceeds 256KB threshold",
+		logger.Warn("run log exceeds 256KB threshold",
 			"run_id", runID, "backup_id", backupID, "bytes", size)
 	}
 }
