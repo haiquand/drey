@@ -487,18 +487,20 @@ var inlineForbiddenSecretPrefixes = []string{
 }
 
 func validateInlineSecretReference(secret string) error {
-	trimmed := strings.TrimSpace(secret)
-	if trimmed == "" {
+	if secret == "" {
 		return nil
 	}
-	if strings.ContainsAny(trimmed, "\r\n") {
+	if secret != strings.TrimSpace(secret) {
+		return fmt.Errorf("secret reference must not have leading or trailing whitespace")
+	}
+	if strings.ContainsAny(secret, "\r\n") {
 		return fmt.Errorf("secret reference must not contain line breaks")
 	}
-	lower := strings.ToLower(trimmed)
+	lower := strings.ToLower(secret)
 	if !strings.HasPrefix(lower, "env://") {
 		return fmt.Errorf("secret must be an env://DREY_SECRET_* reference; literal secrets are not allowed")
 	}
-	name := trimmed[len("env://"):]
+	name := secret[len("env://"):]
 	if !strings.HasPrefix(name, "DREY_SECRET_") || !inlineEnvSecretPattern.MatchString(name) {
 		return fmt.Errorf("secret env:// reference must name an allowed uppercase DREY_SECRET_* variable")
 	}
@@ -540,12 +542,18 @@ const (
 )
 
 func validateInlineHTTP(http HookHTTP, field string) error {
-	raw := strings.TrimSpace(http.URL)
+	if http.URL != strings.TrimSpace(http.URL) {
+		return fmt.Errorf("%s.url must not have leading or trailing whitespace", field)
+	}
+	raw := http.URL
 	if raw == "" {
 		return fmt.Errorf("%s.url must not be empty", field)
 	}
 	if hasInlineControlChars(raw) {
 		return fmt.Errorf("%s.url contains control characters", field)
+	}
+	if http.Method != strings.TrimSpace(http.Method) {
+		return fmt.Errorf("%s.method must not have leading or trailing whitespace", field)
 	}
 	parsed, err := url.Parse(raw)
 	if err != nil {
@@ -571,7 +579,10 @@ func validateInlineHTTP(http HookHTTP, field string) error {
 	if len(http.Headers) > 32 {
 		return fmt.Errorf("%s.headers must contain at most 32 headers", field)
 	}
-	secretHeader := strings.TrimSpace(http.SecretHeader)
+	if http.SecretHeader != strings.TrimSpace(http.SecretHeader) {
+		return fmt.Errorf("%s.secret_header must not have leading or trailing whitespace", field)
+	}
+	secretHeader := http.SecretHeader
 	if secretHeader == "" {
 		secretHeader = "Authorization"
 	}
@@ -583,14 +594,16 @@ func validateInlineHTTP(http HookHTTP, field string) error {
 	}
 	canonicalSecretHeader := strings.ToLower(secretHeader)
 	for name, value := range http.Headers {
-		trimmedName := strings.TrimSpace(name)
-		if trimmedName == "" || !inlineHeaderNamePattern.MatchString(trimmedName) {
+		if name != strings.TrimSpace(name) {
+			return fmt.Errorf("%s.headers header name must not have leading or trailing whitespace", field)
+		}
+		if name == "" || !inlineHeaderNamePattern.MatchString(name) {
 			return fmt.Errorf("%s.headers contains an invalid header name", field)
 		}
 		if hasInlineControlChars(value) {
 			return fmt.Errorf("%s.headers.%s must not contain control characters or line breaks", field, name)
 		}
-		if strings.ToLower(trimmedName) == canonicalSecretHeader {
+		if strings.ToLower(name) == canonicalSecretHeader {
 			return fmt.Errorf("%s.headers.%s is reserved for the hook secret", field, name)
 		}
 	}

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -59,6 +60,11 @@ func TestMigrationV11BackfillsBackupsAndGitProviders(t *testing.T) {
 		 VALUES ('run-old', 'backup-with-runs', 'repo-v10', 'backup', 'failed', 1, 'snap-old', '{"restic":{"data_added":5}}', 'old', 100, 200)`,
 		`INSERT INTO runs (id, backup_id, repo_id, operation, status, exit_code, snapshot_id, summary_json, error_msg, started_at, finished_at)
 		 VALUES ('run-new', 'backup-with-runs', 'repo-v10', 'backup', 'completed_with_warnings', 3, 'snap-new', '{"restic":{"total_bytes_processed":1234,"data_added":10}}', '', 300, 400)`,
+		`INSERT INTO job_runs (id, job_id, schedule_id, trigger, status, error_msg, warnings_json, started_at, finished_at)
+		 VALUES ('jobrun-v10', NULL, NULL, 'manual', 'completed', '', '[]', 100, 200)`,
+		`INSERT INTO job_step_runs (id, job_run_id, step_id, action, status, attempt, run_id, output_json,
+			approval_deadline, approved_by, error_msg, started_at, finished_at)
+		 VALUES ('jobstep-v10', 'jobrun-v10', 'legacy-step', 'plan', 'completed', 1, NULL, '{}', NULL, '', '', 100, 200)`,
 	}
 	for _, stmt := range seed {
 		if _, err := raw.ExecContext(ctx, stmt); err != nil {
@@ -96,6 +102,23 @@ func TestMigrationV11BackfillsBackupsAndGitProviders(t *testing.T) {
 	if version, err := s.SchemaVersion(ctx); err != nil || version != 11 {
 		t.Fatalf("SchemaVersion() = %d, %v, want 11", version, err)
 	}
+	legacyStep, err := s.GetJobStepRun(ctx, "jobstep-v10")
+	if err != nil {
+		t.Fatalf("GetJobStepRun(legacy) error = %v", err)
+	}
+	if legacyStep.Action != JobStepPlan || legacyStep.Status != JobStepCompleted {
+		t.Fatalf("legacy job step after rebuild = %+v", legacyStep)
+	}
+	httpStep, err := s.CreateJobStepRun(ctx, CreateJobStepRunParams{
+		JobRunID: "jobrun-v10", StepID: "http-step", Action: JobStepHTTP, Status: JobStepCompleted,
+	})
+	if err != nil {
+		t.Fatalf("CreateJobStepRun(http) after v11 upgrade error = %v", err)
+	}
+	if httpStep.Action != JobStepHTTP || httpStep.Status != JobStepCompleted {
+		t.Fatalf("http job step after v11 upgrade = %+v", httpStep)
+	}
+	assertForeignKey(t, s, "job_step_runs", "job_run_id", "job_runs", "CASCADE")
 
 	withRuns, err := s.GetBackup(ctx, "backup-with-runs")
 	if err != nil {
@@ -210,5 +233,46 @@ func TestMigrationV11IsIdempotentStatements(t *testing.T) {
 		if err := tx.Commit(); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestJobStepHTTPActionOnFreshDatabase(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	run, err := s.CreateJobRun(ctx, CreateJobRunParams{Trigger: JobTriggerManual})
+	if err != nil {
+		t.Fatal(err)
+	}
+	step, err := s.CreateJobStepRun(ctx, CreateJobStepRunParams{
+		JobRunID: run.ID, StepID: "notify", Action: JobStepHTTP, Status: JobStepCompleted,
+	})
+	if err != nil {
+		t.Fatalf("CreateJobStepRun(http) fresh DB error = %v", err)
+	}
+	if step.Action != JobStepHTTP || step.Status != JobStepCompleted {
+		t.Fatalf("http step fresh DB = %+v", step)
+	}
+}
+
+func TestMigrationV11FailsLoudlyWhenLegacySecretCannotBeResealed(t *testing.T) {
+	ctx := context.Background()
+	raw, path := buildV10Database(t)
+	if _, err := raw.ExecContext(ctx, `INSERT INTO git_syncs
+		(id, name, repo_url, branch, scan_paths_json, auth_type, auth_secret_sealed, webhook_secret_sealed,
+		 poll_interval_sec, auto_apply, auto_apply_deletes, enabled, last_commit_sha, last_status, last_error,
+		 last_plan_json, last_synced_at, created_at, updated_at)
+		VALUES ('sync-corrupt', 'corrupt-sync', 'https://github.com/org/repo.git', 'main', '["."]', 'token', x'deadbeef', NULL,
+		 0, 0, 0, 1, '', 'idle', '', '', NULL, '2026-01-01T00:00:00.000000000Z', '2026-01-01T00:00:00.000000000Z')`); err != nil {
+		_ = raw.Close()
+		t.Fatal(err)
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if s, err := Open(ctx, path, WithSecretKey(testKey(t))); err == nil {
+		_ = s.Close()
+		t.Fatal("Open() succeeded despite undecryptable legacy provider secret")
+	} else if !strings.Contains(err.Error(), "decrypt legacy secret") {
+		t.Fatalf("Open() error = %v, want legacy secret decrypt failure", err)
 	}
 }

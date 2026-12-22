@@ -753,30 +753,6 @@ func hookTriggerFor(trigger job.HookTrigger) (hooks.Trigger, bool) {
 	}
 }
 
-func hookIDs(hookMap map[string]any, trigger string) []string {
-	value := hookMap[trigger]
-	var ids []string
-	switch typed := value.(type) {
-	case []any:
-		for _, item := range typed {
-			if text, ok := item.(string); ok && strings.TrimSpace(text) != "" {
-				ids = append(ids, strings.TrimSpace(text))
-			}
-		}
-	case []string:
-		for _, text := range typed {
-			if strings.TrimSpace(text) != "" {
-				ids = append(ids, strings.TrimSpace(text))
-			}
-		}
-	case string:
-		if strings.TrimSpace(typed) != "" {
-			ids = append(ids, strings.TrimSpace(typed))
-		}
-	}
-	return ids
-}
-
 type jobStepRunner struct {
 	st             *store.Store
 	runner         *core.Runner

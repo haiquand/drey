@@ -45,10 +45,54 @@ func migrateV11Data(ctx context.Context, tx *sql.Tx, key *secret.Key) error {
 	if _, err := tx.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_git_syncs_provider_id ON git_syncs(provider_id)`); err != nil {
 		return fmt.Errorf("store: create git_syncs provider index: %w", err)
 	}
+	if err := rebuildJobStepRunsForHTTP(ctx, tx); err != nil {
+		return err
+	}
 	if err := backfillBackupRunSummaries(ctx, tx); err != nil {
 		return err
 	}
 	return backfillGitProviders(ctx, tx, key)
+}
+
+// rebuildJobStepRunsForHTTP widens the job_step_runs.action CHECK to include
+// the inline HTTP step action while preserving rows, foreign keys and indexes.
+func rebuildJobStepRunsForHTTP(ctx context.Context, tx *sql.Tx) error {
+	statements := []string{
+		`DROP TABLE IF EXISTS job_step_runs_v11`,
+		`CREATE TABLE job_step_runs_v11 (
+			id                TEXT PRIMARY KEY,
+			job_run_id        TEXT NOT NULL REFERENCES job_runs(id) ON DELETE CASCADE,
+			step_id           TEXT NOT NULL CHECK (length(trim(step_id)) > 0),
+			action            TEXT NOT NULL CHECK (action IN ('plan', 'backup', 'check', 'forget', 'approval', 'http')),
+			status            TEXT NOT NULL CHECK (status IN ('pending', 'running', 'waiting_approval', 'completed', 'completed_with_warnings', 'failed', 'skipped', 'timed_out', 'canceled', 'interrupted')),
+			attempt           INTEGER NOT NULL DEFAULT 1 CHECK (attempt > 0),
+			run_id            TEXT REFERENCES runs(id) ON DELETE SET NULL,
+			output_json       TEXT NOT NULL DEFAULT '{}',
+			approval_deadline INTEGER,
+			approved_by       TEXT NOT NULL DEFAULT '',
+			error_msg         TEXT NOT NULL DEFAULT '',
+			started_at        INTEGER,
+			finished_at       INTEGER,
+			UNIQUE (job_run_id, step_id)
+		)`,
+		`INSERT INTO job_step_runs_v11 (
+			id, job_run_id, step_id, action, status, attempt, run_id,
+			output_json, approval_deadline, approved_by, error_msg, started_at, finished_at
+		) SELECT
+			id, job_run_id, step_id, action, status, attempt, run_id,
+			output_json, approval_deadline, approved_by, error_msg, started_at, finished_at
+		FROM job_step_runs`,
+		`DROP TABLE job_step_runs`,
+		`ALTER TABLE job_step_runs_v11 RENAME TO job_step_runs`,
+		`CREATE INDEX IF NOT EXISTS idx_job_step_runs_status ON job_step_runs(status)`,
+		`CREATE INDEX IF NOT EXISTS idx_job_step_runs_run_id ON job_step_runs(run_id)`,
+	}
+	for _, stmt := range statements {
+		if _, err := tx.ExecContext(ctx, stmt); err != nil {
+			return fmt.Errorf("store: migration v11 rebuild job_step_runs: %w", err)
+		}
+	}
+	return nil
 }
 
 func backfillBackupRunSummaries(ctx context.Context, tx *sql.Tx) error {
@@ -142,12 +186,20 @@ func backfillGitProviders(ctx context.Context, tx *sql.Tx, key *secret.Key) erro
 			return fmt.Errorf("store: migration v11 provider id: %w", err)
 		}
 		providerCiphertext := auth.ciphertext
-		if len(providerCiphertext) > 0 && key != nil {
-			// Re-seal copied sync credentials under the provider's own purpose
-			// and AAD so later sync secret rotation/clearing cannot break
-			// provider decryption.
-			plaintext, decryptErr := key.DecryptWithContext(secret.Ciphertext(providerCiphertext), gitSyncAuthSecretPurpose, auth.id)
-			if decryptErr == nil {
+		if len(providerCiphertext) > 0 {
+			if key == nil {
+				// Key-less callers (unit tests/schema-only paths) cannot
+				// re-seal; keep the legacy ciphertext explicitly.
+				providerCiphertext = auth.ciphertext
+			} else {
+				// Re-seal copied sync credentials under the provider's own
+				// purpose and AAD so later sync secret rotation/clearing cannot
+				// break provider decryption. Failure is loud: silently copying
+				// a legacy ciphertext would hide future decryption breakage.
+				plaintext, decryptErr := key.DecryptWithContext(secret.Ciphertext(providerCiphertext), gitSyncAuthSecretPurpose, auth.id)
+				if decryptErr != nil {
+					return fmt.Errorf("store: migration v11 decrypt legacy secret for sync %q: %w", auth.id, decryptErr)
+				}
 				resealed, sealErr := key.EncryptWithContext(plaintext, gitProviderAuthSecretPurpose, providerID)
 				if sealErr != nil {
 					return fmt.Errorf("store: migration v11 reseal provider secret for sync %q: %w", auth.id, sealErr)

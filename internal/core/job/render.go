@@ -421,8 +421,12 @@ func renderInlineHTTPNode(http HookHTTP) *yaml.Node {
 	if http.SecretPrefix != "" {
 		addMapKey(node, "secret_prefix", stringNode(http.SecretPrefix))
 	}
-	// Inline hook secrets are never rendered back: stored values are only
-	// env:// references and API/YAML responses must not echo secret material.
+	// Preserve non-sensitive env:// secret references for YAML round-trips;
+	// literal secrets are rejected upstream and resolved values are never
+	// stored or rendered.
+	if http.Secret != "" && validateInlineSecretReference(http.Secret) == nil {
+		addMapKey(node, "secret", stringNode(http.Secret))
+	}
 	return node
 }
 

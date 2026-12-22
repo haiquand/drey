@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
@@ -11,8 +13,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/haiquand/drey/internal/core"
 	"github.com/haiquand/drey/internal/core/job"
 	"github.com/haiquand/drey/internal/hooks"
+	"github.com/haiquand/drey/internal/restserver"
 	"github.com/haiquand/drey/internal/secret"
 	"github.com/haiquand/drey/internal/store"
 )
@@ -204,5 +208,130 @@ func TestJobStepRunnerExecutesInlineHTTPAction(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("inline http step did not deliver request")
+	}
+}
+
+func TestJobInlineHTTPStepExecutesThroughRealRuntimeAndPersistsHTTPAction(t *testing.T) {
+	const resolvedSecret = "resolved-runtime-step-secret"
+	t.Setenv("DREY_SECRET_RUNTIME_HTTP", resolvedSecret)
+	requests := make(chan inlineRequest, 1)
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		requests <- inlineRequest{Header: r.Header.Clone(), Body: string(body)}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer target.Close()
+
+	st := newInlineHookTestStore(t)
+	bus := core.NewEventBus()
+	defer bus.Close()
+	runner := core.NewRunner(core.RunnerConfig{EventBus: bus})
+	adapter := restserver.NewStoreAdapter(st)
+	restHandler, err := restserver.New(restserver.Options{
+		Authenticator: adapter, Repositories: adapter, HandlerFactory: restserver.LocalRepoHandlerFactory{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	deps, err := newM3DependenciesWithGitOpsSecurity(st, runner, bus, restHandler, "", "", false, logger, nil, nil, "", "", hooks.AllowedHostsLoopback)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = deps.runtime.Close(context.Background())
+		_ = deps.scheduler.Stop(context.Background())
+		_ = deps.hooks.Close()
+		deps.apiServer.Close()
+	}()
+	server := httptest.NewServer(newMux(deps.apiServer.Router(), restHandler, http.NotFoundHandler()))
+	defer server.Close()
+
+	postJSON := func(path string, payload any) *http.Response {
+		t.Helper()
+		data, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := http.Post(server.URL+path, "application/json", bytes.NewReader(data))
+		if err != nil {
+			t.Fatalf("POST %s error = %v", path, err)
+		}
+		return resp
+	}
+	createResp := postJSON("/api/v1/jobs", map[string]any{
+		"name": "runtime-inline-http-job", "mode": "graph",
+		"definition": map[string]any{"steps": []any{
+			map[string]any{
+				"id": "notify", "action": "http",
+				"params": map[string]any{"http": map[string]any{
+					"url":           target.URL,
+					"method":        "POST",
+					"headers":       map[string]any{"Content-Type": "application/json"},
+					"body_template": `{"run_id":"{{run_id}}"}`,
+					"secret":        "env://DREY_SECRET_RUNTIME_HTTP",
+				}},
+			},
+		}},
+	})
+	if createResp.StatusCode != http.StatusCreated {
+		body, _ := io.ReadAll(createResp.Body)
+		createResp.Body.Close()
+		t.Fatalf("create job status = %d: %s", createResp.StatusCode, body)
+	}
+	var created struct {
+		ID string `json:"id"`
+	}
+	if err := json.NewDecoder(createResp.Body).Decode(&created); err != nil {
+		t.Fatal(err)
+	}
+	createResp.Body.Close()
+
+	runResp := postJSON("/api/v1/jobs/"+created.ID+"/run", nil)
+	if runResp.StatusCode != http.StatusAccepted {
+		body, _ := io.ReadAll(runResp.Body)
+		runResp.Body.Close()
+		t.Fatalf("run job status = %d: %s", runResp.StatusCode, body)
+	}
+	var trigger struct {
+		JobRunID string `json:"job_run_id"`
+	}
+	if err := json.NewDecoder(runResp.Body).Decode(&trigger); err != nil {
+		t.Fatal(err)
+	}
+	runResp.Body.Close()
+
+	deadline := time.Now().Add(5 * time.Second)
+	var jobRun *store.JobRun
+	for time.Now().Before(deadline) {
+		jobRun, err = st.GetJobRun(context.Background(), trigger.JobRunID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if jobRun.Status.Terminal() {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if jobRun == nil || jobRun.Status != store.JobRunCompleted {
+		t.Fatalf("job run = %+v, want completed", jobRun)
+	}
+	select {
+	case got := <-requests:
+		if got.Header.Get("Authorization") != "Bearer "+resolvedSecret {
+			t.Fatalf("runtime inline step secret header = %q", got.Header.Get("Authorization"))
+		}
+		if !strings.Contains(got.Body, trigger.JobRunID) {
+			t.Fatalf("runtime inline step body = %q, want run id %q", got.Body, trigger.JobRunID)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("runtime inline http step never reached target")
+	}
+	steps, err := st.ListJobStepRuns(context.Background(), jobRun.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(steps) != 1 || steps[0].Action != store.JobStepHTTP || steps[0].Status != store.JobStepCompleted {
+		t.Fatalf("persisted job steps = %+v, want action=http status=completed", steps)
 	}
 }

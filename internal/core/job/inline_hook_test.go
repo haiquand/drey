@@ -109,8 +109,9 @@ func TestInlineHTTPHooksAndStepsParseValidateRenderRoundTrip(t *testing.T) {
 	renderedText := string(rendered)
 	if !strings.Contains(renderedText, "alert") || strings.Count(renderedText, "http:") < 2 ||
 		!strings.Contains(renderedText, "https://hooks.example.com/inline") ||
-		!strings.Contains(renderedText, "https://hooks.example.com/step") {
-		t.Fatalf("rendered YAML lost inline hooks/steps:\n%s", renderedText)
+		!strings.Contains(renderedText, "https://hooks.example.com/step") ||
+		!strings.Contains(renderedText, "secret: env://DREY_SECRET_INLINE") {
+		t.Fatalf("rendered YAML lost inline hooks/steps/env secret ref:\n%s", renderedText)
 	}
 	roundTrip, err := job.ParseYAML(rendered)
 	if err != nil {
@@ -242,5 +243,44 @@ func TestValidateHooksMapRejectsLiteralInlineSecret(t *testing.T) {
 	}
 	if err := job.ValidateHooksMap(invalid); err == nil {
 		t.Fatal("ValidateHooksMap accepted literal inline secret")
+	}
+}
+
+func TestInlineHTTPWhitespaceRejectedConsistently(t *testing.T) {
+	base := func() map[string]any {
+		return map[string]any{"url": "https://example.com/hook", "method": "POST"}
+	}
+	cases := []struct {
+		name string
+		bad  map[string]any
+	}{
+		{"url whitespace", map[string]any{"url": " https://example.com/hook "}},
+		{"method whitespace", map[string]any{"url": "https://example.com/hook", "method": " POST "}},
+		{"header name whitespace", map[string]any{"url": "https://example.com/hook", "headers": map[string]any{" X-Test ": "v"}}},
+		{"secret whitespace", map[string]any{"url": "https://example.com/hook", "secret": " env://DREY_SECRET_OK "}},
+		{"secret header whitespace", map[string]any{"url": "https://example.com/hook", "secret_header": " X-Secret "}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := job.ParseHookHTTP(tc.bad); err == nil {
+				t.Fatalf("ParseHookHTTP accepted whitespace-wrapped field: %#v", tc.bad)
+			}
+			hooksMap := map[string]any{
+				"on_success": []any{map[string]any{"http": tc.bad}},
+			}
+			if err := job.ValidateHooksMap(hooksMap); err == nil {
+				t.Fatalf("ValidateHooksMap accepted whitespace-wrapped inline hook: %#v", hooksMap)
+			}
+			def := map[string]any{"steps": []any{map[string]any{
+				"id": "notify", "action": "http", "params": map[string]any{"http": tc.bad},
+			}}}
+			if err := job.Validate(def); err == nil {
+				t.Fatalf("job.Validate accepted whitespace-wrapped inline step: %#v", def)
+			}
+		})
+	}
+	// Sanity: untouched base remains valid.
+	if _, err := job.ParseHookHTTP(base()); err != nil {
+		t.Fatalf("ParseHookHTTP(base) error = %v", err)
 	}
 }

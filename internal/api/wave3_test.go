@@ -670,8 +670,26 @@ steps:
 	if render.Code != http.StatusOK {
 		t.Fatalf("job yaml status = %d: %s", render.Code, render.Body.String())
 	}
-	if strings.Contains(render.Body.String(), resolvedSecret) || strings.Contains(render.Body.String(), "secret:") {
-		t.Fatalf("job YAML render leaked inline secret: %s", render.Body.String())
+	if strings.Contains(render.Body.String(), resolvedSecret) ||
+		!strings.Contains(render.Body.String(), "secret: env://DREY_SECRET_INLINE_API") {
+		t.Fatalf("job YAML render must preserve env ref and never resolved value: %s", render.Body.String())
+	}
+	var rendered jobYAMLResponse
+	decodeBody(t, render, &rendered)
+	putYAML := env.request(http.MethodPut, "/api/v1/jobs/"+created.ID+"/yaml", map[string]any{"yaml": rendered.YAML})
+	if putYAML.Code != http.StatusOK {
+		t.Fatalf("PUT rendered job yaml status = %d: %s", putYAML.Code, putYAML.Body.String())
+	}
+	storedAfter, err := env.store.GetJob(context.Background(), created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawHooksAfter, _ := json.Marshal(storedAfter.Hooks)
+	rawDefAfter, _ := json.Marshal(storedAfter.Definition)
+	if !strings.Contains(string(rawHooksAfter), "env://DREY_SECRET_INLINE_API") ||
+		!strings.Contains(string(rawDefAfter), "env://DREY_SECRET_INLINE_API") ||
+		strings.Contains(string(rawHooksAfter), resolvedSecret) || strings.Contains(string(rawDefAfter), resolvedSecret) {
+		t.Fatalf("YAML round-trip lost env ref or leaked resolved secret: hooks=%s def=%s", rawHooksAfter, rawDefAfter)
 	}
 
 	// Direct JSON create with literal inline step secret is rejected too.
