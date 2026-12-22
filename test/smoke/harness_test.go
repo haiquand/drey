@@ -92,8 +92,21 @@ func startDreyServerUninitialized(t *testing.T, resticBin string, extraEnv ...st
 	return startDreyServerWithOptions(t, resticBin, serverStartOptions{extraEnv: extraEnv})
 }
 
+// startDreyServerWithOptionsSession starts a server with full start options and
+// initializes the owner session through the public setup endpoint.
+func startDreyServerWithOptionsSession(t *testing.T, resticBin string, opts serverStartOptions) *serverProcess {
+	t.Helper()
+	server := startDreyServerWithOptions(t, resticBin, opts)
+	server.ensureOwnerSession(t)
+	return server
+}
+
 type serverStartOptions struct {
 	extraEnv []string
+	// omitDefaultEnv lists default harness environment variable names to drop
+	// entirely so security tests can exercise secure-by-default policies
+	// (for example external-only hooks or local GitOps repos disabled).
+	omitDefaultEnv []string
 }
 
 func startDreyServerWithOptions(t *testing.T, resticBin string, opts serverStartOptions) *serverProcess {
@@ -121,19 +134,39 @@ func startDreyServerWithOptions(t *testing.T, resticBin string, opts serverStart
 	logs := &syncBuffer{}
 	cmd := exec.Command(bin)
 	cmd.Dir = root
-	serverEnv := []string{
-		"DREY_DATA_DIR=" + dataDir,
-		"DREY_MASTER_KEY=" + smokeMasterKey,
-		"DREY_LISTEN=" + addr,
-		"DREY_RESTIC_PATH=" + resticBin,
-		"DREY_BROWSE_ROOTS=" + browseRoot,
-		"DREY_LOG_LEVEL=info",
-		// Forward-compatible safety defaults for Wave 2; the server ignores
-		// them until then.
-		"DREY_HOOK_ALLOWED_HOSTS=loopback",
-		"DREY_GITOPS_ALLOW_LOCAL_REPOS=true",
-		"HOME=" + homeDir,
-		"RESTIC_CACHE_DIR=" + cacheDir,
+	defaultEnv := [][2]string{
+		{"DREY_DATA_DIR", dataDir},
+		{"DREY_MASTER_KEY", smokeMasterKey},
+		{"DREY_LISTEN", addr},
+		{"DREY_RESTIC_PATH", resticBin},
+		{"DREY_BROWSE_ROOTS", browseRoot},
+		{"DREY_LOG_LEVEL", "info"},
+		// Safety defaults for the local smoke/e2e fixtures; individual tests
+		// can omit or override them to exercise secure defaults.
+		{"DREY_HOOK_ALLOWED_HOSTS", "loopback"},
+		{"DREY_GITOPS_ALLOW_LOCAL_REPOS", "true"},
+		{"HOME", homeDir},
+		{"RESTIC_CACHE_DIR", cacheDir},
+	}
+	omit := make(map[string]struct{}, len(opts.omitDefaultEnv))
+	for _, key := range opts.omitDefaultEnv {
+		omit[key] = struct{}{}
+	}
+	override := make(map[string]struct{}, len(opts.extraEnv))
+	for _, entry := range opts.extraEnv {
+		if idx := strings.IndexByte(entry, '='); idx >= 0 {
+			override[entry[:idx]] = struct{}{}
+		}
+	}
+	serverEnv := make([]string, 0, len(defaultEnv)+len(opts.extraEnv))
+	for _, entry := range defaultEnv {
+		if _, skipped := omit[entry[0]]; skipped {
+			continue
+		}
+		if _, replaced := override[entry[0]]; replaced {
+			continue
+		}
+		serverEnv = append(serverEnv, entry[0]+"="+entry[1])
 	}
 	serverEnv = append(serverEnv, opts.extraEnv...)
 	cmd.Env = append(filteredEnv("DREY_", "RESTIC_", "SOPS_", "HOME"), serverEnv...)

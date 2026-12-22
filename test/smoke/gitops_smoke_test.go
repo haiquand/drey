@@ -31,6 +31,7 @@ const (
 	gitopsSmokeConflictName  = "smoke-gitops-conflict-source"
 	gitopsSmokeRepoPassword  = "smoke-gitops-repo-password-2026"
 	gitopsSmokeHookSecret    = "smoke-gitops-hook-secret-2026"
+	gitopsSmokeHookSecretV2  = "smoke-gitops-hook-secret-v2-2026"
 	gitopsSmokeWebhookWaitTO = 2 * time.Minute
 )
 
@@ -63,12 +64,23 @@ type gitopsSmokePlanCounts struct {
 	Unchanged int `json:"unchanged"`
 }
 
+type gitopsSmokeFieldDiff struct {
+	Field  string `json:"field"`
+	Old    any    `json:"old"`
+	New    any    `json:"new"`
+	Secret bool   `json:"secret,omitempty"`
+}
+
 type gitopsSmokePlanItem struct {
-	EntityType string `json:"entity_type"`
-	Name       string `json:"name"`
-	ResourceID string `json:"resource_id"`
-	Action     string `json:"action"`
-	Reason     string `json:"reason"`
+	EntityType string                 `json:"entity_type"`
+	Name       string                 `json:"name"`
+	ResourceID string                 `json:"resource_id"`
+	Action     string                 `json:"action"`
+	Reason     string                 `json:"reason"`
+	Fields     []gitopsSmokeFieldDiff `json:"fields"`
+	File       string                 `json:"file,omitempty"`
+	Line       int                    `json:"line,omitempty"`
+	Location   string                 `json:"location,omitempty"`
 }
 
 type gitopsSmokePlan struct {
@@ -727,6 +739,23 @@ sources:
 		if conflictItem.Action != "conflict" || !strings.Contains(conflictItem.Reason, "managed_by") {
 			t.Fatal("conflict plan item did not protect the UI-managed entity")
 		}
+		if conflictItem.File != "bundle/conflict.yaml" || conflictItem.Line <= 0 ||
+			!strings.HasPrefix(conflictItem.Location, "bundle/conflict.yaml:") {
+			t.Fatalf("conflict provenance = file:%q line:%d location:%q, want bundle/conflict.yaml file:line",
+				conflictItem.File, conflictItem.Line, conflictItem.Location)
+		}
+		conflictHasManagedBy, conflictHasPaths := false, false
+		for _, field := range conflictItem.Fields {
+			switch field.Field {
+			case "managed_by":
+				conflictHasManagedBy = true
+			case "paths":
+				conflictHasPaths = true
+			}
+		}
+		if !conflictHasManagedBy || !conflictHasPaths {
+			t.Fatalf("conflict field diff = %+v, want managed_by and paths", conflictItem.Fields)
+		}
 		var sourcesAfterConflict gitopsSmokeSourceList
 		gitopsSmokeGetList(t, server, "/api/v1/sources", &sourcesAfterConflict)
 		foundUI := false
@@ -764,7 +793,51 @@ sources:
       - "*.tmp"
       - "*.bak"
 `, gitopsSmokeSourceName, updatedSourceDir)
-		commit2 := repo.commit(map[string]string{"bundle/base.yaml": baseV2}, "bundle/conflict.yaml")
+		hookPlainV2 := fmt.Sprintf(`version: 1
+hooks:
+  - name: %s
+    enabled: true
+    http:
+      url: "https://hooks.example.test/%s-v2"
+      method: POST
+      secret: %q
+`, gitopsSmokeHookName, gitopsSmokeHookName, gitopsSmokeHookSecretV2)
+		commit2Files := map[string]string{"bundle/base.yaml": baseV2}
+		if usedRealSOPS {
+			commit2Files["bundle/hooks.sops.yaml"] = string(tools.encryptYAML(t, hookPlainV2))
+		} else {
+			commit2Files["bundle/hooks.yaml"] = hookPlainV2
+		}
+		commit2 := repo.commit(commit2Files, "bundle/conflict.yaml")
+		secrets = append(secrets, gitopsSmokeHookSecretV2)
+
+		// SOPS Diff keeps non-secret fields readable while masking only the
+		// secret fields and scrubbing plaintext secret values.
+		sopsPlanRes := server.api(t, http.MethodPost, "/api/v1/syncs/"+created.ID+"/plan", nil)
+		gitopsSmokeRequireStatus(t, sopsPlanRes, http.StatusOK)
+		gitopsSmokeAssertNoSecrets(t, "SOPS diff plan response", sopsPlanRes.Body, secrets...)
+		var sopsPlan gitopsSmokePlan
+		gitopsSmokeDecode(t, sopsPlanRes, &sopsPlan)
+		hookPlanItem := gitopsSmokeFindPlanItem(t, &sopsPlan, "hooks", gitopsSmokeHookName)
+		if hookPlanItem.Action != "update" {
+			t.Fatalf("SOPS hook plan action = %q, want update", hookPlanItem.Action)
+		}
+		var hookURLField, hookSecretField *gitopsSmokeFieldDiff
+		for i := range hookPlanItem.Fields {
+			switch hookPlanItem.Fields[i].Field {
+			case "http.url":
+				hookURLField = &hookPlanItem.Fields[i]
+			case "http.secret":
+				hookSecretField = &hookPlanItem.Fields[i]
+			}
+		}
+		wantHookURL := fmt.Sprintf("https://hooks.example.test/%s-v2", gitopsSmokeHookName)
+		if hookURLField == nil || hookURLField.Secret || hookURLField.New != wantHookURL {
+			t.Fatalf("SOPS hook http.url field not readable: %+v (all fields: %+v)", hookURLField, hookPlanItem.Fields)
+		}
+		if hookSecretField == nil || !hookSecretField.Secret || hookSecretField.Old != "***" || hookSecretField.New != "***" {
+			t.Fatalf("SOPS hook http.secret field not masked: %+v (all fields: %+v)", hookSecretField, hookPlanItem.Fields)
+		}
 
 		patchRes := server.api(t, http.MethodPatch, "/api/v1/syncs/"+created.ID, map[string]any{
 			"auto_apply":         true,
@@ -787,10 +860,20 @@ sources:
 		if err != nil {
 			t.Fatalf("marshal webhook payload: %v", err)
 		}
+		deliveryID := "smoke-gitops-delivery-1"
+		hugeBody := bytes.Repeat([]byte("x"), (1<<20)+1)
+		hugeRes := gitopsSmokeRawRequest(t, server, http.MethodPost, "/hooks/github/sync/"+created.ID, hugeBody, map[string]string{
+			"Content-Type":        "application/json",
+			"X-Hub-Signature-256": gitopsSmokeSignature(webhookSecret, hugeBody),
+			"X-GitHub-Delivery":   deliveryID,
+		})
+		if hugeRes.Status != http.StatusRequestEntityTooLarge {
+			t.Fatalf("oversized webhook status = %d, want 413", hugeRes.Status)
+		}
 		wrongRes := gitopsSmokeRawRequest(t, server, http.MethodPost, "/hooks/github/sync/"+created.ID, webhookBody, map[string]string{
 			"Content-Type":        "application/json",
 			"X-Hub-Signature-256": gitopsSmokeSignature("wrong-secret", webhookBody),
-			"X-GitHub-Delivery":   "smoke-gitops-wrong-sig-delivery",
+			"X-GitHub-Delivery":   deliveryID,
 		})
 		if wrongRes.Status != http.StatusUnauthorized {
 			t.Fatalf("wrong-signature webhook status = %d, want 401", wrongRes.Status)
@@ -810,8 +893,9 @@ sources:
 			t.Fatal("wrong-signature webhook created an audit record")
 		}
 
-		// Valid signature triggers plan + auto-apply convergence.
-		deliveryID := "smoke-gitops-delivery-1"
+		// Valid signature triggers plan + auto-apply convergence. Reusing the
+		// same delivery id proves rejected oversized/bad-signature deliveries did
+		// not poison the dedup cache.
 		validRes := gitopsSmokeRawRequest(t, server, http.MethodPost, "/hooks/github/sync/"+created.ID, webhookBody, map[string]string{
 			"Content-Type":        "application/json",
 			"X-Hub-Signature-256": gitopsSmokeSignature(webhookSecret, webhookBody),
@@ -869,9 +953,13 @@ sources:
 			t.Fatal("source convergence did not preserve or update expected entries")
 		}
 		var hooksAfter gitopsSmokeHookList
-		gitopsSmokeGetList(t, server, "/api/v1/hooks", &hooksAfter)
+		hooksAfterRaw := gitopsSmokeGetList(t, server, "/api/v1/hooks", &hooksAfter)
+		gitopsSmokeAssertNoSecrets(t, "hooks after update", hooksAfterRaw, secrets...)
 		if len(hooksAfter.Hooks) != 1 || hooksAfter.Hooks[0].Name != gitopsSmokeHookName || hooksAfter.Hooks[0].ManagedBy != own {
-			t.Fatal("unchanged hook was lost during convergence")
+			t.Fatal("hook was lost during convergence")
+		}
+		if got, _ := hooksAfter.Hooks[0].Config["url"].(string); got != wantHookURL {
+			t.Fatalf("hook url after SOPS convergence = %q, want %q", got, wantHookURL)
 		}
 
 		afterDisk := gitopsSmokeSnapshotDir(t, repoDir)

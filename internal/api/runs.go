@@ -143,29 +143,41 @@ func (s *Server) executeBackup(ctx context.Context, runID string, repository *st
 			ExitCode:  -1,
 		}}, errors.New("remote agent execution is not configured")
 	}
-	validationSources := backup.Sources
-	if strings.TrimSpace(backup.SourceID) != "" {
-		source, sourceErr := s.store.GetSource(ctx, backup.SourceID)
-		if sourceErr != nil {
-			return &core.BackupResult{CommandResult: core.CommandResult{
-				RunID:     runID,
-				Operation: core.OperationBackup,
-				Status:    core.StatusFailed,
-				ExitCode:  -1,
-			}}, sourceErr
-		}
-		validationSources = source.Paths
-	}
-	if guardErr := s.validateBackupSourcesNotSelf(repository, backup.AgentID, validationSources); guardErr != nil {
+	failed := func(failure error) (*core.BackupResult, error) {
 		return &core.BackupResult{CommandResult: core.CommandResult{
 			RunID:     runID,
 			Operation: core.OperationBackup,
 			Status:    core.StatusFailed,
 			ExitCode:  -1,
-		}}, guardErr
+		}}, failure
 	}
-	paths := backup.Sources
-	pathStatus := core.CheckBackupPaths(backup.Sources)
+	validationSources := backup.Sources
+	if strings.TrimSpace(backup.SourceID) != "" {
+		source, sourceErr := s.store.GetSource(ctx, backup.SourceID)
+		if sourceErr != nil {
+			return failed(sourceErr)
+		}
+		validationSources = source.Paths
+	}
+	// Defense in depth: validate both the referenced Source paths and the exact
+	// executed backup.Sources slice. A stale or mismatched SourceID must never
+	// let a protected path bypass the self-backup guard.
+	validationSources, normErr := validateBackupSourcesForAgent(validationSources, backup.AgentID)
+	if normErr != nil {
+		return failed(normErr)
+	}
+	executedSources, normErr := validateBackupSourcesForAgent(backup.Sources, backup.AgentID)
+	if normErr != nil {
+		return failed(normErr)
+	}
+	if guardErr := s.validateBackupSourcesNotSelf(repository, backup.AgentID, validationSources); guardErr != nil {
+		return failed(guardErr)
+	}
+	if guardErr := s.validateBackupSourcesNotSelf(repository, backup.AgentID, executedSources); guardErr != nil {
+		return failed(guardErr)
+	}
+	paths := executedSources
+	pathStatus := core.CheckBackupPaths(executedSources)
 	missingWarnings := core.MissingPathWarnings(pathStatus.Missing)
 	if len(pathStatus.Existing) == 0 {
 		// Never invoke restic without at least one existing path: an empty

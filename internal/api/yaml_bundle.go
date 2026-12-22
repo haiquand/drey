@@ -249,6 +249,12 @@ func (s *Server) validateBundleForPlanApply(ctx context.Context, bundle *declara
 		spec.Location = location
 		repoSpecs[spec.Name] = spec
 	}
+	bundleLocalRepos := make([]string, 0, len(repoSpecs))
+	for _, spec := range repoSpecs {
+		if store.RepoType(spec.Type) == store.RepoTypeLocal && strings.TrimSpace(spec.Location) != "" {
+			bundleLocalRepos = append(bundleLocalRepos, spec.Location)
+		}
+	}
 	sourcePathsByName := make(map[string][]string, len(bundle.Sources))
 	for _, spec := range bundle.Sources {
 		paths, err := validateSourcePaths(spec.Paths)
@@ -256,6 +262,9 @@ func (s *Server) validateBundleForPlanApply(ctx context.Context, bundle *declara
 			return huma.Error400BadRequest("source " + spec.Name + ": " + err.Error())
 		}
 		if err := s.validateSourcePathsAgainstDreyState(ctx, paths); err != nil {
+			return huma.Error400BadRequest("source " + spec.Name + ": " + err.Error())
+		}
+		if err := validateSourceContainment(paths, bundleLocalRepos); err != nil {
 			return huma.Error400BadRequest("source " + spec.Name + ": " + err.Error())
 		}
 		if _, err := validateBackupExcludes(spec.Excludes); err != nil {
@@ -311,6 +320,7 @@ func (s *Server) validateBundleForPlanApply(ctx context.Context, bundle *declara
 			backupPaths = paths
 		}
 		protected := protectedDreyPaths(nil, s.dataDir, s.repoDir)
+		protected = append(protected, bundleLocalRepos...)
 		if repoType == store.RepoTypeLocal && strings.TrimSpace(repoLocation) != "" {
 			protected = append(protected, repoLocation)
 		}
