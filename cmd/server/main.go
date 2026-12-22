@@ -303,7 +303,7 @@ func newMux(apiHandler, restHandler, spaHandler http.Handler) *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.Handle("/rest/", restHandler)
 	mux.Handle("/api/", apiHandler)
-	mux.Handle("/hooks/", apiHandler)
+	mux.Handle("/hooks/{provider}/sync/{idOrName}", apiHandler)
 	mux.Handle("/healthz", apiHandler)
 	mux.Handle("/openapi.json", apiHandler)
 	mux.Handle("/docs", apiHandler)
