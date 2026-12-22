@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -311,6 +312,129 @@ func TestAPIManualRemoteBackupDispatchCancelAndGrantGuard(t *testing.T) {
 	after, _ := env.store.ListRunsByBackup(t.Context(), ungrantedBackup.ID)
 	if len(after) != len(before) {
 		t.Fatalf("ungranted dispatch left %d new run rows", len(after)-len(before))
+	}
+}
+
+func TestAPIRemoteBackupRunLogPersistedAndSanitized(t *testing.T) {
+	logs := &syncBuffer{}
+	env := newAPIHubEnv(t, func(cfg *Config) {
+		cfg.Logger = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	})
+	const password = "remote-log-repo-pw"
+	repo := env.createRepositoryViaStore("remote-log-repo", "/srv/restic/remote-log", password)
+	agent, token := env.createAgentViaAPI("remote-log-agent")
+	if rec := env.request(http.MethodPut, "/api/v1/agents/"+agent.ID+"/grants/"+repo.ID, map[string]any{}); rec.Code != http.StatusOK {
+		t.Fatalf("grant status = %d: %s", rec.Code, rec.Body.String())
+	}
+	backup := env.createBackupViaStore("remote-log-backup", repo, "/remote/data")
+	if _, err := env.store.UpdateBackup(t.Context(), backup.ID, store.UpdateBackupParams{AgentID: &agent.ID}); err != nil {
+		t.Fatalf("UpdateBackup(agent) error = %v", err)
+	}
+
+	conn := env.dialAgent(token)
+	defer conn.CloseNow()
+
+	start := env.request(http.MethodPost, "/api/v1/backups/"+backup.ID+"/backup", nil)
+	if start.Code != http.StatusAccepted {
+		t.Fatalf("start remote backup status = %d: %s", start.Code, start.Body.String())
+	}
+	var accepted runResponse
+	decodeBody(t, start, &accepted)
+	dispatchFrame := env.readAgentFrame(conn)
+	if dispatchFrame.Type != agentproto.FrameRunDispatch {
+		t.Fatalf("dispatch frame type = %q", dispatchFrame.Type)
+	}
+	dispatch, err := agentproto.DecodePayload[agentproto.RunDispatchPayload](dispatchFrame)
+	if err != nil {
+		t.Fatalf("decode dispatch: %v", err)
+	}
+	if dispatch.RepoAuth == nil {
+		t.Fatal("dispatch missing ephemeral repo auth")
+	}
+	large := strings.Repeat("x", store.RunLogSizeWarnThreshold+1024)
+	output := "remote backup started\npassword=" + password + " token=" + dispatch.RepoAuth.Token + "\n" + large + "\nremote backup finished\n"
+	env.writeAgentFrame(conn, agentproto.FrameRunResult, agentproto.RunResultPayload{
+		RunID: accepted.ID, Status: "completed", ExitCode: 0, SnapshotID: "snap-remote-log",
+		Output: output,
+	})
+	run := env.waitForRunStatus(accepted.ID, store.RunStatusCompleted, 5*time.Second)
+
+	var body runLogResponse
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		logRec := env.request(http.MethodGet, "/api/v1/runs/"+run.ID+"/log", nil)
+		if logRec.Code != http.StatusOK {
+			t.Fatalf("log status = %d: %s", logRec.Code, logRec.Body.String())
+		}
+		decodeBody(t, logRec, &body)
+		if body.Available || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !body.Available || body.RunID != run.ID {
+		t.Fatalf("remote run log = %+v, want available", body)
+	}
+	if !strings.HasPrefix(body.Content, "remote backup started") || !strings.HasSuffix(body.Content, "remote backup finished\n") {
+		t.Fatalf("remote run log lost output: %q", body.Content)
+	}
+	if strings.Contains(body.Content, password) || strings.Contains(body.Content, dispatch.RepoAuth.Token) {
+		t.Fatalf("remote run log leaked secrets: %q", body.Content)
+	}
+	if !strings.Contains(body.Content, "***") {
+		t.Fatalf("remote run log missing redaction marker: %q", body.Content)
+	}
+	if body.SizeBytes <= store.RunLogSizeWarnThreshold || body.SizeBytes != len([]byte(body.Content)) {
+		t.Fatalf("remote run log size = %d, want full %d+ byte sanitized content", body.SizeBytes, store.RunLogSizeWarnThreshold)
+	}
+	warnDeadline := time.Now().Add(time.Second)
+	for !strings.Contains(logs.String(), `msg="run log exceeds 256KB threshold"`) && time.Now().Before(warnDeadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	logged := logs.String()
+	if !strings.Contains(logged, `msg="run log exceeds 256KB threshold"`) ||
+		!strings.Contains(logged, "run_id="+run.ID) || !strings.Contains(logged, "backup_id="+backup.ID) {
+		t.Fatalf("remote run log warning missing from logs: %s", logged)
+	}
+}
+
+func TestAPIRemoteBackupRunLogOlderAgentWithoutOutput(t *testing.T) {
+	env := newAPIHubEnv(t)
+	repo := env.createRepositoryViaStore("remote-old-repo", "/srv/restic/remote-old", "old-pw")
+	agent, token := env.createAgentViaAPI("remote-old-agent")
+	if rec := env.request(http.MethodPut, "/api/v1/agents/"+agent.ID+"/grants/"+repo.ID, map[string]any{}); rec.Code != http.StatusOK {
+		t.Fatalf("grant status = %d: %s", rec.Code, rec.Body.String())
+	}
+	backup := env.createBackupViaStore("remote-old-backup", repo, "/remote/data")
+	if _, err := env.store.UpdateBackup(t.Context(), backup.ID, store.UpdateBackupParams{AgentID: &agent.ID}); err != nil {
+		t.Fatalf("UpdateBackup(agent) error = %v", err)
+	}
+
+	conn := env.dialAgent(token)
+	defer conn.CloseNow()
+
+	start := env.request(http.MethodPost, "/api/v1/backups/"+backup.ID+"/backup", nil)
+	if start.Code != http.StatusAccepted {
+		t.Fatalf("start remote backup status = %d: %s", start.Code, start.Body.String())
+	}
+	var accepted runResponse
+	decodeBody(t, start, &accepted)
+	if frame := env.readAgentFrame(conn); frame.Type != agentproto.FrameRunDispatch {
+		t.Fatalf("dispatch frame type = %q", frame.Type)
+	}
+	// Older Agent result payload without the output field must still complete.
+	env.writeAgentFrame(conn, agentproto.FrameRunResult, agentproto.RunResultPayload{
+		RunID: accepted.ID, Status: "completed", ExitCode: 0, SnapshotID: "snap-old",
+	})
+	run := env.waitForRunStatus(accepted.ID, store.RunStatusCompleted, 5*time.Second)
+	logRec := env.request(http.MethodGet, "/api/v1/runs/"+run.ID+"/log", nil)
+	if logRec.Code != http.StatusOK {
+		t.Fatalf("log status = %d: %s", logRec.Code, logRec.Body.String())
+	}
+	var body runLogResponse
+	decodeBody(t, logRec, &body)
+	if body.Available || body.Content != "" || body.SizeBytes != 0 {
+		t.Fatalf("old agent log body = %+v, want unavailable empty log", body)
 	}
 }
 

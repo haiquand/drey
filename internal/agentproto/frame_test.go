@@ -101,6 +101,7 @@ func validFrames(t *testing.T) []struct {
 				ExitCode:   0,
 				SnapshotID: "snap-1",
 				Summary:    json.RawMessage(`{"files_new":5}`),
+				Output:     "sanitized restic output",
 			},
 		},
 	}
@@ -256,6 +257,9 @@ func TestDecodePayloadAllTypes(t *testing.T) {
 				if string(got.Summary) != `{"files_new":5}` {
 					t.Fatalf("decoded result summary = %s", got.Summary)
 				}
+				if got.Output != "sanitized restic output" {
+					t.Fatalf("decoded result output = %q", got.Output)
+				}
 			}
 		})
 	}
@@ -379,6 +383,21 @@ func TestNewFrameAndEncodeValidation(t *testing.T) {
 				t.Fatalf("Encode() = %s, want error", data)
 			}
 		})
+	}
+}
+
+func TestRunResultPayloadWithoutOutputIsBackwardCompatible(t *testing.T) {
+	raw := `{"v":1,"type":"run.result","ts":"2026-12-21T12:00:00Z","payload":{"run_id":"run-old","status":"completed","exit_code":0}}`
+	frame, err := Decode([]byte(raw))
+	if err != nil {
+		t.Fatalf("Decode() error = %v", err)
+	}
+	got, err := DecodePayload[RunResultPayload](frame)
+	if err != nil {
+		t.Fatalf("DecodePayload() error = %v", err)
+	}
+	if got.RunID != "run-old" || got.Status != "completed" || got.Output != "" {
+		t.Fatalf("decoded older result = %+v, want empty output", got)
 	}
 }
 

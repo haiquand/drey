@@ -143,12 +143,15 @@ type RunRequest struct {
 	Tags      []string
 }
 
-// RunOutcome is the terminal state persisted for a remote run.
+// RunOutcome is the terminal state persisted for a remote run. Output carries
+// the sanitized restic process log reported by the Agent (empty for older
+// agents that do not send it).
 type RunOutcome struct {
 	Status     store.RunStatus
 	ExitCode   *int
 	SnapshotID string
 	Summary    json.RawMessage
+	Output     string
 	ErrorMsg   string
 }
 
@@ -1080,6 +1083,7 @@ func (h *Hub) completeRun(run *activeRun, outcome RunOutcome) RunOutcome {
 			outcome.Status = store.RunStatusFailed
 		}
 		outcome.ErrorMsg = sanitizeSecrets(outcome.ErrorMsg, run.secrets...)
+		outcome.Output = sanitizeSecrets(outcome.Output, run.secrets...)
 		if len(outcome.Summary) > 0 {
 			sanitized := strings.TrimSpace(sanitizeSecrets(string(outcome.Summary), run.secrets...))
 			if strings.HasPrefix(sanitized, "{") && json.Valid([]byte(sanitized)) {
@@ -1205,6 +1209,7 @@ func (h *Hub) handleRunResult(conn *connection, payload agentproto.RunResultPayl
 		Status:     status,
 		SnapshotID: strings.TrimSpace(payload.SnapshotID),
 		Summary:    append(json.RawMessage(nil), payload.Summary...),
+		Output:     payload.Output,
 		ErrorMsg:   payload.Error,
 	}
 	exitCode := payload.ExitCode

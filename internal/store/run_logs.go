@@ -13,8 +13,9 @@ const (
 	// RunLogSizeWarnThreshold is the size above which callers emit a structured
 	// warning. Logs are still stored in full, never truncated.
 	RunLogSizeWarnThreshold = 262144
-	// DefaultNoSnapshotRunLogRetention is how many logs are kept for failed or
-	// interrupted runs that have no snapshot_id, grouped per backup_id.
+	// DefaultNoSnapshotRunLogRetention is how many logs are kept for terminal
+	// runs that have no snapshot_id (including completed check/forget runs),
+	// grouped per backup_id.
 	DefaultNoSnapshotRunLogRetention = 20
 )
 
@@ -137,8 +138,11 @@ func (s *Store) ListRunLogs(ctx context.Context, limit int) ([]RunLog, error) {
 
 // CleanupRunLogsForRepo removes stale run logs for a repository:
 //   - successful runs whose snapshot_id is not in liveSnapshotIDs, and
-//   - logs of failed/interrupted/canceled runs without a snapshot_id beyond the
-//     newest keepNoSnapshot entries per backup_id.
+//   - logs of terminal runs without a snapshot_id (completed, warnings,
+//     failed, interrupted or canceled) beyond the newest keepNoSnapshot entries
+//     per backup_id. Counting every terminal no-snapshot run bounds completed
+//     operations such as forget/check while preserving recent debugging logs.
+//     In-flight running runs are left untouched.
 //
 // It returns the number of deleted log rows.
 func (s *Store) CleanupRunLogsForRepo(ctx context.Context, repoID string, liveSnapshotIDs []string, keepNoSnapshot int) (int64, error) {
@@ -236,7 +240,8 @@ func isSuccessfulRunStatus(status string) bool {
 
 func isRetainedNoSnapshotStatus(status string) bool {
 	switch RunStatus(status) {
-	case RunStatusFailed, RunStatusInterrupted, RunStatusCanceled:
+	case RunStatusCompleted, RunStatusCompletedWithWarnings,
+		RunStatusFailed, RunStatusInterrupted, RunStatusCanceled:
 		return true
 	default:
 		return false

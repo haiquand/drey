@@ -371,6 +371,9 @@ func runE2EScenario(ws *websocket.Conn, obs *observed) error {
 	if res.Status != "completed_with_warnings" || res.ExitCode != 3 || res.SnapshotID != "snap-warn" {
 		return fmt.Errorf("warnings result = %+v", res)
 	}
+	if res.Output == "" || !strings.Contains(res.Output, "***") {
+		return fmt.Errorf("warnings result missing sanitized output: %+v", res)
+	}
 
 	// Slow run canceled while active.
 	if err := hubWriteFrame(ctx, ws, agentproto.FrameRunDispatch, agentproto.RunDispatchPayload{
@@ -418,6 +421,9 @@ func runE2EScenario(ws *websocket.Conn, obs *observed) error {
 	if res.Status != "failed" || res.ExitCode != 1 || res.Error == "" {
 		return fmt.Errorf("fail result = %+v", res)
 	}
+	if res.Output == "" {
+		return fmt.Errorf("fail result missing output: %+v", res)
+	}
 
 	// Successful run.
 	if err := hubWriteFrame(ctx, ws, agentproto.FrameRunDispatch, agentproto.RunDispatchPayload{
@@ -436,6 +442,9 @@ func runE2EScenario(ws *websocket.Conn, obs *observed) error {
 	}
 	if res.Status != "completed" || res.ExitCode != 0 || res.SnapshotID != "snap-ok" {
 		return fmt.Errorf("success result = %+v", res)
+	}
+	if res.Output == "" {
+		return fmt.Errorf("success result missing output: %+v", res)
 	}
 
 	return nil
