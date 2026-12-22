@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MockBackupsApi } from '../src/lib/mock/backups';
 import { MockAuthError, mockAuthApi, resetMockAuth, seedMockOwner } from '../src/lib/mock/auth';
 import { ApiError, isGitOpsManaged, isUiEditable } from '../src/lib/backups/v3/model';
+import { isPausedForSchedule, resolveBackupDisplayStatus } from '../src/lib/backups/v3/status';
 import {
 	cloneDraft,
 	draftFromBackup,
@@ -227,6 +228,12 @@ describe('Mock owner auth frozen contract', () => {
 			authenticated: false,
 			username: ''
 		});
+	});
+
+	it('returns 401 for login before initialization', async () => {
+		await expect(
+			mockAuthApi.login({ username: 'owner', password: 'drey-owner-123' })
+		).rejects.toMatchObject({ status: 401 });
 	});
 
 	it('validates setup, closes registration after init and authenticates sessions', async () => {
@@ -492,6 +499,43 @@ describe('Backups V3 form, cron and YAML helpers', () => {
 			formatRelativeTime('2026-12-22T16:41:00Z', '2026-12-22T13:00:00Z', 'zh-CN')
 		).toContain('3小时41分');
 		expect(formatExactTooltip('2026-12-22T13:00:00Z', 'en')).toContain('UTC');
+	});
+
+	it('resolves global-pause display status without hiding failed runs or GitOps', () => {
+		const base = {
+			status: 'success' as const,
+			managed_by: 'ui',
+			schedule: {
+				enabled: true,
+				cron_expr: '0 3 * * *',
+				timezone: 'UTC',
+				overlap_policy: 'skip' as const
+			}
+		};
+		expect(resolveBackupDisplayStatus(base, false)).toBe('success');
+		expect(resolveBackupDisplayStatus(base, true)).toBe('paused');
+		expect(resolveBackupDisplayStatus({ ...base, status: 'failed' }, true)).toBe('failed');
+		expect(resolveBackupDisplayStatus({ ...base, status: 'running' }, true)).toBe('running');
+		expect(
+			resolveBackupDisplayStatus({ ...base, managed_by: 'git:config-sync' }, true)
+		).toBe('success');
+		expect(
+			resolveBackupDisplayStatus(
+				{ ...base, schedule: { ...base.schedule, enabled: false } },
+				false
+			)
+		).toBe('paused');
+		expect(
+			resolveBackupDisplayStatus(
+				{ ...base, status: 'failed', schedule: { ...base.schedule, enabled: false } },
+				true
+			)
+		).toBe('failed');
+
+		expect(isPausedForSchedule(base, true)).toBe(true);
+		expect(isPausedForSchedule(base, false)).toBe(false);
+		expect(isPausedForSchedule({ ...base, managed_by: 'git:config-sync' }, true)).toBe(false);
+		
 	});
 
 	it('guards ApiError status and message helpers', () => {

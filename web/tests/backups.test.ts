@@ -306,6 +306,9 @@ describe('Backups V3 source contracts', () => {
 		expect(backupsPageSource).toContain('formatScheduleShort');
 		expect(backupsPageSource).toContain('retentionShortSummary');
 		expect(backupsPageSource).toContain('formatExactTooltip');
+		expect(backupsPageSource).toContain('href={`/backups/${encodeURIComponent(backup.id)}`}');
+		expect(backupsPageSource).not.toContain('tabindex={0}');
+		expect(backupsPageSource).toContain('resolveBackupDisplayStatus');
 	});
 
 	it('renders the detail page with breadcrumb, 3 latest-run cards, log stream and collapsed snapshots', () => {
@@ -318,6 +321,9 @@ describe('Backups V3 source contracts', () => {
 		expect(backupDetailSource).toContain('backups.detail.log.copySuccess');
 		expect(backupDetailSource).toContain('backups.detail.snapshots.title');
 		expect(backupDetailSource).toContain('DeleteBackupConfirm');
+		expect(backupDetailSource).toContain('api.getState()');
+		expect(backupDetailSource).toContain('state.backups_paused');
+		expect(backupDetailSource).toContain('resolveBackupDisplayStatus');
 		expect(backupDetailSource).not.toContain('heartbeat');
 		expect(backupDetailSource).not.toContain('Sheet');
 		expect(backupDetailSource).not.toContain('{backup.id}');

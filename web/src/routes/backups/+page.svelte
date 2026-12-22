@@ -29,6 +29,7 @@
 	} from '$lib/backups/v3/format';
 	import { formatScheduleShort } from '$lib/backups/v3/cron';
 	import { retentionShortSummary } from '$lib/backups/v3/form';
+	import { resolveBackupDisplayStatus } from '$lib/backups/v3/status';
 	import BackupStatusBadge from '$lib/components/backups/BackupStatusBadge.svelte';
 	import GitOpsBadge from '$lib/components/backups/GitOpsBadge.svelte';
 	import PauseAllConfirm from '$lib/components/backups/PauseAllConfirm.svelte';
@@ -47,13 +48,7 @@
 	let now = $state(Date.now());
 
 	function effectiveStatus(backup: BackupRecord): BackupDisplayStatus {
-		if (backup.status === 'running') return 'running';
-		if (!backup.schedule?.enabled) return 'paused';
-		const gitops = isGitOpsManaged(backup.managed_by);
-		if (!gitops && backupsPaused) return 'paused';
-		if (backup.status === 'failed') return 'failed';
-		if (backup.status === 'paused') return gitops ? 'success' : 'paused';
-		return backup.status;
+		return resolveBackupDisplayStatus(backup, backupsPaused);
 	}
 
 	function isDimmed(backup: BackupRecord): boolean {
@@ -420,16 +415,16 @@
 								isDimmed(backup) && 'opacity-65'
 							)}
 							onclick={() => openBackup(backup)}
-							onkeydown={(event) => {
-								if (event.key === 'Enter' && event.target === event.currentTarget) {
-									openBackup(backup);
-								}
-							}}
-							tabindex={0}
 						>
 							<Table.Cell class={cn('py-4 pr-3', failed ? 'pl-5' : 'pl-6')}>
 								<div class="flex flex-wrap items-center gap-2">
-									<span class="font-medium group-hover:underline">{backup.name}</span>
+									<a
+										href={`/backups/${encodeURIComponent(backup.id)}`}
+										class="rounded-full font-medium group-hover:underline focus-visible:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+										onclick={(event) => event.stopPropagation()}
+									>
+										{backup.name}
+									</a>
 									<BackupStatusBadge {status} />
 									{#if gitops}
 										<GitOpsBadge />

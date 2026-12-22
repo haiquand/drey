@@ -92,7 +92,7 @@ export const mockAuthApi = {
 
 	async login(credentials: AuthCredentials): Promise<AuthSessionResponse> {
 		if (!state.initialized) {
-			throw new MockAuthError('Initial setup is required.', 409);
+			throw new MockAuthError('Invalid username or password.', 401);
 		}
 		const username = (credentials.username ?? '').trim();
 		if (username !== state.username || credentials.password !== state.password) {

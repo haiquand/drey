@@ -28,6 +28,7 @@
 	} from '$lib/backups/v3/format';
 	import { formatScheduleShort } from '$lib/backups/v3/cron';
 	import { retentionShortSummary } from '$lib/backups/v3/form';
+	import { isPausedForSchedule, resolveBackupDisplayStatus } from '$lib/backups/v3/status';
 	import BackupStatusBadge from '$lib/components/backups/BackupStatusBadge.svelte';
 	import GitOpsBadge from '$lib/components/backups/GitOpsBadge.svelte';
 	import DeleteBackupConfirm from '$lib/components/backups/DeleteBackupConfirm.svelte';
@@ -52,11 +53,7 @@
 	let logAbort: AbortController | null = null;
 
 	function effectiveStatus(record: BackupRecord): BackupRecord['status'] {
-		if (record.status === 'running') return 'running';
-		if (!record.schedule?.enabled) return 'paused';
-		const gitops = isGitOpsManaged(record.managed_by);
-		if (record.status === 'paused' && gitops) return 'success';
-		return record.status;
+		return resolveBackupDisplayStatus(record, backupsPaused);
 	}
 
 	const displayStatus = $derived(backup ? effectiveStatus(backup) : 'idle');
@@ -64,7 +61,7 @@
 	const latestRun = $derived(backup?.last_run ?? null);
 	const isRunning = $derived(displayStatus === 'running');
 	const isFailed = $derived(displayStatus === 'failed');
-	const pausedForSchedule = $derived(backupsPaused && !gitops);
+	const pausedForSchedule = $derived(backup ? isPausedForSchedule(backup, backupsPaused) : false);
 	const failedRun = $derived(isFailed ? latestRun : null);
 
 	function stopLogStream(): void {
@@ -143,8 +140,9 @@
 
 	async function refresh(): Promise<void> {
 		try {
-			const record = await api.getBackup(backupId);
+			const [record, state] = await Promise.all([api.getBackup(backupId), api.getState()]);
 			backup = record;
+			backupsPaused = state.backups_paused;
 			error = null;
 			loadLog(record);
 		} catch {

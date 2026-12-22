@@ -4,11 +4,7 @@ import { MockAuthError, mockAuthApi } from '$lib/mock/auth';
 
 function errorCodeFor(error: unknown): string {
 	if (error instanceof MockAuthError) {
-		if (error.status === 409) {
-			return error.message.toLowerCase().includes('initialized')
-				? 'auth.error.alreadyInitialized'
-				: 'auth.error.notInitialized';
-		}
+		if (error.status === 409) return 'auth.error.alreadyInitialized';
 		if (error.status === 401) return 'auth.error.invalidCredentials';
 		const message = error.message.toLowerCase();
 		if (message.includes('password')) return 'auth.error.passwordTooShort';
