@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"net/url"
 	"os"
 	"strings"
@@ -176,6 +177,36 @@ func resticScrubEnv() []string {
 		"DREY_AGENT_TOKEN=",
 		"DREY_AGENT_TOKEN_FILE=",
 	}
+}
+
+// isLoopbackHost reports whether host is a loopback name or IP literal.
+func isLoopbackHost(host string) bool {
+	trimmed := strings.TrimSpace(host)
+	if trimmed == "" {
+		return false
+	}
+	if strings.EqualFold(trimmed, "localhost") {
+		return true
+	}
+	trimmed = strings.TrimPrefix(strings.TrimSuffix(trimmed, "]"), "[")
+	if ip := net.ParseIP(trimmed); ip != nil {
+		return ip.IsLoopback()
+	}
+	return false
+}
+
+// isPlaintextRemoteServer reports whether the configured server URL results in
+// an unencrypted ws:// connection to a non-loopback host. Local loopback
+// development is exempt; remote plaintext connections get a startup WARN.
+func isPlaintextRemoteServer(server *url.URL) bool {
+	if server == nil {
+		return false
+	}
+	scheme := strings.ToLower(server.Scheme)
+	if scheme != "http" && scheme != "ws" {
+		return false
+	}
+	return !isLoopbackHost(server.Hostname())
 }
 
 func normalizeServerURL(raw string) (*url.URL, error) {

@@ -825,7 +825,7 @@ func TestSecretValueResolver(t *testing.T) {
 	if err != nil || got != "plain-secret" {
 		t.Fatalf("plaintext Resolve() = %q, %v", got, err)
 	}
-	for _, raw := range []string{"sops://secret-key", "env://DREY_PASSWORD", "file:///run/secrets/password"} {
+	for _, raw := range []string{"sops://secret-key", "file:///run/secrets/password"} {
 		if _, err := resolver.Resolve(ctx, raw); err == nil {
 			t.Fatalf("Resolve(%q) unexpectedly succeeded", raw)
 		} else if !errors.Is(err, declarative.ErrSecretReserved) {
@@ -833,6 +833,24 @@ func TestSecretValueResolver(t *testing.T) {
 		} else if strings.Contains(err.Error(), raw) {
 			t.Fatalf("Resolve(%q) leaked raw secret value in error: %v", raw, err)
 		}
+	}
+	for _, raw := range []string{
+		"env://DREY_PASSWORD", "env://DREY_MASTER_KEY", "env://DREY_MASTER_KEY_FILE",
+		"env://DREY_SETUP_TOKEN", "env://SOPS_AGE_KEY", "env://PATH",
+		"env://drey_secret_foo", "env://DREY_SECRET_lower",
+	} {
+		if _, err := resolver.Resolve(ctx, raw); err == nil {
+			t.Fatalf("Resolve(%q) unexpectedly succeeded", raw)
+		} else if !errors.Is(err, declarative.ErrInvalidSecretURI) {
+			t.Fatalf("Resolve(%q) error = %v, want ErrInvalidSecretURI", raw, err)
+		}
+	}
+	t.Setenv("DREY_SECRET_FOO", "resolved-env-secret")
+	if got, err := resolver.Resolve(ctx, "env://DREY_SECRET_FOO"); err != nil || got != "resolved-env-secret" {
+		t.Fatalf("Resolve(env://DREY_SECRET_FOO) = %q, %v", got, err)
+	}
+	if _, err := resolver.Resolve(ctx, "env://DREY_SECRET_MISSING"); err == nil || !errors.Is(err, declarative.ErrSecretResolution) {
+		t.Fatalf("Resolve(missing env secret) error = %v", err)
 	}
 	_, err = resolver.Resolve(ctx, "sops://secret-key")
 	if err == nil || !strings.Contains(err.Error(), "M5") || !strings.Contains(err.Error(), "sops://") {

@@ -239,6 +239,44 @@ func TestRunLogsTokenFilePermissionWarningWithoutLeakingToken(t *testing.T) {
 	}
 }
 
+func TestRunWarnsOnPlaintextRemoteWebSocket(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	const token = "drey_ag_plaintext_warning_secret"
+	var stdout, stderr bytes.Buffer
+	if err := run(ctx, []string{
+		"--server", "ws://agent.example.com:8080",
+		"--token", token,
+		"--restic-bin", "restic",
+	}, mapEnv(nil), &stdout, &stderr); err != nil {
+		t.Fatalf("run(ws remote) error = %v", err)
+	}
+	logs := stderr.String()
+	if !strings.Contains(logs, "level=WARN") || !strings.Contains(logs, "plaintext") || !strings.Contains(logs, "wss://") {
+		t.Fatalf("remote ws:// startup logs missing plaintext warning: %s", logs)
+	}
+	if strings.Contains(logs, token) {
+		t.Fatalf("startup logs leaked token: %s", logs)
+	}
+
+	for _, server := range []string{"ws://127.0.0.1:8080", "ws://[::1]:8080", "wss://agent.example.com"} {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		stdout.Reset()
+		stderr.Reset()
+		if err := run(ctx, []string{
+			"--server", server,
+			"--token", token,
+			"--restic-bin", "restic",
+		}, mapEnv(nil), &stdout, &stderr); err != nil {
+			t.Fatalf("run(%s) error = %v", server, err)
+		}
+		if logs := stderr.String(); strings.Contains(logs, "plaintext WebSocket connection to non-loopback") {
+			t.Fatalf("run(%s) unexpectedly warned about plaintext remote: %s", server, logs)
+		}
+	}
+}
+
 func TestServerEndpointURLDerivation(t *testing.T) {
 	cases := []struct {
 		name     string

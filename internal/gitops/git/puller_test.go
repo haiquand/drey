@@ -29,6 +29,7 @@ type testRepo struct {
 
 func newTestRepo(t *testing.T) *testRepo {
 	t.Helper()
+	t.Setenv(EnvAllowLocalRepos, "true")
 	root := t.TempDir()
 	bare := filepath.Join(root, "repo.git")
 	work := filepath.Join(root, "work")
@@ -163,9 +164,11 @@ func TestPullerRejectsFlagInjectionAndUnsafeIDs(t *testing.T) {
 		{"embedded credentials", PullRequest{SyncID: "ok", RepoURL: "https://user:secretpass@example.com/repo.git", Branch: "main"}},
 		{"ext remote helper", PullRequest{SyncID: "ok", RepoURL: "ext::sh -c id", Branch: "main"}},
 		{"ftp scheme", PullRequest{SyncID: "ok", RepoURL: "ftp://example.com/repo.git", Branch: "main"}},
-		{"git scheme", PullRequest{SyncID: "ok", RepoURL: "git://example.com/repo.git", Branch: "main"}},
-		{"ssh scheme", PullRequest{SyncID: "ok", RepoURL: "ssh://example.com/repo.git", Branch: "main"}},
+		{"http scheme", PullRequest{SyncID: "ok", RepoURL: "http://example.com/repo.git", Branch: "main"}},
 		{"scp style", PullRequest{SyncID: "ok", RepoURL: "git@example.com:org/repo.git", Branch: "main"}},
+		{"branch traversal", PullRequest{SyncID: "ok", RepoURL: repo.bare, Branch: "main..evil"}},
+		{"branch whitespace", PullRequest{SyncID: "ok", RepoURL: repo.bare, Branch: "main branch"}},
+		{"branch refspec", PullRequest{SyncID: "ok", RepoURL: repo.bare, Branch: "main:evil"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -267,6 +270,10 @@ func TestPullerPATTransientHeaderNotPersisted(t *testing.T) {
 		"KEY=http.extraHeader",
 		"VALUE=Authorization: Bearer " + pat,
 		"PROMPT=0",
+		"ARG=-c",
+		"ARG=protocol.ext.allow=never",
+		"ARG=core.symlinks=false",
+		"ARG=core.hooksPath=/dev/null",
 		"ARG=--",
 	} {
 		if !strings.Contains(logText, want) {
@@ -347,11 +354,17 @@ func TestPullerCleanupRemovesOnlyTargetWorkspace(t *testing.T) {
 	}
 }
 
-func TestValidateRepoURLAllowsIPv6AndRejectsRemoteHelpers(t *testing.T) {
+func TestValidateRepoURLAllowsApprovedSchemesAndRejectsRemoteHelpers(t *testing.T) {
+	t.Setenv(EnvAllowLocalRepos, "true")
 	for _, raw := range []string{
 		"https://[::1]/repo.git",
-		"http://[2001:db8::1]:8080/repo.git",
+		"https://example.com/repo.git",
+		"ssh://git@example.com/repo.git",
+		"ssh://example.com/repo.git",
+		"git://example.com/repo.git",
 		"file:///tmp/repo.git",
+		"/tmp/local-repo.git",
+		"relative/local-repo.git",
 	} {
 		if got, err := validateRepoURL(raw); err != nil || got != raw {
 			t.Fatalf("validateRepoURL(%q) = %q, %v; want accepted", raw, got, err)
@@ -362,10 +375,54 @@ func TestValidateRepoURLAllowsIPv6AndRejectsRemoteHelpers(t *testing.T) {
 		"fd::3",
 		"git@example.com:org/repo.git",
 		"ftp://example.com/repo.git",
-		"git://example.com/repo.git",
+		"http://example.com/repo.git",
+		"https://user:pass@example.com/repo.git",
+		"ssh://user:pass@example.com/repo.git",
+		"--upload-pack=evil",
+		"-oProxyCommand=evil",
+		"ssh://-oProxyCommand=evil/repo",
+		"ssh://-oProxyCommand=evil@example.com/repo",
+		"ssh://%2DoProxyCommand=evil@example.com/repo",
+		"ssh://git@-evil/repo",
+		"https://-evil/repo.git",
+		"git://-evil/repo.git",
+		"https://%2Devil/repo.git",
 	} {
 		if _, err := validateRepoURL(raw); err == nil {
 			t.Fatalf("validateRepoURL(%q) accepted unsafe URL", raw)
+		}
+	}
+}
+
+func TestLocalRepoPathsRequireExactEnvOptIn(t *testing.T) {
+	for _, value := range []string{"", "false", "1", "TRUE", "yes", " true "} {
+		t.Setenv(EnvAllowLocalRepos, value)
+		for _, raw := range []string{"/tmp/local-repo.git", "file:///tmp/repo.git", "relative/repo"} {
+			if _, err := validateRepoURL(raw); err == nil || !errors.Is(err, ErrUnsafeRepoURL) {
+				t.Fatalf("validateRepoURL(%q) with env %q error = %v, want ErrUnsafeRepoURL", raw, value, err)
+			}
+		}
+	}
+	t.Setenv(EnvAllowLocalRepos, "true")
+	if _, err := validateRepoURL("/tmp/local-repo.git"); err != nil {
+		t.Fatalf("validateRepoURL(local) with exact true error = %v", err)
+	}
+}
+
+func TestValidateBranchRejectsUnsafeNames(t *testing.T) {
+	for _, valid := range []string{"main", "release/1.2", "feature/foo_bar-1", "v1.0.0"} {
+		if got, err := validateBranch(valid); err != nil || got != valid {
+			t.Fatalf("validateBranch(%q) = %q, %v; want accepted", valid, got, err)
+		}
+	}
+	for _, invalid := range []string{
+		"", " ", "main ", " main", "-main", "main..evil", "main branch", "main\tref",
+		"main:ref", "main~1", "main^", "main?", "main*", "main[", "main\\ref",
+		"main@evil", "main@{1}", "@", "refs//main", "/main", "main/", "main.",
+		".hidden", "main.lock", "release/.hidden", "+main",
+	} {
+		if _, err := validateBranch(invalid); err == nil || !errors.Is(err, ErrUnsafeBranch) {
+			t.Fatalf("validateBranch(%q) error = %v, want ErrUnsafeBranch", invalid, err)
 		}
 	}
 }

@@ -71,16 +71,21 @@ func newM3DependenciesWithAgentHub(st *store.Store, runner *core.Runner, bus *co
 }
 
 func newM3DependenciesWithGitOps(st *store.Store, runner *core.Runner, bus *core.EventBus, restHandler interface{ InvalidateRepository(string) }, setupToken, repoDir string, allowInitNonemptyDir bool, logger *slog.Logger, hub *agenthub.Hub, snapshotCache *core.SnapshotCache, dataDir, publicURL string, browseRoots ...string) (*m3Dependencies, error) {
+	return newM3DependenciesWithGitOpsSecurity(st, runner, bus, restHandler, setupToken, repoDir, allowInitNonemptyDir, logger, hub, snapshotCache, dataDir, publicURL, hooks.AllowedHostsExternal, browseRoots...)
+}
+
+func newM3DependenciesWithGitOpsSecurity(st *store.Store, runner *core.Runner, bus *core.EventBus, restHandler interface{ InvalidateRepository(string) }, setupToken, repoDir string, allowInitNonemptyDir bool, logger *slog.Logger, hub *agenthub.Hub, snapshotCache *core.SnapshotCache, dataDir, publicURL string, hookAllowedHosts hooks.AllowedHosts, browseRoots ...string) (*m3Dependencies, error) {
 	if snapshotCache == nil {
 		snapshotCache = core.NewSnapshotCache(core.DefaultSnapshotCacheTTL, time.Now)
 	}
 	dispatcher := hooks.NewDispatcher(st,
 		hooks.WithLogger(logger),
+		hooks.WithAllowedHosts(hookAllowedHosts),
 		hooks.WithAuditSink(recordHookFailure(st, bus, logger)),
 	)
 	state := &jobStateAdapter{st: st}
 	approvals := job.NewApprovalManager(job.ApprovalManagerConfig{Events: bus, State: &approvalStateAdapter{st: st}})
-	localStepRunner := &jobStepRunner{st: st, runner: runner, snapshotCache: snapshotCache, logger: logger}
+	localStepRunner := &jobStepRunner{st: st, runner: runner, snapshotCache: snapshotCache, logger: logger, dataDir: dataDir, repoDir: repoDir}
 	var stepRunner job.StepRunner = localStepRunner
 	if hub != nil {
 		stepRunner = &job.StepRouter{
@@ -152,6 +157,7 @@ func newM3DependenciesWithGitOps(st *store.Store, runner *core.Runner, bus *core
 		AgentHub:             hub,
 		SnapshotCache:        snapshotCache,
 		RepoDir:              repoDir,
+		DataDir:              dataDir,
 		AllowInitNonemptyDir: allowInitNonemptyDir,
 		BrowseRoots:          browseRoots,
 		Version:              versionString(),
@@ -693,6 +699,25 @@ type jobStepRunner struct {
 	runner        *core.Runner
 	snapshotCache *core.SnapshotCache
 	logger        *slog.Logger
+	dataDir       string
+	repoDir       string
+}
+
+// validateBackupSourcesNotSelf applies the execution-boundary self-backup
+// guard for local job backup steps. It protects DREY_DATA_DIR, the managed
+// repository root and the target local repository path.
+func (r *jobStepRunner) validateBackupSourcesNotSelf(repo *store.Repository, paths []string) error {
+	protected := make([]string, 0, 3)
+	if strings.TrimSpace(r.dataDir) != "" {
+		protected = append(protected, r.dataDir)
+	}
+	if strings.TrimSpace(r.repoDir) != "" {
+		protected = append(protected, r.repoDir)
+	}
+	if repo != nil && repo.Type == store.RepoTypeLocal && strings.TrimSpace(repo.Location) != "" {
+		protected = append(protected, repo.Location)
+	}
+	return core.ValidateSourceContainment(paths, protected)
 }
 
 func (r *jobStepRunner) log() *slog.Logger {
@@ -807,6 +832,9 @@ func (r *jobStepRunner) RunStep(ctx context.Context, invocation job.StepInvocati
 			}
 		} else {
 			opts.Paths = paramStrings(params, "paths")
+		}
+		if err := r.validateBackupSourcesNotSelf(repo, opts.Paths); err != nil {
+			return job.StepResult{Status: job.StepFailed, Error: err.Error(), Err: err}, err
 		}
 		var legacyBackupID *string
 		if backup != nil {

@@ -161,6 +161,14 @@ func (s *Server) handleDownloadSnapshotFile(w http.ResponseWriter, r *http.Reque
 		opts.Archive = "zip"
 		opts.IsDirectory = true
 	}
+	select {
+	case s.dumpSem <- struct{}{}:
+		defer func() { <-s.dumpSem }()
+	default:
+		writeError(w, http.StatusTooManyRequests, "too_many_requests", "too many concurrent snapshot downloads")
+		return
+	}
+
 	stream := &snapshotFileWriter{w: w, filename: filename, contentType: contentType}
 	dumpErr := runner.Dump(r.Context(), core.Repository{
 		Location: repository.Location,

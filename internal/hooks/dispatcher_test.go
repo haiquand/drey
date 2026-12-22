@@ -109,6 +109,15 @@ func (r *auditRecorder) forHook(id string) []Event {
 	return out
 }
 
+// newLoopbackDispatcher opts tests that target httptest loopback servers into
+// the loopback egress policy while keeping production defaults external.
+func newLoopbackDispatcher(st Store, opts ...Option) *Dispatcher {
+	all := make([]Option, 0, len(opts)+1)
+	all = append(all, WithAllowedHosts(AllowedHostsLoopback))
+	all = append(all, opts...)
+	return NewDispatcher(st, all...)
+}
+
 func testHook(id, name, url string, mutate ...func(map[string]any)) *store.Hook {
 	config := map[string]any{"method": MethodPost, "url": url}
 	for _, fn := range mutate {
@@ -164,7 +173,7 @@ func TestDispatchSupportsMethodsAndRendersBodies(t *testing.T) {
 	}), nil)
 
 	recorder := &auditRecorder{}
-	d := NewDispatcher(fake, WithAuditSink(recorder.sink))
+	d := newLoopbackDispatcher(fake, WithAuditSink(recorder.sink))
 	defer func() { _ = d.Close() }()
 
 	payload := Payload{
@@ -250,7 +259,7 @@ func TestSecretHeaderInjectionAndNonLeakage(t *testing.T) {
 	var logs strings.Builder
 	logger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	recorder := &auditRecorder{}
-	d := NewDispatcher(fake, WithLogger(logger), WithAuditSink(recorder.sink))
+	d := newLoopbackDispatcher(fake, WithLogger(logger), WithAuditSink(recorder.sink))
 	defer func() { _ = d.Close() }()
 
 	if err := d.Dispatch(context.Background(), TriggerSuccess, []string{"ok", "fail", "custom", "redirect"}, Payload{RunID: "run-1"}); err != nil {
@@ -281,8 +290,8 @@ func TestSecretHeaderInjectionAndNonLeakage(t *testing.T) {
 	// Redirects must not be followed: a sealed secret header must never be
 	// forwarded to another hop.
 	redirectEvents := recorder.forHook("redirect")
-	if len(redirectEvents) != 1 || !errors.Is(redirectEvents[0].Err, ErrUnexpectedStatus) {
-		t.Fatalf("redirect events = %+v, want a non-2xx failure instead of a followed redirect", redirectEvents)
+	if len(redirectEvents) != 1 || !errors.Is(redirectEvents[0].Err, ErrRedirectBlocked) {
+		t.Fatalf("redirect events = %+v, want ErrRedirectBlocked instead of a followed redirect", redirectEvents)
 	}
 
 	// Neither the debug/success log lines nor the audit errors may carry the
@@ -316,7 +325,7 @@ func TestSecretIsDecryptedOnlyForActualDeliveries(t *testing.T) {
 	fake.add(hook, []byte(secret))
 
 	recorder := &auditRecorder{}
-	d := NewDispatcher(fake, WithAuditSink(recorder.sink))
+	d := newLoopbackDispatcher(fake, WithAuditSink(recorder.sink))
 	defer func() { _ = d.Close() }()
 
 	if err := d.Dispatch(context.Background(), TriggerStart, []string{"disabled"}, Payload{}); err != nil {
@@ -367,7 +376,7 @@ func TestSecretDecryptFailuresAreSanitized(t *testing.T) {
 	var logs strings.Builder
 	logger := slog.New(slog.NewTextHandler(&logs, nil))
 	recorder := &auditRecorder{}
-	d := NewDispatcher(fake, WithLogger(logger), WithAuditSink(recorder.sink))
+	d := newLoopbackDispatcher(fake, WithLogger(logger), WithAuditSink(recorder.sink))
 	defer func() { _ = d.Close() }()
 
 	if err := d.Dispatch(context.Background(), TriggerFailure, []string{"broken"}, Payload{}); err != nil {
@@ -410,7 +419,7 @@ func TestDispatchTimesOutAfterConfiguredBudget(t *testing.T) {
 	fake := newFakeStore()
 	fake.add(testHook("slow", "slow-hook", server.URL), nil)
 	recorder := &auditRecorder{}
-	d := NewDispatcher(fake, WithTimeout(50*time.Millisecond), WithAuditSink(recorder.sink))
+	d := newLoopbackDispatcher(fake, WithTimeout(50*time.Millisecond), WithAuditSink(recorder.sink))
 	defer func() { _ = d.Close() }()
 
 	started := time.Now()
@@ -457,7 +466,7 @@ func TestDispatchFailureIsolation(t *testing.T) {
 	}), nil)
 
 	recorder := &auditRecorder{}
-	d := NewDispatcher(fake, WithTimeout(2*time.Second), WithAuditSink(recorder.sink))
+	d := newLoopbackDispatcher(fake, WithTimeout(2*time.Second), WithAuditSink(recorder.sink))
 	defer func() { _ = d.Close() }()
 
 	if err := d.Dispatch(context.Background(), TriggerFailure, []string{"http-error", "transport", "invalid-config", "missing"}, Payload{}); err != nil {
@@ -487,7 +496,7 @@ func TestDispatchFailureIsolation(t *testing.T) {
 }
 
 func TestDispatchTriggerValidation(t *testing.T) {
-	d := NewDispatcher(nil)
+	d := newLoopbackDispatcher(nil)
 	defer func() { _ = d.Close() }()
 
 	if err := d.Dispatch(context.Background(), TriggerNone, []string{"hook"}, Payload{}); !errors.Is(err, ErrInvalidTrigger) {
@@ -503,7 +512,7 @@ func TestDispatchTriggerValidation(t *testing.T) {
 	recorder := &auditRecorder{}
 	fake := newFakeStore()
 	fake.add(testHook("start", "start-hook", "http://127.0.0.1:1"), nil)
-	d2 := NewDispatcher(fake, WithAuditSink(recorder.sink), WithTimeout(100*time.Millisecond))
+	d2 := newLoopbackDispatcher(fake, WithAuditSink(recorder.sink), WithTimeout(100*time.Millisecond))
 	defer func() { _ = d2.Close() }()
 	if err := d2.Dispatch(context.Background(), TriggerStart, []string{"start"}, Payload{}); err != nil {
 		t.Fatalf("Dispatch(on_start) error = %v", err)
@@ -529,7 +538,7 @@ func TestWaitDrainsWithoutClosing(t *testing.T) {
 	fake.add(testHook("b", "b", server.URL+"/b"), nil)
 	fake.add(testHook("c", "c", server.URL+"/c"), nil)
 
-	d := NewDispatcher(fake, WithTimeout(5*time.Second))
+	d := newLoopbackDispatcher(fake, WithTimeout(5*time.Second))
 	defer func() { _ = d.Close() }()
 
 	if err := d.Dispatch(context.Background(), TriggerSuccess, []string{"a", "b", "c"}, Payload{}); err != nil {
@@ -561,7 +570,7 @@ func TestCloseCancelsInFlightDeliveriesAndRejectsDispatch(t *testing.T) {
 	fake := newFakeStore()
 	fake.add(testHook("in-flight", "in-flight", server.URL), nil)
 	recorder := &auditRecorder{}
-	d := NewDispatcher(fake, WithAuditSink(recorder.sink))
+	d := newLoopbackDispatcher(fake, WithAuditSink(recorder.sink))
 
 	if err := d.Dispatch(context.Background(), TriggerStart, []string{"in-flight"}, Payload{RunID: "run-1"}); err != nil {
 		t.Fatalf("Dispatch() error = %v", err)
@@ -619,7 +628,7 @@ func TestMaxConcurrentBoundsInFlightRequests(t *testing.T) {
 	fake.add(testHook("b", "b", server.URL), nil)
 	fake.add(testHook("c", "c", server.URL), nil)
 
-	d := NewDispatcher(fake, WithMaxConcurrent(1), WithTimeout(5*time.Second))
+	d := newLoopbackDispatcher(fake, WithMaxConcurrent(1), WithTimeout(5*time.Second))
 	defer func() { _ = d.Close() }()
 
 	if err := d.Dispatch(context.Background(), TriggerSuccess, []string{"a", "b", "c"}, Payload{}); err != nil {
@@ -657,7 +666,7 @@ func TestTestHookReturnsStatusWithoutEchoingSecrets(t *testing.T) {
 	broken.HasSecret = true
 	fake.add(broken, []byte(secret))
 
-	d := NewDispatcher(fake, WithTimeout(2*time.Second))
+	d := newLoopbackDispatcher(fake, WithTimeout(2*time.Second))
 	defer func() { _ = d.Close() }()
 
 	result, err := d.TestHook(context.Background(), "ok")
@@ -718,7 +727,7 @@ func TestTestConfigValidatesAndSendsTransientConfigWithoutLeakingSecret(t *testi
 
 	var logs strings.Builder
 	logger := slog.New(slog.NewTextHandler(&logs, nil))
-	d := NewDispatcher(nil, WithLogger(logger), WithTimeout(2*time.Second))
+	d := newLoopbackDispatcher(nil, WithLogger(logger), WithTimeout(2*time.Second))
 	defer func() { _ = d.Close() }()
 
 	cfg := Config{
@@ -779,7 +788,7 @@ func TestConcurrentDispatchAndWaitAreSafe(t *testing.T) {
 	fake := newFakeStore()
 	fake.add(testHook("stress", "stress-hook", server.URL), nil)
 	recorder := &auditRecorder{}
-	d := NewDispatcher(fake, WithAuditSink(recorder.sink), WithTimeout(5*time.Second))
+	d := newLoopbackDispatcher(fake, WithAuditSink(recorder.sink), WithTimeout(5*time.Second))
 	defer func() { _ = d.Close() }()
 
 	const (

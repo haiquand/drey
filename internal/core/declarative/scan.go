@@ -54,10 +54,17 @@ func DiscoverFiles(root string, scanPaths []string) ([]string, error) {
 			if !isYAMLFile(rawPath) {
 				return nil, fmt.Errorf("%s: %w: not a .yaml or .yml file", rawPath, ErrInvalidBundle)
 			}
+			if err := ensureContainedSymlink(filepath.Dir(rawPath), rawPath); err != nil {
+				return nil, err
+			}
 			if err := add(rawPath); err != nil {
 				return nil, err
 			}
 			continue
+		}
+		realRoot, err := filepath.EvalSymlinks(rawPath)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w: resolve scan root: %v", rawPath, ErrInvalidBundle, err)
 		}
 		err = filepath.WalkDir(rawPath, func(path string, entry fs.DirEntry, walkErr error) error {
 			if walkErr != nil {
@@ -77,6 +84,9 @@ func DiscoverFiles(root string, scanPaths []string) ([]string, error) {
 				return nil
 			}
 			if isYAMLFile(path) {
+				if err := ensureContainedSymlink(realRoot, path); err != nil {
+					return err
+				}
 				return add(path)
 			}
 			return nil
@@ -89,6 +99,34 @@ func DiscoverFiles(root string, scanPaths []string) ([]string, error) {
 		return filepath.ToSlash(files[i]) < filepath.ToSlash(files[j])
 	})
 	return files, nil
+}
+
+// ensureContainedSymlink resolves candidate with EvalSymlinks and rejects it
+// when the resolved target escapes root. This stops a symlinked YAML file
+// inside a scan tree from reading outside the repository/bundle directory.
+func ensureContainedSymlink(root, candidate string) error {
+	realRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return fmt.Errorf("%s: %w: resolve scan root: %v", root, ErrInvalidBundle, err)
+	}
+	realCandidate, err := filepath.EvalSymlinks(candidate)
+	if err != nil {
+		return fmt.Errorf("%s: %w: resolve discovered file: %v", candidate, ErrInvalidBundle, err)
+	}
+	absRoot, err := filepath.Abs(realRoot)
+	if err != nil {
+		return fmt.Errorf("%s: %w: resolve scan root: %v", root, ErrInvalidBundle, err)
+	}
+	absCandidate, err := filepath.Abs(realCandidate)
+	if err != nil {
+		return fmt.Errorf("%s: %w: resolve discovered file: %v", candidate, ErrInvalidBundle, err)
+	}
+	rel, err := filepath.Rel(filepath.Clean(absRoot), filepath.Clean(absCandidate))
+	if err != nil || filepath.IsAbs(rel) || rel == ".." ||
+		strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return fmt.Errorf("%s: %w: discovered file escapes the scan root via symlink", candidate, ErrInvalidBundle)
+	}
+	return nil
 }
 
 // ScanPaths runs the full four-stage pipeline over the supplied files and/or

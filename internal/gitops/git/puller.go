@@ -24,6 +24,20 @@ import (
 // DefaultGitBinary is the git executable looked up on PATH.
 const DefaultGitBinary = "git"
 
+// EnvAllowLocalRepos gates local filesystem repository paths. Local paths are
+// denied by default and are only accepted when the environment variable is
+// exactly "true"; any other value (including "TRUE" or "1") keeps them denied.
+const EnvAllowLocalRepos = "DREY_GITOPS_ALLOW_LOCAL_REPOS"
+
+// hardenedGitConfigArgs are fixed git global options prepended to every git
+// invocation: never allow remote helpers, never materialize symlinks, and
+// never execute repository hooks.
+var hardenedGitConfigArgs = []string{
+	"-c", "protocol.ext.allow=never",
+	"-c", "core.symlinks=false",
+	"-c", "core.hooksPath=/dev/null",
+}
+
 // Package errors. Messages never include tokens, auth headers or embedded
 // repository credentials.
 var (
@@ -129,6 +143,17 @@ func ValidateRepoURL(raw string) (string, error) {
 	return validateRepoURL(raw)
 }
 
+func localReposAllowed() bool {
+	return os.Getenv(EnvAllowLocalRepos) == "true"
+}
+
+func validateLocalRepoPath(path string) (string, error) {
+	if !localReposAllowed() {
+		return "", fmt.Errorf("%w: local repository paths are disabled; set %s=true to enable them", ErrUnsafeRepoURL, EnvAllowLocalRepos)
+	}
+	return path, nil
+}
+
 func validateRepoURL(raw string) (string, error) {
 	repoURL := strings.TrimSpace(raw)
 	if repoURL == "" {
@@ -148,18 +173,44 @@ func validateRepoURL(raw string) (string, error) {
 			// Do not echo the raw URL: it may carry credentials.
 			return "", fmt.Errorf("%w: repository url is not a valid URL", ErrUnsafeRepoURL)
 		}
-		if parsed.User != nil {
-			return "", fmt.Errorf("%w: repository url must not embed credentials", ErrUnsafeRepoURL)
-		}
 		if parsed.Scheme == "" {
 			return "", fmt.Errorf("%w: repository url must include a scheme", ErrUnsafeRepoURL)
 		}
-		switch strings.ToLower(parsed.Scheme) {
-		case "https", "http", "file":
-		default:
-			return "", fmt.Errorf("%w: repository url scheme %q is not allowed (use https, http, file or a local path)", ErrUnsafeRepoURL, strings.ToLower(parsed.Scheme))
+		if hostStartsWithDash(parsed.Host) || hostStartsWithDash(parsed.Hostname()) {
+			return "", fmt.Errorf("%w: repository url host must not start with '-'", ErrUnsafeRepoURL)
 		}
-		if parsed.Host == "" && strings.ToLower(parsed.Scheme) != "file" {
+		switch strings.ToLower(parsed.Scheme) {
+		case "https", "git":
+			if parsed.User != nil {
+				return "", fmt.Errorf("%w: repository url must not embed credentials", ErrUnsafeRepoURL)
+			}
+		case "ssh":
+			// Allow the conventional `ssh://git@host/...` username while still
+			// rejecting embedded passwords/tokens and option-like usernames.
+			if parsed.User != nil {
+				username := strings.TrimSpace(parsed.User.Username())
+				if _, hasPassword := parsed.User.Password(); hasPassword || username == "" {
+					return "", fmt.Errorf("%w: repository url must not embed credentials", ErrUnsafeRepoURL)
+				}
+				if strings.HasPrefix(username, "-") {
+					return "", fmt.Errorf("%w: repository url username must not start with '-'", ErrUnsafeRepoURL)
+				}
+			}
+		case "file":
+			if parsed.User != nil {
+				return "", fmt.Errorf("%w: repository url must not embed credentials", ErrUnsafeRepoURL)
+			}
+			if parsed.Host != "" && !strings.EqualFold(parsed.Host, "localhost") {
+				return "", fmt.Errorf("%w: file repository url must not name a remote host", ErrUnsafeRepoURL)
+			}
+			if !filepath.IsAbs(parsed.Path) || strings.TrimSpace(parsed.Path) == "" {
+				return "", fmt.Errorf("%w: file repository url must use an absolute path", ErrUnsafeRepoURL)
+			}
+			return validateLocalRepoPath(repoURL)
+		default:
+			return "", fmt.Errorf("%w: repository url scheme %q is not allowed (use https, ssh, git or a local path)", ErrUnsafeRepoURL, strings.ToLower(parsed.Scheme))
+		}
+		if parsed.Hostname() == "" {
 			return "", fmt.Errorf("%w: repository url must include a host", ErrUnsafeRepoURL)
 		}
 		return repoURL, nil
@@ -170,15 +221,26 @@ func validateRepoURL(raw string) (string, error) {
 	if strings.Contains(repoURL, "::") {
 		return "", fmt.Errorf("%w: repository url must not use git remote-helper syntax", ErrUnsafeRepoURL)
 	}
-	// Local filesystem paths are allowed (POSIX/Windows absolute or relative),
-	// but colon-bearing scp-like/unknown-scheme strings are rejected.
+	// Local filesystem paths are gated by DREY_GITOPS_ALLOW_LOCAL_REPOS.
 	if isWindowsAbsoluteURLPath(repoURL) {
-		return repoURL, nil
+		return validateLocalRepoPath(repoURL)
 	}
 	if strings.Contains(repoURL, ":") {
-		return "", fmt.Errorf("%w: repository url must use https, http, file or a local filesystem path", ErrUnsafeRepoURL)
+		return "", fmt.Errorf("%w: repository url must use https, ssh, git or a local filesystem path", ErrUnsafeRepoURL)
 	}
-	return repoURL, nil
+	return validateLocalRepoPath(repoURL)
+}
+
+// hostStartsWithDash rejects host or username forms that normalize to an
+// option-like value starting with '-' (for example ssh://-oProxyCommand=evil,
+// ssh://git@-evil, bracket-wrapped hosts, or percent-decoded usernames).
+func hostStartsWithDash(value string) bool {
+	host := strings.TrimSpace(value)
+	host = strings.TrimPrefix(host, "[")
+	if idx := strings.IndexByte(host, ']'); idx >= 0 {
+		host = host[:idx]
+	}
+	return strings.HasPrefix(host, "-")
 }
 
 func isWindowsAbsoluteURLPath(value string) bool {
@@ -190,23 +252,50 @@ func isWindowsAbsoluteURLPath(value string) bool {
 		value[1] == ':' && (value[2] == '\\' || value[2] == '/')
 }
 
-// ValidateBranch validates a Git branch name, rejecting empty, flag-like and
-// control-character values.
+// ValidateBranch validates a Git branch name, rejecting empty, flag-like,
+// whitespace/control-containing, traversal and refspec-unsafe values.
 func ValidateBranch(raw string) (string, error) {
 	return validateBranch(raw)
 }
 
 func validateBranch(raw string) (string, error) {
-	branch := strings.TrimSpace(raw)
+	branch := raw
 	if branch == "" {
 		return "", fmt.Errorf("%w: branch must not be empty", ErrUnsafeBranch)
+	}
+	if branch != strings.TrimSpace(branch) {
+		return "", fmt.Errorf("%w: branch must not contain surrounding whitespace", ErrUnsafeBranch)
+	}
+	if len(branch) > 255 {
+		return "", fmt.Errorf("%w: branch is too long", ErrUnsafeBranch)
 	}
 	if strings.HasPrefix(branch, "-") {
 		return "", fmt.Errorf("%w: branch must not start with '-'", ErrUnsafeBranch)
 	}
 	for i := 0; i < len(branch); i++ {
-		if branch[i] < 0x20 || branch[i] == 0x7f {
-			return "", fmt.Errorf("%w: branch must not contain control characters", ErrUnsafeBranch)
+		c := branch[i]
+		if c < 0x21 || c == 0x7f {
+			return "", fmt.Errorf("%w: branch must not contain whitespace or control characters", ErrUnsafeBranch)
+		}
+		switch c {
+		case '~', '^', ':', '?', '*', '[', '\\', '+', '@':
+			return "", fmt.Errorf("%w: branch contains characters that are not refspec-safe", ErrUnsafeBranch)
+		}
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+			c == '.' || c == '_' || c == '-' || c == '/') {
+			return "", fmt.Errorf("%w: branch contains characters that are not refspec-safe", ErrUnsafeBranch)
+		}
+	}
+	if branch == "@" || strings.Contains(branch, "..") || strings.Contains(branch, "//") ||
+		strings.HasPrefix(branch, "/") || strings.HasSuffix(branch, "/") ||
+		strings.HasSuffix(branch, ".") || strings.HasSuffix(branch, ".lock") {
+		return "", fmt.Errorf("%w: branch is not a valid ref name", ErrUnsafeBranch)
+	}
+	for _, segment := range strings.Split(branch, "/") {
+		if segment == "" || segment == "." || segment == ".." ||
+			strings.HasPrefix(segment, ".") || strings.HasSuffix(segment, ".lock") ||
+			strings.HasSuffix(segment, ".") {
+			return "", fmt.Errorf("%w: branch is not a valid ref name", ErrUnsafeBranch)
 		}
 	}
 	return branch, nil
@@ -311,13 +400,13 @@ func (p *Puller) Sync(ctx context.Context, req PullRequest) (PullResult, error) 
 		}
 	} else {
 		if _, err := p.run(ctx, workDir, env, req.PAT,
-			"fetch", "--depth=1", "--force", "origin", branch); err != nil {
+			"fetch", "--depth=1", "--force", "--", "origin", branch); err != nil {
 			return PullResult{}, err
 		}
 		if _, err := p.run(ctx, workDir, env, req.PAT, "reset", "--hard", "FETCH_HEAD"); err != nil {
 			return PullResult{}, err
 		}
-		if _, err := p.run(ctx, workDir, env, req.PAT, "clean", "-fd"); err != nil {
+		if _, err := p.run(ctx, workDir, env, req.PAT, "clean", "-fd", "--"); err != nil {
 			return PullResult{}, err
 		}
 	}
@@ -367,7 +456,10 @@ func (p *Puller) buildEnv(pat string) []string {
 }
 
 func (p *Puller) run(ctx context.Context, dir string, env []string, pat string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, p.binary(), args...)
+	fullArgs := make([]string, 0, len(hardenedGitConfigArgs)+len(args))
+	fullArgs = append(fullArgs, hardenedGitConfigArgs...)
+	fullArgs = append(fullArgs, args...)
+	cmd := exec.CommandContext(ctx, p.binary(), fullArgs...)
 	if dir != "" {
 		cmd.Dir = dir
 	}
@@ -389,10 +481,17 @@ func (p *Puller) run(ctx context.Context, dir string, env []string, pat string, 
 }
 
 func gitSubcommand(args []string) string {
-	if len(args) == 0 {
-		return "command"
+	for i := 0; i < len(args); i++ {
+		if args[i] == "-c" && i+1 < len(args) {
+			i++
+			continue
+		}
+		if strings.HasPrefix(args[i], "-") {
+			continue
+		}
+		return args[i]
 	}
-	return args[0]
+	return "command"
 }
 
 func sanitizeOutput(output, pat string) string {

@@ -67,6 +67,9 @@ const (
 	ssePollInterval = 250 * time.Millisecond
 	// maskedPassword is the only password value this API ever renders.
 	maskedPassword = "***"
+	// MaxConcurrentSnapshotDumps bounds concurrent streaming restic dump
+	// downloads from /snapshots/{snapId}/file. Excess requests get 429.
+	MaxConcurrentSnapshotDumps = 3
 )
 
 // Restic is the subset of *core.Runner used by the control plane. It is an
@@ -120,6 +123,9 @@ type Config struct {
 	// RepoDir is the default directory for managed local repositories. It is
 	// exposed by GET /api/v1/state for the init preflight UI.
 	RepoDir string
+	// DataDir is Drey's data directory (DREY_DATA_DIR). Source validation uses
+	// it to reject self-backups that contain Drey state.
+	DataDir string
 	// AllowInitNonemptyDir allows declarative repository onboarding to run
 	// restic init on an existing non-empty directory that is not a restic
 	// repository, provided the caller confirms the repository name. It is
@@ -161,6 +167,8 @@ type Server struct {
 	snapshotCache        *core.SnapshotCache
 	snapshotLoads        *snapshotFlightGroup
 	repoDir              string
+	dataDir              string
+	dumpSem              chan struct{}
 	allowInitNonemptyDir bool
 	browseRoots          []string
 	browseRootsReal      []string
@@ -234,6 +242,8 @@ func New(cfg Config) (*Server, error) {
 		snapshotCache:        cfg.SnapshotCache,
 		snapshotLoads:        newSnapshotFlightGroup(),
 		repoDir:              cfg.RepoDir,
+		dataDir:              cfg.DataDir,
+		dumpSem:              make(chan struct{}, MaxConcurrentSnapshotDumps),
 		allowInitNonemptyDir: cfg.AllowInitNonemptyDir,
 		browseRoots:          browseRoots,
 		browseRootsReal:      browseRootsReal,
