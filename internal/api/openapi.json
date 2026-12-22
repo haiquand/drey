@@ -354,6 +354,108 @@
         ],
         "type": "object"
       },
+      "AuthCredentialsRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/AuthCredentialsRequest.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "password": {
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "username",
+          "password"
+        ],
+        "type": "object"
+      },
+      "AuthLogoutOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/AuthLogoutOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "AuthSessionResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/AuthSessionResponse.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "token": {
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "username",
+          "token"
+        ],
+        "type": "object"
+      },
+      "AuthStatusResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/AuthStatusResponse.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "auth_enabled": {
+            "type": "boolean"
+          },
+          "authenticated": {
+            "type": "boolean"
+          },
+          "initialized": {
+            "type": "boolean"
+          },
+          "token_auth_configured": {
+            "type": "boolean"
+          },
+          "username": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "initialized",
+          "auth_enabled",
+          "token_auth_configured",
+          "authenticated",
+          "username"
+        ],
+        "type": "object"
+      },
       "BackupListResponse": {
         "additionalProperties": false,
         "properties": {
@@ -1767,6 +1869,37 @@
         ],
         "type": "object"
       },
+      "PauseAllResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/PauseAllResponse.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "affected_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "gitops_unaffected_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "paused": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "paused",
+          "affected_count",
+          "gitops_unaffected_count"
+        ],
+        "type": "object"
+      },
       "PlanCounts": {
         "additionalProperties": false,
         "properties": {
@@ -2033,6 +2166,32 @@
         ],
         "type": "object"
       },
+      "ResumeAllResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/ResumeAllResponse.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "affected_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "paused": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "paused",
+          "affected_count"
+        ],
+        "type": "object"
+      },
       "RunListResponse": {
         "additionalProperties": false,
         "properties": {
@@ -2057,6 +2216,40 @@
         },
         "required": [
           "runs"
+        ],
+        "type": "object"
+      },
+      "RunLogResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/RunLogResponse.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "available": {
+            "type": "boolean"
+          },
+          "content": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "size_bytes": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "run_id",
+          "content",
+          "size_bytes",
+          "available"
         ],
         "type": "object"
       },
@@ -2542,6 +2735,9 @@
               "null"
             ]
           },
+          "backups_paused": {
+            "type": "boolean"
+          },
           "counts": {
             "$ref": "#/components/schemas/StateCountsResponse"
           },
@@ -2615,6 +2811,7 @@
           "default_timezone",
           "online_agents",
           "pending_sync_count",
+          "backups_paused",
           "repositories",
           "backups",
           "recent_runs",
@@ -3510,15 +3707,15 @@
     },
     "securitySchemes": {
       "bearerAuth": {
-        "bearerFormat": "drey admin token",
-        "description": "Required when DREY_ADMIN_TOKEN or DREY_ADMIN_TOKEN_FILE is configured.",
+        "bearerFormat": "drey admin or owner session token",
+        "description": "Admin token or owner session token; owner sessions are also accepted via the drey_session cookie.",
         "scheme": "bearer",
         "type": "http"
       }
     }
   },
   "info": {
-    "description": "Drey control plane. Repository passwords are always masked as *** and Agent tokens are only returned once, on creation. When DREY_ADMIN_TOKEN / DREY_ADMIN_TOKEN_FILE is configured, every /api/v1 request requires `Authorization: Bearer \u003ctoken\u003e` (including the SSE stream and this document).",
+    "description": "Drey control plane. Repository passwords are always masked as *** and Agent tokens are only returned once, on creation. When DREY_ADMIN_TOKEN / DREY_ADMIN_TOKEN_FILE is configured or the owner account is initialized, every /api/v1 request requires an admin token or valid owner session (Authorization: Bearer or drey_session cookie), except the public auth endpoints and this document.",
     "title": "Drey control plane API",
     "version": "1.0.0"
   },
@@ -3937,6 +4134,171 @@
         ]
       }
     },
+    "/api/v1/auth/login": {
+      "post": {
+        "operationId": "loginOwner",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AuthCredentialsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthSessionResponse"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Sign in as the owner",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/v1/auth/logout": {
+      "post": {
+        "operationId": "logoutOwner",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthLogoutOutputBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Sign out and revoke the current session",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/v1/auth/setup": {
+      "post": {
+        "operationId": "setupOwner",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AuthCredentialsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthSessionResponse"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Create the single owner account and sign in",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/v1/auth/status": {
+      "get": {
+        "operationId": "getAuthStatus",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthStatusResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Owner auth status",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
     "/api/v1/backups": {
       "get": {
         "operationId": "listBackups",
@@ -4002,6 +4364,68 @@
           }
         },
         "summary": "Create a backup",
+        "tags": [
+          "backups"
+        ]
+      }
+    },
+    "/api/v1/backups/pause-all": {
+      "post": {
+        "operationId": "pauseAllBackups",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PauseAllResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Pause all UI-managed backup schedules globally",
+        "tags": [
+          "backups"
+        ]
+      }
+    },
+    "/api/v1/backups/resume-all": {
+      "post": {
+        "operationId": "resumeAllBackups",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResumeAllResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Resume UI-managed backup schedules globally",
         "tags": [
           "backups"
         ]
@@ -6597,6 +7021,49 @@
           }
         },
         "summary": "Cancel a running run",
+        "tags": [
+          "runs"
+        ]
+      }
+    },
+    "/api/v1/runs/{runID}/log": {
+      "get": {
+        "operationId": "getRunLog",
+        "parameters": [
+          {
+            "description": "Run id",
+            "in": "path",
+            "name": "runID",
+            "required": true,
+            "schema": {
+              "description": "Run id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunLogResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Get the persisted process log of a run",
         "tags": [
           "runs"
         ]

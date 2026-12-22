@@ -65,6 +65,14 @@ func (s *Server) runBackup(ctx context.Context, cancel context.CancelFunc, runID
 	// Unregister before persisting the terminal status so observers that see a
 	// completed row can never still see a stale cancelable=true flag.
 	s.unregisterRun(runID)
+	logContent := ""
+	if result != nil {
+		logContent = result.Output
+	}
+	if logContent == "" && runErr != nil {
+		logContent = runErr.Error()
+	}
+	s.persistRunLog(runID, backup.ID, logContent, password)
 	params := finishParams(ctx, result, runErr, password)
 	if _, err := s.finishRun(context.Background(), runID, params); err != nil {
 		// The error carries no secret (store messages name columns only).

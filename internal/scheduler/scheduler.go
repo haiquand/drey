@@ -17,6 +17,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/robfig/cron/v3"
@@ -171,11 +172,12 @@ type entry struct {
 // Scheduler registers enabled embedded schedules with a cron engine and fires
 // them.
 type Scheduler struct {
-	store     Store
-	trigger   Trigger
-	logger    *slog.Logger
-	now       func() time.Time
-	queuePoll time.Duration
+	store      Store
+	trigger    Trigger
+	logger     *slog.Logger
+	now        func() time.Time
+	queuePoll  time.Duration
+	pausedFlag atomic.Bool
 
 	mu      sync.Mutex
 	started bool
@@ -232,6 +234,9 @@ func (s *Scheduler) Start(ctx context.Context) error {
 
 	targets, err := s.loadTargets(ctx)
 	if err != nil {
+		return err
+	}
+	if err := s.reloadPauseSetting(ctx); err != nil {
 		return err
 	}
 	now := s.now()
@@ -335,6 +340,9 @@ func (s *Scheduler) Reload(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if err := s.reloadPauseSetting(ctx); err != nil {
+		return err
+	}
 	targets, err := s.loadTargets(ctx)
 	if err != nil {
 		return fmt.Errorf("scheduler: reload schedules: %w", err)
@@ -391,6 +399,21 @@ func (s *Scheduler) Reload(ctx context.Context) error {
 	return nil
 }
 
+func (s *Scheduler) reloadPauseSetting(ctx context.Context) error {
+	pauseStore, ok := s.store.(interface {
+		GetBackupsPaused(context.Context) (bool, error)
+	})
+	if !ok {
+		return nil
+	}
+	paused, err := pauseStore.GetBackupsPaused(ctx)
+	if err != nil {
+		return fmt.Errorf("scheduler: load global backup pause setting: %w", err)
+	}
+	s.pausedFlag.Store(paused)
+	return nil
+}
+
 func (s *Scheduler) loadTargets(ctx context.Context) ([]target, error) {
 	backups, err := s.store.ListEnabledBackupSchedules(ctx)
 	if err != nil {
@@ -425,6 +448,34 @@ func (s *Scheduler) addEntryLocked(t target, spec cron.Schedule, loc *time.Locat
 	return e
 }
 
+// SetBackupsPaused updates the in-memory global backup pause switch. Paused
+// state persists in app_settings.backups_paused and is loaded on Start.
+func (s *Scheduler) SetBackupsPaused(paused bool) {
+	s.pausedFlag.Store(paused)
+}
+
+// BackupsPaused reports the current global backup pause switch.
+func (s *Scheduler) BackupsPaused() bool {
+	return s.pausedFlag.Load()
+}
+
+func backupPauseApplies(target target) bool {
+	if target.kind != targetBackup || target.backup == nil {
+		return false
+	}
+	// Only non-git:* backups are paused; GitOps-managed schedules keep running.
+	return !strings.HasPrefix(strings.TrimSpace(target.backup.ManagedBy), "git:")
+}
+
+func (s *Scheduler) skipPausedBackup(target target) bool {
+	if !s.pausedFlag.Load() || !backupPauseApplies(target) {
+		return false
+	}
+	s.logger.Info("scheduler: backup paused globally",
+		"kind", target.kind.String(), "id", target.id(), "name", target.name())
+	return true
+}
+
 // fire handles one cron activation of e.
 func (s *Scheduler) fire(e *entry) {
 	e.fireMu.Lock()
@@ -436,6 +487,9 @@ func (s *Scheduler) fire(e *entry) {
 	target := e.target
 	s.mu.Unlock()
 	if !live || ctx == nil || ctx.Err() != nil {
+		return
+	}
+	if s.skipPausedBackup(target) {
 		return
 	}
 	schedule := target.schedule
@@ -515,6 +569,11 @@ func (s *Scheduler) drainQueued(e *entry, runCtx context.Context) {
 		target := e.target
 		s.mu.Unlock()
 		if !live || ctx == nil || ctx.Err() != nil {
+			e.pendingQueued = false
+			e.fireMu.Unlock()
+			return
+		}
+		if s.skipPausedBackup(target) {
 			e.pendingQueued = false
 			e.fireMu.Unlock()
 			return

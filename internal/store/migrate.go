@@ -588,6 +588,46 @@ var migrations = []migration{
 		},
 		data: migrateV8Data,
 	},
+	{
+		version: 9,
+		name:    "owner auth, app settings and run logs",
+		statements: []string{
+			// Drey has exactly one owner account. The CHECK constraint enforces
+			// the single-row (id = 1) invariant in SQLite itself.
+			`CREATE TABLE IF NOT EXISTS owner_account (
+				id            INTEGER PRIMARY KEY CHECK (id = 1),
+				username      TEXT NOT NULL CHECK (length(trim(username)) > 0),
+				password_hash TEXT NOT NULL CHECK (length(trim(password_hash)) > 0),
+				created_at    TEXT NOT NULL,
+				updated_at    TEXT NOT NULL
+			)`,
+
+			// Owner sessions store only the SHA-256 hash of the bearer/cookie
+			// token. The plaintext is returned once at setup/login.
+			`CREATE TABLE IF NOT EXISTS owner_sessions (
+				id         TEXT PRIMARY KEY,
+				token_hash TEXT NOT NULL UNIQUE,
+				expires_at TEXT NOT NULL,
+				created_at TEXT NOT NULL
+			)`,
+			`CREATE INDEX IF NOT EXISTS idx_owner_sessions_expires_at ON owner_sessions(expires_at)`,
+
+			`CREATE TABLE IF NOT EXISTS app_settings (
+				key        TEXT PRIMARY KEY CHECK (length(trim(key)) > 0),
+				value      TEXT NOT NULL,
+				updated_at TEXT NOT NULL
+			)`,
+
+			// run_logs keep the complete restic --json process output per run.
+			// Deleting a run cascades its log row.
+			`CREATE TABLE IF NOT EXISTS run_logs (
+				run_id     TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
+				content    TEXT NOT NULL,
+				size_bytes INTEGER NOT NULL,
+				created_at TEXT NOT NULL
+			)`,
+		},
+	},
 }
 
 // migrateV8Data adds managed_by to the backups and hooks tables. SQLite has no

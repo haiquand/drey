@@ -55,8 +55,8 @@ func (s *Server) loadSnapshotsCoalesced(ctx context.Context, repository *store.R
 	group := s.snapshotLoads
 	if group == nil {
 		entry, err := s.loadSnapshotsFromRestic(ctx, repository)
-		if err == nil {
-			s.snapshotCache.SetIfUnchanged(repository.ID, version, entry)
+		if err == nil && s.snapshotCache.SetIfUnchanged(repository.ID, version, entry) {
+			s.cleanupRunLogsForSnapshots(ctx, repository.ID, entry.Snapshots)
 		}
 		return entry, err
 	}
@@ -99,7 +99,9 @@ func (s *Server) loadSnapshotsCoalesced(ctx context.Context, repository *store.R
 	if err == nil {
 		// Only publish the result if no invalidation/Clear happened while the
 		// restic call was in flight.
-		s.snapshotCache.SetIfUnchanged(repository.ID, version, entry)
+		if s.snapshotCache.SetIfUnchanged(repository.ID, version, entry) {
+			s.cleanupRunLogsForSnapshots(ctx, repository.ID, entry.Snapshots)
+		}
 	}
 	flight.entry, flight.err = entry, err
 	return entry, err

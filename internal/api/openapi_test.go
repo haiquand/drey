@@ -53,6 +53,12 @@ func TestOpenAPISpec(t *testing.T) {
 	}
 	wantOperations := map[string][]string{
 		"/api/v1/version":                                {"get"},
+		"/api/v1/auth/status":                            {"get"},
+		"/api/v1/auth/setup":                             {"post"},
+		"/api/v1/auth/login":                             {"post"},
+		"/api/v1/auth/logout":                            {"post"},
+		"/api/v1/backups/pause-all":                      {"post"},
+		"/api/v1/backups/resume-all":                     {"post"},
 		"/api/v1/state":                                  {"get"},
 		"/api/v1/repos":                                  {"get", "post"},
 		"/api/v1/repos/{repoID}":                         {"get", "patch", "delete"},
@@ -81,6 +87,7 @@ func TestOpenAPISpec(t *testing.T) {
 		"/api/v1/runs":                                   {"get"},
 		"/api/v1/runs/{runID}":                           {"get"},
 		"/api/v1/runs/{runID}/cancel":                    {"post"},
+		"/api/v1/runs/{runID}/log":                       {"get"},
 		"/api/v1/repos/{repoID}/snapshots/{snapId}/tree": {"get"},
 		"/api/v1/repos/{repoID}/restore":                 {"post"},
 		"/api/v1/repos/{repoID}/unlock":                  {"post"},

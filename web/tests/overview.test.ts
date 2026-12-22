@@ -20,6 +20,7 @@ function state(overrides: Partial<StateResponse> = {}): StateResponse {
 		default_timezone: 'UTC',
 		online_agents: 0,
 		pending_sync_count: 0,
+		backups_paused: false,
 		repositories: [
 			{
 				id: 'repo-1',
