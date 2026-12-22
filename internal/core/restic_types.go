@@ -16,6 +16,7 @@ const (
 	OperationUnlock         Operation = "unlock"
 	OperationLs             Operation = "ls"
 	OperationDump           Operation = "dump"
+	OperationKeyPasswd      Operation = "key_passwd"
 )
 
 // Status is the terminal state of a restic run.
@@ -191,6 +192,18 @@ type SnapshotsOptions struct {
 	Tags   []string
 	Paths  []string
 	Latest int
+}
+
+// KeyPasswdOptions controls Runner.KeyPasswd. NewPassword is supplied on the
+// child's stdin, never through argv, and is sanitized from output/errors.
+type KeyPasswdOptions struct {
+	RunID       string
+	NewPassword string
+}
+
+// KeyPasswdResult is returned by Runner.KeyPasswd.
+type KeyPasswdResult struct {
+	CommandResult
 }
 
 // RestoreOptions controls Runner.Restore.

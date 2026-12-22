@@ -27,8 +27,10 @@ func combineErrors(primary error, extras ...error) error {
 	return errors.New(suffix)
 }
 
-// finalizeFields redacts every diff value for entities that originate from a
-// whole-file SOPS document.
+// finalizeFields applies SOPS-file redaction. Only fields carrying explicit
+// secret metadata or secret field names are masked; non-secret fields stay
+// readable, while scrubPlanSecrets still removes any exact decrypted secret
+// values that happen to appear inside otherwise-readable fields.
 func (b *planBuilder) finalizeFields(loc declarative.SourceLocation, fields []FieldDiff) []FieldDiff {
 	if b == nil || b.sopsFiles == nil || !b.sopsFiles[loc.File] {
 		return fields
@@ -42,16 +44,67 @@ func redactFieldsForSOPS(fields []FieldDiff) []FieldDiff {
 	}
 	out := make([]FieldDiff, len(fields))
 	for i, field := range fields {
-		if field.Old != nil {
-			field.Old = "***"
-		}
-		if field.New != nil {
-			field.New = "***"
-		}
-		field.Secret = true
 		out[i] = field
+		if field.Secret || isSecretFieldPath(field.Field) {
+			if out[i].Old != nil {
+				out[i].Old = "***"
+			}
+			if out[i].New != nil {
+				out[i].New = "***"
+			}
+			out[i].Secret = true
+			continue
+		}
+		// Complex fields such as job steps/hooks can embed SOPS-sourced
+		// secrets. Redact only nested secret-keyed values (and free-text
+		// approval messages) while keeping structural/non-secret values
+		// readable.
+		switch strings.ToLower(strings.TrimSpace(field.Field)) {
+		case "steps", "hooks":
+			out[i].Old = redactNestedSOPSValue(out[i].Old)
+			out[i].New = redactNestedSOPSValue(out[i].New)
+		}
 	}
 	return out
+}
+
+func isSecretFieldPath(field string) bool {
+	for _, part := range strings.Split(field, ".") {
+		if isSecretFieldKey(part) {
+			return true
+		}
+	}
+	return false
+}
+
+func redactNestedSOPSValue(value any) any {
+	switch typed := value.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(typed))
+		for key, item := range typed {
+			if isSecretFieldKey(key) || strings.EqualFold(strings.TrimSpace(key), "message") {
+				if item != nil {
+					out[key] = "***"
+				} else {
+					out[key] = nil
+				}
+				continue
+			}
+			out[key] = redactNestedSOPSValue(item)
+		}
+		return out
+	case []any:
+		out := make([]any, len(typed))
+		for i, item := range typed {
+			out[i] = redactNestedSOPSValue(item)
+		}
+		return out
+	case []string:
+		// String-only lists such as paths/tags remain readable.
+		return typed
+	default:
+		return value
+	}
 }
 
 // maskHeadersValue redacts every header value while keeping header names so

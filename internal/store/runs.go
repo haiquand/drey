@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -172,27 +173,103 @@ func (s *Store) FinishRun(ctx context.Context, id string, params FinishRunParams
 		return nil, err
 	}
 	finishedAt := s.nowMillis()
-	result, err := s.db.ExecContext(ctx, `UPDATE runs
-		SET status = ?, exit_code = ?, snapshot_id = ?, summary_json = ?, error_msg = ?, finished_at = ?
-		WHERE id = ? AND status = ?`,
-		string(params.Status), params.ExitCode, strings.TrimSpace(params.SnapshotID), summary,
-		strings.TrimSpace(params.ErrorMsg), finishedAt, id, string(RunStatusRunning),
-	)
-	if err != nil {
-		return nil, fmt.Errorf("store: finish run %q: %w", id, classifyError(err))
-	}
-	affected, err := result.RowsAffected()
-	if err != nil {
-		return nil, fmt.Errorf("store: finish run %q: %w", id, err)
-	}
-	if affected == 0 {
-		current, err := s.GetRun(ctx, id)
-		if err != nil {
-			return nil, err
+	snapshotID := strings.TrimSpace(params.SnapshotID)
+	err = s.inTx(ctx, func(tx *sql.Tx) error {
+		var (
+			backupID  sql.NullString
+			startedAt int64
+		)
+		err := tx.QueryRowContext(ctx,
+			`SELECT backup_id, started_at FROM runs WHERE id = ? AND status = ?`,
+			id, string(RunStatusRunning)).Scan(&backupID, &startedAt)
+		if errors.Is(err, sql.ErrNoRows) {
+			var status string
+			currentErr := tx.QueryRowContext(ctx, `SELECT status FROM runs WHERE id = ?`, id).Scan(&status)
+			switch {
+			case errors.Is(currentErr, sql.ErrNoRows):
+				return fmt.Errorf("store: run %q: %w", id, ErrNotFound)
+			case currentErr != nil:
+				return fmt.Errorf("store: finish run %q: %w", id, classifyError(currentErr))
+			default:
+				return fmt.Errorf("%w: run %q is not running (status %q)", ErrConflict, id, status)
+			}
 		}
-		return nil, fmt.Errorf("%w: run %q is not running (status %q)", ErrConflict, id, string(current.Status))
+		if err != nil {
+			return fmt.Errorf("store: finish run %q: %w", id, classifyError(err))
+		}
+		result, err := tx.ExecContext(ctx, `UPDATE runs
+			SET status = ?, exit_code = ?, snapshot_id = ?, summary_json = ?, error_msg = ?, finished_at = ?
+			WHERE id = ? AND status = ?`,
+			string(params.Status), params.ExitCode, snapshotID, summary,
+			strings.TrimSpace(params.ErrorMsg), finishedAt, id, string(RunStatusRunning),
+		)
+		if err != nil {
+			return fmt.Errorf("store: finish run %q: %w", id, classifyError(err))
+		}
+		affected, err := result.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("store: finish run %q: %w", id, err)
+		}
+		if affected == 0 {
+			return fmt.Errorf("%w: run %q is not running", ErrConflict, id)
+		}
+		if backupID.Valid {
+			if _, err := tx.ExecContext(ctx, `UPDATE backups
+				SET last_run_id = ?, last_run_status = ?, last_snapshot_id = ?, last_snapshot_size = ?, last_run_at = ?
+				WHERE id = ?`,
+				id, string(params.Status), snapshotID, summarySnapshotSize(summary), startedAt, backupID.String,
+			); err != nil {
+				return fmt.Errorf("store: update backup summary for run %q: %w", id, classifyError(err))
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return s.GetRun(ctx, id)
+}
+
+// summarySnapshotSize extracts the logical snapshot size cached for a backup
+// from a normalized run summary. total_bytes_processed wins over data_added,
+// matching the snapshot browser's size semantics.
+func summarySnapshotSize(summary string) int64 {
+	if strings.TrimSpace(summary) == "" {
+		return 0
+	}
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(summary), &doc); err != nil {
+		return 0
+	}
+	candidates := []map[string]any{doc}
+	if restic, ok := doc["restic"].(map[string]any); ok {
+		candidates = append([]map[string]any{restic}, candidates...)
+	}
+	for _, source := range candidates {
+		if value := int64FromJSON(source["total_bytes_processed"]); value > 0 {
+			return value
+		}
+		if value := int64FromJSON(source["data_added"]); value > 0 {
+			return value
+		}
+	}
+	return 0
+}
+
+func int64FromJSON(value any) int64 {
+	switch typed := value.(type) {
+	case float64:
+		return int64(typed)
+	case int64:
+		return typed
+	case int:
+		return int64(typed)
+	case json.Number:
+		parsed, _ := typed.Int64()
+		return parsed
+	default:
+		return 0
+	}
 }
 
 // MarkInterruptedRuns marks every run still in running state as interrupted and

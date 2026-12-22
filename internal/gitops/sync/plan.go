@@ -226,7 +226,7 @@ func (e *Engine) Apply(ctx context.Context, req ApplyRequest) (*ApplyResult, err
 		return failApply(err, store.AuditStatusFailed, store.GitSyncStatusPendingApproval, planAuditDetail(plan, map[string]any{"reason": "foreign_delete_dependents"}))
 	}
 	if plan.HasConflicts {
-		cause := fmt.Errorf("%w: resolve conflicting managed_by entities before applying", ErrPlanHasConflicts)
+		cause := fmt.Errorf("%w: resolve conflicting managed_by entities before applying%s", ErrPlanHasConflicts, conflictPlanSummary(plan))
 		return failApply(cause, store.AuditStatusFailed, store.GitSyncStatusPendingApproval, planAuditDetail(plan, map[string]any{"reason": "conflicts"}))
 	}
 	if plan.HasDeletes && !req.ConfirmDeletes && !(effectiveAutoApply && cfg.AutoApplyDeletes) {
@@ -316,6 +316,42 @@ func planStatuses(plan *SyncPlan) (string, store.AuditStatus) {
 	return store.GitSyncStatusPendingApproval, store.AuditStatusPendingApproval
 }
 
+func conflictPlanSummary(plan *SyncPlan) string {
+	if plan == nil {
+		return ""
+	}
+	parts := make([]string, 0, 2)
+	for _, item := range plan.Items {
+		if item.Action != ActionConflict {
+			continue
+		}
+		location := item.Location
+		if location == "" && item.File != "" {
+			if item.Line > 0 {
+				location = fmt.Sprintf("%s:%d", item.File, item.Line)
+			} else {
+				location = item.File
+			}
+		}
+		entry := fmt.Sprintf("%s %q", item.EntityType, item.Name)
+		if location != "" {
+			entry += " at " + location
+		}
+		if len(item.Fields) > 0 {
+			names := make([]string, 0, len(item.Fields))
+			for _, field := range item.Fields {
+				names = append(names, field.Field)
+			}
+			entry += " (fields: " + strings.Join(names, ", ") + ")"
+		}
+		parts = append(parts, entry)
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return ": " + strings.Join(parts, "; ")
+}
+
 func planAuditDetail(plan *SyncPlan, extra map[string]any) map[string]any {
 	detail := map[string]any{
 		"commit_sha":        "",
@@ -355,7 +391,35 @@ func wrapValidation(err error) error {
 func (e *Engine) computePlan(ctx context.Context, cfg *store.GitSync) (*computedPlan, *redactor, error) {
 	red := &redactor{}
 	pat := ""
-	if cfg.AuthType == store.GitSyncAuthToken {
+	effectiveAuthType := cfg.AuthType
+	var provider *store.GitProvider
+	if strings.TrimSpace(cfg.ProviderID) != "" {
+		loaded, err := e.store.GetGitProviderByID(ctx, cfg.ProviderID)
+		if err != nil {
+			return nil, red, red.err(fmt.Errorf("gitops sync: load git provider: %w", err))
+		}
+		provider = loaded
+		effectiveAuthType = provider.AuthType
+		if provider.HasAuthSecret {
+			secret, err := e.store.DecryptGitProviderAuthSecret(ctx, provider.ID)
+			if err != nil {
+				return nil, red, red.err(fmt.Errorf("gitops sync: decrypt git provider secret: %w", err))
+			}
+			pat = string(secret)
+			red.add(pat)
+		}
+	}
+	// A provider-stored secret takes precedence; otherwise fall back to the
+	// sync-level sealed secret for backward compatibility.
+	if pat == "" && effectiveAuthType == store.GitSyncAuthToken && cfg.AuthType == store.GitSyncAuthToken && cfg.HasAuthSecret {
+		secret, err := e.store.DecryptGitSyncAuthSecret(ctx, cfg.ID)
+		if err != nil {
+			return nil, red, red.err(fmt.Errorf("gitops sync: decrypt auth secret: %w", err))
+		}
+		pat = string(secret)
+		red.add(pat)
+	}
+	if pat == "" && provider == nil && cfg.AuthType == store.GitSyncAuthToken {
 		secret, err := e.store.DecryptGitSyncAuthSecret(ctx, cfg.ID)
 		if err != nil {
 			return nil, red, red.err(fmt.Errorf("gitops sync: decrypt auth secret: %w", err))
@@ -580,20 +644,43 @@ func (b *planBuilder) addItem(item PlanItem) {
 
 func (b *planBuilder) addUnchanged() { b.plan.Counts.Unchanged++ }
 
-func (b *planBuilder) conflictItem(entityType, name, resourceID, managedBy string) {
-	b.addItem(PlanItem{
+func (b *planBuilder) conflictItemAt(entityType, name, resourceID, managedBy string, loc declarative.SourceLocation, fields []FieldDiff) {
+	fields = b.finalizeFields(loc, fields)
+	reason := fmt.Sprintf("managed_by is %q, expected %q", managedBy, b.own)
+	item := PlanItem{
 		EntityType: entityType,
 		Name:       name,
 		ResourceID: resourceID,
 		Action:     ActionConflict,
-		Reason:     fmt.Sprintf("managed_by is %q, expected %q", managedBy, b.own),
-	})
+		Reason:     reason,
+		Fields:     fields,
+	}
+	if !loc.IsZero() {
+		item.File = loc.File
+		item.Line = loc.Line
+		item.Location = loc.String()
+		item.Reason = reason + " at " + loc.String()
+	}
+	b.addItem(item)
+}
+
+func managedByFieldDiff(existing, desired string) FieldDiff {
+	return FieldDiff{Field: "managed_by", Old: existing, New: desired}
 }
 
 func (b *planBuilder) diffRepository(spec declarative.RepositorySpec) error {
 	existing := b.reposByName[spec.Name]
 	if existing != nil && existing.ManagedBy != b.own {
-		b.conflictItem(string(declarative.EntityRepositories), spec.Name, existing.ID, existing.ManagedBy)
+		fields := []FieldDiff{managedByFieldDiff(existing.ManagedBy, b.own)}
+		if repoType := store.RepoType(spec.Type); existing.Type != repoType {
+			fields = append(fields, FieldDiff{Field: "type", Old: string(existing.Type), New: spec.Type})
+		}
+		computed, err := b.repositoryUpdateFields(spec, existing)
+		if err != nil {
+			return err
+		}
+		fields = append(fields, computed...)
+		b.conflictItemAt(string(declarative.EntityRepositories), spec.Name, existing.ID, existing.ManagedBy, spec.SourceLocation, fields)
 		return nil
 	}
 	repoType := store.RepoType(spec.Type)
@@ -765,7 +852,8 @@ func (b *planBuilder) addRepositoryDeletes() {
 func (b *planBuilder) diffSource(spec declarative.SourceSpec) error {
 	existing := b.sourcesByName[spec.Name]
 	if existing != nil && existing.ManagedBy != b.own {
-		b.conflictItem(string(declarative.EntitySources), spec.Name, existing.ID, existing.ManagedBy)
+		b.conflictItemAt(string(declarative.EntitySources), spec.Name, existing.ID, existing.ManagedBy, spec.SourceLocation,
+			append([]FieldDiff{managedByFieldDiff(existing.ManagedBy, b.own)}, sourceUpdateFields(spec, existing)...))
 		return nil
 	}
 	if existing == nil {
@@ -783,14 +871,7 @@ func (b *planBuilder) diffSource(spec declarative.SourceSpec) error {
 		})
 		return nil
 	}
-	fields := []FieldDiff{}
-	if !stringSlicesEqual(existing.Paths, spec.Paths) {
-		fields = append(fields, FieldDiff{Field: "paths", Old: normalizeStrings(existing.Paths), New: normalizeStrings(spec.Paths)})
-	}
-	if !stringSlicesEqual(existing.Excludes, spec.Excludes) {
-		fields = append(fields, FieldDiff{Field: "excludes", Old: normalizeStrings(existing.Excludes), New: normalizeStrings(spec.Excludes)})
-	}
-	fields = b.finalizeFields(spec.SourceLocation, fields)
+	fields := b.finalizeFields(spec.SourceLocation, sourceUpdateFields(spec, existing))
 	if len(fields) == 0 {
 		b.addUnchanged()
 		return nil
@@ -804,6 +885,17 @@ func (b *planBuilder) diffSource(spec declarative.SourceSpec) error {
 		Fields:     fields,
 	})
 	return nil
+}
+
+func sourceUpdateFields(spec declarative.SourceSpec, existing *store.Source) []FieldDiff {
+	fields := []FieldDiff{}
+	if !stringSlicesEqual(existing.Paths, spec.Paths) {
+		fields = append(fields, FieldDiff{Field: "paths", Old: normalizeStrings(existing.Paths), New: normalizeStrings(spec.Paths)})
+	}
+	if !stringSlicesEqual(existing.Excludes, spec.Excludes) {
+		fields = append(fields, FieldDiff{Field: "excludes", Old: normalizeStrings(existing.Excludes), New: normalizeStrings(spec.Excludes)})
+	}
+	return fields
 }
 
 func (b *planBuilder) addSourceDeletes() {
@@ -843,7 +935,11 @@ func (b *planBuilder) addSourceDeletes() {
 func (b *planBuilder) diffHook(spec declarative.HookSpec) error {
 	existing := b.hooksByName[spec.Name]
 	if existing != nil && existing.ManagedBy != b.own {
-		b.conflictItem(string(declarative.EntityHooks), spec.Name, existing.ID, existing.ManagedBy)
+		fields, err := b.hookConflictFields(spec, existing)
+		if err != nil {
+			return err
+		}
+		b.conflictItemAt(string(declarative.EntityHooks), spec.Name, existing.ID, existing.ManagedBy, spec.SourceLocation, fields)
 		return nil
 	}
 	desiredCfg, err := hookConfigFromSpec(spec)
@@ -945,6 +1041,54 @@ func (b *planBuilder) diffHook(spec declarative.HookSpec) error {
 	return nil
 }
 
+func (b *planBuilder) hookConflictFields(spec declarative.HookSpec, existing *store.Hook) ([]FieldDiff, error) {
+	desiredCfg, err := hookConfigFromSpec(spec)
+	if err != nil {
+		return nil, err
+	}
+	existingCfg, err := hookConfigFromStored(existing.Config)
+	if err != nil {
+		return nil, err
+	}
+	fields := []FieldDiff{managedByFieldDiff(existing.ManagedBy, b.own)}
+	if existing.Enabled != spec.Enabled {
+		fields = append(fields, FieldDiff{Field: "enabled", Old: existing.Enabled, New: spec.Enabled})
+	}
+	for _, key := range []string{"url", "method", "headers", "body_template", "secret_header", "secret_prefix"} {
+		oldValue, oldOK := existingCfg[key]
+		newValue, newOK := desiredCfg[key]
+		if oldOK != newOK || canonicalJSON(oldValue) != canonicalJSON(newValue) {
+			field := FieldDiff{Field: "http." + key}
+			if oldOK {
+				field.Old = oldValue
+			}
+			if newOK {
+				field.New = newValue
+			}
+			switch key {
+			case "headers":
+				field.Old = maskHeadersValue(field.Old)
+				field.New = maskHeadersValue(field.New)
+				field.Secret = true
+			case "body_template":
+				field.Old = maskBodyTemplateValue(field.Old)
+				field.New = maskBodyTemplateValue(field.New)
+				field.Secret = true
+			}
+			fields = append(fields, field)
+		}
+	}
+	if spec.HTTP.Secret != "" {
+		if resolved, err := declarative.ResolveSecret(b.ctx, spec.HTTP.Secret, b.secretSource); err != nil {
+			return nil, err
+		} else {
+			b.redactor.add(resolved)
+		}
+		fields = append(fields, FieldDiff{Field: "http.secret", Old: "***", New: "***", Secret: true})
+	}
+	return fields, nil
+}
+
 func (b *planBuilder) addHookDeletes() {
 	declared := make(map[string]struct{}, len(b.bundle.Hooks))
 	for _, spec := range b.bundle.Hooks {
@@ -970,11 +1114,12 @@ func (b *planBuilder) addHookDeletes() {
 
 func (b *planBuilder) diffBackup(spec declarative.BackupSpec) error {
 	existing := b.backsByName[spec.Name]
+	desiredRetention := retentionMap(spec.Retention)
 	if existing != nil && existing.ManagedBy != b.own {
-		b.conflictItem(string(declarative.EntityBackups), spec.Name, existing.ID, existing.ManagedBy)
+		fields := append([]FieldDiff{managedByFieldDiff(existing.ManagedBy, b.own)}, b.backupUpdateFields(spec, existing, desiredRetention)...)
+		b.conflictItemAt(string(declarative.EntityBackups), spec.Name, existing.ID, existing.ManagedBy, spec.SourceLocation, fields)
 		return nil
 	}
-	desiredRetention := retentionMap(spec.Retention)
 	if existing == nil {
 		fields := []FieldDiff{{Field: "repo_name", Old: nil, New: spec.RepoName}}
 		if spec.SourceName != "" {
@@ -1008,6 +1153,23 @@ func (b *planBuilder) diffBackup(spec declarative.BackupSpec) error {
 		return nil
 	}
 
+	fields := b.finalizeFields(spec.SourceLocation, b.backupUpdateFields(spec, existing, desiredRetention))
+	if len(fields) == 0 {
+		b.addUnchanged()
+		return nil
+	}
+	b.addItem(PlanItem{
+		EntityType: string(declarative.EntityBackups),
+		Name:       spec.Name,
+		ResourceID: existing.ID,
+		Action:     ActionUpdate,
+		Reason:     "backup fields changed",
+		Fields:     fields,
+	})
+	return nil
+}
+
+func (b *planBuilder) backupUpdateFields(spec declarative.BackupSpec, existing *store.Backup, desiredRetention map[string]any) []FieldDiff {
 	existingRepoName := b.repoNameByID[existing.RepoID]
 	existingSourceName := ""
 	if existing.SourceID != "" {
@@ -1048,20 +1210,7 @@ func (b *planBuilder) diffBackup(spec declarative.BackupSpec) error {
 	if !scheduleEqual(existing.Schedule, spec.On) {
 		fields = append(fields, FieldDiff{Field: "on", Old: scheduleConfig(existing.Schedule), New: desiredScheduleConfig(spec.On)})
 	}
-	fields = b.finalizeFields(spec.SourceLocation, fields)
-	if len(fields) == 0 {
-		b.addUnchanged()
-		return nil
-	}
-	b.addItem(PlanItem{
-		EntityType: string(declarative.EntityBackups),
-		Name:       spec.Name,
-		ResourceID: existing.ID,
-		Action:     ActionUpdate,
-		Reason:     "backup fields changed",
-		Fields:     fields,
-	})
-	return nil
+	return fields
 }
 
 func (b *planBuilder) addBackupDeletes() {
@@ -1089,16 +1238,17 @@ func (b *planBuilder) addBackupDeletes() {
 
 func (b *planBuilder) diffJob(spec declarative.JobSpec) error {
 	existing := b.jobsByName[spec.Name]
-	if existing != nil && existing.ManagedBy != b.own {
-		b.conflictItem(string(declarative.EntityJobs), spec.Name, existing.ID, existing.ManagedBy)
-		return nil
-	}
 	compiled, err := job.CompileJobYAML(b.ctx, &spec.JobYAML, newBundleJobResolver(b.bundle, b.engine.store))
 	if err != nil {
 		return fmt.Errorf("%w: job %q: %v", ErrValidation, spec.Name, err)
 	}
 	desiredDefinition := compiled.DefinitionMap()
 	desiredHooks := compiled.HooksMap()
+	if existing != nil && existing.ManagedBy != b.own {
+		fields := append([]FieldDiff{managedByFieldDiff(existing.ManagedBy, b.own)}, jobUpdateFields(compiled, desiredDefinition, desiredHooks, existing)...)
+		b.conflictItemAt(string(declarative.EntityJobs), spec.Name, existing.ID, existing.ManagedBy, spec.SourceLocation, fields)
+		return nil
+	}
 	if existing == nil {
 		fields := []FieldDiff{{Field: "steps", Old: nil, New: desiredDefinition}}
 		if len(desiredHooks) > 0 {
@@ -1117,20 +1267,7 @@ func (b *planBuilder) diffJob(spec declarative.JobSpec) error {
 		})
 		return nil
 	}
-	fields := []FieldDiff{}
-	if existing.Mode != store.JobModeGraph {
-		fields = append(fields, FieldDiff{Field: "mode", Old: existing.Mode, New: store.JobModeGraph})
-	}
-	if !scheduleEqual(existing.Schedule, compiled.On) {
-		fields = append(fields, FieldDiff{Field: "on", Old: scheduleConfig(existing.Schedule), New: desiredScheduleConfig(compiled.On)})
-	}
-	if canonicalJSON(existing.Hooks) != canonicalJSON(desiredHooks) {
-		fields = append(fields, FieldDiff{Field: "hooks", Old: existing.Hooks, New: desiredHooks})
-	}
-	if canonicalJSON(existing.Definition) != canonicalJSON(desiredDefinition) {
-		fields = append(fields, FieldDiff{Field: "steps", Old: existing.Definition, New: desiredDefinition})
-	}
-	fields = b.finalizeFields(spec.SourceLocation, fields)
+	fields := b.finalizeFields(spec.SourceLocation, jobUpdateFields(compiled, desiredDefinition, desiredHooks, existing))
 	if len(fields) == 0 {
 		b.addUnchanged()
 		return nil
@@ -1144,6 +1281,23 @@ func (b *planBuilder) diffJob(spec declarative.JobSpec) error {
 		Fields:     fields,
 	})
 	return nil
+}
+
+func jobUpdateFields(compiled *job.CompiledJob, desiredDefinition, desiredHooks map[string]any, existing *store.Job) []FieldDiff {
+	fields := []FieldDiff{}
+	if existing.Mode != store.JobModeGraph {
+		fields = append(fields, FieldDiff{Field: "mode", Old: existing.Mode, New: store.JobModeGraph})
+	}
+	if !scheduleEqual(existing.Schedule, compiled.On) {
+		fields = append(fields, FieldDiff{Field: "on", Old: scheduleConfig(existing.Schedule), New: desiredScheduleConfig(compiled.On)})
+	}
+	if canonicalJSON(existing.Hooks) != canonicalJSON(desiredHooks) {
+		fields = append(fields, FieldDiff{Field: "hooks", Old: existing.Hooks, New: desiredHooks})
+	}
+	if canonicalJSON(existing.Definition) != canonicalJSON(desiredDefinition) {
+		fields = append(fields, FieldDiff{Field: "steps", Old: existing.Definition, New: desiredDefinition})
+	}
+	return fields
 }
 
 func (b *planBuilder) addJobDeletes() {

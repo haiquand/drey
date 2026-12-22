@@ -648,6 +648,23 @@ var migrations = []migration{
 			`CREATE INDEX IF NOT EXISTS idx_owner_api_tokens_prefix ON owner_api_tokens(token_prefix)`,
 		},
 	},
+	{
+		version: 11,
+		name:    "backup run summary, git providers and provider binding",
+		statements: []string{
+			`CREATE TABLE IF NOT EXISTS git_providers (
+				id                   TEXT PRIMARY KEY,
+				name                 TEXT NOT NULL UNIQUE CHECK (length(trim(name)) > 0),
+				provider_type        TEXT NOT NULL DEFAULT 'generic' CHECK (provider_type IN ('github', 'gitea', 'forgejo', 'gitlab', 'generic')),
+				base_url             TEXT NOT NULL DEFAULT '',
+				auth_type            TEXT NOT NULL DEFAULT 'none' CHECK (auth_type IN ('none', 'token')),
+				auth_secret_sealed   BLOB,
+				created_at           TEXT NOT NULL,
+				updated_at           TEXT NOT NULL
+			)`,
+		},
+		data: migrateV11Data,
+	},
 }
 
 // migrateV8Data adds managed_by to the backups and hooks tables. SQLite has no

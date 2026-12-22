@@ -47,18 +47,30 @@ func TestRunLogCRUD(t *testing.T) {
 	}
 }
 
-func TestCleanupRunLogsCapsCompletedNoSnapshotRuns(t *testing.T) {
+func ageAllRunLogs(t *testing.T, s *Store) {
+	t.Helper()
+	old := formatTextTimestamp(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	if _, err := s.db.ExecContext(context.Background(), `UPDATE run_logs SET created_at = ?`, old); err != nil {
+		t.Fatalf("age run logs: %v", err)
+	}
+	if _, err := s.db.ExecContext(context.Background(), `UPDATE runs SET finished_at = started_at + 1000 WHERE finished_at IS NOT NULL`); err != nil {
+		t.Fatalf("age run finish times: %v", err)
+	}
+}
+
+func TestCleanupRunLogsCapsMaintenancePerRepo(t *testing.T) {
 	s := openTestStore(t)
 	ctx := context.Background()
-	repo := createTestRepo(t, s, "completed-nosnapshot-repo")
-	backup := createTestBackup(t, s, repo, "completed-nosnapshot-backup")
-	otherBackup := createTestBackup(t, s, repo, "completed-nosnapshot-other")
+	repo := createTestRepo(t, s, "maintenance-repo")
+	otherRepo := createTestRepo(t, s, "other-maintenance-repo")
+	backupA := createTestBackup(t, s, repo, "maintenance-backup-a")
+	backupB := createTestBackup(t, s, repo, "maintenance-backup-b")
 	base := time.Date(2026, 10, 2, 10, 0, 0, 0, time.UTC)
 
-	makeRun := func(backupID *string, status RunStatus, snapshot string, offset time.Duration, content string) *Run {
+	makeRun := func(repoID string, backupID *string, status RunStatus, operation string, snapshot string, offset time.Duration, content string) *Run {
 		t.Helper()
 		run, err := s.CreateRun(ctx, CreateRunParams{
-			RepoID: repo.ID, BackupID: backupID, Operation: "check",
+			RepoID: repoID, BackupID: backupID, Operation: operation,
 			StartedAt: base.Add(offset),
 		})
 		if err != nil {
@@ -73,10 +85,8 @@ func TestCleanupRunLogsCapsCompletedNoSnapshotRuns(t *testing.T) {
 		return run
 	}
 
-	// A still-running run without a snapshot_id must never be counted or
-	// deleted, even if it is the oldest row in the repository.
 	running, err := s.CreateRun(ctx, CreateRunParams{
-		RepoID: repo.ID, BackupID: &backup.ID, Operation: "backup", StartedAt: base.Add(-time.Hour),
+		RepoID: repo.ID, BackupID: &backupA.ID, Operation: "check", StartedAt: base.Add(-time.Hour),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -85,47 +95,43 @@ func TestCleanupRunLogsCapsCompletedNoSnapshotRuns(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 25 completed/completed_with_warnings runs without snapshot_id (e.g.
-	// check/forget) share one backup_id group and are capped at latest 20.
-	runs := make([]*Run, 0, 25)
-	for i := range 25 {
+	// 55 maintenance runs across two backups share one per-repo retention of 50.
+	var runs []*Run
+	for i := range 30 {
 		status := RunStatusCompleted
 		if i%2 == 1 {
 			status = RunStatusCompletedWithWarnings
 		}
-		runs = append(runs, makeRun(&backup.ID, status, "", time.Duration(i)*time.Minute, "log-"+string(rune('a'+i))))
+		runs = append(runs, makeRun(repo.ID, &backupA.ID, status, "check", "", time.Duration(i)*time.Minute, "log-"+string(rune('a'+i%26))))
 	}
-
-	// Another backup_id keeps its own retention window.
-	otherRuns := make([]*Run, 0, 3)
-	for i := range 3 {
-		otherRuns = append(otherRuns, makeRun(&otherBackup.ID, RunStatusCompleted, "", time.Duration(100+i)*time.Minute, "other-log"))
+	for i := range 25 {
+		runs = append(runs, makeRun(repo.ID, &backupB.ID, RunStatusCompleted, "forget", "", time.Duration(30+i)*time.Minute, "forget-log"))
 	}
+	// Another repository keeps its own retention bucket untouched.
+	other := makeRun(otherRepo.ID, nil, RunStatusCompleted, "check", "", 0, "other-repo-log")
+	ageAllRunLogs(t, s)
 
 	deleted, err := s.CleanupRunLogsForRepo(ctx, repo.ID, nil, DefaultNoSnapshotRunLogRetention)
 	if err != nil {
 		t.Fatalf("CleanupRunLogsForRepo() error = %v", err)
 	}
 	if deleted != 5 {
-		t.Fatalf("deleted = %d, want 5 (oldest 5 of 25 completed no-snapshot runs)", deleted)
+		t.Fatalf("deleted = %d, want 5 (oldest 5 of 55 maintenance runs per repo)", deleted)
 	}
 	if _, err := s.GetRunLog(ctx, running.ID); err != nil {
 		t.Fatalf("running run log removed: %v", err)
 	}
 	for i, run := range runs {
 		_, err := s.GetRunLog(ctx, run.ID)
-		// Offsets increase with i, so indices 0..4 are the oldest and removed.
 		if i < 5 && !errors.Is(err, ErrNotFound) {
-			t.Fatalf("old completed no-snapshot log %d still present: %v", i, err)
+			t.Fatalf("old maintenance log %d still present: %v", i, err)
 		}
 		if i >= 5 && err != nil {
-			t.Fatalf("recent completed no-snapshot log %d removed: %v", i, err)
+			t.Fatalf("recent maintenance log %d removed: %v", i, err)
 		}
 	}
-	for i, run := range otherRuns {
-		if _, err := s.GetRunLog(ctx, run.ID); err != nil {
-			t.Fatalf("other backup completed log %d removed: %v", i, err)
-		}
+	if _, err := s.GetRunLog(ctx, other.ID); err != nil {
+		t.Fatalf("other repository maintenance log removed: %v", err)
 	}
 }
 
@@ -135,8 +141,8 @@ func TestCleanupRunLogsCapsCompletedNoSnapshotRunsWithoutBackup(t *testing.T) {
 	repo := createTestRepo(t, s, "completed-nil-backup-repo")
 	base := time.Date(2026, 10, 3, 10, 0, 0, 0, time.UTC)
 
-	runs := make([]*Run, 0, 23)
-	for i := range 23 {
+	runs := make([]*Run, 0, 55)
+	for i := range 55 {
 		run, err := s.CreateRun(ctx, CreateRunParams{
 			RepoID: repo.ID, Operation: "forget", StartedAt: base.Add(time.Duration(i) * time.Minute),
 		})
@@ -151,20 +157,21 @@ func TestCleanupRunLogsCapsCompletedNoSnapshotRunsWithoutBackup(t *testing.T) {
 		}
 		runs = append(runs, run)
 	}
+	ageAllRunLogs(t, s)
 
 	deleted, err := s.CleanupRunLogsForRepo(ctx, repo.ID, nil, DefaultNoSnapshotRunLogRetention)
 	if err != nil {
 		t.Fatalf("CleanupRunLogsForRepo() error = %v", err)
 	}
-	if deleted != 3 {
-		t.Fatalf("deleted = %d, want 3 (nil backup_id group capped at 20)", deleted)
+	if deleted != 5 {
+		t.Fatalf("deleted = %d, want 5 (maintenance repo bucket capped at 50)", deleted)
 	}
 	for i, run := range runs {
 		_, err := s.GetRunLog(ctx, run.ID)
-		if i < 3 && !errors.Is(err, ErrNotFound) {
+		if i < 5 && !errors.Is(err, ErrNotFound) {
 			t.Fatalf("old nil-backup log %d still present: %v", i, err)
 		}
-		if i >= 3 && err != nil {
+		if i >= 5 && err != nil {
 			t.Fatalf("recent nil-backup log %d removed: %v", i, err)
 		}
 	}
@@ -201,6 +208,7 @@ func TestCleanupRunLogsForRepo(t *testing.T) {
 	for i := range 25 {
 		failedRuns = append(failedRuns, makeRun(RunStatusFailed, "", time.Duration(i+3)*time.Minute))
 	}
+	ageAllRunLogs(t, s)
 
 	deleted, err := s.CleanupRunLogsForRepo(ctx, repo.ID, []string{"snap-live"}, DefaultNoSnapshotRunLogRetention)
 	if err != nil {
@@ -219,12 +227,77 @@ func TestCleanupRunLogsForRepo(t *testing.T) {
 	}
 	for i, run := range failedRuns {
 		_, err := s.GetRunLog(ctx, run.ID)
-		// Oldest 5 (indices 0..4) are removed; latest 20 (5..24) remain.
 		if i < 5 && !errors.Is(err, ErrNotFound) {
 			t.Fatalf("old failed run %d log still present: %v", i, err)
 		}
 		if i >= 5 && err != nil {
 			t.Fatalf("recent failed run %d log removed: %v", i, err)
+		}
+	}
+}
+
+func TestCleanupRunLogsProtectionWindow(t *testing.T) {
+	now := time.Date(2026, 10, 5, 12, 0, 0, 0, time.UTC)
+	s := openTestStore(t, WithClock(func() time.Time { return now }))
+	ctx := context.Background()
+	repo := createTestRepo(t, s, "protection-repo")
+	backup := createTestBackup(t, s, repo, "protection-backup")
+
+	makeRun := func(started time.Time, snapshot, content string) *Run {
+		t.Helper()
+		run, err := s.CreateRun(ctx, CreateRunParams{
+			RepoID: repo.ID, BackupID: &backup.ID, Operation: "backup", StartedAt: started,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.FinishRun(ctx, run.ID, FinishRunParams{Status: RunStatusCompleted, SnapshotID: snapshot}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.PutRunLog(ctx, run.ID, content); err != nil {
+			t.Fatal(err)
+		}
+		return run
+	}
+	// Old run, old log: eligible for cleanup.
+	oldRun := makeRun(now.Add(-time.Hour), "snap-dead", "old log")
+	// Recent run inside the 10-minute protection window: never deleted.
+	recentRun := makeRun(now.Add(-5*time.Minute), "snap-dead-recent", "recent log")
+	// Old run but freshly written log: protected by log age.
+	freshLogRun := makeRun(now.Add(-time.Hour), "snap-dead-fresh-log", "fresh log")
+	// Age oldRun and freshLogRun logs, leaving freshLogRun's log timestamp recent.
+	oldMillis := now.Add(-time.Hour).UnixMilli()
+	if _, err := s.db.ExecContext(ctx, `UPDATE runs SET finished_at = ? WHERE id = ?`, oldMillis, oldRun.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.ExecContext(ctx, `UPDATE runs SET finished_at = ? WHERE id = ?`, oldMillis, freshLogRun.ID); err != nil {
+		t.Fatal(err)
+	}
+	oldStamp := formatTextTimestamp(now.Add(-2 * time.Hour))
+	if _, err := s.db.ExecContext(ctx, `UPDATE run_logs SET created_at = ? WHERE run_id = ?`, oldStamp, oldRun.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.ExecContext(ctx, `UPDATE run_logs SET created_at = ? WHERE run_id = ?`, oldStamp, freshLogRun.ID); err != nil {
+		t.Fatal(err)
+	}
+	// Restore freshLogRun log timestamp to inside the window.
+	freshStamp := formatTextTimestamp(now.Add(-5 * time.Minute))
+	if _, err := s.db.ExecContext(ctx, `UPDATE run_logs SET created_at = ? WHERE run_id = ?`, freshStamp, freshLogRun.ID); err != nil {
+		t.Fatal(err)
+	}
+	deleted, err := s.CleanupRunLogsForRepo(ctx, repo.ID, []string{"snap-live"}, DefaultNoSnapshotRunLogRetention)
+	if err != nil {
+		t.Fatalf("CleanupRunLogsForRepo() error = %v", err)
+	}
+	if deleted != 1 {
+		t.Fatalf("deleted = %d, want 1 (only old run + old log)", deleted)
+	}
+	if _, err := s.GetRunLog(ctx, oldRun.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("old stale log still present: %v", err)
+	}
+	for name, run := range map[string]*Run{"recent run": recentRun, "fresh log": freshLogRun} {
+		if _, err := s.GetRunLog(ctx, run.ID); err != nil {
+			t.Fatalf("%s log removed inside protection window: %v", name, err)
 		}
 	}
 }

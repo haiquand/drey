@@ -87,10 +87,12 @@ func newM3DependenciesWithGitOpsSecurity(st *store.Store, runner *core.Runner, b
 	approvals := job.NewApprovalManager(job.ApprovalManagerConfig{Events: bus, State: &approvalStateAdapter{st: st}})
 	localStepRunner := &jobStepRunner{st: st, runner: runner, snapshotCache: snapshotCache, logger: logger, dataDir: dataDir, repoDir: repoDir}
 	var stepRunner job.StepRunner = localStepRunner
+	var remoteRunner *remoteJobStepRunner
 	if hub != nil {
+		remoteRunner = &remoteJobStepRunner{st: st, hub: hub, snapshotCache: snapshotCache, logger: logger}
 		stepRunner = &job.StepRouter{
 			Local:   localStepRunner,
-			Remote:  &remoteJobStepRunner{st: st, hub: hub, snapshotCache: snapshotCache, logger: logger},
+			Remote:  remoteRunner,
 			Targets: &backupAgentResolver{st: st},
 		}
 	}
@@ -169,6 +171,18 @@ func newM3DependenciesWithGitOpsSecurity(st *store.Store, runner *core.Runner, b
 		return nil, err
 	}
 	runtime.backupStarter = apiServer
+	notifyFinalized := func(run *store.Run) {
+		if apiServer == nil || run == nil {
+			return
+		}
+		notifyCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		apiServer.NotifyRunFinalized(notifyCtx, run)
+		cancel()
+	}
+	localStepRunner.onRunFinalized = notifyFinalized
+	if remoteRunner != nil {
+		remoteRunner.onRunFinalized = notifyFinalized
+	}
 	return &m3Dependencies{
 		runtime: runtime, approvals: approvals,
 		hooks: dispatcher, scheduler: sched, syncPoller: syncPoller, apiServer: apiServer,
@@ -190,10 +204,11 @@ func (r *backupAgentResolver) BackupAgentID(ctx context.Context, backupID string
 // remoteJobStepRunner executes backup job steps through the agenthub when the
 // target backup is bound to a remote Agent. check/forget never use this runner.
 type remoteJobStepRunner struct {
-	st            *store.Store
-	hub           *agenthub.Hub
-	snapshotCache *core.SnapshotCache
-	logger        *slog.Logger
+	st             *store.Store
+	hub            *agenthub.Hub
+	snapshotCache  *core.SnapshotCache
+	logger         *slog.Logger
+	onRunFinalized func(*store.Run)
 }
 
 func (r *remoteJobStepRunner) log() *slog.Logger {
@@ -245,13 +260,15 @@ func (r *remoteJobStepRunner) RunStep(ctx context.Context, invocation job.StepIn
 		return job.StepResult{Status: job.StepFailed, Error: err.Error(), Err: err}, err
 	}
 	outcome, runErr := r.hub.RunBackup(ctx, agenthub.RunRequest{
-		RunID:     legacyRun.ID,
-		AgentID:   backup.AgentID,
-		RepoID:    backup.RepoID,
-		Operation: string(core.OperationBackup),
-		Sources:   sources,
-		Excludes:  excludes,
-		Tags:      backup.Tags,
+		RunID:      legacyRun.ID,
+		BackupID:   backup.ID,
+		BackupName: backup.Name,
+		AgentID:    backup.AgentID,
+		RepoID:     backup.RepoID,
+		Operation:  string(core.OperationBackup),
+		Sources:    sources,
+		Excludes:   excludes,
+		Tags:       backup.Tags,
 	})
 	// Persist the sanitized Agent output through the same path as local job
 	// steps. Older agents omit Output, so fall back to the terminal error.
@@ -260,6 +277,11 @@ func (r *remoteJobStepRunner) RunStep(ctx context.Context, invocation job.StepIn
 		logContent = outcome.ErrorMsg
 	}
 	persistJobRunLog(r.st, r.log(), legacyRun.ID, backup.ID, logContent)
+	if r.onRunFinalized != nil {
+		if stored, err := r.st.GetRun(ctx, legacyRun.ID); err == nil {
+			r.onRunFinalized(stored)
+		}
+	}
 	output := map[string]any{"run_id": legacyRun.ID}
 	if outcome.SnapshotID != "" {
 		output["snapshot_id"] = outcome.SnapshotID
@@ -695,12 +717,13 @@ func hookIDs(hookMap map[string]any, trigger string) []string {
 }
 
 type jobStepRunner struct {
-	st            *store.Store
-	runner        *core.Runner
-	snapshotCache *core.SnapshotCache
-	logger        *slog.Logger
-	dataDir       string
-	repoDir       string
+	st             *store.Store
+	runner         *core.Runner
+	snapshotCache  *core.SnapshotCache
+	logger         *slog.Logger
+	dataDir        string
+	repoDir        string
+	onRunFinalized func(*store.Run)
 }
 
 // validateBackupSourcesNotSelf applies the execution-boundary self-backup
@@ -771,12 +794,14 @@ func (r *jobStepRunner) cleanupRunLogsAfterForget(ctx context.Context, repo *sto
 		r.log().Warn("cleanup run logs: list snapshots failed", "repo_id", repo.ID, "error", err)
 		return
 	}
-	live := make([]string, 0)
-	if result != nil {
-		for i := range result.Snapshots {
-			if id := result.Snapshots[i].ID; id != "" {
-				live = append(live, id)
-			}
+	if result == nil || result.Status == core.StatusFailed || result.Status == core.StatusCompletedWithWarnings || result.ExitCode != 0 {
+		r.log().Warn("cleanup run logs skipped: direct restic snapshots was not successful", "repo_id", repo.ID)
+		return
+	}
+	live := make([]string, 0, len(result.Snapshots))
+	for i := range result.Snapshots {
+		if id := result.Snapshots[i].ID; id != "" {
+			live = append(live, id)
 		}
 	}
 	deleted, err := r.st.CleanupRunLogsForRepo(context.WithoutCancel(ctx), repo.ID, live, store.DefaultNoSnapshotRunLogRetention)
@@ -1065,7 +1090,10 @@ func (r *jobStepRunner) finishLegacyRun(ctx context.Context, runID, repoID strin
 	} else {
 		params.Status = completedStatus
 	}
-	_, _ = r.st.FinishRun(context.WithoutCancel(ctx), runID, params)
+	storedRun, finishErr := r.st.FinishRun(context.WithoutCancel(ctx), runID, params)
+	if finishErr == nil && storedRun != nil && r.onRunFinalized != nil {
+		r.onRunFinalized(storedRun)
+	}
 	if invalidateSnapshots && r.snapshotCache != nil && repoID != "" {
 		r.snapshotCache.Delete(repoID)
 	}

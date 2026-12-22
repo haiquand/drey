@@ -15,12 +15,16 @@ const (
 	TriggerSuccess Trigger = "on_success"
 	// TriggerFailure fires when a run reaches failed or timed_out.
 	TriggerFailure Trigger = "on_failure"
+	// TriggerWarning fires for global notifications on warning outcomes.
+	TriggerWarning Trigger = "on_warning"
+	// TriggerError fires for global notifications on error outcomes.
+	TriggerError Trigger = "on_error"
 )
 
 // Valid reports whether t is one of the three supported lifecycle triggers.
 func (t Trigger) Valid() bool {
 	switch t {
-	case TriggerStart, TriggerSuccess, TriggerFailure:
+	case TriggerStart, TriggerSuccess, TriggerFailure, TriggerWarning, TriggerError:
 		return true
 	}
 	return false

@@ -26,13 +26,9 @@ func classifyError(err error) error {
 		case sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED:
 			return fmt.Errorf("%w: %v", ErrBusy, err)
 		}
-		switch driverErr.Code() {
-		case sqlite3.SQLITE_CONSTRAINT,
-			sqlite3.SQLITE_CONSTRAINT_UNIQUE,
-			sqlite3.SQLITE_CONSTRAINT_PRIMARYKEY,
-			sqlite3.SQLITE_CONSTRAINT_FOREIGNKEY,
-			sqlite3.SQLITE_CONSTRAINT_CHECK,
-			sqlite3.SQLITE_CONSTRAINT_NOTNULL:
+		// SQLite constraint failures carry extended result codes; their low
+		// byte is the primary SQLITE_CONSTRAINT code.
+		if driverErr.Code()&0xff == sqlite3.SQLITE_CONSTRAINT {
 			return fmt.Errorf("%w: %v", ErrConflict, err)
 		}
 	}

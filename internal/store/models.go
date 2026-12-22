@@ -253,8 +253,14 @@ type Backup struct {
 	Tags      []string
 	Retention map[string]any
 	Schedule  Schedule
-	CreatedAt time.Time
-	UpdatedAt time.Time
+	// Latest run summary cache columns updated atomically by FinishRun.
+	LastRunID        string
+	LastRunStatus    string
+	LastSnapshotID   string
+	LastSnapshotSize int64
+	LastRunAt        *time.Time
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
 }
 
 // CreateBackupParams describes a new backup.

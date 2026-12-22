@@ -1,0 +1,586 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/haiquand/drey/internal/core"
+	"github.com/haiquand/drey/internal/hooks"
+	"github.com/haiquand/drey/internal/store"
+)
+
+func TestBackupSummaryColumnsUpdatedAtomicallyAndExposedWithoutRestic(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	repo := env.createRepositoryViaStore("summary-repo", "/srv/restic/summary", "pw")
+	backup := env.createBackupViaStore("summary-backup", repo, "/data")
+
+	if backup.LastRunStatus != store.BackupLastRunNever || backup.LastRunID != "" ||
+		backup.LastSnapshotID != "" || backup.LastSnapshotSize != 0 || backup.LastRunAt != nil {
+		t.Fatalf("new backup summary defaults = %+v", backup)
+	}
+	started := time.Date(2026, 10, 10, 9, 0, 0, 0, time.UTC)
+	run, err := env.store.CreateRun(ctx, store.CreateRunParams{
+		BackupID: &backup.ID, RepoID: repo.ID, Operation: "backup", StartedAt: started,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.store.FinishRun(ctx, run.ID, store.FinishRunParams{
+		Status: store.RunStatusCompletedWithWarnings, SnapshotID: "snap-latest",
+		Summary: json.RawMessage(`{"restic":{"total_bytes_processed":4096,"data_added":512}}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := env.store.GetBackup(ctx, backup.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.LastRunID != run.ID || stored.LastRunStatus != string(store.RunStatusCompletedWithWarnings) ||
+		stored.LastSnapshotID != "snap-latest" || stored.LastSnapshotSize != 4096 ||
+		stored.LastRunAt == nil || !stored.LastRunAt.Equal(started) {
+		t.Fatalf("backup summary after FinishRun = %+v", stored)
+	}
+
+	env.restic.mu.Lock()
+	beforeSnapshots := len(env.restic.snapshotsCalls)
+	beforeBackups := len(env.restic.backupCalls)
+	env.restic.mu.Unlock()
+
+	detail := env.request(http.MethodGet, "/api/v1/backups/"+backup.ID, nil)
+	if detail.Code != http.StatusOK {
+		t.Fatalf("detail status = %d: %s", detail.Code, detail.Body.String())
+	}
+	var body backupResponse
+	decodeBody(t, detail, &body)
+	if body.LastRunID != run.ID || body.LastRunStatus != string(store.RunStatusCompletedWithWarnings) ||
+		body.LastSnapshotID != "snap-latest" || body.LastSnapshotSize != 4096 ||
+		body.LastRunAt == nil || !body.LastRunAt.Equal(started) {
+		t.Fatalf("backup detail summary = %+v", body)
+	}
+	list := env.request(http.MethodGet, "/api/v1/backups", nil)
+	if list.Code != http.StatusOK {
+		t.Fatalf("list status = %d: %s", list.Code, list.Body.String())
+	}
+	var listBody backupListResponse
+	decodeBody(t, list, &listBody)
+	if len(listBody.Backups) != 1 || listBody.Backups[0].LastSnapshotID != "snap-latest" ||
+		listBody.Backups[0].LastSnapshotSize != 4096 {
+		t.Fatalf("backup list summary = %+v", listBody.Backups)
+	}
+	env.restic.mu.Lock()
+	afterSnapshots := len(env.restic.snapshotsCalls)
+	afterBackups := len(env.restic.backupCalls)
+	env.restic.mu.Unlock()
+	if afterSnapshots != beforeSnapshots || afterBackups != beforeBackups {
+		t.Fatalf("backup list/detail spawned restic: snapshots %d->%d backups %d->%d",
+			beforeSnapshots, afterSnapshots, beforeBackups, afterBackups)
+	}
+}
+
+func TestGlobalPauseCoversUIScheduledBackupsAndJobs(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	repo := env.createRepositoryViaStore("pause-jobs-repo", "/srv/restic/pause-jobs", "pw")
+	uiSchedule := &store.Schedule{Enabled: true, CronExpr: "0 2 * * *", Timezone: "UTC", OverlapPolicy: store.ScheduleOverlapSkip}
+	gitSchedule := &store.Schedule{Enabled: true, CronExpr: "0 3 * * *", Timezone: "UTC", OverlapPolicy: store.ScheduleOverlapSkip}
+	if _, err := env.store.CreateBackup(ctx, store.CreateBackupParams{Name: "pause-ui-backup", RepoID: repo.ID, Sources: []string{"/data"}, Schedule: uiSchedule}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.store.CreateBackup(ctx, store.CreateBackupParams{Name: "pause-git-backup", RepoID: repo.ID, Sources: []string{"/data"}, ManagedBy: "git:prod", Schedule: gitSchedule}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.store.CreateBackup(ctx, store.CreateBackupParams{Name: "pause-manual-backup", RepoID: repo.ID, Sources: []string{"/data"}}); err != nil {
+		t.Fatal(err)
+	}
+	def := map[string]any{"steps": []any{map[string]any{"id": "plan", "action": "plan"}}}
+	if _, err := env.store.CreateJob(ctx, store.CreateJobParams{Name: "pause-ui-job", Mode: store.JobModeGraph, Definition: def, Schedule: uiSchedule}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.store.CreateJob(ctx, store.CreateJobParams{Name: "pause-git-job", Mode: store.JobModeGraph, Definition: def, ManagedBy: "git:prod", Schedule: gitSchedule}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.store.CreateJob(ctx, store.CreateJobParams{Name: "pause-manual-job", Mode: store.JobModeGraph, Definition: def}); err != nil {
+		t.Fatal(err)
+	}
+
+	pause := env.request(http.MethodPost, "/api/v1/backups/pause-all", nil)
+	if pause.Code != http.StatusOK {
+		t.Fatalf("pause status = %d: %s", pause.Code, pause.Body.String())
+	}
+	var paused pauseAllResponse
+	decodeBody(t, pause, &paused)
+	if !paused.Paused || paused.AffectedCount != 2 || paused.GitopsUnaffectedCount != 2 {
+		t.Fatalf("pause response = %+v, want affected=2 gitops=2", paused)
+	}
+	resume := env.request(http.MethodPost, "/api/v1/backups/resume-all", nil)
+	if resume.Code != http.StatusOK {
+		t.Fatalf("resume status = %d: %s", resume.Code, resume.Body.String())
+	}
+	var resumed resumeAllResponse
+	decodeBody(t, resume, &resumed)
+	if resumed.Paused || resumed.AffectedCount != 2 {
+		t.Fatalf("resume response = %+v, want affected=2", resumed)
+	}
+}
+
+func TestManualOnlyBackupYAMLExportOmitsOn(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	repo := env.createRepositoryViaStore("manual-yaml-repo", "/srv/restic/manual-yaml", "pw")
+	source, err := env.store.CreateSource(ctx, store.CreateSourceParams{Name: "manual-yaml-source", Paths: []string{"/data"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	backup, err := env.store.CreateBackup(ctx, store.CreateBackupParams{
+		Name: "manual-yaml-backup", RepoID: repo.ID, SourceID: source.ID, Sources: []string{"/data"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := env.request(http.MethodGet, "/api/v1/backups/"+backup.ID+"/yaml", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("backup yaml status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var body yamlDocumentResponse
+	decodeBody(t, rec, &body)
+	if strings.Contains(body.YAML, "\non:") || strings.HasPrefix(body.YAML, "on:") {
+		t.Fatalf("manual-only backup YAML must omit on: %q", body.YAML)
+	}
+	if !strings.Contains(body.YAML, "name: manual-yaml-backup") {
+		t.Fatalf("backup YAML = %q", body.YAML)
+	}
+}
+
+func TestUpdateRepositoryPasswordRotatesResticKeyAndSyncsDB(t *testing.T) {
+	env := newTestEnv(t)
+	const oldPassword = "old-repository-secret"
+	const newPassword = "new-repository-secret"
+	repo := env.createRepositoryViaStore("rekey-repo", "/srv/restic/rekey", oldPassword)
+	rec := env.request(http.MethodPatch, "/api/v1/repos/"+repo.ID, map[string]any{"password": newPassword})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("password update status = %d: %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), oldPassword) || strings.Contains(rec.Body.String(), newPassword) {
+		t.Fatalf("response leaked password: %s", rec.Body.String())
+	}
+	env.restic.mu.Lock()
+	keyCalls := append([]core.KeyPasswdOptions(nil), env.restic.keyPasswdCalls...)
+	keyRepos := append([]core.Repository(nil), env.restic.keyPasswdRepo...)
+	env.restic.mu.Unlock()
+	if len(keyCalls) != 1 || keyCalls[0].NewPassword != newPassword || len(keyRepos) != 1 || keyRepos[0].Password != oldPassword {
+		t.Fatalf("key passwd calls = %+v repos = %+v", keyCalls, keyRepos)
+	}
+	stored, err := env.store.GetRepository(context.Background(), repo.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plaintext, err := env.store.DecryptRepositoryPassword(stored)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(plaintext) != newPassword {
+		t.Fatalf("stored password = %q, want new password", plaintext)
+	}
+}
+
+func TestUpdateRepositoryPasswordFailureLeavesDatabaseUnchanged(t *testing.T) {
+	env := newTestEnv(t)
+	const oldPassword = "old-repository-secret"
+	const newPassword = "new-repository-secret"
+	repo := env.createRepositoryViaStore("rekey-fail-repo", "/srv/restic/rekey-fail", oldPassword)
+	env.restic.mu.Lock()
+	env.restic.keyPasswdErr = fmt.Errorf("restic key passwd failed old=%s new=%s", oldPassword, newPassword)
+	env.restic.mu.Unlock()
+	rec := env.request(http.MethodPatch, "/api/v1/repos/"+repo.ID, map[string]any{"password": newPassword})
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("password update failure status = %d: %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), oldPassword) || strings.Contains(rec.Body.String(), newPassword) {
+		t.Fatalf("error response leaked password: %s", rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), maskedPassword) {
+		t.Fatalf("error response missing mask: %s", rec.Body.String())
+	}
+	stored, err := env.store.GetRepository(context.Background(), repo.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plaintext, err := env.store.DecryptRepositoryPassword(stored)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(plaintext) != oldPassword {
+		t.Fatalf("stored password after failure = %q, want old password", plaintext)
+	}
+}
+
+func TestGitProviderCRUDAndSyncBinding(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	create := env.request(http.MethodPost, "/api/v1/git-providers", map[string]any{
+		"name": "github-main", "provider_type": "github", "base_url": "https://github.com/",
+		"auth_type": "token", "auth_secret": "provider-pat-secret",
+	})
+	if create.Code != http.StatusCreated {
+		t.Fatalf("create provider status = %d: %s", create.Code, create.Body.String())
+	}
+	if strings.Contains(create.Body.String(), "provider-pat-secret") {
+		t.Fatalf("create provider leaked secret: %s", create.Body.String())
+	}
+	var provider gitProviderResponse
+	decodeBody(t, create, &provider)
+	if provider.Name != "github-main" || provider.ProviderType != "github" ||
+		provider.BaseURL != "https://github.com" || provider.AuthType != "token" || !provider.HasAuthSecret {
+		t.Fatalf("provider = %+v", provider)
+	}
+	if dup := env.request(http.MethodPost, "/api/v1/git-providers", map[string]any{
+		"name": "github-main", "base_url": "https://github.com",
+	}); dup.Code != http.StatusConflict {
+		t.Fatalf("duplicate provider status = %d, want 409", dup.Code)
+	}
+	list := env.request(http.MethodGet, "/api/v1/git-providers", nil)
+	if list.Code != http.StatusOK {
+		t.Fatalf("list providers status = %d", list.Code)
+	}
+	var listBody gitProviderListResponse
+	decodeBody(t, list, &listBody)
+	if len(listBody.Providers) != 1 || listBody.Providers[0].ID != provider.ID {
+		t.Fatalf("provider list = %+v", listBody.Providers)
+	}
+
+	// Binding a provider supplies the token credential, so no sync-level secret is required.
+	syncCreate := env.request(http.MethodPost, "/api/v1/syncs", map[string]any{
+		"name": "bound-sync", "repo_url": "https://github.com/org/repo.git", "provider_id": provider.ID,
+	})
+	if syncCreate.Code != http.StatusCreated {
+		t.Fatalf("create bound sync status = %d: %s", syncCreate.Code, syncCreate.Body.String())
+	}
+	var syncBody gitSyncResponse
+	decodeBody(t, syncCreate, &syncBody)
+	if syncBody.ProviderID != provider.ID || syncBody.AuthType != "token" {
+		t.Fatalf("bound sync = %+v", syncBody)
+	}
+	if del := env.request(http.MethodDelete, "/api/v1/git-providers/"+provider.ID, nil); del.Code != http.StatusConflict {
+		t.Fatalf("delete bound provider status = %d, want 409: %s", del.Code, del.Body.String())
+	}
+	// Unbind sync, update provider (rotate secret + rename), then delete it.
+	unbind := env.request(http.MethodPatch, "/api/v1/syncs/"+syncBody.ID, map[string]any{"provider_id": "", "auth_type": "none"})
+	if unbind.Code != http.StatusOK {
+		t.Fatalf("unbind sync status = %d: %s", unbind.Code, unbind.Body.String())
+	}
+	updated := env.request(http.MethodPatch, "/api/v1/git-providers/"+provider.ID, map[string]any{
+		"name": "github-renamed", "auth_secret": "rotated-pat-secret",
+	})
+	if updated.Code != http.StatusOK {
+		t.Fatalf("update provider status = %d: %s", updated.Code, updated.Body.String())
+	}
+	if strings.Contains(updated.Body.String(), "rotated-pat-secret") {
+		t.Fatalf("update provider leaked secret: %s", updated.Body.String())
+	}
+	secret, err := env.store.DecryptGitProviderAuthSecret(ctx, provider.ID)
+	if err != nil || string(secret) != "rotated-pat-secret" {
+		t.Fatalf("decrypted provider secret = %q, %v", secret, err)
+	}
+	if del := env.request(http.MethodDelete, "/api/v1/git-providers/"+provider.ID, nil); del.Code != http.StatusNoContent {
+		t.Fatalf("delete unused provider status = %d: %s", del.Code, del.Body.String())
+	}
+	if unknown := env.request(http.MethodPost, "/api/v1/syncs", map[string]any{
+		"name": "unknown-provider-sync", "repo_url": "https://github.com/org/repo.git", "provider_id": "missing",
+	}); unknown.Code != http.StatusBadRequest {
+		t.Fatalf("unknown provider binding status = %d, want 400", unknown.Code)
+	}
+}
+
+type notificationCapture struct {
+	mu       sync.Mutex
+	requests []capturedNotification
+}
+type capturedNotification struct {
+	Header http.Header
+	Body   string
+}
+
+func (c *notificationCapture) add(r *http.Request) {
+	body, _ := io.ReadAll(r.Body)
+	c.mu.Lock()
+	c.requests = append(c.requests, capturedNotification{Header: r.Header.Clone(), Body: string(body)})
+	c.mu.Unlock()
+}
+func (c *notificationCapture) wait(t *testing.T, want int) []capturedNotification {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		c.mu.Lock()
+		n := len(c.requests)
+		out := append([]capturedNotification(nil), c.requests...)
+		c.mu.Unlock()
+		if n >= want {
+			return out
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	t.Fatalf("captured notification requests = %d, want %d", len(c.requests), want)
+	return nil
+}
+
+func TestGlobalNotificationSettingsAPIAndDispatch(t *testing.T) {
+	capture := &notificationCapture{}
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		capture.add(r)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer target.Close()
+
+	var dispatcher *hooks.Dispatcher
+	env := newTestEnv(t, func(cfg *Config) {
+		dispatcher = hooks.NewDispatcher(cfg.Store,
+			hooks.WithAllowedHosts(hooks.AllowedHostsLoopback),
+			hooks.WithTimeout(2*time.Second),
+			hooks.WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
+		)
+		cfg.Hooks = dispatcher
+	})
+	t.Cleanup(func() { _ = dispatcher.Close() })
+
+	hookRes := env.request(http.MethodPost, "/api/v1/hooks", map[string]any{
+		"name": "ops-alert", "type": "http", "enabled": true,
+		"config": map[string]any{
+			"url": target.URL, "method": "POST",
+			"headers":       map[string]any{"Content-Type": "application/json"},
+			"body_template": `{"run_id":"{{run_id}}","status":"{{status}}","msg":"{{error_msg}}"}`,
+		},
+	})
+	if hookRes.Code != http.StatusCreated {
+		t.Fatalf("create hook status = %d: %s", hookRes.Code, hookRes.Body.String())
+	}
+	var hook hookResponse
+	decodeBody(t, hookRes, &hook)
+
+	if bad := env.request(http.MethodPut, "/api/v1/settings/notifications", map[string]any{
+		"on_warning": []string{"missing-hook"},
+	}); bad.Code != http.StatusBadRequest {
+		t.Fatalf("unknown notification target status = %d, want 400", bad.Code)
+	}
+	put := env.request(http.MethodPut, "/api/v1/settings/notifications", map[string]any{
+		"on_warning": []string{hook.ID}, "on_error": []string{hook.ID},
+	})
+	if put.Code != http.StatusOK {
+		t.Fatalf("put notification settings status = %d: %s", put.Code, put.Body.String())
+	}
+	var settings globalNotificationHooksResponse
+	decodeBody(t, put, &settings)
+	if len(settings.OnWarning) != 1 || settings.OnWarning[0] != hook.ID ||
+		len(settings.OnError) != 1 || settings.OnError[0] != hook.ID {
+		t.Fatalf("put settings = %+v", settings)
+	}
+	get := env.request(http.MethodGet, "/api/v1/settings/notifications", nil)
+	if get.Code != http.StatusOK {
+		t.Fatalf("get notification settings status = %d", get.Code)
+	}
+	var got globalNotificationHooksResponse
+	decodeBody(t, get, &got)
+	if len(got.OnWarning) != 1 || got.OnWarning[0] != hook.ID || len(got.OnError) != 1 || got.OnError[0] != hook.ID {
+		t.Fatalf("get settings = %+v", got)
+	}
+
+	// Test endpoint reuses hook SSRF validation + TestHook.
+	testSend := env.request(http.MethodPost, "/api/v1/settings/notifications/test", map[string]any{
+		"trigger": "on_warning",
+	})
+	if testSend.Code != http.StatusOK {
+		t.Fatalf("notification test status = %d: %s", testSend.Code, testSend.Body.String())
+	}
+	var testBody notificationTestResponse
+	decodeBody(t, testSend, &testBody)
+	if testBody.Tested != 1 || len(testBody.Results) != 1 || testBody.Results[0].HookID != hook.ID {
+		t.Fatalf("notification test response = %+v", testBody)
+	}
+	capture.wait(t, 1)
+
+	// Warning run finalization dispatches on_warning best-effort.
+	repo := env.createRepositoryViaStore("notify-repo", "/srv/restic/notify", "pw")
+	backup := env.createBackupViaStore("notify-backup", repo, t.TempDir())
+	env.restic.mu.Lock()
+	env.restic.backupFn = func(_ context.Context, _ core.Repository, opts core.BackupOptions) (*core.BackupResult, error) {
+		return &core.BackupResult{
+			CommandResult: core.CommandResult{
+				RunID: opts.RunID, Operation: core.OperationBackup,
+				Status: core.StatusCompletedWithWarnings, ExitCode: 3, Output: "warned",
+			},
+			SnapshotID: "snap-warning",
+		}, nil
+	}
+	env.restic.mu.Unlock()
+	start := env.request(http.MethodPost, "/api/v1/backups/"+backup.ID+"/backup", nil)
+	if start.Code != http.StatusAccepted {
+		t.Fatalf("start backup status = %d: %s", start.Code, start.Body.String())
+	}
+	var accepted runResponse
+	decodeBody(t, start, &accepted)
+	run := env.waitForRunStatus(accepted.ID, store.RunStatusCompletedWithWarnings, 5*time.Second)
+	notifications := capture.wait(t, 2)
+	last := notifications[len(notifications)-1]
+	if !strings.Contains(last.Body, run.ID) || !strings.Contains(last.Body, "completed_with_warnings") {
+		t.Fatalf("warning notification body = %q", last.Body)
+	}
+	if strings.Contains(last.Body, "pw") && strings.Contains(last.Body, "restic") {
+		t.Fatalf("notification body unexpectedly exposed config: %q", last.Body)
+	}
+}
+
+func TestNotificationDispatchFailureDoesNotAffectRunOutcome(t *testing.T) {
+	// Point hook at a host that passes validation but refuses connections.
+	var dispatcher *hooks.Dispatcher
+	env := newTestEnv(t, func(cfg *Config) {
+		dispatcher = hooks.NewDispatcher(cfg.Store,
+			hooks.WithAllowedHosts(hooks.AllowedHostsLoopback),
+			hooks.WithTimeout(100*time.Millisecond),
+			hooks.WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
+		)
+		cfg.Hooks = dispatcher
+	})
+	t.Cleanup(func() { _ = dispatcher.Close() })
+	closed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	url := closed.URL
+	closed.Close()
+	hookRes := env.request(http.MethodPost, "/api/v1/hooks", map[string]any{
+		"name": "dead-alert", "type": "http", "enabled": true, "config": map[string]any{"url": url, "method": "POST"},
+	})
+	var hook hookResponse
+	decodeBody(t, hookRes, &hook)
+	if put := env.request(http.MethodPut, "/api/v1/settings/notifications", map[string]any{
+		"on_error": []string{hook.ID},
+	}); put.Code != http.StatusOK {
+		t.Fatalf("put notifications status = %d", put.Code)
+	}
+	repo := env.createRepositoryViaStore("notify-fail-repo", "/srv/restic/notify-fail", "pw")
+	backup := env.createBackupViaStore("notify-fail-backup", repo, t.TempDir())
+	env.restic.mu.Lock()
+	env.restic.backupFn = func(_ context.Context, _ core.Repository, opts core.BackupOptions) (*core.BackupResult, error) {
+		return &core.BackupResult{CommandResult: core.CommandResult{
+			RunID: opts.RunID, Operation: core.OperationBackup, Status: core.StatusFailed, ExitCode: 1,
+		}}, fmt.Errorf("backup failed")
+	}
+	env.restic.mu.Unlock()
+	start := env.request(http.MethodPost, "/api/v1/backups/"+backup.ID+"/backup", nil)
+	var accepted runResponse
+	decodeBody(t, start, &accepted)
+	run := env.waitForRunStatus(accepted.ID, store.RunStatusFailed, 5*time.Second)
+	if run.ErrorMsg == "" {
+		t.Fatal("failed run error message was not persisted")
+	}
+}
+
+func TestJobInlineHookYAMLImportRenderRoundTrip(t *testing.T) {
+	env := newTestEnv(t)
+	repo := env.createRepositoryViaStore("inline-job-repo", "/srv/restic/inline-job", "pw")
+	env.createBackupViaStore("inline-job-backup", repo, t.TempDir())
+	yamlDoc := `version: 1
+name: inline-job
+hooks:
+  on_success:
+    - name: inline-hook
+      http:
+        url: https://hooks.example.com/inline
+        method: POST
+        body_template: '{"ok":true}'
+steps:
+  - id: run
+    uses: backup
+    with:
+      backup_name: inline-job-backup
+  - id: notify
+    http:
+      url: https://hooks.example.com/step
+      method: PUT
+      body_template: "done"
+`
+	importRes := env.request(http.MethodPost, "/api/v1/jobs/import-yaml", map[string]any{"yaml": yamlDoc})
+	if importRes.Code != http.StatusCreated {
+		t.Fatalf("import inline job status = %d: %s", importRes.Code, importRes.Body.String())
+	}
+	var created jobResponse
+	decodeBody(t, importRes, &created)
+	if created.ID == "" {
+		t.Fatal("imported job id is empty")
+	}
+	rawHooks, _ := json.Marshal(created.Hooks)
+	if !strings.Contains(string(rawHooks), "https://hooks.example.com/inline") {
+		t.Fatalf("stored job hooks lost inline definition: %s", rawHooks)
+	}
+	rawDef, _ := json.Marshal(created.Definition)
+	if !strings.Contains(string(rawDef), "https://hooks.example.com/step") {
+		t.Fatalf("stored job definition lost inline http step: %s", rawDef)
+	}
+	render := env.request(http.MethodGet, "/api/v1/jobs/"+created.ID+"/yaml", nil)
+	if render.Code != http.StatusOK {
+		t.Fatalf("render inline job yaml status = %d: %s", render.Code, render.Body.String())
+	}
+	var rendered struct {
+		YAML string `json:"yaml"`
+	}
+	decodeBody(t, render, &rendered)
+	if !strings.Contains(rendered.YAML, "https://hooks.example.com/inline") ||
+		!strings.Contains(rendered.YAML, "https://hooks.example.com/step") ||
+		strings.Count(rendered.YAML, "http:") < 2 {
+		t.Fatalf("rendered job YAML lost inline definitions:\n%s", rendered.YAML)
+	}
+}
+
+func TestRunLogCleanupRequiresSuccessfulDirectSnapshots(t *testing.T) {
+	clock := time.Date(2026, 10, 1, 10, 0, 0, 0, time.UTC)
+	env := newTestEnvWithStore(t, newTestStoreWithClock(t, func() time.Time { return clock }))
+	ctx := context.Background()
+	repo := env.createRepositoryViaStore("cleanup-safety-repo", "/srv/restic/cleanup-safety", "pw")
+	backup := env.createBackupViaStore("cleanup-safety-backup", repo, t.TempDir())
+	run, err := env.store.CreateRun(ctx, store.CreateRunParams{RepoID: repo.ID, BackupID: &backup.ID, Operation: "backup"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.store.FinishRun(ctx, run.ID, store.FinishRunParams{Status: store.RunStatusCompleted, SnapshotID: "snap-stale"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.store.PutRunLog(ctx, run.ID, "stale log"); err != nil {
+		t.Fatal(err)
+	}
+	clock = clock.Add(time.Hour)
+
+	// Failed snapshots listing must never trigger run_logs deletion.
+	env.restic.mu.Lock()
+	env.restic.snapshotsErr = fmt.Errorf("restic snapshots failed")
+	env.restic.mu.Unlock()
+	if rec := env.request(http.MethodGet, "/api/v1/repos/"+repo.ID+"/snapshots", nil); rec.Code != http.StatusBadGateway {
+		t.Fatalf("failed snapshots status = %d, want 502", rec.Code)
+	}
+	if _, err := env.store.GetRunLog(ctx, run.ID); err != nil {
+		t.Fatalf("run log deleted after failed snapshots listing: %v", err)
+	}
+
+	// A successful direct snapshots --json listing now drives diff cleanup.
+	env.restic.mu.Lock()
+	env.restic.snapshotsErr = nil
+	env.restic.snapshotsOut = &core.SnapshotsResult{
+		CommandResult: core.CommandResult{Operation: core.OperationSnapshots, Status: core.StatusCompleted, ExitCode: 0},
+		Snapshots:     []core.Snapshot{{ID: "snap-live"}},
+	}
+	env.restic.mu.Unlock()
+	env.server.SnapshotCache().Clear()
+	if rec := env.request(http.MethodGet, "/api/v1/repos/"+repo.ID+"/snapshots", nil); rec.Code != http.StatusOK {
+		t.Fatalf("successful snapshots status = %d: %s", rec.Code, rec.Body.String())
+	}
+	if _, err := env.store.GetRunLog(ctx, run.ID); err == nil {
+		t.Fatal("stale run log not removed after successful snapshots listing")
+	}
+}

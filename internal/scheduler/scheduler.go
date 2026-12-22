@@ -460,11 +460,24 @@ func (s *Scheduler) BackupsPaused() bool {
 }
 
 func backupPauseApplies(target target) bool {
-	if target.kind != targetBackup || target.backup == nil {
+	managedBy := ""
+	switch target.kind {
+	case targetBackup:
+		if target.backup == nil {
+			return false
+		}
+		managedBy = target.backup.ManagedBy
+	case targetJob:
+		if target.job == nil {
+			return false
+		}
+		managedBy = target.job.ManagedBy
+	default:
 		return false
 	}
-	// Only non-git:* backups are paused; GitOps-managed schedules keep running.
-	return !strings.HasPrefix(strings.TrimSpace(target.backup.ManagedBy), "git:")
+	// Only non-git:* backups and jobs are paused; GitOps-managed schedules
+	// keep running. In-flight runs finish naturally.
+	return !strings.HasPrefix(strings.TrimSpace(managedBy), "git:")
 }
 
 func (s *Scheduler) skipPausedBackup(target target) bool {

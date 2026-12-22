@@ -37,7 +37,7 @@ const (
 )
 
 const (
-	gitSyncColumns              = `id, name, repo_url, branch, scan_paths_json, auth_type, auth_secret_sealed, webhook_secret_sealed, poll_interval_sec, auto_apply, auto_apply_deletes, enabled, last_commit_sha, last_status, last_error, last_plan_json, last_synced_at, created_at, updated_at`
+	gitSyncColumns              = `id, name, repo_url, branch, scan_paths_json, auth_type, auth_secret_sealed, webhook_secret_sealed, poll_interval_sec, auto_apply, auto_apply_deletes, enabled, last_commit_sha, last_status, last_error, last_plan_json, last_synced_at, provider_id, created_at, updated_at`
 	gitSyncAuthSecretPurpose    = "git-sync-auth-secret"
 	gitSyncWebhookSecretPurpose = "git-sync-webhook-secret"
 	defaultGitSyncBranch        = "main"
@@ -55,6 +55,7 @@ type GitSync struct {
 	AuthType         GitSyncAuthType
 	HasAuthSecret    bool
 	HasWebhookSecret bool
+	ProviderID       string
 	PollIntervalSec  int
 	AutoApply        bool
 	AutoApplyDeletes bool
@@ -79,6 +80,7 @@ type CreateGitSyncParams struct {
 	AuthType         GitSyncAuthType
 	AuthSecret       []byte
 	WebhookSecret    []byte
+	ProviderID       string
 	PollIntervalSec  int
 	AutoApply        bool
 	AutoApplyDeletes bool
@@ -95,6 +97,7 @@ type UpdateGitSyncParams struct {
 	AuthType         *GitSyncAuthType
 	AuthSecret       []byte
 	WebhookSecret    []byte
+	ProviderID       *string
 	PollIntervalSec  *int
 	AutoApply        *bool
 	AutoApplyDeletes *bool
@@ -142,6 +145,12 @@ func (s *Store) CreateGitSync(ctx context.Context, params CreateGitSyncParams) (
 	if err != nil {
 		return nil, err
 	}
+	providerID := strings.TrimSpace(params.ProviderID)
+	if providerID != "" {
+		if _, err := s.GetGitProviderByID(ctx, providerID); err != nil {
+			return nil, fmt.Errorf("store: create git sync provider %q: %w", providerID, err)
+		}
+	}
 	id, err := newID()
 	if err != nil {
 		return nil, err
@@ -160,11 +169,11 @@ func (s *Store) CreateGitSync(ctx context.Context, params CreateGitSyncParams) (
 	}
 	now := formatTextTimestamp(s.now())
 	if _, err := s.db.ExecContext(ctx, `INSERT INTO git_syncs (`+gitSyncColumns+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, '', '', NULL, ?, ?)`,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, '', '', NULL, ?, ?, ?)`,
 		id, name, repoURL, branch, scanPathsJSON, string(authType),
 		nullableCiphertext(authCiphertext), nullableCiphertext(webhookCiphertext),
 		params.PollIntervalSec, boolInt(params.AutoApply), boolInt(params.AutoApplyDeletes),
-		boolInt(enabled), GitSyncStatusIdle, now, now,
+		boolInt(enabled), GitSyncStatusIdle, nullableStringID(providerID), now, now,
 	); err != nil {
 		return nil, fmt.Errorf("store: create git sync %q: %w", name, classifyError(err))
 	}
@@ -272,6 +281,15 @@ func (s *Store) UpdateGitSync(ctx context.Context, id string, params UpdateGitSy
 		if params.Enabled != nil {
 			sync.Enabled = *params.Enabled
 		}
+		if params.ProviderID != nil {
+			providerID := strings.TrimSpace(*params.ProviderID)
+			if providerID != "" {
+				if _, err := s.GetGitProviderByID(ctx, providerID); err != nil {
+					return fmt.Errorf("store: update git sync provider %q: %w", providerID, err)
+				}
+			}
+			sync.ProviderID = providerID
+		}
 		if params.LastCommitSHA != nil {
 			sync.LastCommitSHA = strings.TrimSpace(*params.LastCommitSHA)
 		}
@@ -338,13 +356,13 @@ func (s *Store) UpdateGitSync(ctx context.Context, id string, params UpdateGitSy
 			name = ?, repo_url = ?, branch = ?, scan_paths_json = ?, auth_type = ?,
 			auth_secret_sealed = ?, webhook_secret_sealed = ?, poll_interval_sec = ?,
 			auto_apply = ?, auto_apply_deletes = ?, enabled = ?, last_commit_sha = ?,
-			last_status = ?, last_error = ?, last_plan_json = ?, last_synced_at = ?, updated_at = ?
+			last_status = ?, last_error = ?, last_plan_json = ?, last_synced_at = ?, provider_id = ?, updated_at = ?
 			WHERE id = ?`,
 			sync.Name, sync.RepoURL, sync.Branch, scanPathsJSON, string(sync.AuthType),
 			nullableCiphertext(authCiphertext), nullableCiphertext(webhookCiphertext),
 			sync.PollIntervalSec, boolInt(sync.AutoApply), boolInt(sync.AutoApplyDeletes),
 			boolInt(sync.Enabled), sync.LastCommitSHA, sync.LastStatus, sync.LastError,
-			lastPlanJSON, lastSyncedAt, formatTextTimestamp(sync.UpdatedAt), id,
+			lastPlanJSON, lastSyncedAt, nullableStringID(sync.ProviderID), formatTextTimestamp(sync.UpdatedAt), id,
 		); err != nil {
 			return fmt.Errorf("store: update git sync %q: %w", id, classifyError(err))
 		}
@@ -471,12 +489,13 @@ func scanGitSync(row scanner, id string) (*GitSync, secret.Ciphertext, secret.Ci
 		autoApply, autoApplyDeletes, enabled int
 		lastPlanJSON                         string
 		lastSyncedAt                         sql.NullString
+		providerID                           sql.NullString
 		createdAt, updatedAt                 string
 	)
 	if err := row.Scan(&sync.ID, &sync.Name, &sync.RepoURL, &sync.Branch, &scanPathsJSON,
 		&authType, &authCiphertext, &webhookCiphertext, &pollInterval,
 		&autoApply, &autoApplyDeletes, &enabled, &sync.LastCommitSHA,
-		&sync.LastStatus, &sync.LastError, &lastPlanJSON, &lastSyncedAt,
+		&sync.LastStatus, &sync.LastError, &lastPlanJSON, &lastSyncedAt, &providerID,
 		&createdAt, &updatedAt); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			if id == "" {
@@ -500,6 +519,9 @@ func scanGitSync(row scanner, id string) (*GitSync, secret.Ciphertext, secret.Ci
 	sync.AutoApply = autoApply != 0
 	sync.AutoApplyDeletes = autoApplyDeletes != 0
 	sync.Enabled = enabled != 0
+	if providerID.Valid {
+		sync.ProviderID = providerID.String
+	}
 	if strings.TrimSpace(lastPlanJSON) != "" {
 		sync.LastPlan = append(json.RawMessage(nil), lastPlanJSON...)
 	}

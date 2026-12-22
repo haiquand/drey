@@ -5,6 +5,7 @@ package smoke
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -14,6 +15,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	_ "modernc.org/sqlite"
 )
 
 type m61AuthStatus struct {
@@ -554,8 +557,8 @@ func TestM61RunLogsPersistenceAndCleanupSmoke(t *testing.T) {
 		t.Fatalf("second run log = %+v, want available", secondLog)
 	}
 
-	// Run a real forget/prune job step: snapshot-linked cleanup must drop the
-	// stale first run log while keeping the surviving snapshot's run log.
+	// Run a real forget/prune job step: logs inside the 10-minute protection
+	// window must remain readable even though the first snapshot is gone.
 	forgetJob := createJob(t, server, map[string]any{
 		"name": "smoke-runlog-forget", "mode": "graph",
 		"definition": map[string]any{"steps": []any{
@@ -577,8 +580,37 @@ func TestM61RunLogsPersistenceAndCleanupSmoke(t *testing.T) {
 	requireStatus(t, staleLogRes, http.StatusOK)
 	var staleLog m61RunLog
 	staleLogRes.decode(t, &staleLog)
+	if !staleLog.Available || staleLog.Content == "" {
+		t.Fatalf("protected recent run log was deleted: %+v", staleLog)
+	}
+
+	// Age the runs/logs past the protection window, then drive a successful
+	// direct restic snapshots refresh to trigger diff cleanup.
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(server.dataDir, "data", "drey.db")+"?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)")
+	if err != nil {
+		t.Fatalf("open smoke database: %v", err)
+	}
+	if _, err := db.Exec(`UPDATE run_logs SET created_at = '2026-01-01T00:00:00.000000000Z'`); err != nil {
+		_ = db.Close()
+		t.Fatalf("age run_logs: %v", err)
+	}
+	if _, err := db.Exec(`UPDATE runs SET started_at = started_at - 1200000, finished_at = CASE WHEN finished_at IS NULL THEN NULL ELSE finished_at - 1200000 END`); err != nil {
+		_ = db.Close()
+		t.Fatalf("age runs: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("close smoke database: %v", err)
+	}
+	refreshed := listSnapshots(t, server, repo.ID)
+	if refreshed.Count != 1 {
+		t.Fatalf("snapshot count after refresh = %d, want 1", refreshed.Count)
+	}
+	staleLogRes = server.api(t, http.MethodGet, "/api/v1/runs/"+url.PathEscape(firstRun.ID)+"/log", nil)
+	requireStatus(t, staleLogRes, http.StatusOK)
+	staleLog = m61RunLog{}
+	staleLogRes.decode(t, &staleLog)
 	if staleLog.Available || staleLog.Content != "" || staleLog.SizeBytes != 0 {
-		t.Fatalf("stale snapshot run log was not cleaned up: %+v", staleLog)
+		t.Fatalf("stale snapshot run log was not cleaned up after protection window: %+v", staleLog)
 	}
 	liveLogRes := server.api(t, http.MethodGet, "/api/v1/runs/"+url.PathEscape(secondRun.ID)+"/log", nil)
 	requireStatus(t, liveLogRes, http.StatusOK)

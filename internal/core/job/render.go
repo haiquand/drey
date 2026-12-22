@@ -115,41 +115,50 @@ func RenderYAML(ctx context.Context, def any, reverse ReverseResolver) ([]byte, 
 	}
 
 	var hooksErr error
-	renderHooks := func(trigger string, values []string) []string {
-		if hooksErr != nil || len(values) == 0 {
-			return []string{}
+	renderTrigger := func(trigger string) {
+		if hooksErr != nil {
+			return
 		}
-		names := make([]string, 0, len(values))
-		for _, value := range values {
-			trimmed := strings.TrimSpace(value)
-			if trimmed == "" {
+		items := compiled.Hooks.Items(trigger)
+		if len(items) == 0 {
+			return
+		}
+		out := make([]HookItem, 0, len(items))
+		for _, item := range items {
+			if item.Inline != nil {
+				copyInline := *item.Inline
+				out = append(out, HookItem{Inline: &copyInline})
+				continue
+			}
+			name := strings.TrimSpace(item.Ref)
+			if name == "" {
 				continue
 			}
 			if hooksAreNames {
-				names = append(names, trimmed)
+				out = append(out, HookItem{Ref: name})
 				continue
 			}
 			if reverse == nil {
 				hooksErr = fmt.Errorf("%w: reverse resolver is required to render hooks.%s", ErrInvalidDefinition, trigger)
-				return nil
+				return
 			}
-			name, err := reverse.ResolveHookNameByID(ctx, trimmed)
+			resolved, err := reverse.ResolveHookNameByID(ctx, name)
 			if err != nil {
-				hooksErr = fmt.Errorf("%w: resolve hook id %q: %w", ErrInvalidDefinition, trimmed, err)
-				return nil
+				hooksErr = fmt.Errorf("%w: resolve hook id %q: %w", ErrInvalidDefinition, name, err)
+				return
 			}
-			name = strings.TrimSpace(name)
-			if name == "" {
-				hooksErr = fmt.Errorf("%w: hook id %q resolved to an empty name", ErrInvalidDefinition, trimmed)
-				return nil
+			resolved = strings.TrimSpace(resolved)
+			if resolved == "" {
+				hooksErr = fmt.Errorf("%w: hook id %q resolved to an empty name", ErrInvalidDefinition, name)
+				return
 			}
-			names = append(names, name)
+			out = append(out, HookItem{Ref: resolved})
 		}
-		return names
+		model.Hooks.setItems(trigger, out)
 	}
-	model.Hooks.OnStart = renderHooks("on_start", compiled.Hooks.OnStart)
-	model.Hooks.OnSuccess = renderHooks("on_success", compiled.Hooks.OnSuccess)
-	model.Hooks.OnFailure = renderHooks("on_failure", compiled.Hooks.OnFailure)
+	renderTrigger("on_start")
+	renderTrigger("on_success")
+	renderTrigger("on_failure")
 	if hooksErr != nil {
 		return nil, hooksErr
 	}
@@ -272,14 +281,12 @@ func encodeRenderJob(model renderJob) ([]byte, error) {
 	}
 	if model.HasHooks && hasAnyHooks(model.Hooks) {
 		hooks := newMappingNode()
-		if len(model.Hooks.OnStart) > 0 {
-			addMapKey(hooks, "on_start", flowStringListNode(model.Hooks.OnStart))
-		}
-		if len(model.Hooks.OnSuccess) > 0 {
-			addMapKey(hooks, "on_success", flowStringListNode(model.Hooks.OnSuccess))
-		}
-		if len(model.Hooks.OnFailure) > 0 {
-			addMapKey(hooks, "on_failure", flowStringListNode(model.Hooks.OnFailure))
+		for _, trigger := range []string{"on_start", "on_success", "on_failure"} {
+			items := model.Hooks.Items(trigger)
+			if len(items) == 0 {
+				continue
+			}
+			addMapKey(hooks, trigger, renderHookListNode(items))
 		}
 		addMapKey(root, "hooks", hooks)
 	}
@@ -288,7 +295,12 @@ func encodeRenderJob(model renderJob) ([]byte, error) {
 	for index, step := range model.Steps {
 		stepNode := newMappingNode()
 		addMapKey(stepNode, "id", stringNode(step.ID))
-		addMapKey(stepNode, "uses", stringNode(step.Uses))
+		inlineHTTP, inlineOK := inlineHTTPFromStepParams(step.Uses, step.With)
+		if inlineOK {
+			addMapKey(stepNode, "http", renderInlineHTTPNode(inlineHTTP))
+		} else {
+			addMapKey(stepNode, "uses", stringNode(step.Uses))
+		}
 		previousID := ""
 		if index > 0 {
 			previousID = model.Steps[index-1].ID
@@ -296,7 +308,7 @@ func encodeRenderJob(model renderJob) ([]byte, error) {
 		if shouldEmitNeeds(index, step.Needs, step.NeedsExplicit, previousID) {
 			addMapKey(stepNode, "needs", flowStringListNode(step.Needs))
 		}
-		if len(step.With) > 0 {
+		if !inlineOK && len(step.With) > 0 {
 			withNode, err := renderWithNode(step.With)
 			if err != nil {
 				return nil, err
@@ -345,7 +357,89 @@ func shouldEmitNeeds(index int, needs []string, explicit bool, previousID string
 }
 
 func hasAnyHooks(hooks JobHooks) bool {
-	return len(hooks.OnStart) > 0 || len(hooks.OnSuccess) > 0 || len(hooks.OnFailure) > 0
+	return len(hooks.Items("on_start")) > 0 || len(hooks.Items("on_success")) > 0 || len(hooks.Items("on_failure")) > 0
+}
+
+func renderHookListNode(items []HookItem) *yaml.Node {
+	allRefs := true
+	for _, item := range items {
+		if item.Inline != nil {
+			allRefs = false
+			break
+		}
+	}
+	if allRefs {
+		refs := make([]string, 0, len(items))
+		for _, item := range items {
+			refs = append(refs, item.Ref)
+		}
+		return flowStringListNode(refs)
+	}
+	seq := sequenceNode()
+	for _, item := range items {
+		if item.Inline == nil {
+			seq.Content = append(seq.Content, stringNode(item.Ref))
+			continue
+		}
+		entry := newMappingNode()
+		if item.Inline.Name != "" {
+			addMapKey(entry, "name", stringNode(item.Inline.Name))
+		}
+		if item.Inline.Enabled != nil {
+			addMapKey(entry, "enabled", &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!bool", Value: strconv.FormatBool(*item.Inline.Enabled)})
+		}
+		addMapKey(entry, "http", renderInlineHTTPNode(item.Inline.HTTP))
+		seq.Content = append(seq.Content, entry)
+	}
+	return seq
+}
+
+func renderInlineHTTPNode(http HookHTTP) *yaml.Node {
+	node := newMappingNode()
+	addMapKey(node, "url", stringNode(http.URL))
+	if strings.TrimSpace(http.Method) != "" {
+		addMapKey(node, "method", stringNode(http.Method))
+	}
+	if len(http.Headers) > 0 {
+		headers := newMappingNode()
+		keys := make([]string, 0, len(http.Headers))
+		for key := range http.Headers {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		for _, key := range keys {
+			addMapKey(headers, key, stringNode(http.Headers[key]))
+		}
+		addMapKey(node, "headers", headers)
+	}
+	if http.BodyTemplate != "" {
+		addMapKey(node, "body_template", stringNode(http.BodyTemplate))
+	}
+	if http.SecretHeader != "" {
+		addMapKey(node, "secret_header", stringNode(http.SecretHeader))
+	}
+	if http.SecretPrefix != "" {
+		addMapKey(node, "secret_prefix", stringNode(http.SecretPrefix))
+	}
+	if http.Secret != "" {
+		addMapKey(node, "secret", stringNode(http.Secret))
+	}
+	return node
+}
+
+func inlineHTTPFromStepParams(uses string, params map[string]any) (HookHTTP, bool) {
+	if strings.TrimSpace(uses) != HTTPActionName || params == nil {
+		return HookHTTP{}, false
+	}
+	raw, ok := params["http"]
+	if !ok {
+		return HookHTTP{}, false
+	}
+	return hookHTTPFromAny(raw)
+}
+
+func sequenceNode() *yaml.Node {
+	return &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
 }
 
 func newMappingNode() *yaml.Node {

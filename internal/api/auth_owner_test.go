@@ -301,7 +301,8 @@ func TestPauseResumeAllBackups(t *testing.T) {
 }
 
 func TestRunLogAPIAndCleanup(t *testing.T) {
-	env := newTestEnv(t)
+	clock := time.Date(2026, 10, 1, 10, 0, 0, 0, time.UTC)
+	env := newTestEnvWithStore(t, newTestStoreWithClock(t, func() time.Time { return clock }))
 	ctx := context.Background()
 	repo := env.createRepositoryViaStore("log-repo", "/srv/restic/log", "pw")
 	backup := env.createBackupViaStore("log-backup", repo, t.TempDir())
@@ -378,8 +379,14 @@ func TestRunLogAPIAndCleanup(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// Advance the store clock beyond the 10-minute protection window so the
+	// aged runs/logs become eligible for diff cleanup.
+	clock = clock.Add(time.Hour)
 	env.restic.mu.Lock()
-	env.restic.snapshotsOut = &core.SnapshotsResult{Snapshots: []core.Snapshot{{ID: "snap-live"}}}
+	env.restic.snapshotsOut = &core.SnapshotsResult{
+		CommandResult: core.CommandResult{Operation: core.OperationSnapshots, Status: core.StatusCompleted, ExitCode: 0},
+		Snapshots:     []core.Snapshot{{ID: "snap-live"}},
+	}
 	env.restic.mu.Unlock()
 	if rec := env.request(http.MethodGet, "/api/v1/repos/"+repo.ID+"/snapshots", nil); rec.Code != http.StatusOK {
 		t.Fatalf("snapshots refresh status = %d: %s", rec.Code, rec.Body.String())

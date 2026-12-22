@@ -238,7 +238,7 @@ func validateEntities(ctx context.Context, bundle *Bundle, resolver SecretValueR
 		}
 	}
 	for _, spec := range bundle.Jobs {
-		if err := validateJob(spec); err != nil {
+		if err := validateJob(ctx, spec, resolver); err != nil {
 			return err
 		}
 	}
@@ -408,9 +408,39 @@ func validateHook(ctx context.Context, spec HookSpec, resolver SecretValueResolv
 	return nil
 }
 
-func validateJob(spec JobSpec) error {
+func validateJob(ctx context.Context, spec JobSpec, resolver SecretValueResolver) error {
 	if err := job.ValidateJobYAML(&spec.JobYAML); err != nil {
 		return invalidAtWrapped(spec.SourceLocation, err)
+	}
+	if spec.Hooks != nil {
+		for _, trigger := range []string{"on_start", "on_success", "on_failure"} {
+			for _, item := range spec.Hooks.Items(trigger) {
+				if item.Inline == nil || item.Inline.HTTP.Secret == "" {
+					continue
+				}
+				if _, err := ResolveSecret(ctx, item.Inline.HTTP.Secret, resolver); err != nil {
+					return fmt.Errorf("%s: %w: job %q hooks.%s inline hook secret: %w",
+						spec.SourceLocation.String(), ErrInvalidBundle, spec.Name, trigger, err)
+				}
+			}
+		}
+	}
+	for _, step := range spec.Steps {
+		if strings.TrimSpace(step.Uses) != job.HTTPActionName || step.With == nil {
+			continue
+		}
+		httpMap, ok := step.With["http"].(map[string]any)
+		if !ok {
+			continue
+		}
+		secret, _ := httpMap["secret"].(string)
+		if secret == "" {
+			continue
+		}
+		if _, err := ResolveSecret(ctx, secret, resolver); err != nil {
+			return fmt.Errorf("%s: %w: job %q step %q inline http secret: %w",
+				spec.SourceLocation.String(), ErrInvalidBundle, spec.Name, step.ID, err)
+		}
 	}
 	return nil
 }

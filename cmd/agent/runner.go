@@ -432,18 +432,36 @@ func (s *session) sendRunResult(runID, status string, exitCode int, snapshotID s
 
 func (c *agentClient) executeRun(runCtx context.Context, s *session, dispatch agentproto.RunDispatchPayload, handle *activeRunHandle) {
 	secrets := dispatchSecrets(c.cfg.Token, dispatch)
+	c.logger.Info("agent run started",
+		"run_id", dispatch.RunID,
+		"backup_id", dispatch.BackupID,
+		"backup_name", dispatch.BackupName,
+		"operation", dispatch.Operation,
+	)
 
+	logFinished := func(status string, exitCode int, snapshotID string) {
+		c.logger.Info("agent run finished",
+			"run_id", dispatch.RunID,
+			"backup_id", dispatch.BackupID,
+			"backup_name", dispatch.BackupName,
+			"status", status,
+			"exit_code", exitCode,
+		)
+	}
 	if err := dispatch.Validate(); err != nil {
+		logFinished("failed", -1, "")
 		s.sendRunResult(dispatch.RunID, "failed", -1, "", nil, "", err.Error(), secrets)
 		return
 	}
 	if strings.TrimSpace(dispatch.Operation) != string(core.OperationBackup) {
 		msg := fmt.Sprintf("unsupported operation %q", dispatch.Operation)
+		logFinished("failed", -1, "")
 		s.sendRunResult(dispatch.RunID, "failed", -1, "", nil, "", msg, secrets)
 		return
 	}
 	location, err := resolveRepoLocation(c.cfg.ServerURL, dispatch.RepoURL, dispatch.RepoAuth)
 	if err != nil {
+		logFinished("failed", -1, "")
 		s.sendRunResult(dispatch.RunID, "failed", -1, "", nil, "", err.Error(), secrets)
 		return
 	}
@@ -508,6 +526,7 @@ func (c *agentClient) executeRun(runCtx context.Context, s *session, dispatch ag
 	if output == "" && errMsg != "" {
 		output = errMsg
 	}
+	logFinished(status, exitCode, snapshotID)
 	s.sendRunResult(dispatch.RunID, status, exitCode, snapshotID, summary, output, errMsg, secrets)
 }
 

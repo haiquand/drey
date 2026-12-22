@@ -27,11 +27,12 @@ const (
 	ActionCheck    Action = "check"
 	ActionForget   Action = "forget"
 	ActionApproval Action = "approval"
+	ActionHTTP     Action = "http"
 )
 
 func (a Action) valid() bool {
 	switch a {
-	case ActionPlan, ActionBackup, ActionCheck, ActionForget, ActionApproval:
+	case ActionPlan, ActionBackup, ActionCheck, ActionForget, ActionApproval, ActionHTTP:
 		return true
 	}
 	return false

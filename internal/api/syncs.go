@@ -49,6 +49,7 @@ type gitSyncResponse struct {
 	AuthType         string     `json:"auth_type"`
 	HasAuthSecret    bool       `json:"has_auth_secret"`
 	HasWebhookSecret bool       `json:"has_webhook_secret"`
+	ProviderID       string     `json:"provider_id,omitempty"`
 	PollIntervalSec  int        `json:"poll_interval_sec"`
 	AutoApply        bool       `json:"auto_apply"`
 	AutoApplyDeletes bool       `json:"auto_apply_deletes"`
@@ -80,6 +81,7 @@ type createGitSyncRequest struct {
 	ScanPaths        []string `json:"scan_paths,omitempty"`
 	AuthType         string   `json:"auth_type,omitempty"`
 	AuthSecret       string   `json:"auth_secret,omitempty"`
+	ProviderID       string   `json:"provider_id,omitempty"`
 	PollIntervalSec  int      `json:"poll_interval_sec,omitempty"`
 	AutoApply        bool     `json:"auto_apply,omitempty"`
 	AutoApplyDeletes bool     `json:"auto_apply_deletes,omitempty"`
@@ -93,6 +95,7 @@ type updateGitSyncRequest struct {
 	ScanPaths        *[]string `json:"scan_paths,omitempty"`
 	AuthType         *string   `json:"auth_type,omitempty"`
 	AuthSecret       *string   `json:"auth_secret,omitempty"`
+	ProviderID       *string   `json:"provider_id,omitempty"`
 	PollIntervalSec  *int      `json:"poll_interval_sec,omitempty"`
 	AutoApply        *bool     `json:"auto_apply,omitempty"`
 	AutoApplyDeletes *bool     `json:"auto_apply_deletes,omitempty"`
@@ -214,6 +217,7 @@ func (s *Server) toGitSyncResponse(cfg *store.GitSync) gitSyncResponse {
 		AuthType:         string(cfg.AuthType),
 		HasAuthSecret:    cfg.HasAuthSecret,
 		HasWebhookSecret: cfg.HasWebhookSecret,
+		ProviderID:       cfg.ProviderID,
 		PollIntervalSec:  cfg.PollIntervalSec,
 		AutoApply:        cfg.AutoApply,
 		AutoApplyDeletes: cfg.AutoApplyDeletes,
@@ -330,9 +334,25 @@ func stringSlicesEqual(a, b []string) bool {
 }
 
 func (s *Server) createGitSync(ctx context.Context, in *createGitSyncInput) (*gitSyncOutput, error) {
+	providerID := strings.TrimSpace(in.Body.ProviderID)
+	var provider *store.GitProvider
+	if providerID != "" {
+		var err error
+		provider, err = s.store.GetGitProviderByID(ctx, providerID)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return nil, huma.Error400BadRequest("git sync references an unknown provider_id")
+			}
+			return nil, apiError(err)
+		}
+	}
 	authType := store.GitSyncAuthType(strings.TrimSpace(in.Body.AuthType))
 	if authType == "" {
-		authType = store.GitSyncAuthNone
+		if provider != nil {
+			authType = provider.AuthType
+		} else {
+			authType = store.GitSyncAuthNone
+		}
 	}
 	if err := validateGitSyncAuthType(authType); err != nil {
 		return nil, err
@@ -353,8 +373,8 @@ func (s *Server) createGitSync(ctx context.Context, in *createGitSyncInput) (*gi
 		return nil, err
 	}
 	authSecret := strings.TrimSpace(in.Body.AuthSecret)
-	if authType == store.GitSyncAuthToken && authSecret == "" {
-		return nil, huma.Error400BadRequest("auth_secret is required when auth_type is token")
+	if authType == store.GitSyncAuthToken && authSecret == "" && (provider == nil || !provider.HasAuthSecret) {
+		return nil, huma.Error400BadRequest("auth_secret is required when auth_type is token (or bind a provider with a stored secret)")
 	}
 	webhookSecret, err := generateWebhookSecret()
 	if err != nil {
@@ -372,6 +392,7 @@ func (s *Server) createGitSync(ctx context.Context, in *createGitSyncInput) (*gi
 		AuthType:         authType,
 		AuthSecret:       authBytes,
 		WebhookSecret:    []byte(webhookSecret),
+		ProviderID:       providerID,
 		PollIntervalSec:  in.Body.PollIntervalSec,
 		AutoApply:        in.Body.AutoApply,
 		AutoApplyDeletes: in.Body.AutoApplyDeletes,
@@ -386,6 +407,7 @@ func (s *Server) createGitSync(ctx context.Context, in *createGitSyncInput) (*gi
 		"auth_type":          string(created.AuthType),
 		"has_auth_secret":    created.HasAuthSecret,
 		"has_webhook_secret": created.HasWebhookSecret,
+		"provider_id":        created.ProviderID,
 		"poll_interval_sec":  created.PollIntervalSec,
 		"auto_apply":         created.AutoApply,
 		"auto_apply_deletes": created.AutoApplyDeletes,
@@ -456,6 +478,33 @@ func (s *Server) updateGitSync(ctx context.Context, in *updateGitSyncInput) (*gi
 		return nil, err
 	}
 
+	effectiveProviderID := current.ProviderID
+	if in.Body.ProviderID != nil {
+		providerID := strings.TrimSpace(*in.Body.ProviderID)
+		if providerID != "" {
+			if _, err := s.store.GetGitProviderByID(ctx, providerID); err != nil {
+				if errors.Is(err, store.ErrNotFound) {
+					return nil, huma.Error400BadRequest("git sync references an unknown provider_id")
+				}
+				return nil, apiError(err)
+			}
+		}
+		params.ProviderID = &providerID
+		effectiveProviderID = providerID
+		changed = append(changed, "provider_id")
+		if providerID != current.ProviderID {
+			configChanged = true
+		}
+	}
+	var effectiveProvider *store.GitProvider
+	if effectiveProviderID != "" {
+		var err error
+		effectiveProvider, err = s.store.GetGitProviderByID(ctx, effectiveProviderID)
+		if err != nil {
+			return nil, apiError(err)
+		}
+	}
+
 	effectiveAuthType := current.AuthType
 	if in.Body.AuthType != nil {
 		authType := store.GitSyncAuthType(strings.TrimSpace(*in.Body.AuthType))
@@ -504,8 +553,9 @@ func (s *Server) updateGitSync(ctx context.Context, in *updateGitSyncInput) (*gi
 			configChanged = true
 		}
 	}
-	if effectiveAuthType == store.GitSyncAuthToken && !effectiveHasSecret {
-		return nil, huma.Error400BadRequest("auth_secret is required when auth_type is token")
+	providerHasSecret := effectiveProvider != nil && effectiveProvider.HasAuthSecret
+	if effectiveAuthType == store.GitSyncAuthToken && !effectiveHasSecret && !providerHasSecret {
+		return nil, huma.Error400BadRequest("auth_secret is required when auth_type is token (or bind a provider with a stored secret)")
 	}
 	if err := requireHTTPSForTokenAuth(effectiveAuthType, effectiveRepoURL); err != nil {
 		return nil, err
@@ -544,6 +594,7 @@ func (s *Server) updateGitSync(ctx context.Context, in *updateGitSyncInput) (*gi
 		"changed_fields":     changed,
 		"has_auth_secret":    updated.HasAuthSecret,
 		"has_webhook_secret": updated.HasWebhookSecret,
+		"provider_id":        updated.ProviderID,
 		"enabled":            updated.Enabled,
 	})
 	s.notifySyncReload(ctx)

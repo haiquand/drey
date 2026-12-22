@@ -472,9 +472,9 @@ func (s *Server) updateRepository(ctx context.Context, in *updateRepositoryInput
 		params.Password = []byte(*in.Body.Password)
 	}
 
-	updated, err := s.store.UpdateRepository(ctx, in.RepoID, params)
+	updated, err := s.updateRepositoryRecord(ctx, current, params, params.Password)
 	if err != nil {
-		return nil, apiError(err)
+		return nil, err
 	}
 	s.invalidateRepo(current.Name)
 	if updated.Name != current.Name {
