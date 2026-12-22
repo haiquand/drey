@@ -599,8 +599,9 @@ describe('Source FileTree cascading selection', () => {
 });
 
 describe('sources UI source contracts', () => {
-	it('adds Sources to AppShell navigation', () => {
-		expect(appShellSource).toContain("{ href: '/sources', label: 'Sources' }");
+	it('keeps Sources in the six-item AppShell navigation', () => {
+		expect(appShellSource).toContain("href: '/sources'");
+		expect(appShellSource).toContain("labelKey: 'nav.sources'");
 	});
 
 	it('uses the shared FileTree and shadcn ui primitives for the Sources UI', () => {
