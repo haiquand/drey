@@ -394,6 +394,46 @@
         },
         "type": "object"
       },
+      "AuthPasswordOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/AuthPasswordOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "AuthPasswordRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/AuthPasswordRequest.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "current_password": {
+            "type": "string"
+          },
+          "new_password": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "current_password",
+          "new_password"
+        ],
+        "type": "object"
+      },
       "AuthSessionResponse": {
         "additionalProperties": false,
         "properties": {
@@ -406,7 +446,31 @@
             "readOnly": true,
             "type": "string"
           },
-          "token": {
+          "username": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "username"
+        ],
+        "type": "object"
+      },
+      "AuthSetupRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/AuthSetupRequest.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "password": {
+            "type": "string"
+          },
+          "setup_token": {
             "type": "string"
           },
           "username": {
@@ -415,7 +479,7 @@
         },
         "required": [
           "username",
-          "token"
+          "password"
         ],
         "type": "object"
       },
@@ -440,7 +504,7 @@
           "initialized": {
             "type": "boolean"
           },
-          "token_auth_configured": {
+          "setup_token_required": {
             "type": "boolean"
           },
           "username": {
@@ -450,7 +514,7 @@
         "required": [
           "initialized",
           "auth_enabled",
-          "token_auth_configured",
+          "setup_token_required",
           "authenticated",
           "username"
         ],
@@ -873,6 +937,27 @@
           "name",
           "mode",
           "definition"
+        ],
+        "type": "object"
+      },
+      "CreateOwnerAPITokenRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/CreateOwnerAPITokenRequest.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
         ],
         "type": "object"
       },
@@ -1866,6 +1951,86 @@
         },
         "required": [
           "yaml"
+        ],
+        "type": "object"
+      },
+      "OwnerAPITokenListResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/OwnerAPITokenListResponse.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "tokens": {
+            "items": {
+              "$ref": "#/components/schemas/OwnerAPITokenResponse"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "tokens"
+        ],
+        "type": "object"
+      },
+      "OwnerAPITokenResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/OwnerAPITokenResponse.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "fingerprint": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "last_used_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "masked": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "prefix": {
+            "type": "string"
+          },
+          "revoked_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "token": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "prefix",
+          "fingerprint",
+          "masked",
+          "created_at"
         ],
         "type": "object"
       },
@@ -3707,15 +3872,15 @@
     },
     "securitySchemes": {
       "bearerAuth": {
-        "bearerFormat": "drey admin or owner session token",
-        "description": "Admin token or owner session token; owner sessions are also accepted via the drey_session cookie.",
+        "bearerFormat": "drey_pat_ personal access token or owner session token",
+        "description": "Owner personal API token (drey_pat_) or owner session token; owner sessions are also accepted via the HttpOnly drey_session cookie.",
         "scheme": "bearer",
         "type": "http"
       }
     }
   },
   "info": {
-    "description": "Drey control plane. Repository passwords are always masked as *** and Agent tokens are only returned once, on creation. When DREY_ADMIN_TOKEN / DREY_ADMIN_TOKEN_FILE is configured or the owner account is initialized, every /api/v1 request requires an admin token or valid owner session (Authorization: Bearer or drey_session cookie), except the public auth endpoints and this document.",
+    "description": "Drey control plane. Repository passwords are always masked as *** and Agent and API tokens are only returned once, on creation. Once the owner account is initialized, every /api/v1 request requires the HttpOnly drey_session cookie or an Authorization: Bearer owner session / drey_pat_ personal access token, except the public auth endpoints and this document.",
     "title": "Drey control plane API",
     "version": "1.0.0"
   },
@@ -4220,6 +4385,54 @@
         ]
       }
     },
+    "/api/v1/auth/password": {
+      "post": {
+        "operationId": "changeOwnerPassword",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AuthPasswordRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthPasswordOutputBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Change the owner password and revoke all sessions",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
     "/api/v1/auth/setup": {
       "post": {
         "operationId": "setupOwner",
@@ -4227,7 +4440,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/AuthCredentialsRequest"
+                "$ref": "#/components/schemas/AuthSetupRequest"
               }
             }
           },
@@ -4294,6 +4507,112 @@
           }
         },
         "summary": "Owner auth status",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/v1/auth/tokens": {
+      "get": {
+        "operationId": "listOwnerAPITokens",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnerAPITokenListResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List owner personal API tokens (masked)",
+        "tags": [
+          "auth"
+        ]
+      },
+      "post": {
+        "operationId": "createOwnerAPIToken",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateOwnerAPITokenRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnerAPITokenResponse"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Create an owner personal API token (plaintext returned once)",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/v1/auth/tokens/{id}": {
+      "delete": {
+        "operationId": "revokeOwnerAPIToken",
+        "parameters": [
+          {
+            "description": "Owner API token id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Owner API token id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Revoke an owner personal API token",
         "tags": [
           "auth"
         ]

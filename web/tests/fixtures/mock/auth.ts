@@ -1,14 +1,14 @@
 /**
- * Test-only in-memory auth fixture matching the frozen M6.1 contract.
+ * Test-only in-memory auth fixture matching the cookie-only auth contract.
  *
- * Production auth uses the generated OpenAPI client (`/api/v1/auth/*`) with
- * an HttpOnly cookie session. Nothing under `src/lib` imports this fixture.
+ * Production auth uses the generated OpenAPI client (`/api/v1/auth/*`) with an
+ * HttpOnly cookie session. Nothing under `src/lib` imports this fixture.
  */
 
 export interface AuthStatusResponse {
 	initialized: boolean;
 	auth_enabled: boolean;
-	token_auth_configured: boolean;
+	setup_token_required: boolean;
 	authenticated: boolean;
 	username: string;
 }
@@ -20,7 +20,6 @@ export interface AuthCredentials {
 
 export interface AuthSessionResponse {
 	username: string;
-	token: string;
 }
 
 export class MockAuthError extends Error {
@@ -36,7 +35,8 @@ interface MockAuthState {
 	initialized: boolean;
 	username: string;
 	password: string;
-	sessions: Map<string, string>;
+	authenticated: boolean;
+	setupTokenRequired: boolean;
 }
 
 function createInitialState(): MockAuthState {
@@ -44,32 +44,21 @@ function createInitialState(): MockAuthState {
 		initialized: false,
 		username: '',
 		password: '',
-		sessions: new Map()
+		authenticated: false,
+		setupTokenRequired: false
 	};
 }
 
 let state = createInitialState();
-let tokenCounter = 0;
-
-function nextToken(username: string): string {
-	tokenCounter += 1;
-	const random =
-		typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-			? crypto.randomUUID()
-			: `${Date.now()}-${tokenCounter}`;
-	return `drey_mock_${username}_${random}`;
-}
 
 export const mockAuthApi = {
-	async status(token?: string | null): Promise<AuthStatusResponse> {
-		const normalized = token?.trim() ?? '';
-		const authenticated = normalized !== '' && state.sessions.has(normalized);
+	async status(): Promise<AuthStatusResponse> {
 		return {
 			initialized: state.initialized,
-			auth_enabled: true,
-			token_auth_configured: false,
-			authenticated,
-			username: authenticated ? (state.sessions.get(normalized) ?? '') : ''
+			auth_enabled: state.initialized,
+			setup_token_required: state.setupTokenRequired,
+			authenticated: state.authenticated,
+			username: state.authenticated ? state.username : ''
 		};
 	},
 
@@ -85,9 +74,8 @@ export const mockAuthApi = {
 		state.initialized = true;
 		state.username = username;
 		state.password = credentials.password;
-		const token = nextToken(username);
-		state.sessions.set(token, username);
-		return { username, token };
+		state.authenticated = true;
+		return { username };
 	},
 
 	async login(credentials: AuthCredentials): Promise<AuthSessionResponse> {
@@ -98,21 +86,18 @@ export const mockAuthApi = {
 		if (username !== state.username || credentials.password !== state.password) {
 			throw new MockAuthError('Invalid username or password.', 401);
 		}
-		const token = nextToken(username);
-		state.sessions.set(token, username);
-		return { username, token };
+		state.authenticated = true;
+		return { username: state.username };
 	},
 
-	async logout(token?: string | null): Promise<void> {
-		const normalized = token?.trim() ?? '';
-		if (normalized) state.sessions.delete(normalized);
+	async logout(): Promise<void> {
+		state.authenticated = false;
 	}
 };
 
 /** Test helper: clears in-memory owner account and sessions. */
 export function resetMockAuth(): void {
 	state = createInitialState();
-	tokenCounter = 0;
 }
 
 /** Test helper: pre-initialize the mock owner without going through setup. */

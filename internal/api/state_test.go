@@ -147,8 +147,9 @@ func TestGetStateIncludesDefaultRepoDir(t *testing.T) {
 	}
 }
 
-func TestGetStateRequiresAdminToken(t *testing.T) {
-	env := newTestEnv(t, func(cfg *Config) { cfg.AdminToken = testAdminToken })
+func TestGetStateRequiresOwnerAuth(t *testing.T) {
+	env := newTestEnv(t)
+	ownerToken := env.initializeOwner(t)
 
 	if rec := env.request(http.MethodGet, "/api/v1/state", nil); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("unauthenticated status = %d, want 401", rec.Code)
@@ -156,7 +157,7 @@ func TestGetStateRequiresAdminToken(t *testing.T) {
 	if rec := env.requestWithToken(http.MethodGet, "/api/v1/state", "wrong-token"); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("wrong token status = %d, want 401", rec.Code)
 	}
-	if rec := env.requestWithToken(http.MethodGet, "/api/v1/state", testAdminToken); rec.Code != http.StatusOK {
+	if rec := env.requestWithToken(http.MethodGet, "/api/v1/state", ownerToken); rec.Code != http.StatusOK {
 		t.Fatalf("authenticated status = %d, want 200", rec.Code)
 	}
 }

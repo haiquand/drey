@@ -10,8 +10,9 @@ export interface DreyServer {
 	baseURL: string;
 	dataDir: string;
 	tempDir: string;
-	adminToken: string;
 	process: ChildProcess;
+	/** Session cookie captured by ensureOwner for Node-side apiRequest calls. */
+	sessionCookie?: string;
 }
 
 async function freePort(): Promise<number> {
@@ -59,7 +60,6 @@ async function stopServer(child: ChildProcess): Promise<void> {
 	}
 }
 
-const ADMIN_TOKEN = 'e2e-admin-token-0123456789abcdef';
 const MASTER_KEY = '0123456789abcdef'.repeat(4);
 
 async function launchServer(
@@ -83,8 +83,10 @@ async function launchServer(
 			DREY_DATA_DIR: dataDir,
 			DREY_LISTEN: `127.0.0.1:${port}`,
 			DREY_MASTER_KEY: MASTER_KEY,
-			DREY_ADMIN_TOKEN: ADMIN_TOKEN,
 			DREY_RESTIC_PATH: process.env.DREY_RESTIC_PATH || 'restic',
+			// Forward-compatible Wave 2 safety defaults; ignored until then.
+			DREY_HOOK_ALLOWED_HOSTS: 'loopback',
+			DREY_GITOPS_ALLOW_LOCAL_REPOS: 'true',
 			// Keep the directory picker rooted inside this test's temp tree so
 			// /sources FileTree assertions never depend on host directories.
 			DREY_BROWSE_ROOTS: tempDir,
@@ -111,7 +113,7 @@ async function launchServer(
 		throw new Error(`${error instanceof Error ? error.message : String(error)}\n${output.join('')}`);
 	}
 	return {
-		server: { baseURL, dataDir, tempDir, adminToken: ADMIN_TOKEN, process: child },
+		server: { baseURL, dataDir, tempDir, process: child },
 		cleanup
 	};
 }
@@ -185,7 +187,7 @@ export const test = base.extend<
 	],
 	serverOwnerAuth: [
 		async ({}, use) => {
-			const { server, cleanup } = await launchServer({ DREY_ADMIN_TOKEN: '' });
+			const { server, cleanup } = await launchServer();
 			try {
 				await use(server);
 			} finally {
@@ -212,20 +214,47 @@ export { expect };
 export const OWNER_USERNAME = 'owner';
 export const OWNER_PASSWORD = 'drey-e2e-owner-123';
 
-/** Initialises the single owner account through the public setup endpoint. */
+function sessionCookieFromResponse(response: Response): string | undefined {
+	const getSetCookie = (response.headers as Headers & { getSetCookie?: () => string[] }).getSetCookie;
+	const lines =
+		typeof getSetCookie === 'function'
+			? getSetCookie.call(response.headers)
+			: [response.headers.get('set-cookie') ?? ''];
+	for (const line of lines) {
+		const match = /(?:^|,)\s*drey_session=([^;,\s]+)/.exec(line);
+		if (match) return `drey_session=${match[1]}`;
+	}
+	return undefined;
+}
+
+/**
+ * Initialises the single owner account through the public setup endpoint and
+ * keeps the resulting HttpOnly session cookie for Node-side apiRequest calls.
+ * If the account already exists, signs in to obtain a fresh cookie.
+ */
 export async function ensureOwner(
 	server: DreyServer,
 	username = OWNER_USERNAME,
 	password = OWNER_PASSWORD
 ): Promise<void> {
-	const response = await fetch(`${server.baseURL}/api/v1/auth/setup`, {
-		method: 'POST',
-		headers: { 'Content-Type': 'application/json' },
-		body: JSON.stringify({ username, password })
-	});
-	if (response.status !== 200 && response.status !== 409) {
+	if (server.sessionCookie) return;
+	const post = (requestPath: string) =>
+		fetch(`${server.baseURL}${requestPath}`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({ username, password })
+		});
+	let response = await post('/api/v1/auth/setup');
+	if (response.status === 409) {
+		response = await post('/api/v1/auth/login');
+	}
+	if (response.status !== 200) {
 		const body = await response.text().catch(() => '');
-		throw new Error(`owner setup failed with HTTP ${response.status}: ${body}`);
+		throw new Error(`owner auth failed with HTTP ${response.status}: ${body}`);
+	}
+	server.sessionCookie = sessionCookieFromResponse(response);
+	if (!server.sessionCookie) {
+		throw new Error('owner auth response did not include a drey_session cookie');
 	}
 }
 
@@ -249,10 +278,11 @@ export async function apiRequest<T>(
 	requestPath: string,
 	body?: unknown
 ): Promise<{ status: number; data: T }> {
+	await ensureOwner(server);
 	const response = await fetch(`${server.baseURL}${requestPath}`, {
 		method,
 		headers: {
-			Authorization: `Bearer ${server.adminToken}`,
+			Cookie: server.sessionCookie ?? '',
 			...(body === undefined ? {} : { 'Content-Type': 'application/json' })
 		},
 		body: body === undefined ? undefined : JSON.stringify(body)

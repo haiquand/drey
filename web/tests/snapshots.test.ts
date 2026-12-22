@@ -308,7 +308,6 @@ describe('authenticated snapshot file download', () => {
 		);
 		const result = await downloadSnapshotFile(
 			{ ...TARGET, path: '/home/drey/docs', archive: true },
-			'secret-token',
 			harness.deps
 		);
 		const [, init] = harness.fetchMock.mock.calls[0];
@@ -325,21 +324,22 @@ describe('authenticated snapshot file download', () => {
 		expect(sorted.map((snapshot) => snapshot.id)).toEqual(['new', 'middle', 'old']);
 	});
 
-	it('fetches with the bearer token, streams a blob and revokes the object URL', async () => {
+	it('fetches with cookie credentials, streams a blob and revokes the object URL', async () => {
 		const harness = downloadDeps(
 			new Response('hello world', {
 				status: 200,
 				headers: { 'content-disposition': 'attachment; filename="notes.txt"' }
 			})
 		);
-		const result = await downloadSnapshotFile(TARGET, 'secret-token', harness.deps);
+		const result = await downloadSnapshotFile(TARGET, harness.deps);
 
 		expect(harness.fetchMock).toHaveBeenCalledOnce();
 		const [url, init] = harness.fetchMock.mock.calls[0];
 		expect(url).toBe(
 			'https://drey.example/api/v1/repos/repo%201/snapshots/abc123/file?path=%2Fhome%2Fdrey%2Fdocs%2Fnotes.txt'
 		);
-		expect(init?.headers).toMatchObject({ Authorization: 'Bearer secret-token' });
+		expect(init?.credentials).toBe('include');
+		expect(init?.headers).not.toHaveProperty('Authorization');
 		expect(result).toEqual({ filename: 'notes.txt', size: 11 });
 
 		expect(harness.createObjectURL).toHaveBeenCalledOnce();
@@ -348,9 +348,9 @@ describe('authenticated snapshot file download', () => {
 		expect(harness.revokeObjectURL).toHaveBeenCalledWith('blob:snapshot-file');
 	});
 
-	it('uses the cookie session when no legacy bearer token is stored', async () => {
+	it('uses the cookie session without any Authorization header', async () => {
 		const harness = downloadDeps(new Response('cookie-session-bytes', { status: 200 }));
-		const result = await downloadSnapshotFile(TARGET, null, harness.deps);
+		const result = await downloadSnapshotFile(TARGET, harness.deps);
 		expect(harness.fetchMock).toHaveBeenCalledOnce();
 		const [, init] = harness.fetchMock.mock.calls[0];
 		expect(init?.credentials).toBe('include');
@@ -365,7 +365,7 @@ describe('authenticated snapshot file download', () => {
 				headers: { 'content-type': 'application/problem+json' }
 			})
 		);
-		const error = await downloadSnapshotFile(TARGET, 'secret-token', harness.deps).catch(
+		const error = await downloadSnapshotFile(TARGET, harness.deps).catch(
 			(caught: unknown) => caught
 		);
 		expect(error).toBeInstanceOf(SnapshotDownloadError);
@@ -379,7 +379,7 @@ describe('authenticated snapshot file download', () => {
 		const harness = downloadDeps(async () => {
 			throw new Error('offline');
 		});
-		await expect(downloadSnapshotFile(TARGET, 'secret-token', harness.deps)).rejects.toThrow(
+		await expect(downloadSnapshotFile(TARGET, harness.deps)).rejects.toThrow(
 			'Cannot reach the control plane'
 		);
 	});
@@ -509,9 +509,10 @@ describe('restore and unlock control-plane actions', () => {
 		vi.stubEnv('VITE_API_BASE_URL', 'http://localhost');
 	});
 
-	it('POSTs a typed restore request with the bearer token', async () => {
-		installStorage().setItem('drey.admin.token', 'stored-token');
-		let captured: { url: string; method: string; auth: string | null; body: string } | undefined;
+	it('POSTs a typed restore request with cookie credentials', async () => {
+		let captured:
+			| { url: string; method: string; auth: string | null; credentials: string; body: string }
+			| undefined;
 		vi.stubGlobal(
 			'fetch',
 			vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -520,6 +521,7 @@ describe('restore and unlock control-plane actions', () => {
 					url: request.url,
 					method: request.method,
 					auth: request.headers.get('Authorization'),
+					credentials: request.credentials,
 					body: await request.text()
 				};
 				return new Response(JSON.stringify(runFixture), {
@@ -536,14 +538,14 @@ describe('restore and unlock control-plane actions', () => {
 		expect(captured).toEqual({
 			url: 'http://localhost/api/v1/repos/repo-1/restore',
 			method: 'POST',
-			auth: 'Bearer stored-token',
+			auth: null,
+			credentials: 'include',
 			body: JSON.stringify({ snapshot_id: 'abc123', target: '/var/restore' })
 		});
 		expect(restoreFeedback(run)).toContain('run-1');
 	});
 
 	it('POSTs unlock with the remove_all flag and reports the result', async () => {
-		installStorage().setItem('drey.admin.token', 'stored-token');
 		let body = '';
 		let url = '';
 		vi.stubGlobal(
@@ -570,7 +572,6 @@ describe('restore and unlock control-plane actions', () => {
 	});
 
 	it('surfaces API problem details for failed actions', async () => {
-		installStorage().setItem('drey.admin.token', 'stored-token');
 		vi.stubGlobal(
 			'fetch',
 			vi.fn(
@@ -594,7 +595,6 @@ describe('restore and unlock control-plane actions', () => {
 	});
 
 	it('lists snapshots and trees through the typed client', async () => {
-		installStorage().setItem('drey.admin.token', 'stored-token');
 		const requested: string[] = [];
 		vi.stubGlobal(
 			'fetch',

@@ -11,6 +11,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/cookiejar"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -25,9 +26,10 @@ import (
 // The smoke suite uses fixed, throw-away credentials. They never leave the
 // temporary data directory created for the test process.
 const (
-	smokeAdminToken   = "smoke-admin-token-0123456789abcdef"
-	smokeMasterKey    = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-	smokeRepoPassword = "smoke-repository-password-2026"
+	smokeOwnerUsername = "owner"
+	smokeOwnerPassword = "smoke-owner-password-2026"
+	smokeMasterKey     = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	smokeRepoPassword  = "smoke-repository-password-2026"
 
 	serverStartTimeout = 30 * time.Second
 	serverStopTimeout  = 20 * time.Second
@@ -50,9 +52,10 @@ type serverProcess struct {
 	// cross-check the repository with the real restic binary.
 	resticBin string
 
-	logs   *syncBuffer
-	cmd    *exec.Cmd
-	client *http.Client
+	logs       *syncBuffer
+	cmd        *exec.Cmd
+	client     *http.Client
+	anonClient *http.Client
 
 	exited  chan struct{}
 	exitMu  sync.Mutex
@@ -62,10 +65,14 @@ type serverProcess struct {
 }
 
 // startDreyServer builds neither the server nor the web assets: make smoke-test
-// does that first, so the test always exercises the exact compiled binary.
+// does that first, so the test always exercises the exact compiled binary. The
+// owner account is initialized through POST /api/v1/auth/setup and the session
+// cookie is kept in the process-local cookiejar.
 func startDreyServer(t *testing.T, resticBin string) *serverProcess {
 	t.Helper()
-	return startDreyServerWithEnv(t, resticBin)
+	server := startDreyServerWithOptions(t, resticBin, serverStartOptions{})
+	server.ensureOwnerSession(t)
+	return server
 }
 
 // startDreyServerWithEnv is startDreyServer with extra environment variables
@@ -73,22 +80,20 @@ func startDreyServer(t *testing.T, resticBin string) *serverProcess {
 // DREY_ALLOW_INIT_NONEMPTY_DIR=true).
 func startDreyServerWithEnv(t *testing.T, resticBin string, extraEnv ...string) *serverProcess {
 	t.Helper()
+	server := startDreyServerWithOptions(t, resticBin, serverStartOptions{extraEnv: extraEnv})
+	server.ensureOwnerSession(t)
+	return server
+}
+
+// startDreyServerUninitialized starts the server without creating the owner
+// account so auth lifecycle tests can exercise setup/login directly.
+func startDreyServerUninitialized(t *testing.T, resticBin string, extraEnv ...string) *serverProcess {
+	t.Helper()
 	return startDreyServerWithOptions(t, resticBin, serverStartOptions{extraEnv: extraEnv})
 }
 
-// startDreyServerWithoutAdminToken starts the server with owner auth only
-// (no DREY_ADMIN_TOKEN / DREY_ADMIN_TOKEN_FILE compatibility bypass).
-func startDreyServerWithoutAdminToken(t *testing.T, resticBin string, extraEnv ...string) *serverProcess {
-	t.Helper()
-	return startDreyServerWithOptions(t, resticBin, serverStartOptions{
-		extraEnv:          extraEnv,
-		withoutAdminToken: true,
-	})
-}
-
 type serverStartOptions struct {
-	extraEnv          []string
-	withoutAdminToken bool
+	extraEnv []string
 }
 
 func startDreyServerWithOptions(t *testing.T, resticBin string, opts serverStartOptions) *serverProcess {
@@ -123,11 +128,12 @@ func startDreyServerWithOptions(t *testing.T, resticBin string, opts serverStart
 		"DREY_RESTIC_PATH=" + resticBin,
 		"DREY_BROWSE_ROOTS=" + browseRoot,
 		"DREY_LOG_LEVEL=info",
+		// Forward-compatible safety defaults for Wave 2; the server ignores
+		// them until then.
+		"DREY_HOOK_ALLOWED_HOSTS=loopback",
+		"DREY_GITOPS_ALLOW_LOCAL_REPOS=true",
 		"HOME=" + homeDir,
 		"RESTIC_CACHE_DIR=" + cacheDir,
-	}
-	if !opts.withoutAdminToken {
-		serverEnv = append(serverEnv, "DREY_ADMIN_TOKEN="+smokeAdminToken)
 	}
 	serverEnv = append(serverEnv, opts.extraEnv...)
 	cmd.Env = append(filteredEnv("DREY_", "RESTIC_", "SOPS_", "HOME"), serverEnv...)
@@ -137,6 +143,10 @@ func startDreyServerWithOptions(t *testing.T, resticBin string, opts serverStart
 		t.Fatalf("start drey-server: %v", err)
 	}
 
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatalf("cookiejar.New: %v", err)
+	}
 	s := &serverProcess{
 		t:          t,
 		baseURL:    "http://" + addr,
@@ -145,7 +155,8 @@ func startDreyServerWithOptions(t *testing.T, resticBin string, opts serverStart
 		resticBin:  resticBin,
 		logs:       logs,
 		cmd:        cmd,
-		client:     &http.Client{Timeout: requestTimeout},
+		client:     &http.Client{Timeout: requestTimeout, Jar: jar},
+		anonClient: &http.Client{Timeout: requestTimeout},
 		exited:     make(chan struct{}),
 	}
 	go func() {
@@ -159,6 +170,66 @@ func startDreyServerWithOptions(t *testing.T, resticBin string, opts serverStart
 
 	s.waitHealthy(t)
 	return s
+}
+
+func (s *serverProcess) ensureOwnerSession(t *testing.T) {
+	t.Helper()
+	cookie, err := s.loginOrSetupOwner(t, smokeOwnerUsername, smokeOwnerPassword)
+	if err != nil {
+		t.Fatalf("initialize owner session: %v", err)
+	}
+	if cookie == "" {
+		t.Fatal("initialize owner session did not receive drey_session cookie")
+	}
+}
+
+// loginOrSetupOwner creates the owner account on a fresh server (setup) or
+// signs in when the account already exists (login). It returns the session
+// cookie value; the shared cookiejar stores it automatically.
+func (s *serverProcess) loginOrSetupOwner(t *testing.T, username, password string) (string, error) {
+	t.Helper()
+	payload := map[string]any{"username": username, "password": password}
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return "", err
+	}
+	post := func(path string) (*http.Response, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
+		defer cancel()
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.baseURL+path, bytes.NewReader(encoded))
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		return s.client.Do(req)
+	}
+	resp, err := post("/api/v1/auth/setup")
+	if err != nil {
+		return "", err
+	}
+	if resp.StatusCode == http.StatusConflict {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
+		_ = resp.Body.Close()
+		resp, err = post("/api/v1/auth/login")
+		if err != nil {
+			return "", err
+		}
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+		return "", fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	u, err := http.NewRequest(http.MethodGet, s.baseURL, nil)
+	if err != nil {
+		return "", err
+	}
+	for _, cookie := range s.client.Jar.Cookies(u.URL) {
+		if cookie.Name == "drey_session" {
+			return cookie.Value, nil
+		}
+	}
+	return "", nil
 }
 
 func (s *serverProcess) waitHealthy(t *testing.T) {
@@ -258,10 +329,11 @@ func (s *serverProcess) request(t *testing.T, method, path string, payload any, 
 	if payload != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
+	client := s.anonClient
 	if authenticated {
-		req.Header.Set("Authorization", "Bearer "+smokeAdminToken)
+		client = s.client
 	}
-	resp, err := s.client.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		t.Fatalf("%s %s: %v", method, path, err)
 	}
@@ -301,7 +373,6 @@ func (s *serverProcess) streamRunEvents(t *testing.T, runID string) []sseFrame {
 	if err != nil {
 		t.Fatalf("build SSE request: %v", err)
 	}
-	req.Header.Set("Authorization", "Bearer "+smokeAdminToken)
 	req.Header.Set("Accept", "text/event-stream")
 	resp, err := s.client.Do(req)
 	if err != nil {

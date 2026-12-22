@@ -1,0 +1,136 @@
+package api
+
+import (
+	"context"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/danielgtaylor/huma/v2"
+
+	"github.com/haiquand/drey/internal/store"
+)
+
+// ownerAPITokenResponse is the serialised personal access token. TokenHash is
+// deliberately absent and Token (the plaintext) is only set on the creation
+// response.
+type ownerAPITokenResponse struct {
+	ID          string     `json:"id"`
+	Name        string     `json:"name"`
+	Prefix      string     `json:"prefix"`
+	Fingerprint string     `json:"fingerprint"`
+	Masked      string     `json:"masked"`
+	LastUsedAt  *time.Time `json:"last_used_at,omitempty"`
+	RevokedAt   *time.Time `json:"revoked_at,omitempty"`
+	CreatedAt   time.Time  `json:"created_at"`
+	Token       string     `json:"token,omitempty"`
+}
+
+type ownerAPITokenListResponse struct {
+	Tokens []ownerAPITokenResponse `json:"tokens"`
+}
+
+type ownerAPITokenListOutput struct{ Body ownerAPITokenListResponse }
+
+type ownerAPITokenOutput struct{ Body ownerAPITokenResponse }
+
+type createOwnerAPITokenRequest struct {
+	Name string `json:"name"`
+}
+
+type createOwnerAPITokenInput struct {
+	Body createOwnerAPITokenRequest
+}
+
+type revokeOwnerAPITokenInput struct {
+	TokenID string `path:"id" doc:"Owner API token id"`
+}
+
+func toOwnerAPITokenResponse(token *store.OwnerAPIToken) ownerAPITokenResponse {
+	return ownerAPITokenResponse{
+		ID:          token.ID,
+		Name:        token.Name,
+		Prefix:      token.TokenPrefix,
+		Fingerprint: token.TokenFingerprint,
+		Masked:      token.Masked(),
+		LastUsedAt:  token.LastUsedAt,
+		RevokedAt:   token.RevokedAt,
+		CreatedAt:   token.CreatedAt,
+	}
+}
+
+func (s *Server) registerOwnerTokenOperations(api huma.API) {
+	huma.Register(api, huma.Operation{
+		OperationID: "listOwnerAPITokens",
+		Method:      http.MethodGet,
+		Path:        apiPrefix + "/auth/tokens",
+		Summary:     "List owner personal API tokens (masked)",
+		Tags:        []string{"auth"},
+	}, s.listOwnerAPITokens)
+	huma.Register(api, huma.Operation{
+		OperationID:   "createOwnerAPIToken",
+		Method:        http.MethodPost,
+		Path:          apiPrefix + "/auth/tokens",
+		Summary:       "Create an owner personal API token (plaintext returned once)",
+		Tags:          []string{"auth"},
+		DefaultStatus: http.StatusCreated,
+		MaxBodyBytes:  MaxRequestBodyBytes,
+	}, s.createOwnerAPIToken)
+	huma.Register(api, huma.Operation{
+		OperationID:   "revokeOwnerAPIToken",
+		Method:        http.MethodDelete,
+		Path:          apiPrefix + "/auth/tokens/{id}",
+		Summary:       "Revoke an owner personal API token",
+		Tags:          []string{"auth"},
+		DefaultStatus: http.StatusNoContent,
+	}, s.revokeOwnerAPIToken)
+}
+
+func (s *Server) listOwnerAPITokens(ctx context.Context, _ *struct{}) (*ownerAPITokenListOutput, error) {
+	tokens, err := s.store.ListOwnerAPITokens(ctx)
+	if err != nil {
+		return nil, apiError(err)
+	}
+	out := make([]ownerAPITokenResponse, 0, len(tokens))
+	for i := range tokens {
+		out = append(out, toOwnerAPITokenResponse(&tokens[i]))
+	}
+	return &ownerAPITokenListOutput{Body: ownerAPITokenListResponse{Tokens: out}}, nil
+}
+
+// createOwnerAPIToken mints a drey_pat_ token and returns the plaintext exactly
+// once. Listings only ever expose prefix and fingerprint metadata.
+func (s *Server) createOwnerAPIToken(ctx context.Context, in *createOwnerAPITokenInput) (*ownerAPITokenOutput, error) {
+	name := strings.TrimSpace(in.Body.Name)
+	if name == "" {
+		return nil, huma.Error400BadRequest("name must not be empty")
+	}
+	token, plaintext, err := s.store.CreateOwnerAPIToken(ctx, name)
+	if err != nil {
+		return nil, apiError(err)
+	}
+	s.recordAdminAudit(ctx, "api_token.create", "owner_api_token", token.ID, token.Name, map[string]any{
+		"name":        token.Name,
+		"prefix":      token.TokenPrefix,
+		"fingerprint": token.TokenFingerprint,
+	})
+	response := toOwnerAPITokenResponse(token)
+	response.Token = plaintext
+	return &ownerAPITokenOutput{Body: response}, nil
+}
+
+func (s *Server) revokeOwnerAPIToken(ctx context.Context, in *revokeOwnerAPITokenInput) (*deleteOutput, error) {
+	token, err := s.store.GetOwnerAPIToken(ctx, in.TokenID)
+	if err != nil {
+		return nil, apiError(err)
+	}
+	if err := s.store.RevokeOwnerAPIToken(ctx, token.ID); err != nil {
+		return nil, apiError(err)
+	}
+	s.recordAdminAudit(ctx, "api_token.revoke", "owner_api_token", token.ID, token.Name, map[string]any{
+		"name":        token.Name,
+		"prefix":      token.TokenPrefix,
+		"fingerprint": token.TokenFingerprint,
+	})
+	return &deleteOutput{}, nil
+}

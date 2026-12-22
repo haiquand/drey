@@ -33,7 +33,7 @@ export function apiErrorMessage(error: unknown, status = 0): string {
 		if (typeof problem.detail === 'string' && problem.detail) return problem.detail;
 		if (typeof problem.title === 'string' && problem.title) return problem.title;
 	}
-	if (status === 401) return 'Your admin token is no longer valid. Sign in again.';
+	if (status === 401) return 'Your session is no longer valid. Sign in again.';
 	if (status >= 500) return `Control plane returned HTTP ${status}. Try again.`;
 	return `Request failed with HTTP ${status}.`;
 }

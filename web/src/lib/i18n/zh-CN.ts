@@ -49,6 +49,8 @@ export const zhCN: Record<MessageKey, string> = {
 	'auth.setup.strengthStrong': '强',
 	'auth.setup.mismatch': '两次输入的密码不一致。',
 	'auth.setup.passwordRule': '请至少使用 8 个字符。',
+	'auth.setup.token': '初始化令牌',
+	'auth.setup.tokenHint': '当服务端配置 DREY_SETUP_TOKEN 时需要填写。',
 	'auth.login.title': '登录 Drey',
 	'auth.login.subtitle': '单人拥有者控制台访问。',
 	'auth.login.username': '用户名',
@@ -65,6 +67,8 @@ export const zhCN: Record<MessageKey, string> = {
 	'auth.error.network': '无法连接控制平面，请检查网络后重试。',
 	'auth.error.generic': '认证失败，请重试。',
 	'auth.error.logoutFailed': '无法连接控制平面完成退出登录，本地会话已清除。',
+	'auth.error.invalidSetupToken': '初始化令牌无效。',
+	'auth.error.rateLimited': '登录尝试次数过多，请稍后再试。',
 
 	'backups.list.title': '备份',
 	'backups.list.subtitle': '管理定时备份计划、保留策略与手动执行。点击任意行进入详情页。',

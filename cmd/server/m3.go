@@ -54,23 +54,23 @@ func gitOpsRepoChangedHandler(st *store.Store, restHandler interface{ Invalidate
 	}
 }
 
-func newM3Dependencies(st *store.Store, runner *core.Runner, bus *core.EventBus, restHandler interface{ InvalidateRepository(string) }, adminToken string, logger *slog.Logger) (*m3Dependencies, error) {
-	return newM3DependenciesWithRepoDir(st, runner, bus, restHandler, adminToken, "", logger)
+func newM3Dependencies(st *store.Store, runner *core.Runner, bus *core.EventBus, restHandler interface{ InvalidateRepository(string) }, setupToken string, logger *slog.Logger) (*m3Dependencies, error) {
+	return newM3DependenciesWithRepoDir(st, runner, bus, restHandler, setupToken, "", logger)
 }
 
-func newM3DependenciesWithRepoDir(st *store.Store, runner *core.Runner, bus *core.EventBus, restHandler interface{ InvalidateRepository(string) }, adminToken, repoDir string, logger *slog.Logger, browseRoots ...string) (*m3Dependencies, error) {
-	return newM3DependenciesWithOptions(st, runner, bus, restHandler, adminToken, repoDir, false, logger, browseRoots...)
+func newM3DependenciesWithRepoDir(st *store.Store, runner *core.Runner, bus *core.EventBus, restHandler interface{ InvalidateRepository(string) }, setupToken, repoDir string, logger *slog.Logger, browseRoots ...string) (*m3Dependencies, error) {
+	return newM3DependenciesWithOptions(st, runner, bus, restHandler, setupToken, repoDir, false, logger, browseRoots...)
 }
 
-func newM3DependenciesWithOptions(st *store.Store, runner *core.Runner, bus *core.EventBus, restHandler interface{ InvalidateRepository(string) }, adminToken, repoDir string, allowInitNonemptyDir bool, logger *slog.Logger, browseRoots ...string) (*m3Dependencies, error) {
-	return newM3DependenciesWithAgentHub(st, runner, bus, restHandler, adminToken, repoDir, allowInitNonemptyDir, logger, nil, nil, browseRoots...)
+func newM3DependenciesWithOptions(st *store.Store, runner *core.Runner, bus *core.EventBus, restHandler interface{ InvalidateRepository(string) }, setupToken, repoDir string, allowInitNonemptyDir bool, logger *slog.Logger, browseRoots ...string) (*m3Dependencies, error) {
+	return newM3DependenciesWithAgentHub(st, runner, bus, restHandler, setupToken, repoDir, allowInitNonemptyDir, logger, nil, nil, browseRoots...)
 }
 
-func newM3DependenciesWithAgentHub(st *store.Store, runner *core.Runner, bus *core.EventBus, restHandler interface{ InvalidateRepository(string) }, adminToken, repoDir string, allowInitNonemptyDir bool, logger *slog.Logger, hub *agenthub.Hub, snapshotCache *core.SnapshotCache, browseRoots ...string) (*m3Dependencies, error) {
-	return newM3DependenciesWithGitOps(st, runner, bus, restHandler, adminToken, repoDir, allowInitNonemptyDir, logger, hub, snapshotCache, "", "", browseRoots...)
+func newM3DependenciesWithAgentHub(st *store.Store, runner *core.Runner, bus *core.EventBus, restHandler interface{ InvalidateRepository(string) }, setupToken, repoDir string, allowInitNonemptyDir bool, logger *slog.Logger, hub *agenthub.Hub, snapshotCache *core.SnapshotCache, browseRoots ...string) (*m3Dependencies, error) {
+	return newM3DependenciesWithGitOps(st, runner, bus, restHandler, setupToken, repoDir, allowInitNonemptyDir, logger, hub, snapshotCache, "", "", browseRoots...)
 }
 
-func newM3DependenciesWithGitOps(st *store.Store, runner *core.Runner, bus *core.EventBus, restHandler interface{ InvalidateRepository(string) }, adminToken, repoDir string, allowInitNonemptyDir bool, logger *slog.Logger, hub *agenthub.Hub, snapshotCache *core.SnapshotCache, dataDir, publicURL string, browseRoots ...string) (*m3Dependencies, error) {
+func newM3DependenciesWithGitOps(st *store.Store, runner *core.Runner, bus *core.EventBus, restHandler interface{ InvalidateRepository(string) }, setupToken, repoDir string, allowInitNonemptyDir bool, logger *slog.Logger, hub *agenthub.Hub, snapshotCache *core.SnapshotCache, dataDir, publicURL string, browseRoots ...string) (*m3Dependencies, error) {
 	if snapshotCache == nil {
 		snapshotCache = core.NewSnapshotCache(core.DefaultSnapshotCacheTTL, time.Now)
 	}
@@ -155,7 +155,7 @@ func newM3DependenciesWithGitOps(st *store.Store, runner *core.Runner, bus *core
 		AllowInitNonemptyDir: allowInitNonemptyDir,
 		BrowseRoots:          browseRoots,
 		Version:              versionString(),
-		AdminToken:           adminToken,
+		SetupToken:           setupToken,
 		Logger:               logger,
 	})
 	if err != nil {

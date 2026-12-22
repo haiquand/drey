@@ -17,16 +17,15 @@ import (
 )
 
 type m61AuthStatus struct {
-	Initialized         bool   `json:"initialized"`
-	AuthEnabled         bool   `json:"auth_enabled"`
-	TokenAuthConfigured bool   `json:"token_auth_configured"`
-	Authenticated       bool   `json:"authenticated"`
-	Username            string `json:"username"`
+	Initialized        bool   `json:"initialized"`
+	AuthEnabled        bool   `json:"auth_enabled"`
+	SetupTokenRequired bool   `json:"setup_token_required"`
+	Authenticated      bool   `json:"authenticated"`
+	Username           string `json:"username"`
 }
 
 type m61AuthSession struct {
 	Username string `json:"username"`
-	Token    string `json:"token"`
 }
 
 type m61PauseResponse struct {
@@ -90,7 +89,7 @@ func m61Request(
 	for key, value := range headers {
 		req.Header.Set(key, value)
 	}
-	resp, err := server.client.Do(req)
+	resp, err := server.anonClient.Do(req)
 	if err != nil {
 		t.Fatalf("%s %s: %v", method, path, err)
 	}
@@ -141,14 +140,14 @@ func m61RunsForBackup(t *testing.T, server *serverProcess, backupID string) []ru
 func TestM61OwnerAuthLifecycleSmoke(t *testing.T) {
 	resticBin := requireRestic(t)
 
-	t.Run("owner setup login logout and session auth without admin token", func(t *testing.T) {
-		server := startDreyServerWithoutAdminToken(t, resticBin)
+	t.Run("owner setup login logout and session auth", func(t *testing.T) {
+		server := startDreyServerUninitialized(t, resticBin)
 
 		statusRes := m61Request(t, server, http.MethodGet, "/api/v1/auth/status", nil, nil)
 		requireStatus(t, statusRes, http.StatusOK)
 		var status m61AuthStatus
 		statusRes.decode(t, &status)
-		if status.Initialized || status.AuthEnabled || status.TokenAuthConfigured || status.Authenticated {
+		if status.Initialized || status.AuthEnabled || status.SetupTokenRequired || status.Authenticated {
 			t.Fatalf("initial auth status = %+v, want uninitialized/no-auth", status)
 		}
 
@@ -165,16 +164,20 @@ func TestM61OwnerAuthLifecycleSmoke(t *testing.T) {
 		if strings.Contains(string(setup.Body), ownerPassword) || strings.Contains(string(setup.Body), "$2a$") {
 			t.Fatalf("setup response leaked password material: %s", truncateBody(setup.Body))
 		}
+		if strings.Contains(string(setup.Body), `"token"`) {
+			t.Fatalf("setup response must not contain a token field: %s", truncateBody(setup.Body))
+		}
 		var session m61AuthSession
 		setup.decode(t, &session)
-		if session.Username != "owner" || session.Token == "" {
+		if session.Username != "owner" {
 			t.Fatalf("setup session = %+v", session)
 		}
 		cookie := m61FindCookie(m61ResponseCookies(setup), "drey_session")
-		if cookie == nil || cookie.Value != session.Token || !cookie.HttpOnly ||
+		if cookie == nil || cookie.Value == "" || !cookie.HttpOnly ||
 			cookie.SameSite != http.SameSiteLaxMode || cookie.Path != "/" {
 			t.Fatalf("setup cookie = %+v, want HttpOnly SameSite=Lax Path=/", cookie)
 		}
+		sessionToken := cookie.Value
 
 		secondSetup := m61Request(t, server, http.MethodPost, "/api/v1/auth/setup", map[string]any{
 			"username": "other", "password": "another-owner-password",
@@ -184,16 +187,16 @@ func TestM61OwnerAuthLifecycleSmoke(t *testing.T) {
 		unauth := m61Request(t, server, http.MethodGet, "/api/v1/repos", nil, nil)
 		requireStatus(t, unauth, http.StatusUnauthorized)
 		cookieAuth := m61Request(t, server, http.MethodGet, "/api/v1/repos", nil, map[string]string{
-			"Cookie": "drey_session=" + session.Token,
+			"Cookie": "drey_session=" + sessionToken,
 		})
 		requireStatus(t, cookieAuth, http.StatusOK)
 		bearerAuth := m61Request(t, server, http.MethodGet, "/api/v1/repos", nil, map[string]string{
-			"Authorization": "Bearer " + session.Token,
+			"Authorization": "Bearer " + sessionToken,
 		})
 		requireStatus(t, bearerAuth, http.StatusOK)
 
 		authedStatusRes := m61Request(t, server, http.MethodGet, "/api/v1/auth/status", nil, map[string]string{
-			"Cookie": "drey_session=" + session.Token,
+			"Cookie": "drey_session=" + sessionToken,
 		})
 		requireStatus(t, authedStatusRes, http.StatusOK)
 		authedStatusRes.decode(t, &status)
@@ -213,14 +216,19 @@ func TestM61OwnerAuthLifecycleSmoke(t *testing.T) {
 			"username": "owner", "password": ownerPassword,
 		}, nil)
 		requireStatus(t, loginRes, http.StatusOK)
+		if strings.Contains(string(loginRes.Body), `"token"`) {
+			t.Fatalf("login response must not contain a token field: %s", truncateBody(loginRes.Body))
+		}
 		var secondSession m61AuthSession
 		loginRes.decode(t, &secondSession)
-		if secondSession.Token == "" || secondSession.Token == session.Token {
-			t.Fatalf("login session token did not rotate")
+		secondCookie := m61FindCookie(m61ResponseCookies(loginRes), "drey_session")
+		if secondSession.Username != "owner" || secondCookie == nil || secondCookie.Value == "" || secondCookie.Value == sessionToken {
+			t.Fatalf("login cookie did not rotate: %+v %+v", secondSession, secondCookie)
 		}
+		secondToken := secondCookie.Value
 
 		logout := m61Request(t, server, http.MethodPost, "/api/v1/auth/logout", nil, map[string]string{
-			"Cookie": "drey_session=" + session.Token,
+			"Cookie": "drey_session=" + sessionToken,
 		})
 		requireStatus(t, logout, http.StatusOK)
 		cleared := m61FindCookie(m61ResponseCookies(logout), "drey_session")
@@ -228,58 +236,99 @@ func TestM61OwnerAuthLifecycleSmoke(t *testing.T) {
 			t.Fatalf("logout cookie = %+v, want cleared", cleared)
 		}
 		revoked := m61Request(t, server, http.MethodGet, "/api/v1/repos", nil, map[string]string{
-			"Cookie": "drey_session=" + session.Token,
+			"Cookie": "drey_session=" + sessionToken,
 		})
 		requireStatus(t, revoked, http.StatusUnauthorized)
 		otherSession := m61Request(t, server, http.MethodGet, "/api/v1/repos", nil, map[string]string{
-			"Authorization": "Bearer " + secondSession.Token,
+			"Authorization": "Bearer " + secondToken,
 		})
 		requireStatus(t, otherSession, http.StatusOK)
 		unauthLogout := m61Request(t, server, http.MethodPost, "/api/v1/auth/logout", nil, nil)
 		requireStatus(t, unauthLogout, http.StatusUnauthorized)
 
 		logs := server.logs.String()
-		if strings.Contains(logs, ownerPassword) || strings.Contains(logs, session.Token) ||
-			strings.Contains(logs, secondSession.Token) {
+		if strings.Contains(logs, ownerPassword) || strings.Contains(logs, sessionToken) ||
+			strings.Contains(logs, secondToken) {
 			t.Fatal("server logs leaked owner credentials or session tokens")
 		}
 	})
+}
 
-	t.Run("DREY_ADMIN_TOKEN compatibility survives owner initialization", func(t *testing.T) {
-		server := startDreyServerWithEnv(t, resticBin)
-		adminAuth := map[string]string{"Authorization": "Bearer " + smokeAdminToken}
+func TestM61SetupTokenAndOwnerAPITokenSmoke(t *testing.T) {
+	resticBin := requireRestic(t)
+	const (
+		setupToken    = "smoke-setup-gate-2026"
+		ownerPassword = "smoke-owner-password-2026"
+	)
+	server := startDreyServerUninitialized(t, resticBin, "DREY_SETUP_TOKEN="+setupToken)
 
-		statusRes := m61Request(t, server, http.MethodGet, "/api/v1/auth/status", nil, adminAuth)
-		requireStatus(t, statusRes, http.StatusOK)
-		var status m61AuthStatus
-		statusRes.decode(t, &status)
-		if !status.TokenAuthConfigured || !status.Authenticated {
-			t.Fatalf("admin token auth status = %+v, want token_auth_configured/authenticated", status)
-		}
+	statusRes := m61Request(t, server, http.MethodGet, "/api/v1/auth/status", nil, nil)
+	requireStatus(t, statusRes, http.StatusOK)
+	var status m61AuthStatus
+	statusRes.decode(t, &status)
+	if !status.SetupTokenRequired || status.Initialized {
+		t.Fatalf("initial setup token status = %+v", status)
+	}
 
-		const ownerPassword = "smoke-owner-token-compat-2026"
-		setup := m61Request(t, server, http.MethodPost, "/api/v1/auth/setup", map[string]any{
-			"username": "owner", "password": ownerPassword,
-		}, nil)
-		requireStatus(t, setup, http.StatusOK)
+	missing := m61Request(t, server, http.MethodPost, "/api/v1/auth/setup", map[string]any{
+		"username": "owner", "password": ownerPassword,
+	}, nil)
+	requireStatus(t, missing, http.StatusForbidden)
+	wrong := m61Request(t, server, http.MethodPost, "/api/v1/auth/setup", map[string]any{
+		"username": "owner", "password": ownerPassword, "setup_token": "wrong-token",
+	}, nil)
+	requireStatus(t, wrong, http.StatusForbidden)
+	setup := m61Request(t, server, http.MethodPost, "/api/v1/auth/setup", map[string]any{
+		"username": "owner", "password": ownerPassword, "setup_token": setupToken,
+	}, nil)
+	requireStatus(t, setup, http.StatusOK)
+	cookie := m61FindCookie(m61ResponseCookies(setup), "drey_session")
+	if cookie == nil || cookie.Value == "" {
+		t.Fatal("setup with setup_token did not issue a session cookie")
+	}
 
-		// Existing admin-token CLI/Smoke paths keep working after owner setup.
-		backups := m61Request(t, server, http.MethodGet, "/api/v1/backups", nil, adminAuth)
-		requireStatus(t, backups, http.StatusOK)
-		var session m61AuthSession
-		setup.decode(t, &session)
-		cookieAuth := m61Request(t, server, http.MethodGet, "/api/v1/backups", nil, map[string]string{
-			"Cookie": "drey_session=" + session.Token,
-		})
-		requireStatus(t, cookieAuth, http.StatusOK)
+	// Personal API token: plaintext only on create, SHA-256 stored, revocable.
+	created := m61Request(t, server, http.MethodPost, "/api/v1/auth/tokens", map[string]any{
+		"name": "smoke-automation",
+	}, map[string]string{"Cookie": "drey_session=" + cookie.Value})
+	requireStatus(t, created, http.StatusCreated)
+	var token struct {
+		ID          string `json:"id"`
+		Name        string `json:"name"`
+		Prefix      string `json:"prefix"`
+		Fingerprint string `json:"fingerprint"`
+		Token       string `json:"token"`
+	}
+	created.decode(t, &token)
+	if token.ID == "" || token.Name != "smoke-automation" || token.Prefix == "" || token.Fingerprint == "" {
+		t.Fatalf("created API token = %+v", token)
+	}
+	if !strings.HasPrefix(token.Token, "drey_pat_") {
+		t.Fatalf("API token plaintext = %q, want drey_pat_ prefix", token.Token)
+	}
 
-		statusRes = m61Request(t, server, http.MethodGet, "/api/v1/auth/status", nil, adminAuth)
-		requireStatus(t, statusRes, http.StatusOK)
-		statusRes.decode(t, &status)
-		if !status.Initialized || !status.TokenAuthConfigured || !status.Authenticated || status.Username != "owner" {
-			t.Fatalf("post-init admin auth status = %+v", status)
-		}
+	list := m61Request(t, server, http.MethodGet, "/api/v1/auth/tokens", nil, map[string]string{
+		"Cookie": "drey_session=" + cookie.Value,
 	})
+	requireStatus(t, list, http.StatusOK)
+	if strings.Contains(string(list.Body), token.Token) {
+		t.Fatal("API token list leaked plaintext")
+	}
+
+	patAuth := m61Request(t, server, http.MethodGet, "/api/v1/state", nil, map[string]string{
+		"Authorization": "Bearer " + token.Token,
+	})
+	requireStatus(t, patAuth, http.StatusOK)
+
+	revoked := m61Request(t, server, http.MethodDelete, "/api/v1/auth/tokens/"+token.ID, nil, map[string]string{
+		"Cookie": "drey_session=" + cookie.Value,
+	})
+	requireStatus(t, revoked, http.StatusNoContent)
+
+	patAfterRevoke := m61Request(t, server, http.MethodGet, "/api/v1/state", nil, map[string]string{
+		"Authorization": "Bearer " + token.Token,
+	})
+	requireStatus(t, patAfterRevoke, http.StatusUnauthorized)
 }
 
 func TestM61GlobalPauseSchedulerEffectSmoke(t *testing.T) {

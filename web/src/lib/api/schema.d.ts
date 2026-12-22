@@ -143,6 +143,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/auth/password": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Change the owner password and revoke all sessions */
+        post: operations["changeOwnerPassword"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/auth/setup": {
         parameters: {
             query?: never;
@@ -172,6 +189,41 @@ export interface paths {
         put?: never;
         post?: never;
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/tokens": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List owner personal API tokens (masked) */
+        get: operations["listOwnerAPITokens"];
+        put?: never;
+        /** Create an owner personal API token (plaintext returned once) */
+        post: operations["createOwnerAPIToken"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/tokens/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Revoke an owner personal API token */
+        delete: operations["revokeOwnerAPIToken"];
         options?: never;
         head?: never;
         patch?: never;
@@ -1369,6 +1421,24 @@ export interface components {
              */
             readonly $schema?: string;
         };
+        AuthPasswordOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/AuthPasswordOutputBody.json
+             */
+            readonly $schema?: string;
+        };
+        AuthPasswordRequest: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/AuthPasswordRequest.json
+             */
+            readonly $schema?: string;
+            current_password: string;
+            new_password: string;
+        };
         AuthSessionResponse: {
             /**
              * Format: uri
@@ -1376,7 +1446,17 @@ export interface components {
              * @example https://example.com/AuthSessionResponse.json
              */
             readonly $schema?: string;
-            token: string;
+            username: string;
+        };
+        AuthSetupRequest: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/AuthSetupRequest.json
+             */
+            readonly $schema?: string;
+            password: string;
+            setup_token?: string;
             username: string;
         };
         AuthStatusResponse: {
@@ -1389,7 +1469,7 @@ export interface components {
             auth_enabled: boolean;
             authenticated: boolean;
             initialized: boolean;
-            token_auth_configured: boolean;
+            setup_token_required: boolean;
             username: string;
         };
         BackupListResponse: {
@@ -1545,6 +1625,15 @@ export interface components {
             mode: string;
             name: string;
             schedule?: components["schemas"]["ScheduleRequest"];
+        };
+        CreateOwnerAPITokenRequest: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/CreateOwnerAPITokenRequest.json
+             */
+            readonly $schema?: string;
+            name: string;
         };
         CreateRepositoryRequest: {
             /**
@@ -1921,6 +2010,35 @@ export interface components {
              */
             readonly $schema?: string;
             yaml: string;
+        };
+        OwnerAPITokenListResponse: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/OwnerAPITokenListResponse.json
+             */
+            readonly $schema?: string;
+            tokens: components["schemas"]["OwnerAPITokenResponse"][] | null;
+        };
+        OwnerAPITokenResponse: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/OwnerAPITokenResponse.json
+             */
+            readonly $schema?: string;
+            /** Format: date-time */
+            created_at: string;
+            fingerprint: string;
+            id: string;
+            /** Format: date-time */
+            last_used_at?: string;
+            masked: string;
+            name: string;
+            prefix: string;
+            /** Format: date-time */
+            revoked_at?: string;
+            token?: string;
         };
         PauseAllResponse: {
             /**
@@ -2924,6 +3042,40 @@ export interface operations {
             };
         };
     };
+    changeOwnerPassword: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AuthPasswordRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Set-Cookie"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthPasswordOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     setupOwner: {
         parameters: {
             query?: never;
@@ -2933,7 +3085,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["AuthCredentialsRequest"];
+                "application/json": components["schemas"]["AuthSetupRequest"];
             };
         };
         responses: {
@@ -2975,6 +3127,98 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["AuthStatusResponse"];
                 };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    listOwnerAPITokens: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OwnerAPITokenListResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    createOwnerAPIToken: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateOwnerAPITokenRequest"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OwnerAPITokenResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    revokeOwnerAPIToken: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Owner API token id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Error */
             default: {

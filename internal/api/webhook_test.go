@@ -261,7 +261,7 @@ func TestWebhookBranchFilterDedupAndAutoApply(t *testing.T) {
 	}
 }
 
-func TestWebhookDisabledUnknownProviderOversizedAndAdminTokenIndependent(t *testing.T) {
+func TestWebhookDisabledUnknownProviderOversizedAndOwnerAuthIndependent(t *testing.T) {
 	const secret = "whsec_edge_cases"
 	body := []byte(`{"ref":"refs/heads/main"}`)
 
@@ -308,8 +308,9 @@ func TestWebhookDisabledUnknownProviderOversizedAndAdminTokenIndependent(t *test
 		}
 	})
 
-	t.Run("webhook bypasses admin bearer token", func(t *testing.T) {
-		env, engine, _, _ := newSyncAPIEnv(t, func(cfg *Config) { cfg.AdminToken = testAdminToken })
+	t.Run("webhook bypasses owner cookie auth", func(t *testing.T) {
+		env, engine, _, _ := newSyncAPIEnv(t)
+		env.initializeOwner(t)
 		cfg := newWebhookTestSync(t, env, "prod", "main", secret, false, true)
 		rec := webhookRequest(env, "github", cfg.ID, body, map[string]string{
 			"X-Hub-Signature-256": hmacSignature(body, secret),

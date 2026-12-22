@@ -137,6 +137,54 @@ func (s *Store) UpdateOwnerAccount(ctx context.Context, params UpdateOwnerAccoun
 	return updated, nil
 }
 
+// UpdateOwnerPasswordAndRevokeSessions updates the owner password hash and
+// deletes every existing owner session in one transaction. The caller must
+// issue a fresh login after this succeeds.
+func (s *Store) UpdateOwnerPasswordAndRevokeSessions(ctx context.Context, passwordHash string) (*OwnerAccount, int64, error) {
+	passwordHash, err := validateText("owner password hash", passwordHash)
+	if err != nil {
+		return nil, 0, err
+	}
+	var (
+		updated *OwnerAccount
+		revoked int64
+	)
+	err = s.inTx(ctx, func(tx *sql.Tx) error {
+		updatedAt := formatTextTimestamp(s.now())
+		result, err := tx.ExecContext(ctx, `UPDATE owner_account
+			SET password_hash = ?, updated_at = ? WHERE id = 1`, passwordHash, updatedAt)
+		if err != nil {
+			return fmt.Errorf("store: update owner password: %w", classifyError(err))
+		}
+		affected, err := result.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("store: update owner password: %w", err)
+		}
+		if affected == 0 {
+			return fmt.Errorf("store: owner account: %w", ErrNotFound)
+		}
+		stored, err := scanOwnerAccount(tx.QueryRowContext(ctx,
+			`SELECT `+ownerAccountColumns+` FROM owner_account WHERE id = 1`))
+		if err != nil {
+			return err
+		}
+		updated = stored
+		deleteResult, err := tx.ExecContext(ctx, `DELETE FROM owner_sessions`)
+		if err != nil {
+			return fmt.Errorf("store: revoke owner sessions: %w", classifyError(err))
+		}
+		revoked, err = deleteResult.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("store: revoke owner sessions: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, 0, err
+	}
+	return updated, revoked, nil
+}
+
 // DeleteOwnerAccount removes the owner account. It returns ErrNotFound when no
 // account exists.
 func (s *Store) DeleteOwnerAccount(ctx context.Context) error {

@@ -5,7 +5,6 @@
 	import Button from '$lib/components/Button.svelte';
 	import Card from '$lib/components/Card.svelte';
 	import FileTree from '$lib/components/FileTree.svelte';
-	import { getStoredToken } from '$lib/api/token';
 	import { cn } from '$lib/utils';
 	import {
 		actionErrorMessage,
@@ -313,7 +312,6 @@
 		try {
 			const file = await downloadSnapshotFile(
 				{ repoID, snapID: selectedID, path, archive: directory },
-				getStoredToken(),
 				downloadDeps
 			);
 			notice = `Downloaded ${file.filename} (${formatBytes(file.size)}).`;

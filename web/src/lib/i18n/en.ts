@@ -48,6 +48,8 @@ export const en = {
 	'auth.setup.strengthStrong': 'Strong',
 	'auth.setup.mismatch': 'Passwords do not match.',
 	'auth.setup.passwordRule': 'Use at least 8 characters.',
+	'auth.setup.token': 'Setup token',
+	'auth.setup.tokenHint': 'Required when the server sets DREY_SETUP_TOKEN.',
 	'auth.login.title': 'Sign in to Drey',
 	'auth.login.subtitle': 'Single-owner control plane access.',
 	'auth.login.username': 'Username',
@@ -64,6 +66,8 @@ export const en = {
 	'auth.error.network': 'Cannot reach the control plane. Check the connection and try again.',
 	'auth.error.generic': 'Authentication failed. Please try again.',
 	'auth.error.logoutFailed': 'Could not reach the control plane to sign out. Local session cleared.',
+	'auth.error.invalidSetupToken': 'Invalid setup token.',
+	'auth.error.rateLimited': 'Too many sign-in attempts. Try again in a minute.',
 
 	'backups.list.title': 'Backups',
 	'backups.list.subtitle':

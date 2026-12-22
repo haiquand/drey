@@ -2,8 +2,6 @@ package api
 
 import (
 	"context"
-	"errors"
-	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -14,74 +12,12 @@ import (
 	"github.com/haiquand/drey/internal/store"
 )
 
-const testAdminToken = "drey-admin-token-for-tests-0123456789"
-
-func TestLoadAdminTokenFromEnv(t *testing.T) {
-	tokenFile := func(content string) func(string) (io.ReadCloser, error) {
-		return func(string) (io.ReadCloser, error) {
-			return io.NopCloser(strings.NewReader(content)), nil
-		}
-	}
-
-	t.Run("unset disables auth", func(t *testing.T) {
-		token, err := LoadAdminTokenFromEnv(envMap(nil), nil)
-		if err != nil || token != "" {
-			t.Fatalf("LoadAdminTokenFromEnv() = %q, %v, want empty, nil", token, err)
-		}
-	})
-	t.Run("inline token is trimmed", func(t *testing.T) {
-		token, err := LoadAdminTokenFromEnv(envMap(map[string]string{EnvAdminToken: "  " + testAdminToken + "\n"}), nil)
-		if err != nil || token != testAdminToken {
-			t.Fatalf("token = %q, %v", token, err)
-		}
-	})
-	t.Run("file token is trimmed (bounded read)", func(t *testing.T) {
-		token, err := LoadAdminTokenFromEnv(envMap(map[string]string{EnvAdminTokenFile: "/run/secrets/drey-admin"}), tokenFile(testAdminToken+"\n"))
-		if err != nil || token != testAdminToken {
-			t.Fatalf("token = %q, %v", token, err)
-		}
-	})
-	t.Run("both sources rejected", func(t *testing.T) {
-		_, err := LoadAdminTokenFromEnv(envMap(map[string]string{
-			EnvAdminToken:     testAdminToken,
-			EnvAdminTokenFile: "/run/secrets/drey-admin",
-		}), tokenFile(testAdminToken))
-		if err == nil {
-			t.Fatal("error = nil, want error")
-		}
-	})
-	t.Run("short token rejected", func(t *testing.T) {
-		if _, err := LoadAdminTokenFromEnv(envMap(map[string]string{EnvAdminToken: "short"}), nil); err == nil {
-			t.Fatal("error = nil, want error")
-		}
-	})
-	t.Run("control characters rejected", func(t *testing.T) {
-		if _, err := LoadAdminTokenFromEnv(envMap(map[string]string{EnvAdminToken: testAdminToken + "\x01"}), nil); err == nil {
-			t.Fatal("error = nil, want error")
-		}
-	})
-	t.Run("oversized file rejected", func(t *testing.T) {
-		_, err := LoadAdminTokenFromEnv(envMap(map[string]string{EnvAdminTokenFile: "/run/secrets/big"}), tokenFile(strings.Repeat("a", maxAdminTokenFileBytes+1)))
-		if err == nil {
-			t.Fatal("error = nil, want error")
-		}
-	})
-	t.Run("unreadable file rejected", func(t *testing.T) {
-		_, err := LoadAdminTokenFromEnv(envMap(map[string]string{EnvAdminTokenFile: "/run/secrets/missing"}), func(string) (io.ReadCloser, error) {
-			return nil, errors.New("permission denied")
-		})
-		if err == nil {
-			t.Fatal("error = nil, want error")
-		}
-	})
-}
-
-func TestAdminTokenProtectsAPIPrefix(t *testing.T) {
-	env := newTestEnv(t, func(cfg *Config) { cfg.AdminToken = testAdminToken })
+func TestOwnerSessionProtectsAPIPrefix(t *testing.T) {
+	env := newTestEnv(t)
+	ownerToken := env.initializeOwner(t)
 
 	// Without credentials the /api/v1 surface is challenged. The schema-only
-	// OpenAPI documents are intentionally public for the /docs UI and covered by
-	// TestDocsAndOpenAPIDocumentsStayPublicBehindAdminToken.
+	// OpenAPI documents are intentionally public for the /docs UI.
 	for _, path := range []string{
 		"/api/v1/repos",
 		"/api/v1/version",
@@ -94,25 +30,16 @@ func TestAdminTokenProtectsAPIPrefix(t *testing.T) {
 		if got := rec.Header().Get("WWW-Authenticate"); got != `Bearer realm="drey"` {
 			t.Fatalf("%s WWW-Authenticate = %q", path, got)
 		}
-		if strings.Contains(rec.Body.String(), testAdminToken) {
-			t.Fatalf("%s response leaks the token", path)
-		}
 	}
 
-	// A wrong token is rejected.
-	req := env.request(http.MethodGet, "/api/v1/repos", nil)
-	if req.Code != http.StatusUnauthorized {
-		t.Fatalf("wrong token status = %d, want 401", req.Code)
+	if rec := env.requestWithToken(http.MethodGet, "/api/v1/repos", "not-the-token"); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("bad token status = %d, want 401", rec.Code)
 	}
-
-	// The correct bearer token is accepted.
-	authed := env.requestWithToken(http.MethodGet, "/api/v1/repos", "not-the-token")
-	if authed.Code != http.StatusUnauthorized {
-		t.Fatalf("bad token status = %d, want 401", authed.Code)
+	if rec := env.requestWithToken(http.MethodGet, "/api/v1/repos", ownerToken); rec.Code != http.StatusOK {
+		t.Fatalf("bearer session status = %d, want 200: %s", rec.Code, rec.Body.String())
 	}
-	authed = env.requestWithToken(http.MethodGet, "/api/v1/repos", testAdminToken)
-	if authed.Code != http.StatusOK {
-		t.Fatalf("authed status = %d, want 200: %s", authed.Code, authed.Body.String())
+	if rec := env.requestWithCookie(http.MethodGet, "/api/v1/repos", ownerToken, nil); rec.Code != http.StatusOK {
+		t.Fatalf("cookie session status = %d, want 200: %s", rec.Code, rec.Body.String())
 	}
 
 	// /healthz stays unauthenticated.
@@ -121,8 +48,9 @@ func TestAdminTokenProtectsAPIPrefix(t *testing.T) {
 	}
 }
 
-func TestAdminTokenProtectsSSE(t *testing.T) {
-	env := newTestEnv(t, func(cfg *Config) { cfg.AdminToken = testAdminToken })
+func TestOwnerSessionProtectsSSE(t *testing.T) {
+	env := newTestEnv(t)
+	ownerToken := env.initializeOwner(t)
 	repository := env.createRepositoryViaStore("sse-auth", "/srv/restic/sse-auth", "p")
 	run, err := env.store.CreateRun(t.Context(), store.CreateRunParams{RepoID: repository.ID, Operation: "backup"})
 	if err != nil {
@@ -136,7 +64,7 @@ func TestAdminTokenProtectsSSE(t *testing.T) {
 	if unauthed.Code != http.StatusUnauthorized {
 		t.Fatalf("unauthed SSE status = %d, want 401", unauthed.Code)
 	}
-	authed := env.requestWithToken(http.MethodGet, "/api/v1/runs/"+run.ID+"/events", testAdminToken)
+	authed := env.requestWithCookie(http.MethodGet, "/api/v1/runs/"+run.ID+"/events", ownerToken, nil)
 	if authed.Code != http.StatusOK {
 		t.Fatalf("authed SSE status = %d, want 200", authed.Code)
 	}
@@ -148,9 +76,9 @@ func TestAdminTokenProtectsSSE(t *testing.T) {
 func TestResolveRequestAuthMapsOnlySessionErrorsTo401(t *testing.T) {
 	logs := &syncBuffer{}
 	env := newTestEnv(t, func(cfg *Config) {
-		cfg.AdminToken = testAdminToken
 		cfg.Logger = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	})
+	env.initializeOwner(t)
 
 	// An unknown session token is an ordinary unauthenticated request (401).
 	if rec := env.requestWithToken(http.MethodGet, "/api/v1/state", "drey_sess_unknown_token_value"); rec.Code != http.StatusUnauthorized {
@@ -191,19 +119,29 @@ func TestResolveRequestAuthMapsOnlySessionErrorsTo401(t *testing.T) {
 	}
 }
 
-func TestAdminTokenNeverLogged(t *testing.T) {
+func TestAuthTokensNeverLogged(t *testing.T) {
 	logs := &syncBuffer{}
 	env := newTestEnv(t, func(cfg *Config) {
-		cfg.AdminToken = testAdminToken
 		cfg.Logger = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	})
+	ownerToken := env.initializeOwner(t)
 
 	_ = env.requestWithToken(http.MethodGet, "/api/v1/repos", "wrong-token-value-000000000")
-	_ = env.requestWithToken(http.MethodGet, "/api/v1/repos", testAdminToken)
+	_ = env.requestWithToken(http.MethodGet, "/api/v1/repos", ownerToken)
 	_ = env.request(http.MethodGet, "/api/v1/repos", nil)
 
+	created := env.requestWithCookie(http.MethodPost, "/api/v1/auth/tokens", ownerToken, map[string]any{"name": "automation"})
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create API token status = %d: %s", created.Code, created.Body.String())
+	}
+	var token ownerAPITokenResponse
+	decodeBody(t, created, &token)
+	_ = env.requestWithToken(http.MethodGet, "/api/v1/state", token.Token)
+
 	logged := logs.String()
-	if strings.Contains(logged, testAdminToken) || strings.Contains(logged, "wrong-token-value") {
-		t.Fatalf("log output leaks a token: %s", logged)
+	for _, secret := range []string{ownerToken, token.Token, "wrong-token-value"} {
+		if strings.Contains(logged, secret) {
+			t.Fatalf("log output leaked a token: %s", logged)
+		}
 	}
 }

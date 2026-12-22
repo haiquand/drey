@@ -628,6 +628,26 @@ var migrations = []migration{
 			)`,
 		},
 	},
+	{
+		version: 10,
+		name:    "owner API tokens",
+		statements: []string{
+			// Owner API tokens (drey_pat_) are personal access tokens for
+			// automation. Only the SHA-256 hash is stored; the plaintext is
+			// returned exactly once when the token is created.
+			`CREATE TABLE IF NOT EXISTS owner_api_tokens (
+				id                TEXT PRIMARY KEY,
+				name              TEXT NOT NULL UNIQUE CHECK (length(trim(name)) > 0),
+				token_prefix      TEXT NOT NULL,
+				token_fingerprint TEXT NOT NULL,
+				token_hash        TEXT NOT NULL UNIQUE,
+				last_used_at      TEXT,
+				revoked_at        TEXT,
+				created_at        TEXT NOT NULL
+			)`,
+			`CREATE INDEX IF NOT EXISTS idx_owner_api_tokens_prefix ON owner_api_tokens(token_prefix)`,
+		},
+	},
 }
 
 // migrateV8Data adds managed_by to the backups and hooks tables. SQLite has no

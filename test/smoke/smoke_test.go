@@ -244,7 +244,7 @@ func TestDreySmoke(t *testing.T) {
 		}
 	})
 
-	t.Run("health docs and admin auth", func(t *testing.T) {
+	t.Run("health docs and owner auth", func(t *testing.T) {
 		health := server.request(t, http.MethodGet, "/healthz", nil, false)
 		requireStatus(t, health, http.StatusOK)
 		var healthBody struct {
@@ -266,7 +266,7 @@ func TestDreySmoke(t *testing.T) {
 		}
 
 		// /docs is public, so the schema-only OpenAPI documents its UI fetches
-		// must also be readable without the admin token. The advertised spec URL
+		// must also be readable without authentication. The advertised spec URL
 		// and the explicit JSON/YAML document routes are all checked.
 		specPath := ""
 		for _, candidate := range []string{
