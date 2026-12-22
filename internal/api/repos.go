@@ -99,10 +99,15 @@ func (s *Server) updateRepositoryRecord(ctx context.Context, current *store.Repo
 	updated, err := s.store.UpdateRepository(ctx, current.ID, params)
 	if err != nil {
 		// Best-effort rollback: restore the old key at the original location.
-		_, _ = s.restic.KeyPasswd(ctx, core.Repository{
+		rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		if _, rollbackErr := s.restic.KeyPasswd(rollbackCtx, core.Repository{
 			Location: current.Location,
 			Password: string(newPassword),
-		}, core.KeyPasswdOptions{NewPassword: string(oldPassword)})
+		}, core.KeyPasswdOptions{NewPassword: string(oldPassword)}); rollbackErr != nil {
+			s.logger.Error("repository password rollback failed after store update failure",
+				"repo_id", current.ID, "error", rollbackErr)
+		}
+		cancel()
 		return nil, apiError(err)
 	}
 	return updated, nil

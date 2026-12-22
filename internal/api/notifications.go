@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/url"
+	"os"
+	"strconv"
 	"strings"
-	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 
@@ -114,7 +116,7 @@ func normalizeNotificationTargets(field string, ids []string) ([]string, error) 
 	for i, raw := range ids {
 		id := strings.TrimSpace(raw)
 		if id == "" {
-			return nil, huma.Error400BadRequest(field + "[" + time.Duration(i).String() + "] must not be empty")
+			return nil, huma.Error400BadRequest(field + "[" + strconv.Itoa(i) + "] must not be empty")
 		}
 		if _, dup := seen[id]; dup {
 			continue
@@ -136,6 +138,26 @@ func (s *Server) validateNotificationTargets(ctx context.Context, ids []string) 
 		}
 		if hook.Type != store.HookTypeHTTP {
 			return huma.Error400BadRequest("notification target must be an http hook")
+		}
+		cfg, err := hooks.ParseConfig(hook.Config)
+		if err != nil {
+			if statusErr := hookValidationError(err); statusErr != nil {
+				return statusErr
+			}
+			return huma.Error400BadRequest("notification target hook config is invalid: " + err.Error())
+		}
+		mode := hooks.AllowedHostsExternal
+		if provider, ok := s.hooks.(interface{ AllowedHosts() hooks.AllowedHosts }); ok {
+			mode = provider.AllowedHosts()
+		} else if envMode, ok := hooks.AllowedHostsFromEnv(os.Getenv); ok {
+			mode = envMode
+		}
+		parsed, err := url.Parse(cfg.URL)
+		if err != nil || parsed.Hostname() == "" {
+			return huma.Error400BadRequest("notification target hook URL is invalid")
+		}
+		if err := hooks.ValidateHostEgress(mode, parsed.Hostname()); err != nil {
+			return huma.Error400BadRequest("notification target hook host is blocked by the hook egress policy")
 		}
 	}
 	return nil

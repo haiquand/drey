@@ -16,6 +16,9 @@ type migration struct {
 	name       string
 	statements []string
 	data       func(context.Context, *sql.Tx) error
+	// dataWithStore is used when a migration needs the Store's secret key
+	// (for example to re-seal copied credentials under a new purpose/AAD).
+	dataWithStore func(context.Context, *sql.Tx, *Store) error
 }
 
 // migrations must stay append-only: the version of each entry is its position
@@ -663,7 +666,7 @@ var migrations = []migration{
 				updated_at           TEXT NOT NULL
 			)`,
 		},
-		data: migrateV11Data,
+		dataWithStore: migrateV11DataWithStore,
 	},
 }
 

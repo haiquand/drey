@@ -1089,12 +1089,15 @@ func (h *Hub) completeRun(run *activeRun, outcome RunOutcome) RunOutcome {
 		if outcome.Status == "" {
 			outcome.Status = store.RunStatusFailed
 		}
-		if strings.TrimSpace(outcome.Output) == "" {
-			run.logMu.Lock()
-			if len(run.eventLog) > 0 {
-				outcome.Output = strings.Join(run.eventLog, "\n")
+		run.logMu.Lock()
+		streamedLog := strings.Join(run.eventLog, "\n")
+		run.logMu.Unlock()
+		if strings.TrimSpace(streamedLog) != "" {
+			if strings.TrimSpace(outcome.Output) == "" {
+				outcome.Output = streamedLog
+			} else if !strings.Contains(outcome.Output, streamedLog) {
+				outcome.Output = strings.TrimRight(outcome.Output, "\n") + "\n" + streamedLog
 			}
-			run.logMu.Unlock()
 		}
 		outcome.ErrorMsg = sanitizeSecrets(outcome.ErrorMsg, run.secrets...)
 		outcome.Output = sanitizeSecrets(outcome.Output, run.secrets...)

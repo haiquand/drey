@@ -100,6 +100,11 @@ func fakeResticMain(args []string) int {
 		line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
 		fmt.Fprintf(os.Stderr, "Fatal: key rotation failed old=%s new=%s\n", password, strings.TrimSpace(line))
 		return 1
+	case "fake://snapshots-empty":
+		if op != "snapshots" {
+			return 44
+		}
+		return 0
 	case "fake://backup-progress":
 		if op != "backup" {
 			return 44
@@ -1018,5 +1023,16 @@ func TestKeyPasswdInvokesResticStdinAndSanitizesBothPasswords(t *testing.T) {
 	}
 	if strings.Contains(failed.Output, fakeResticPassword) || strings.Contains(failed.Output, "new-fake-secret") {
 		t.Fatalf("KeyPasswd(fail) output leaked secrets: %q", failed.Output)
+	}
+}
+
+func TestSnapshotsRejectsEmptyStdoutAsParseFailure(t *testing.T) {
+	runner := newFakeRunner(t)
+	result, err := runner.Snapshots(testContext(t), fakeRepo("fake://snapshots-empty"), SnapshotsOptions{})
+	if err == nil {
+		t.Fatal("Snapshots(empty stdout) returned nil error")
+	}
+	if result == nil || result.Status != StatusFailed {
+		t.Fatalf("Snapshots(empty stdout) result = %+v, want failed", result)
 	}
 }

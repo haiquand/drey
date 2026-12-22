@@ -584,3 +584,206 @@ func TestRunLogCleanupRequiresSuccessfulDirectSnapshots(t *testing.T) {
 		t.Fatal("stale run log not removed after successful snapshots listing")
 	}
 }
+
+func TestJobInlineHookLiteralSecretRejectedAndEnvRefRedacted(t *testing.T) {
+	env := newTestEnv(t)
+	repo := env.createRepositoryViaStore("inline-secret-repo", "/srv/restic/inline-secret", "pw")
+	env.createBackupViaStore("inline-secret-backup", repo, t.TempDir())
+
+	// JSON job CRUD rejects literal inline hook secrets.
+	badHooks := map[string]any{
+		"on_success": []any{map[string]any{
+			"http": map[string]any{
+				"url":    "https://hooks.example.com/inline",
+				"secret": "literal-plaintext-secret",
+			},
+		}},
+	}
+	badJob := env.request(http.MethodPost, "/api/v1/jobs", map[string]any{
+		"name": "bad-inline-secret-job", "mode": "graph",
+		"definition": map[string]any{"steps": []any{map[string]any{"id": "plan", "action": "plan"}}},
+		"hooks":      badHooks,
+	})
+	if badJob.Code != http.StatusBadRequest {
+		t.Fatalf("literal inline hook secret status = %d, want 400: %s", badJob.Code, badJob.Body.String())
+	}
+
+	// YAML import accepts only an env:// reference, persists the reference,
+	// and never returns/renders the secret value.
+	const resolvedSecret = "resolved-inline-secret-not-for-response"
+	t.Setenv("DREY_SECRET_INLINE_API", resolvedSecret)
+	yamlDoc := `version: 1
+name: inline-secret-job
+hooks:
+  on_success:
+    - name: inline-hook
+      http:
+        url: https://hooks.example.com/inline
+        method: POST
+        secret: env://DREY_SECRET_INLINE_API
+steps:
+  - id: run
+    uses: backup
+    with:
+      backup_name: inline-secret-backup
+  - id: notify
+    http:
+      url: https://hooks.example.com/step
+      method: POST
+      secret: env://DREY_SECRET_INLINE_API
+`
+	create := env.request(http.MethodPost, "/api/v1/jobs/import-yaml", map[string]any{"yaml": yamlDoc})
+	if create.Code != http.StatusCreated {
+		t.Fatalf("env-ref inline job import status = %d: %s", create.Code, create.Body.String())
+	}
+	if strings.Contains(create.Body.String(), resolvedSecret) || strings.Contains(create.Body.String(), "env://DREY_SECRET_INLINE_API") {
+		t.Fatalf("job response leaked inline secret/ref: %s", create.Body.String())
+	}
+	var created jobResponse
+	decodeBody(t, create, &created)
+	stored, err := env.store.GetJob(context.Background(), created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawStored, _ := json.Marshal(stored.Hooks)
+	if !strings.Contains(string(rawStored), "env://DREY_SECRET_INLINE_API") || strings.Contains(string(rawStored), resolvedSecret) {
+		t.Fatalf("stored hooks = %s, want env ref only", rawStored)
+	}
+	rawDef, _ := json.Marshal(stored.Definition)
+	if !strings.Contains(string(rawDef), "env://DREY_SECRET_INLINE_API") || strings.Contains(string(rawDef), resolvedSecret) {
+		t.Fatalf("stored definition = %s, want env ref only", rawDef)
+	}
+
+	detail := env.request(http.MethodGet, "/api/v1/jobs/"+created.ID, nil)
+	if detail.Code != http.StatusOK {
+		t.Fatalf("job detail status = %d", detail.Code)
+	}
+	if strings.Contains(detail.Body.String(), resolvedSecret) || strings.Contains(detail.Body.String(), "env://DREY_SECRET_INLINE_API") {
+		t.Fatalf("job detail leaked inline secret/ref: %s", detail.Body.String())
+	}
+	list := env.request(http.MethodGet, "/api/v1/jobs", nil)
+	if list.Code != http.StatusOK || strings.Contains(list.Body.String(), resolvedSecret) ||
+		strings.Contains(list.Body.String(), "env://DREY_SECRET_INLINE_API") {
+		t.Fatalf("job list leaked inline secret/ref: %s", list.Body.String())
+	}
+	render := env.request(http.MethodGet, "/api/v1/jobs/"+created.ID+"/yaml", nil)
+	if render.Code != http.StatusOK {
+		t.Fatalf("job yaml status = %d: %s", render.Code, render.Body.String())
+	}
+	if strings.Contains(render.Body.String(), resolvedSecret) || strings.Contains(render.Body.String(), "secret:") {
+		t.Fatalf("job YAML render leaked inline secret: %s", render.Body.String())
+	}
+
+	// Direct JSON create with literal inline step secret is rejected too.
+	badStep := env.request(http.MethodPost, "/api/v1/jobs", map[string]any{
+		"name": "bad-inline-step-secret", "mode": "graph",
+		"definition": map[string]any{"steps": []any{map[string]any{
+			"id": "notify", "action": "http",
+			"params": map[string]any{"http": map[string]any{
+				"url": "https://hooks.example.com/step", "secret": "literal-step-secret",
+			}},
+		}}},
+	})
+	if badStep.Code != http.StatusBadRequest {
+		t.Fatalf("literal inline step secret status = %d, want 400: %s", badStep.Code, badStep.Body.String())
+	}
+}
+
+func TestNotificationSettingsPUTValidatesHookConfig(t *testing.T) {
+	env := newTestEnv(t)
+	bad, err := env.store.CreateHook(context.Background(), store.CreateHookParams{
+		Name: "invalid-config-hook", Type: store.HookTypeHTTP,
+		Config: map[string]any{"url": "ftp://example.com/hook", "method": "POST"}, Enabled: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	put := env.request(http.MethodPut, "/api/v1/settings/notifications", map[string]any{
+		"on_warning": []string{bad.ID},
+	})
+	if put.Code != http.StatusBadRequest {
+		t.Fatalf("PUT notifications invalid hook config status = %d, want 400: %s", put.Code, put.Body.String())
+	}
+	metadataHook, err := env.store.CreateHook(context.Background(), store.CreateHookParams{
+		Name: "metadata-config-hook", Type: store.HookTypeHTTP,
+		Config: map[string]any{"url": "http://169.254.169.254/latest/meta-data", "method": "GET"}, Enabled: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocked := env.request(http.MethodPut, "/api/v1/settings/notifications", map[string]any{
+		"on_warning": []string{metadataHook.ID},
+	})
+	if blocked.Code != http.StatusBadRequest {
+		t.Fatalf("PUT notifications metadata-IP hook status = %d, want 400: %s", blocked.Code, blocked.Body.String())
+	}
+}
+
+func TestUpdateRepositoryPasswordStoreFailureRollsBackKeyWithDetachedContext(t *testing.T) {
+	env := newTestEnv(t)
+	const oldPassword = "old-rollback-secret"
+	const newPassword = "new-rollback-secret"
+	repo := env.createRepositoryViaStore("rollback-repo", "/srv/restic/rollback", oldPassword)
+	env.createRepositoryViaStore("taken-name", "/srv/restic/taken", "pw")
+	rec := env.request(http.MethodPatch, "/api/v1/repos/"+repo.ID, map[string]any{
+		"name": "taken-name", "password": newPassword,
+	})
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("duplicate rename with password status = %d, want 409: %s", rec.Code, rec.Body.String())
+	}
+	env.restic.mu.Lock()
+	calls := append([]core.KeyPasswdOptions(nil), env.restic.keyPasswdCalls...)
+	repos := append([]core.Repository(nil), env.restic.keyPasswdRepo...)
+	env.restic.mu.Unlock()
+	if len(calls) != 2 {
+		t.Fatalf("key passwd calls = %+v, want rotation + rollback", calls)
+	}
+	if calls[0].NewPassword != newPassword || repos[0].Password != oldPassword ||
+		calls[1].NewPassword != oldPassword || repos[1].Password != newPassword {
+		t.Fatalf("rotation/rollback calls = %+v repos = %+v", calls, repos)
+	}
+	stored, err := env.store.GetRepository(context.Background(), repo.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plaintext, err := env.store.DecryptRepositoryPassword(stored)
+	if err != nil || string(plaintext) != oldPassword {
+		t.Fatalf("stored password after rollback = %q, %v", plaintext, err)
+	}
+}
+
+func TestGitProviderBoundSyncValidatesEffectiveAuthHTTPS(t *testing.T) {
+	env := newTestEnv(t)
+	createProvider := env.request(http.MethodPost, "/api/v1/git-providers", map[string]any{
+		"name": "token-provider", "provider_type": "generic", "base_url": "https://example.com",
+		"auth_type": "token", "auth_secret": "provider-token",
+	})
+	if createProvider.Code != http.StatusCreated {
+		t.Fatalf("create provider status = %d: %s", createProvider.Code, createProvider.Body.String())
+	}
+	var tokenProvider gitProviderResponse
+	decodeBody(t, createProvider, &tokenProvider)
+	bad := env.request(http.MethodPost, "/api/v1/syncs", map[string]any{
+		"name": "ssh-with-token-provider", "repo_url": "ssh://git@example.com/org/repo.git",
+		"provider_id": tokenProvider.ID, "auth_type": "none",
+	})
+	if bad.Code != http.StatusBadRequest {
+		t.Fatalf("http sync bound to token provider status = %d, want 400: %s", bad.Code, bad.Body.String())
+	}
+	noneProviderRes := env.request(http.MethodPost, "/api/v1/git-providers", map[string]any{
+		"name": "none-provider", "provider_type": "generic", "base_url": "https://example.com",
+		"auth_type": "none",
+	})
+	if noneProviderRes.Code != http.StatusCreated {
+		t.Fatalf("create none provider status = %d: %s", noneProviderRes.Code, noneProviderRes.Body.String())
+	}
+	var noneProvider gitProviderResponse
+	decodeBody(t, noneProviderRes, &noneProvider)
+	ok := env.request(http.MethodPost, "/api/v1/syncs", map[string]any{
+		"name": "ssh-with-none-provider", "repo_url": "ssh://git@example.com/org/repo.git",
+		"provider_id": noneProvider.ID,
+	})
+	if ok.Code != http.StatusCreated {
+		t.Fatalf("http sync bound to none provider status = %d: %s", ok.Code, ok.Body.String())
+	}
+}

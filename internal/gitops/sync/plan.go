@@ -400,7 +400,7 @@ func (e *Engine) computePlan(ctx context.Context, cfg *store.GitSync) (*computed
 		}
 		provider = loaded
 		effectiveAuthType = provider.AuthType
-		if provider.HasAuthSecret {
+		if effectiveAuthType == store.GitSyncAuthToken && provider.HasAuthSecret {
 			secret, err := e.store.DecryptGitProviderAuthSecret(ctx, provider.ID)
 			if err != nil {
 				return nil, red, red.err(fmt.Errorf("gitops sync: decrypt git provider secret: %w", err))

@@ -138,6 +138,16 @@ func TestMigrationV11BackfillsBackupsAndGitProviders(t *testing.T) {
 	if err != nil || string(secret) != "legacy-pat" {
 		t.Fatalf("DecryptGitProviderAuthSecret() = %q, %v", secret, err)
 	}
+	// Rotating/clearing the bound sync secret after migration must not break
+	// the provider secret: it was re-sealed under provider purpose/AAD.
+	none := GitSyncAuthNone
+	if _, err := s.UpdateGitSync(ctx, bound.ID, UpdateGitSyncParams{AuthType: &none, AuthSecret: []byte{}}); err != nil {
+		t.Fatalf("UpdateGitSync(clear secret) error = %v", err)
+	}
+	secret, err = s.DecryptGitProviderAuthSecret(ctx, provider.ID)
+	if err != nil || string(secret) != "legacy-pat" {
+		t.Fatalf("DecryptGitProviderAuthSecret() after sync secret clear = %q, %v", secret, err)
+	}
 	public, err := s.GetGitSyncByID(ctx, "sync-no-secret")
 	if err != nil {
 		t.Fatalf("GetGitSyncByID(public) error = %v", err)
@@ -157,7 +167,7 @@ func TestMigrationV11BackfillsBackupsAndGitProviders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := migrateV11Data(ctx, tx); err != nil {
+	if err := migrateV11Data(ctx, tx, key); err != nil {
 		_ = tx.Rollback()
 		t.Fatalf("second migrateV11Data() error = %v", err)
 	}
@@ -189,7 +199,11 @@ func TestMigrationV11IsIdempotentStatements(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := v11.data(ctx, tx); err != nil {
+		if v11.dataWithStore == nil {
+			t.Fatal("v11 migration missing dataWithStore hook")
+		}
+		storeStub := &Store{now: time.Now}
+		if err := v11.dataWithStore(ctx, tx, storeStub); err != nil {
 			_ = tx.Rollback()
 			t.Fatalf("apply v11 data error = %v", err)
 		}

@@ -13,6 +13,7 @@ import (
 	"github.com/haiquand/drey/internal/agenthub"
 	"github.com/haiquand/drey/internal/api"
 	"github.com/haiquand/drey/internal/core"
+	"github.com/haiquand/drey/internal/core/declarative"
 	"github.com/haiquand/drey/internal/core/job"
 	"github.com/haiquand/drey/internal/gitops/git"
 	gitopssync "github.com/haiquand/drey/internal/gitops/sync"
@@ -85,7 +86,7 @@ func newM3DependenciesWithGitOpsSecurity(st *store.Store, runner *core.Runner, b
 	)
 	state := &jobStateAdapter{st: st}
 	approvals := job.NewApprovalManager(job.ApprovalManagerConfig{Events: bus, State: &approvalStateAdapter{st: st}})
-	localStepRunner := &jobStepRunner{st: st, runner: runner, snapshotCache: snapshotCache, logger: logger, dataDir: dataDir, repoDir: repoDir}
+	localStepRunner := &jobStepRunner{st: st, runner: runner, snapshotCache: snapshotCache, logger: logger, dataDir: dataDir, repoDir: repoDir, hooks: dispatcher}
 	var stepRunner job.StepRunner = localStepRunner
 	var remoteRunner *remoteJobStepRunner
 	if hub != nil {
@@ -660,6 +661,33 @@ type jobHookAdapter struct {
 	logger     *slog.Logger
 }
 
+func inlineHookRuntimeConfig(ctx context.Context, http job.HookHTTP) (hooks.Config, []byte, error) {
+	cfg := hooks.Config{
+		Method:       strings.ToUpper(strings.TrimSpace(http.Method)),
+		URL:          http.URL,
+		Headers:      http.Headers,
+		BodyTemplate: http.BodyTemplate,
+		SecretHeader: http.SecretHeader,
+		SecretPrefix: http.SecretPrefix,
+	}
+	normalized, err := cfg.Validate()
+	if err != nil {
+		return hooks.Config{}, nil, fmt.Errorf("inline hook config: %w", err)
+	}
+	var secret []byte
+	if strings.TrimSpace(http.Secret) != "" {
+		if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(http.Secret)), "env://") {
+			return hooks.Config{}, nil, errors.New("inline hook secret must be an env:// reference")
+		}
+		resolved, err := declarative.ResolveSecret(ctx, http.Secret, nil)
+		if err != nil {
+			return hooks.Config{}, nil, fmt.Errorf("resolve inline hook secret: %w", err)
+		}
+		secret = []byte(resolved)
+	}
+	return normalized, secret, nil
+}
+
 func (a *jobHookAdapter) Dispatch(ctx context.Context, event job.HookEvent) error {
 	trigger, ok := hookTriggerFor(event.Trigger)
 	if !ok {
@@ -669,14 +697,47 @@ func (a *jobHookAdapter) Dispatch(ctx context.Context, event job.HookEvent) erro
 	if err != nil {
 		return nil
 	}
-	ids := hookIDs(proc.Hooks, string(event.Trigger))
-	if len(ids) == 0 {
+	items := job.HooksFromMap(proc.Hooks).Items(string(event.Trigger))
+	if len(items) == 0 {
 		return nil
 	}
-	return a.dispatcher.Dispatch(ctx, trigger, ids, hooks.Payload{
+	payload := hooks.Payload{
 		JobName: event.JobName, RunID: event.RunID,
 		Status: string(event.Status), ErrorMsg: event.Error,
-	})
+	}
+	var (
+		namedIDs []string
+		errs     []error
+	)
+	for _, item := range items {
+		if item.Inline == nil {
+			if ref := strings.TrimSpace(item.Ref); ref != "" {
+				namedIDs = append(namedIDs, ref)
+			}
+			continue
+		}
+		if item.Inline.Enabled != nil && !*item.Inline.Enabled {
+			continue
+		}
+		cfg, secret, err := inlineHookRuntimeConfig(ctx, item.Inline.HTTP)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		name := strings.TrimSpace(item.Inline.Name)
+		if name == "" {
+			name = "inline"
+		}
+		if err := a.dispatcher.DispatchConfig(ctx, trigger, name, cfg, secret, payload); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if len(namedIDs) > 0 {
+		if err := a.dispatcher.Dispatch(ctx, trigger, namedIDs, payload); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func hookTriggerFor(trigger job.HookTrigger) (hooks.Trigger, bool) {
@@ -720,6 +781,7 @@ type jobStepRunner struct {
 	st             *store.Store
 	runner         *core.Runner
 	snapshotCache  *core.SnapshotCache
+	hooks          *hooks.Dispatcher
 	logger         *slog.Logger
 	dataDir        string
 	repoDir        string
@@ -956,6 +1018,39 @@ func (r *jobStepRunner) RunStep(ctx context.Context, invocation job.StepInvocati
 				Output: map[string]any{"run_id": legacyRun.ID}}, err
 		}
 		return job.StepResult{Status: job.StepCompleted, Output: map[string]any{"run_id": legacyRun.ID}}, nil
+	case job.ActionHTTP:
+		rawHTTP, ok := params["http"]
+		if !ok {
+			err := errors.New("job: http step requires params.http")
+			return job.StepResult{Status: job.StepFailed, Error: err.Error(), Err: err}, err
+		}
+		httpSpec, err := job.ParseHookHTTP(rawHTTP)
+		if err != nil {
+			return job.StepResult{Status: job.StepFailed, Error: err.Error(), Err: err}, err
+		}
+		cfg, secret, err := inlineHookRuntimeConfig(ctx, httpSpec)
+		if err != nil {
+			return job.StepResult{Status: job.StepFailed, Error: err.Error(), Err: err}, err
+		}
+		if r.hooks == nil {
+			err := errors.New("job: hook dispatcher is not configured")
+			return job.StepResult{Status: job.StepFailed, Error: err.Error(), Err: err}, err
+		}
+		result, err := r.hooks.SendConfig(ctx, cfg, secret, hooks.Payload{
+			JobName: invocation.JobName,
+			RunID:   invocation.RunID,
+			Status:  string(job.StepRunning),
+		})
+		if err != nil {
+			return job.StepResult{Status: job.StepFailed, Error: err.Error(), Err: err}, err
+		}
+		return job.StepResult{
+			Status: job.StepCompleted,
+			Output: map[string]any{
+				"status_code": result.StatusCode,
+				"duration_ms": result.Duration.Milliseconds(),
+			},
+		}, nil
 	case job.ActionForget:
 		repoID := paramString(params, "repo_id")
 		backupID := paramString(params, "backup_id")

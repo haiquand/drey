@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"regexp"
 	"sort"
 	"strconv"
@@ -473,42 +474,303 @@ func hookHTTPFromAny(raw any) (HookHTTP, bool) {
 	return http, http.URL != ""
 }
 
+var inlineHeaderNamePattern = regexp.MustCompile(`^[!#$%&'*+.^_` + "`" + `|~0-9A-Za-z-]+$`)
+var inlineEnvSecretPattern = regexp.MustCompile(`^DREY_SECRET_[A-Z0-9_]+$`)
+
+var inlineForbiddenSecretPrefixes = []string{
+	"DREY_MASTER_KEY",
+	"DREY_ADMIN_TOKEN",
+	"SOPS_AGE_KEY",
+	"DREY_SETUP_TOKEN",
+	"DREY_AGENT_TOKEN",
+	"DREY_AGENT_TOKEN_FILE",
+}
+
+func validateInlineSecretReference(secret string) error {
+	trimmed := strings.TrimSpace(secret)
+	if trimmed == "" {
+		return nil
+	}
+	if strings.ContainsAny(trimmed, "\r\n") {
+		return fmt.Errorf("secret reference must not contain line breaks")
+	}
+	lower := strings.ToLower(trimmed)
+	if !strings.HasPrefix(lower, "env://") {
+		return fmt.Errorf("secret must be an env://DREY_SECRET_* reference; literal secrets are not allowed")
+	}
+	name := trimmed[len("env://"):]
+	if !strings.HasPrefix(name, "DREY_SECRET_") || !inlineEnvSecretPattern.MatchString(name) {
+		return fmt.Errorf("secret env:// reference must name an allowed uppercase DREY_SECRET_* variable")
+	}
+	for _, prefix := range inlineForbiddenSecretPrefixes {
+		if strings.HasPrefix(name, prefix) {
+			return fmt.Errorf("secret env:// reference must not target a forbidden authority variable")
+		}
+	}
+	return nil
+}
+
+func hasInlineControlChars(value string) bool {
+	for i := 0; i < len(value); i++ {
+		if value[i] < 0x20 || value[i] == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+func normalizeInlineMethod(method string) (string, error) {
+	trimmed := strings.ToUpper(strings.TrimSpace(method))
+	if trimmed == "" {
+		return MethodPostValue, nil
+	}
+	switch trimmed {
+	case MethodGetValue, MethodPostValue, MethodPutValue:
+		return trimmed, nil
+	default:
+		return "", fmt.Errorf("method %q must be GET, POST or PUT", method)
+	}
+}
+
+const (
+	// MethodGetValue, MethodPostValue, MethodPutValue mirror internal/hooks.
+	MethodGetValue  = "GET"
+	MethodPostValue = "POST"
+	MethodPutValue  = "PUT"
+)
+
+func validateInlineHTTP(http HookHTTP, field string) error {
+	raw := strings.TrimSpace(http.URL)
+	if raw == "" {
+		return fmt.Errorf("%s.url must not be empty", field)
+	}
+	if hasInlineControlChars(raw) {
+		return fmt.Errorf("%s.url contains control characters", field)
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("%s.url is not a valid URL", field)
+	}
+	switch strings.ToLower(parsed.Scheme) {
+	case "http", "https":
+	default:
+		return fmt.Errorf("%s.url must use http or https", field)
+	}
+	if parsed.Hostname() == "" {
+		return fmt.Errorf("%s.url must include a host", field)
+	}
+	if parsed.User != nil {
+		return fmt.Errorf("%s.url must not embed credentials", field)
+	}
+	if _, err := normalizeInlineMethod(http.Method); err != nil {
+		return fmt.Errorf("%s.method: %v", field, err)
+	}
+	if len(http.BodyTemplate) > 64<<10 {
+		return fmt.Errorf("%s.body_template exceeds 64KiB", field)
+	}
+	if len(http.Headers) > 32 {
+		return fmt.Errorf("%s.headers must contain at most 32 headers", field)
+	}
+	secretHeader := strings.TrimSpace(http.SecretHeader)
+	if secretHeader == "" {
+		secretHeader = "Authorization"
+	}
+	if !inlineHeaderNamePattern.MatchString(secretHeader) {
+		return fmt.Errorf("%s.secret_header is not a valid header name", field)
+	}
+	if hasInlineControlChars(http.SecretPrefix) {
+		return fmt.Errorf("%s.secret_prefix must not contain control characters or line breaks", field)
+	}
+	canonicalSecretHeader := strings.ToLower(secretHeader)
+	for name, value := range http.Headers {
+		trimmedName := strings.TrimSpace(name)
+		if trimmedName == "" || !inlineHeaderNamePattern.MatchString(trimmedName) {
+			return fmt.Errorf("%s.headers contains an invalid header name", field)
+		}
+		if hasInlineControlChars(value) {
+			return fmt.Errorf("%s.headers.%s must not contain control characters or line breaks", field, name)
+		}
+		if strings.ToLower(trimmedName) == canonicalSecretHeader {
+			return fmt.Errorf("%s.headers.%s is reserved for the hook secret", field, name)
+		}
+	}
+	if err := validateInlineSecretReference(http.Secret); err != nil {
+		return fmt.Errorf("%s.secret: %w", field, err)
+	}
+	return nil
+}
+
 func validateInlineHook(field string, inline *InlineHook) error {
 	if inline == nil {
 		return nil
 	}
-	http := inline.HTTP
-	raw := strings.TrimSpace(http.URL)
-	if raw == "" {
-		return fmt.Errorf("%w: %s.http.url must not be empty", ErrInvalidDefinition, field)
+	if strings.TrimSpace(inline.Name) != "" && hasInlineControlChars(inline.Name) {
+		return fmt.Errorf("%w: %s.name contains control characters", ErrInvalidDefinition, field)
 	}
-	if strings.ContainsAny(raw, "\r\n") {
-		return fmt.Errorf("%w: %s.http.url contains control characters", ErrInvalidDefinition, field)
+	if err := validateInlineHTTP(inline.HTTP, field+".http"); err != nil {
+		return fmt.Errorf("%w: %s", ErrInvalidDefinition, err.Error())
 	}
-	lower := strings.ToLower(raw)
-	if !strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://") {
-		return fmt.Errorf("%w: %s.http.url must use http or https", ErrInvalidDefinition, field)
-	}
-	rest := raw[strings.Index(raw, "://")+3:]
-	authority := rest
-	if slash := strings.IndexAny(authority, "/?#"); slash >= 0 {
-		authority = authority[:slash]
-	}
-	if strings.Contains(authority, "@") {
-		return fmt.Errorf("%w: %s.http.url must not embed credentials", ErrInvalidDefinition, field)
-	}
-	if strings.TrimSpace(authority) == "" {
-		return fmt.Errorf("%w: %s.http.url must include a host", ErrInvalidDefinition, field)
-	}
-	if len(http.BodyTemplate) > 64<<10 {
-		return fmt.Errorf("%w: %s.http.body_template exceeds 64KiB", ErrInvalidDefinition, field)
-	}
-	for name, value := range http.Headers {
-		if strings.TrimSpace(name) == "" || strings.ContainsAny(name, "\r\n:") {
-			return fmt.Errorf("%w: %s.http.headers contains an invalid header name", ErrInvalidDefinition, field)
+	return nil
+}
+
+// ParseHookHTTP parses and validates a raw inline http mapping. Literal
+// secrets are rejected; only env://DREY_SECRET_* references are accepted.
+func ParseHookHTTP(raw any) (HookHTTP, error) {
+	return parseHookHTTP(raw, "http")
+}
+
+func parseHookHTTP(raw any, field string) (HookHTTP, error) {
+	var http HookHTTP
+	switch typed := raw.(type) {
+	case HookHTTP:
+		http = typed
+	case *HookHTTP:
+		if typed == nil {
+			return HookHTTP{}, fmt.Errorf("%w: %s must be a mapping", ErrInvalidDefinition, field)
 		}
-		if strings.ContainsAny(value, "\r\n") {
-			return fmt.Errorf("%w: %s.http.headers.%s must not contain line breaks", ErrInvalidDefinition, field, name)
+		http = *typed
+	case map[string]any:
+		allowed := map[string]struct{}{
+			"url": {}, "method": {}, "headers": {}, "body_template": {},
+			"secret_header": {}, "secret_prefix": {}, "secret": {},
+		}
+		for key, value := range typed {
+			if _, ok := allowed[key]; !ok {
+				return HookHTTP{}, fmt.Errorf("%w: %s has unknown field %q", ErrInvalidDefinition, field, key)
+			}
+			switch key {
+			case "headers":
+				switch headers := value.(type) {
+				case nil:
+				case map[string]any:
+					http.Headers = make(map[string]string, len(headers))
+					for hk, hv := range headers {
+						text, ok := hv.(string)
+						if !ok {
+							return HookHTTP{}, fmt.Errorf("%w: %s.headers.%s must be a string", ErrInvalidDefinition, field, hk)
+						}
+						http.Headers[hk] = text
+					}
+				case map[string]string:
+					http.Headers = make(map[string]string, len(headers))
+					for hk, hv := range headers {
+						http.Headers[hk] = hv
+					}
+				default:
+					return HookHTTP{}, fmt.Errorf("%w: %s.headers must be a mapping", ErrInvalidDefinition, field)
+				}
+			default:
+				text, ok := value.(string)
+				if !ok {
+					return HookHTTP{}, fmt.Errorf("%w: %s.%s must be a string", ErrInvalidDefinition, field, key)
+				}
+				switch key {
+				case "url":
+					http.URL = text
+				case "method":
+					http.Method = text
+				case "body_template":
+					http.BodyTemplate = text
+				case "secret_header":
+					http.SecretHeader = text
+				case "secret_prefix":
+					http.SecretPrefix = text
+				case "secret":
+					http.Secret = text
+				}
+			}
+		}
+	default:
+		return HookHTTP{}, fmt.Errorf("%w: %s must be a mapping", ErrInvalidDefinition, field)
+	}
+	if err := validateInlineHTTP(http, field); err != nil {
+		return HookHTTP{}, fmt.Errorf("%w: %s", ErrInvalidDefinition, err.Error())
+	}
+	return http, nil
+}
+
+// ValidateHooksMap validates a raw stored/API job hooks map: named references
+// must be non-empty and every inline http node must pass full validation
+// (including secret-reference-only rules).
+func ValidateHooksMap(hooks map[string]any) error {
+	if hooks == nil {
+		return nil
+	}
+	for key := range hooks {
+		switch key {
+		case "on_start", "on_success", "on_failure":
+		default:
+			return fmt.Errorf("%w: hooks has unknown trigger %q", ErrInvalidDefinition, key)
+		}
+	}
+	for _, trigger := range []string{"on_start", "on_success", "on_failure"} {
+		value, ok := hooks[trigger]
+		if !ok || value == nil {
+			continue
+		}
+		validateItem := func(raw any, index int) error {
+			field := fmt.Sprintf("hooks.%s[%d]", trigger, index)
+			switch item := raw.(type) {
+			case string:
+				if strings.TrimSpace(item) == "" {
+					return fmt.Errorf("%w: %s must not be empty", ErrInvalidDefinition, field)
+				}
+				return nil
+			case map[string]any:
+				for key := range item {
+					switch key {
+					case "name", "http", "enabled":
+					default:
+						return fmt.Errorf("%w: %s has unknown field %q", ErrInvalidDefinition, field, key)
+					}
+				}
+				httpRaw, ok := item["http"]
+				if !ok {
+					return fmt.Errorf("%w: %s.http is required", ErrInvalidDefinition, field)
+				}
+				httpSpec, err := parseHookHTTP(httpRaw, field+".http")
+				if err != nil {
+					return err
+				}
+				inline := &InlineHook{HTTP: httpSpec}
+				if nameRaw, ok := item["name"]; ok {
+					name, ok := nameRaw.(string)
+					if !ok {
+						return fmt.Errorf("%w: %s.name must be a string", ErrInvalidDefinition, field)
+					}
+					inline.Name = strings.TrimSpace(name)
+				}
+				if enabledRaw, ok := item["enabled"]; ok {
+					enabled, ok := enabledRaw.(bool)
+					if !ok {
+						return fmt.Errorf("%w: %s.enabled must be a boolean", ErrInvalidDefinition, field)
+					}
+					inline.Enabled = &enabled
+				}
+				return validateInlineHook(field, inline)
+			default:
+				return fmt.Errorf("%w: %s must be a string or inline http hook", ErrInvalidDefinition, field)
+			}
+		}
+		switch typed := value.(type) {
+		case string:
+			if err := validateItem(typed, 0); err != nil {
+				return err
+			}
+		case []string:
+			for i, item := range typed {
+				if err := validateItem(item, i); err != nil {
+					return err
+				}
+			}
+		case []any:
+			for i, item := range typed {
+				if err := validateItem(item, i); err != nil {
+					return err
+				}
+			}
+		default:
+			return fmt.Errorf("%w: hooks.%s must be a list", ErrInvalidDefinition, trigger)
 		}
 	}
 	return nil

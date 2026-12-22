@@ -177,6 +177,14 @@ func NewDispatcher(st Store, opts ...Option) *Dispatcher {
 	return d
 }
 
+// AllowedHosts returns the effective egress policy of the dispatcher.
+func (d *Dispatcher) AllowedHosts() AllowedHosts {
+	if d == nil {
+		return AllowedHostsExternal
+	}
+	return normalizeAllowedHosts(d.allowedHosts)
+}
+
 // newHTTPClient clones the supplied client (or starts from a fresh one),
 // refuses redirects unconditionally so a sealed secret header is never
 // forwarded to an unexpected host, and installs a hardened transport whose
@@ -344,6 +352,70 @@ func (d *Dispatcher) deliver(ctx context.Context, hookID string, trigger Trigger
 	event.Err = err
 	event.TimedOut = errors.Is(err, ErrTimeout)
 	d.record(event)
+}
+
+// DispatchConfig asynchronously delivers payload to an inline hook config.
+// The config is validated before any goroutine is spawned and the optional
+// secret is only held transiently for request construction. Delivery failures
+// are audited, never returned to the caller and never block job execution.
+func (d *Dispatcher) DispatchConfig(ctx context.Context, trigger Trigger, name string, cfg Config, secret []byte, payload Payload) error {
+	if !trigger.Valid() {
+		return fmt.Errorf("%w: %q", ErrInvalidTrigger, string(trigger))
+	}
+	normalized, err := cfg.Validate()
+	if err != nil {
+		return err
+	}
+	name = strings.TrimSpace(name)
+	if name == "" {
+		name = "inline"
+	}
+	d.mu.Lock()
+	if d.closed {
+		d.mu.Unlock()
+		return ErrClosed
+	}
+	d.inflight++
+	d.mu.Unlock()
+	go func() {
+		defer d.deliveryDone()
+		deliveryCtx, cancel := d.detach(ctx)
+		defer cancel()
+		d.deliverConfig(deliveryCtx, trigger, name, normalized, secret, payload)
+	}()
+	return nil
+}
+
+func (d *Dispatcher) deliverConfig(ctx context.Context, trigger Trigger, name string, cfg Config, secret []byte, payload Payload) {
+	start := d.now()
+	event := Event{
+		Time:     start,
+		HookID:   "inline",
+		HookName: name,
+		Trigger:  trigger,
+		RunID:    payload.RunID,
+		Status:   payload.Status,
+	}
+	result, err := d.send(ctx, cfg, payload, secret)
+	event.StatusCode = result.StatusCode
+	event.Duration = result.Duration
+	event.Err = err
+	event.TimedOut = errors.Is(err, ErrTimeout)
+	d.record(event)
+}
+
+// SendConfig performs a synchronous inline hook delivery (used by inline http
+// job steps) through the same hardened SSRF transport, timeout and concurrency
+// limits as stored hook deliveries.
+func (d *Dispatcher) SendConfig(ctx context.Context, cfg Config, secret []byte, payload Payload) (Result, error) {
+	normalized, err := cfg.Validate()
+	if err != nil {
+		return Result{}, err
+	}
+	if ctx == nil {
+		ctx = d.baseCtx
+	}
+	return d.send(ctx, normalized, payload, secret)
 }
 
 // TestHook performs a synchronous delivery for POST /api/v1/hooks/{id}/test. It

@@ -7,12 +7,22 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/haiquand/drey/internal/secret"
 )
 
 // migrateV11Data evolves the backup summary cache columns and decouples Git
 // credentials into git_providers. Every statement is guarded so re-running the
 // data hook is idempotent.
-func migrateV11Data(ctx context.Context, tx *sql.Tx) error {
+func migrateV11DataWithStore(ctx context.Context, tx *sql.Tx, s *Store) error {
+	var key *secret.Key
+	if s != nil {
+		key = s.key
+	}
+	return migrateV11Data(ctx, tx, key)
+}
+
+func migrateV11Data(ctx context.Context, tx *sql.Tx, key *secret.Key) error {
 	backupColumns := []struct {
 		name  string
 		alter string
@@ -38,7 +48,7 @@ func migrateV11Data(ctx context.Context, tx *sql.Tx) error {
 	if err := backfillBackupRunSummaries(ctx, tx); err != nil {
 		return err
 	}
-	return backfillGitProviders(ctx, tx)
+	return backfillGitProviders(ctx, tx, key)
 }
 
 func backfillBackupRunSummaries(ctx context.Context, tx *sql.Tx) error {
@@ -80,10 +90,15 @@ func backfillBackupRunSummaries(ctx context.Context, tx *sql.Tx) error {
 		if err != nil {
 			return fmt.Errorf("store: migration v11 read latest run for backup %q: %w", backupID, err)
 		}
+		trimmedSnapshot := strings.TrimSpace(snapshotID)
+		snapshotSize := int64(0)
+		if trimmedSnapshot != "" {
+			snapshotSize = summarySnapshotSize(summary)
+		}
 		if _, err := tx.ExecContext(ctx, `UPDATE backups
 			SET last_run_id = ?, last_run_status = ?, last_snapshot_id = ?, last_snapshot_size = ?, last_run_at = ?
 			WHERE id = ? AND last_run_id IS NULL`,
-			runID, strings.TrimSpace(status), strings.TrimSpace(snapshotID), summarySnapshotSize(summary), startedAt, backupID,
+			runID, strings.TrimSpace(status), trimmedSnapshot, snapshotSize, startedAt, backupID,
 		); err != nil {
 			return fmt.Errorf("store: migration v11 backfill backup %q: %w", backupID, err)
 		}
@@ -91,7 +106,7 @@ func backfillBackupRunSummaries(ctx context.Context, tx *sql.Tx) error {
 	return nil
 }
 
-func backfillGitProviders(ctx context.Context, tx *sql.Tx) error {
+func backfillGitProviders(ctx context.Context, tx *sql.Tx, key *secret.Key) error {
 	rows, err := tx.QueryContext(ctx, `SELECT id, name, repo_url, auth_type, auth_secret_sealed, created_at, updated_at
 		FROM git_syncs
 		WHERE (provider_id IS NULL OR length(trim(provider_id)) = 0)
@@ -126,6 +141,20 @@ func backfillGitProviders(ctx context.Context, tx *sql.Tx) error {
 		if err != nil {
 			return fmt.Errorf("store: migration v11 provider id: %w", err)
 		}
+		providerCiphertext := auth.ciphertext
+		if len(providerCiphertext) > 0 && key != nil {
+			// Re-seal copied sync credentials under the provider's own purpose
+			// and AAD so later sync secret rotation/clearing cannot break
+			// provider decryption.
+			plaintext, decryptErr := key.DecryptWithContext(secret.Ciphertext(providerCiphertext), gitSyncAuthSecretPurpose, auth.id)
+			if decryptErr == nil {
+				resealed, sealErr := key.EncryptWithContext(plaintext, gitProviderAuthSecretPurpose, providerID)
+				if sealErr != nil {
+					return fmt.Errorf("store: migration v11 reseal provider secret for sync %q: %w", auth.id, sealErr)
+				}
+				providerCiphertext = []byte(resealed)
+			}
+		}
 		providerName := strings.TrimSpace(auth.name)
 		if providerName == "" {
 			providerName = "git-sync-" + auth.id
@@ -157,7 +186,7 @@ func backfillGitProviders(ctx context.Context, tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO git_providers
 			(id, name, provider_type, base_url, auth_type, auth_secret_sealed, created_at, updated_at)
 			VALUES (?, ?, 'generic', ?, ?, ?, ?, ?)`,
-			providerID, name, gitProviderBaseURL(auth.repoURL), auth.authType, auth.ciphertext, createdAt, updatedAt,
+			providerID, name, gitProviderBaseURL(auth.repoURL), auth.authType, providerCiphertext, createdAt, updatedAt,
 		); err != nil {
 			return fmt.Errorf("store: migration v11 insert provider for sync %q: %w", auth.id, err)
 		}

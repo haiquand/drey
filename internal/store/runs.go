@@ -214,10 +214,14 @@ func (s *Store) FinishRun(ctx context.Context, id string, params FinishRunParams
 			return fmt.Errorf("%w: run %q is not running", ErrConflict, id)
 		}
 		if backupID.Valid {
+			snapshotSize := int64(0)
+			if snapshotID != "" {
+				snapshotSize = summarySnapshotSize(summary)
+			}
 			if _, err := tx.ExecContext(ctx, `UPDATE backups
 				SET last_run_id = ?, last_run_status = ?, last_snapshot_id = ?, last_snapshot_size = ?, last_run_at = ?
-				WHERE id = ?`,
-				id, string(params.Status), snapshotID, summarySnapshotSize(summary), startedAt, backupID.String,
+				WHERE id = ? AND (last_run_at IS NULL OR last_run_at <= ?)`,
+				id, string(params.Status), snapshotID, snapshotSize, startedAt, backupID.String, startedAt,
 			); err != nil {
 				return fmt.Errorf("store: update backup summary for run %q: %w", id, classifyError(err))
 			}

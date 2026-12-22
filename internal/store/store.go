@@ -197,7 +197,12 @@ func (s *Store) applyNextMigration(ctx context.Context) (bool, error) {
 			return false, fmt.Errorf("store: migration %d (%s): %w", m.version, m.name, err)
 		}
 	}
-	if m.data != nil {
+	switch {
+	case m.dataWithStore != nil:
+		if err := m.dataWithStore(ctx, tx, s); err != nil {
+			return false, fmt.Errorf("store: migration %d (%s) data: %w", m.version, m.name, err)
+		}
+	case m.data != nil:
 		if err := m.data(ctx, tx); err != nil {
 			return false, fmt.Errorf("store: migration %d (%s) data: %w", m.version, m.name, err)
 		}

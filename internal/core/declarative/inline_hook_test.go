@@ -78,3 +78,65 @@ jobs:
 		t.Fatalf("validate reparsed bundle error = %v", err)
 	}
 }
+
+func TestDeclarativeRejectsMalformedInlineHTTPAndLiteralSecret(t *testing.T) {
+	t.Setenv("DREY_SECRET_X", "value")
+	cases := []struct {
+		name string
+		yaml string
+	}{
+		{"step ftp", `version: 1
+jobs:
+  - name: bad-step
+    steps:
+      - id: notify
+        http:
+          url: ftp://evil.example/hook
+`},
+		{"hook literal secret", `version: 1
+jobs:
+  - name: bad-hook
+    hooks:
+      on_success:
+        - name: inline
+          http:
+            url: https://hooks.example/hook
+            secret: literal-secret
+    steps:
+      - id: approve
+        uses: approval
+`},
+		{"step userinfo", `version: 1
+jobs:
+  - name: bad-userinfo
+    steps:
+      - id: notify
+        http:
+          url: https://user:pass@hooks.example/hook
+`},
+		{"hook bad method", `version: 1
+jobs:
+  - name: bad-method
+    hooks:
+      on_success:
+        - name: inline
+          http:
+            url: https://hooks.example/hook
+            method: DELETE
+    steps:
+      - id: approve
+        uses: approval
+`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			bundle, _, err := declarative.ParseDocumentWithOptions("bundle.yaml", []byte(tc.yaml), declarative.ValidationOptions{})
+			if err == nil {
+				err = declarative.ValidateBundleWithOptions(context.Background(), bundle, declarative.ValidationOptions{})
+			}
+			if err == nil {
+				t.Fatalf("declarative validation accepted malformed document:\n%s", tc.yaml)
+			}
+		})
+	}
+}

@@ -665,8 +665,8 @@ func (HTTPActionSpec) ValidateParams(with map[string]any) error {
 	if !ok {
 		return fmt.Errorf("%w: action http requires with.http inline definition", ErrInvalidDefinition)
 	}
-	if _, ok := raw.(map[string]any); !ok {
-		return fmt.Errorf("%w: with.http must be a mapping", ErrInvalidDefinition)
+	if _, err := parseHookHTTP(raw, "with.http"); err != nil {
+		return err
 	}
 	return nil
 }

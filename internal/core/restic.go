@@ -334,13 +334,14 @@ func (r *Runner) snapshots(ctx context.Context, repo Repository, opts SnapshotsO
 	if waitErr == nil || status == StatusCompletedWithWarnings {
 		var snapshots []Snapshot
 		trimmed := strings.TrimSpace(stdout)
-		if trimmed != "" {
-			if err := json.Unmarshal([]byte(trimmed), &snapshots); err != nil {
-				result.Status = StatusFailed
-				runErr = fmt.Errorf("%s: parse restic snapshots JSON: %w", op, err)
-			} else {
-				result.Snapshots = snapshots
-			}
+		if trimmed == "" {
+			result.Status = StatusFailed
+			runErr = fmt.Errorf("%s: parse restic snapshots JSON: empty output", op)
+		} else if err := json.Unmarshal([]byte(trimmed), &snapshots); err != nil {
+			result.Status = StatusFailed
+			runErr = fmt.Errorf("%s: parse restic snapshots JSON: %w", op, err)
+		} else {
+			result.Snapshots = snapshots
 		}
 	}
 	r.finishRun(repo, &result.CommandResult, "", runErr)

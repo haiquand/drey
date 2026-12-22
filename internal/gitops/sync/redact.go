@@ -99,6 +99,16 @@ func redactNestedSOPSValue(value any) any {
 			out[i] = redactNestedSOPSValue(item)
 		}
 		return out
+	case map[string]string:
+		out := make(map[string]string, len(typed))
+		for key, item := range typed {
+			if isSecretFieldKey(key) || strings.EqualFold(strings.TrimSpace(key), "message") {
+				out[key] = "***"
+				continue
+			}
+			out[key] = item
+		}
+		return out
 	case []string:
 		// String-only lists such as paths/tags remain readable.
 		return typed

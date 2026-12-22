@@ -354,6 +354,10 @@ func (s *Server) createGitSync(ctx context.Context, in *createGitSyncInput) (*gi
 			authType = store.GitSyncAuthNone
 		}
 	}
+	if provider != nil {
+		// A bound provider is authoritative for runtime credentials.
+		authType = provider.AuthType
+	}
 	if err := validateGitSyncAuthType(authType); err != nil {
 		return nil, err
 	}
@@ -373,7 +377,8 @@ func (s *Server) createGitSync(ctx context.Context, in *createGitSyncInput) (*gi
 		return nil, err
 	}
 	authSecret := strings.TrimSpace(in.Body.AuthSecret)
-	if authType == store.GitSyncAuthToken && authSecret == "" && (provider == nil || !provider.HasAuthSecret) {
+	providerHasSecret := provider != nil && provider.AuthType == store.GitSyncAuthToken && provider.HasAuthSecret
+	if authType == store.GitSyncAuthToken && authSecret == "" && !providerHasSecret {
 		return nil, huma.Error400BadRequest("auth_secret is required when auth_type is token (or bind a provider with a stored secret)")
 	}
 	webhookSecret, err := generateWebhookSecret()
@@ -521,6 +526,12 @@ func (s *Server) updateGitSync(ctx context.Context, in *updateGitSyncInput) (*gi
 			configChanged = true
 		}
 	}
+	if effectiveProvider != nil {
+		effectiveAuthType = effectiveProvider.AuthType
+		if in.Body.AuthType != nil && *params.AuthType != effectiveAuthType {
+			params.AuthType = &effectiveAuthType
+		}
+	}
 	if err := validateGitSyncAuthType(effectiveAuthType); err != nil {
 		return nil, err
 	}
@@ -553,7 +564,7 @@ func (s *Server) updateGitSync(ctx context.Context, in *updateGitSyncInput) (*gi
 			configChanged = true
 		}
 	}
-	providerHasSecret := effectiveProvider != nil && effectiveProvider.HasAuthSecret
+	providerHasSecret := effectiveProvider != nil && effectiveAuthType == store.GitSyncAuthToken && effectiveProvider.HasAuthSecret
 	if effectiveAuthType == store.GitSyncAuthToken && !effectiveHasSecret && !providerHasSecret {
 		return nil, huma.Error400BadRequest("auth_secret is required when auth_type is token (or bind a provider with a stored secret)")
 	}

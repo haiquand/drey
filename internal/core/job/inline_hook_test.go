@@ -145,3 +145,102 @@ func TestHooksFromMapRoundTripsInlineHooks(t *testing.T) {
 		t.Fatalf("HooksMapFromLists round-trip = %#v", rendered)
 	}
 }
+
+func TestInlineHTTPValidationRejectsMalformedHooksAndSteps(t *testing.T) {
+	cases := []struct {
+		name string
+		http string
+	}{
+		{"ftp scheme", "url: ftp://example.com/hook"},
+		{"missing host", "url: https:///hook"},
+		{"userinfo", "url: https://user:pass@example.com/hook"},
+		{"bad method", "url: https://example.com/hook\n        method: DELETE"},
+		{"header newline", "url: https://example.com/hook\n        headers:\n          X-Test: \"bad\\nvalue\""},
+		{"reserved secret header", "url: https://example.com/hook\n        secret_header: X-Secret\n        headers:\n          X-Secret: value"},
+		{"literal secret", "url: https://example.com/hook\n        secret: literal-inline-secret"},
+		{"invalid secret env", "url: https://example.com/hook\n        secret: env://DREY_MASTER_KEY"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name+"/hook", func(t *testing.T) {
+			yamlDoc := "version: 1\nname: invalid-inline\nhooks:\n  on_success:\n    - name: inline\n      http:\n        " + strings.ReplaceAll(tc.http, "\n", "\n        ") + "\nsteps:\n  - id: a\n    uses: approval\n"
+			if err := job.LintYAML([]byte(yamlDoc)); err == nil {
+				t.Fatalf("LintYAML accepted malformed inline hook:\n%s", yamlDoc)
+			}
+		})
+		t.Run(tc.name+"/step", func(t *testing.T) {
+			yamlDoc := "version: 1\nname: invalid-inline-step\nsteps:\n  - id: notify\n    http:\n      " + strings.ReplaceAll(tc.http, "\n", "\n      ") + "\n"
+			if err := job.LintYAML([]byte(yamlDoc)); err == nil {
+				t.Fatalf("LintYAML accepted malformed inline step:\n%s", yamlDoc)
+			}
+			// Direct JSON-style definition compilation enforces the same rules.
+			params := map[string]any{"http": map[string]any{
+				"url": "https://example.com/hook",
+			}}
+			if tc.name == "ftp scheme" {
+				params["http"].(map[string]any)["url"] = "ftp://example.com/hook"
+			}
+			if tc.name == "literal secret" {
+				params["http"].(map[string]any)["secret"] = "literal-inline-secret"
+			}
+			if tc.name == "bad method" {
+				params["http"].(map[string]any)["method"] = "DELETE"
+			}
+			if tc.name == "userinfo" {
+				params["http"].(map[string]any)["url"] = "https://user:pass@example.com/hook"
+			}
+			if tc.name == "header newline" {
+				params["http"].(map[string]any)["headers"] = map[string]any{"X-Test": "bad\nvalue"}
+			}
+			if tc.name == "reserved secret header" {
+				params["http"].(map[string]any)["secret_header"] = "X-Secret"
+				params["http"].(map[string]any)["headers"] = map[string]any{"X-Secret": "value"}
+			}
+			if tc.name == "missing host" {
+				params["http"].(map[string]any)["url"] = "https:///hook"
+			}
+			if tc.name == "invalid secret env" {
+				params["http"].(map[string]any)["secret"] = "env://DREY_MASTER_KEY"
+			}
+			if tc.name == "ftp scheme" || tc.name == "literal secret" || tc.name == "bad method" || tc.name == "userinfo" ||
+				tc.name == "header newline" || tc.name == "reserved secret header" || tc.name == "missing host" || tc.name == "invalid secret env" {
+				def := map[string]any{"steps": []any{map[string]any{"id": "notify", "action": "http", "params": params}}}
+				if err := job.Validate(def); err == nil {
+					t.Fatalf("job.Validate accepted malformed http definition: %#v", def)
+				}
+			}
+		})
+	}
+	// Env reference is accepted.
+	valid := "version: 1\nname: valid-inline\nsteps:\n  - id: notify\n    http:\n      url: https://example.com/hook\n      method: post\n      secret: env://DREY_SECRET_INLINE_OK\n"
+	if err := job.LintYAML([]byte(valid)); err != nil {
+		t.Fatalf("LintYAML rejected valid env:// inline step: %v", err)
+	}
+}
+
+func TestValidateHooksMapRejectsLiteralInlineSecret(t *testing.T) {
+	valid := map[string]any{
+		"on_start": []any{},
+		"on_success": []any{
+			"named-hook-id",
+			map[string]any{
+				"name": "inline",
+				"http": map[string]any{
+					"url":    "https://example.com/hook",
+					"secret": "env://DREY_SECRET_VALID",
+				},
+			},
+		},
+		"on_failure": []any{},
+	}
+	if err := job.ValidateHooksMap(valid); err != nil {
+		t.Fatalf("ValidateHooksMap(valid) error = %v", err)
+	}
+	invalid := map[string]any{
+		"on_success": []any{map[string]any{
+			"http": map[string]any{"url": "https://example.com/hook", "secret": "plaintext-secret"},
+		}},
+	}
+	if err := job.ValidateHooksMap(invalid); err == nil {
+		t.Fatal("ValidateHooksMap accepted literal inline secret")
+	}
+}

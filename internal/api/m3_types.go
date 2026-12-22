@@ -76,13 +76,64 @@ type updateJobRequest struct {
 	ManagedBy  *string          `json:"managed_by,omitempty"`
 }
 
+func redactInlineHTTPSecrets(value any) any {
+	switch typed := value.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(typed))
+		for key, item := range typed {
+			if key == "http" {
+				switch httpMap := item.(type) {
+				case map[string]any:
+					httpCopy := make(map[string]any, len(httpMap))
+					for hk, hv := range httpMap {
+						if hk == "secret" {
+							continue
+						}
+						httpCopy[hk] = redactInlineHTTPSecrets(hv)
+					}
+					out[key] = httpCopy
+					continue
+				case map[string]string:
+					httpCopy := make(map[string]any, len(httpMap))
+					for hk, hv := range httpMap {
+						if hk == "secret" {
+							continue
+						}
+						httpCopy[hk] = hv
+					}
+					out[key] = httpCopy
+					continue
+				}
+			}
+			out[key] = redactInlineHTTPSecrets(item)
+		}
+		return out
+	case []any:
+		out := make([]any, len(typed))
+		for i, item := range typed {
+			out[i] = redactInlineHTTPSecrets(item)
+		}
+		return out
+	case []string:
+		return append([]string(nil), typed...)
+	case map[string]string:
+		out := make(map[string]string, len(typed))
+		for key, item := range typed {
+			out[key] = item
+		}
+		return out
+	default:
+		return value
+	}
+}
+
 func toJobResponse(proc *store.Job) jobResponse {
 	return jobResponse{
 		ID:         proc.ID,
 		Name:       proc.Name,
 		Mode:       string(proc.Mode),
-		Definition: proc.Definition,
-		Hooks:      proc.Hooks,
+		Definition: redactInlineHTTPSecrets(proc.Definition).(map[string]any),
+		Hooks:      redactInlineHTTPSecrets(proc.Hooks).(map[string]any),
 		Schedule:   toScheduleResponse(&proc.Schedule),
 		ManagedBy:  proc.ManagedBy,
 		CreatedAt:  proc.CreatedAt,

@@ -640,6 +640,52 @@ func TestRemoteRunEventLogsConvergeIntoRunLogsWhenResultOutputOmitted(t *testing
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for remote run result")
 	}
+
+	// When both streamed run.event lines and run.result.output exist, merge
+	// rather than discard the streamed events.
+	runWithBoth := env.createRun(env.agent.ID)
+	doneBoth := make(chan RunOutcome, 1)
+	go func() {
+		out, _ := env.hub.RunBackup(context.Background(), RunRequest{
+			RunID: runWithBoth.ID, AgentID: env.agent.ID, RepoID: env.repo.ID,
+			Operation: "backup", Sources: []string{"/remote/data"},
+		})
+		doneBoth <- out
+	}()
+	dispatchFrameBoth := env.read(conn, 3*time.Second)
+	if dispatchFrameBoth.Type != agentproto.FrameRunDispatch {
+		t.Fatalf("dispatch frame type = %q", dispatchFrameBoth.Type)
+	}
+	dispatchBoth, err := agentproto.DecodePayload[agentproto.RunDispatchPayload](dispatchFrameBoth)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.write(conn, agentproto.FrameRunEvent, agentproto.RunEventPayload{
+		RunID: runWithBoth.ID, Type: "run.event", Message: "streamed-event-line",
+	})
+	time.Sleep(10 * time.Millisecond)
+	env.write(conn, agentproto.FrameRunResult, agentproto.RunResultPayload{
+		RunID: runWithBoth.ID, Status: "completed", ExitCode: 0, SnapshotID: "snap-both",
+		Output: "result-output-line token=" + dispatchBoth.RepoAuth.Token,
+	})
+	select {
+	case out := <-doneBoth:
+		if out.Status != store.RunStatusCompleted {
+			t.Fatalf("outcome status = %q", out.Status)
+		}
+		entry, err := env.store.GetRunLog(context.Background(), runWithBoth.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(entry.Content, "result-output-line") || !strings.Contains(entry.Content, "streamed-event-line") {
+			t.Fatalf("merged remote run log = %q, want both result and streamed event lines", entry.Content)
+		}
+		if strings.Contains(entry.Content, dispatchBoth.RepoAuth.Token) {
+			t.Fatalf("merged remote run log leaked token: %q", entry.Content)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for merged remote run result")
+	}
 }
 
 func TestDisconnectCleanupInterruptsRunRevokesTokenAndReleasesLock(t *testing.T) {
