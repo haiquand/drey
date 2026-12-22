@@ -23,7 +23,7 @@
 	import { Switch } from '$lib/components/ui/switch';
 	import { Badge } from '$lib/components/ui/badge';
 	import { i18n } from '$lib/i18n/index.svelte';
-	import { mockBackupsApi as api } from '$lib/mock/backups';
+	import { backupsV3Api as api } from '$lib/backups/v3/client';
 	import {
 		isGitOpsManaged,
 		type BackupRecord,

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { MockBackupsApi } from '../src/lib/mock/backups';
-import { MockAuthError, mockAuthApi, resetMockAuth, seedMockOwner } from '../src/lib/mock/auth';
+import { MockBackupsApi } from './fixtures/mock/backups';
+import { MockAuthError, mockAuthApi, resetMockAuth, seedMockOwner } from './fixtures/mock/auth';
 import { ApiError, isGitOpsManaged, isUiEditable } from '../src/lib/backups/v3/model';
 import { isPausedForSchedule, resolveBackupDisplayStatus } from '../src/lib/backups/v3/status';
 import {
@@ -44,7 +44,7 @@ import {
 
 const FIXED_NOW = Date.UTC(2026, 11, 22, 13, 0, 0);
 
-describe('Backups V3 mock API contract', () => {
+describe('Backups V3 test fixture contract', () => {
 	let api: MockBackupsApi;
 
 	beforeEach(() => {
@@ -214,7 +214,7 @@ describe('Backups V3 mock API contract', () => {
 	});
 });
 
-describe('Mock owner auth frozen contract', () => {
+describe('Owner auth test fixture contract', () => {
 	beforeEach(() => {
 		resetMockAuth();
 	});

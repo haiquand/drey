@@ -348,12 +348,14 @@ describe('authenticated snapshot file download', () => {
 		expect(harness.revokeObjectURL).toHaveBeenCalledWith('blob:snapshot-file');
 	});
 
-	it('refuses to download without a stored token', async () => {
-		const harness = downloadDeps(new Response('never'));
-		await expect(downloadSnapshotFile(TARGET, null, harness.deps)).rejects.toThrow(
-			'Sign in again to download snapshot files.'
-		);
-		expect(harness.fetchMock).not.toHaveBeenCalled();
+	it('uses the cookie session when no legacy bearer token is stored', async () => {
+		const harness = downloadDeps(new Response('cookie-session-bytes', { status: 200 }));
+		const result = await downloadSnapshotFile(TARGET, null, harness.deps);
+		expect(harness.fetchMock).toHaveBeenCalledOnce();
+		const [, init] = harness.fetchMock.mock.calls[0];
+		expect(init?.credentials).toBe('include');
+		expect(init?.headers).not.toHaveProperty('Authorization');
+		expect(result.size).toBe(20);
 	});
 
 	it('surfaces problem details and never creates an object URL on failure', async () => {

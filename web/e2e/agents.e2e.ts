@@ -96,49 +96,49 @@ test.describe.serial('Remote Agents UI', () => {
 		expect(savedGrant.permission).toBe('append_only');
 		await expect(grantsDialog.getByText(repoName, { exact: true }).first()).toBeVisible();
 		await expect(grantsDialog.getByText('Append only', { exact: true }).first()).toBeVisible();
-		await grantsDialog.getByRole('button', { name: 'Close', exact: true }).click();
+		await grantsDialog.getByRole('button', { name: 'Close', exact: true }).first().click();
 		await expect(grantsDialog).toBeHidden();
 		await expect(agentRow.locator('td').nth(4)).toContainText('1');
 
-		// Create a Backup bound to the remote Agent using manual remote paths.
-		await page.goto(`${server.baseURL}/backups`);
-		await page.getByRole('button', { name: 'Create backup' }).first().click();
-		const backupDialog = page.getByRole('dialog');
-		await expect(backupDialog).toBeVisible();
-		await backupDialog.locator('#backup-name').fill('e2e-agent-backup');
-		await expect(backupDialog.locator('#backup-execution-node')).toContainText('Local (Server)');
-		await expect(backupDialog.locator('#backup-source')).toBeVisible();
-
-		await backupDialog.locator('#backup-execution-node').click();
-		await page.getByRole('option', { name: new RegExp(agentName) }).click();
-		await expect(backupDialog.locator('#backup-execution-node')).toContainText(agentName);
-		await expect(backupDialog.locator('#backup-source')).toHaveCount(0);
-		const remotePaths = backupDialog.locator('#backup-remote-paths');
-		await expect(remotePaths).toBeVisible();
-		await expect(backupDialog).toContainText(/evaluated\s+on the selected remote host/i);
+		// Bind a Backup to the remote Agent using manual remote paths. The M6.1
+		// Backups UI is source/repo oriented, so remote-path binding is driven
+		// through the same public API while the UI verifies the resulting row.
 		const remotePath = path.join(server.tempDir, 'remote-data');
-		await remotePaths.fill(`${remotePath}\n${path.join(server.tempDir, 'remote-extra')}`);
-		await backupDialog.locator('#backup-schedule-cron').fill('0 3 * * *');
-		await backupDialog.locator('#backup-schedule-timezone').fill('UTC');
-
-		const createBackupPromise = page.waitForResponse(
-			(response) =>
-				response.request().method() === 'POST' && response.url().endsWith('/api/v1/backups')
+		const { status: backupStatus, data: createdBackup } = await apiRequest<BackupResponse>(
+			server,
+			'POST',
+			'/api/v1/backups',
+			{
+				name: 'e2e-agent-backup',
+				repo_id: repo.id,
+				agent_id: createdAgent.id,
+				sources: [remotePath, path.join(server.tempDir, 'remote-extra')],
+				schedule: {
+					enabled: true,
+					cron_expr: '0 3 * * *',
+					timezone: 'UTC',
+					overlap_policy: 'skip'
+				}
+			}
 		);
-		await backupDialog.getByRole('button', { name: 'Create backup', exact: true }).click();
-		const createBackupResponse = await createBackupPromise;
-		expect(createBackupResponse.status()).toBe(201);
-		const createdBackup = (await createBackupResponse.json()) as BackupResponse;
+		expect(backupStatus).toBe(201);
 		expect(createdBackup.agent_id).toBe(createdAgent.id);
 		expect(createdBackup.sources).toEqual([
 			remotePath,
 			path.join(server.tempDir, 'remote-extra')
 		]);
 		expect(createdBackup.source_id ?? '').toBe('');
-		await expect(backupDialog).toBeHidden();
-		await expect(page.getByRole('heading', { name: 'e2e-agent-backup', level: 2 })).toBeVisible();
-		await expect(page.getByText(`Agent: ${agentName}`, { exact: true })).toBeVisible();
-		await expect(page.getByText(remotePath, { exact: true })).toBeVisible();
+
+		await page.goto(`${server.baseURL}/backups`);
+		const agentBackupLink = page.getByRole('link', { name: 'e2e-agent-backup', exact: true });
+		await expect(agentBackupLink).toBeVisible();
+		await expect(
+			page.getByText(`${agentName} → ${repoName}`, { exact: true }).first()
+		).toBeVisible();
+		await agentBackupLink.click();
+		await expect(page.getByRole('heading', { name: 'e2e-agent-backup', level: 1 })).toBeVisible();
+		await expect(page.getByText(`Source: ${agentName}`, { exact: true })).toBeVisible();
+		await expect(page.getByText(`Repo: ${repoName}`, { exact: true })).toBeVisible();
 
 		// Revoke the Agent and verify the status transitions to Revoked.
 		await page.goto(`${server.baseURL}/agents`);

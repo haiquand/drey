@@ -63,6 +63,7 @@ export const en = {
 	'auth.error.notInitialized': 'Initial setup is required before signing in.',
 	'auth.error.network': 'Cannot reach the control plane. Check the connection and try again.',
 	'auth.error.generic': 'Authentication failed. Please try again.',
+	'auth.error.logoutFailed': 'Could not reach the control plane to sign out. Local session cleared.',
 
 	'backups.list.title': 'Backups',
 	'backups.list.subtitle':

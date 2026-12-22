@@ -1,8 +1,8 @@
 /**
- * Isolated Mock Backups V3 API matching the frozen contract in M6.1 spec §3.2.
+ * Test-only in-memory Backups V3 fixture matching the frozen contract.
  *
- * Wave 2 replaces this adapter with the generated OpenAPI client. Nothing in
- * `$lib/backups/v3` imports the mock directly, and `schema.d.ts` is untouched.
+ * Production pages use the real generated OpenAPI adapter in
+ * `src/lib/backups/v3/client.ts`; nothing under `src/lib` imports this fixture.
  */
 import { ApiError } from '$lib/backups/v3/model';
 import type {

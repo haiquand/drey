@@ -73,6 +73,26 @@ func startDreyServer(t *testing.T, resticBin string) *serverProcess {
 // DREY_ALLOW_INIT_NONEMPTY_DIR=true).
 func startDreyServerWithEnv(t *testing.T, resticBin string, extraEnv ...string) *serverProcess {
 	t.Helper()
+	return startDreyServerWithOptions(t, resticBin, serverStartOptions{extraEnv: extraEnv})
+}
+
+// startDreyServerWithoutAdminToken starts the server with owner auth only
+// (no DREY_ADMIN_TOKEN / DREY_ADMIN_TOKEN_FILE compatibility bypass).
+func startDreyServerWithoutAdminToken(t *testing.T, resticBin string, extraEnv ...string) *serverProcess {
+	t.Helper()
+	return startDreyServerWithOptions(t, resticBin, serverStartOptions{
+		extraEnv:          extraEnv,
+		withoutAdminToken: true,
+	})
+}
+
+type serverStartOptions struct {
+	extraEnv          []string
+	withoutAdminToken bool
+}
+
+func startDreyServerWithOptions(t *testing.T, resticBin string, opts serverStartOptions) *serverProcess {
+	t.Helper()
 
 	root := repositoryRoot(t)
 	bin := filepath.Join(root, "bin", "drey-server")
@@ -99,7 +119,6 @@ func startDreyServerWithEnv(t *testing.T, resticBin string, extraEnv ...string) 
 	serverEnv := []string{
 		"DREY_DATA_DIR=" + dataDir,
 		"DREY_MASTER_KEY=" + smokeMasterKey,
-		"DREY_ADMIN_TOKEN=" + smokeAdminToken,
 		"DREY_LISTEN=" + addr,
 		"DREY_RESTIC_PATH=" + resticBin,
 		"DREY_BROWSE_ROOTS=" + browseRoot,
@@ -107,7 +126,10 @@ func startDreyServerWithEnv(t *testing.T, resticBin string, extraEnv ...string) 
 		"HOME=" + homeDir,
 		"RESTIC_CACHE_DIR=" + cacheDir,
 	}
-	serverEnv = append(serverEnv, extraEnv...)
+	if !opts.withoutAdminToken {
+		serverEnv = append(serverEnv, "DREY_ADMIN_TOKEN="+smokeAdminToken)
+	}
+	serverEnv = append(serverEnv, opts.extraEnv...)
 	cmd.Env = append(filteredEnv("DREY_", "RESTIC_", "SOPS_", "HOME"), serverEnv...)
 	cmd.Stdout = logs
 	cmd.Stderr = logs

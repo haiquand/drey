@@ -1,24 +1,68 @@
-import { setUnauthorizedHandler } from './api/client';
-import { clearStoredToken, getStoredToken, setStoredToken } from './api/token';
-import { MockAuthError, mockAuthApi } from '$lib/mock/auth';
+import { api, setUnauthorizedHandler } from './api/client';
+import type { components } from './api/schema';
+import { clearStoredToken, getStoredToken } from './api/token';
+
+type ErrorModel = components['schemas']['ErrorModel'];
+type AuthStatus = components['schemas']['AuthStatusResponse'];
+type AuthSession = components['schemas']['AuthSessionResponse'];
+
+interface AuthApiResult<T> {
+	data?: T;
+	error?: unknown;
+	response: Response;
+}
+
+class AuthApiError extends Error {
+	status: number;
+
+	constructor(message: string, status: number) {
+		super(message);
+		this.name = 'AuthApiError';
+		this.status = status;
+	}
+}
+
+function problemMessage(error: unknown, status: number): string {
+	const problem = error as ErrorModel | undefined;
+	if (problem && typeof problem === 'object') {
+		if (typeof problem.detail === 'string' && problem.detail.trim()) return problem.detail;
+		if (typeof problem.title === 'string' && problem.title.trim()) return problem.title;
+	}
+	return `Request failed with HTTP ${status}.`;
+}
+
+function unwrap<T>(result: AuthApiResult<T>): T {
+	if (result.error || !result.response.ok || result.data === undefined) {
+		throw new AuthApiError(
+			problemMessage(result.error, result.response.status),
+			result.response.status
+		);
+	}
+	return result.data;
+}
 
 function errorCodeFor(error: unknown): string {
-	if (error instanceof MockAuthError) {
+	if (error instanceof AuthApiError) {
 		if (error.status === 409) return 'auth.error.alreadyInitialized';
 		if (error.status === 401) return 'auth.error.invalidCredentials';
 		const message = error.message.toLowerCase();
 		if (message.includes('password')) return 'auth.error.passwordTooShort';
 		if (message.includes('username')) return 'auth.error.usernameRequired';
+		if (error.status === 400) return 'auth.error.generic';
+		if (error.status >= 500) return 'auth.error.generic';
 		return 'auth.error.generic';
 	}
 	return 'auth.error.network';
 }
 
 class AuthStore {
+	/** Legacy bearer compatibility slot; cookie sessions stay HttpOnly. */
 	token = $state<string | null>(null);
 	loading = $state(true);
 	error = $state<string | null>(null);
 	initialized = $state(false);
+	authEnabled = $state(false);
+	tokenAuthConfigured = $state(false);
 	authenticated = $state(false);
 	username = $state('');
 
@@ -37,11 +81,13 @@ class AuthStore {
 			stored = null;
 		}
 		try {
-			const status = await mockAuthApi.status(stored);
+			const status: AuthStatus = unwrap(await api.GET('/api/v1/auth/status'));
 			this.initialized = status.initialized;
+			this.authEnabled = status.auth_enabled;
+			this.tokenAuthConfigured = status.token_auth_configured;
 			this.authenticated = status.authenticated;
 			this.username = status.username;
-			this.token = status.authenticated ? stored : null;
+			this.token = null;
 			if (!status.authenticated && stored) {
 				try {
 					clearStoredToken();
@@ -62,15 +108,16 @@ class AuthStore {
 		this.loading = true;
 		this.error = null;
 		try {
-			const session = await mockAuthApi.setup({ username, password });
-			try {
-				setStoredToken(session.token);
-			} catch {
-				// In-memory session still works when storage is denied.
-			}
-			this.token = session.token;
+			const session: AuthSession = unwrap(
+				await api.POST('/api/v1/auth/setup', {
+					body: { username, password }
+				})
+			);
+			this.clearLegacyToken();
+			this.token = null;
 			this.username = session.username;
 			this.initialized = true;
+			this.authEnabled = true;
 			this.authenticated = true;
 			return true;
 		} catch (error) {
@@ -85,15 +132,16 @@ class AuthStore {
 		this.loading = true;
 		this.error = null;
 		try {
-			const session = await mockAuthApi.login({ username, password });
-			try {
-				setStoredToken(session.token);
-			} catch {
-				// In-memory session still works when storage is denied.
-			}
-			this.token = session.token;
+			const session: AuthSession = unwrap(
+				await api.POST('/api/v1/auth/login', {
+					body: { username, password }
+				})
+			);
+			this.clearLegacyToken();
+			this.token = null;
 			this.username = session.username;
 			this.initialized = true;
+			this.authEnabled = true;
 			this.authenticated = true;
 			return true;
 		} catch (error) {
@@ -104,27 +152,45 @@ class AuthStore {
 		}
 	}
 
-	logout(): void {
-		const current = this.token;
-		this.token = null;
+	async logout(): Promise<void> {
+		const wasAuthenticated = this.authenticated || this.token !== null;
 		this.error = null;
-		this.authenticated = false;
-		this.username = '';
+		try {
+			if (wasAuthenticated) {
+				const result = await api.POST('/api/v1/auth/logout');
+				if ((result.error || !result.response.ok) && result.response.status !== 401) {
+					this.error = 'auth.error.logoutFailed';
+				}
+			}
+		} catch {
+			if (wasAuthenticated) this.error = 'auth.error.logoutFailed';
+		} finally {
+			// Clear local state only after the server cookie-clearing response
+			// settles so layout navigation cannot race an in-flight logout.
+			this.token = null;
+			this.authenticated = false;
+			this.username = '';
+			this.loading = false;
+			this.clearLegacyToken();
+		}
+	}
+
+	private clearLegacyToken(): void {
 		try {
 			clearStoredToken();
 		} catch {
 			// Storage can be denied; the in-memory session is still cleared above.
 		}
-		void mockAuthApi.logout(current).catch(() => {});
 	}
 
 	private onUnauthorized(): void {
 		this.token = null;
 		this.loading = false;
 		this.authenticated = false;
+		this.username = '';
 		this.error = null;
+		this.clearLegacyToken();
 	}
 }
 
 export const auth = new AuthStore();
-

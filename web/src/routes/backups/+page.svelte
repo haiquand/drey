@@ -15,7 +15,7 @@
 	import * as Tooltip from '$lib/components/ui/tooltip';
 	import * as Alert from '$lib/components/ui/alert';
 	import { i18n } from '$lib/i18n/index.svelte';
-	import { mockBackupsApi as api } from '$lib/mock/backups';
+	import { backupsV3Api as api } from '$lib/backups/v3/client';
 	import {
 		isGitOpsManaged,
 		type BackupDisplayStatus,
@@ -101,11 +101,19 @@
 		filter === 'all' ? backups : backups.filter((backup) => effectiveStatus(backup) === filter)
 	);
 
+	// Mirrors backend `countScheduledBackupScopes`: only active schedules
+	// (`enabled && cron_expr != ""`) are affected by global pause/resume.
+	const activeScheduled = $derived(
+		backups.filter(
+			(backup) =>
+				Boolean(backup.schedule?.enabled) && (backup.schedule?.cron_expr ?? '').trim() !== ''
+		)
+	);
 	const uiManagedCount = $derived(
-		backups.filter((backup) => !isGitOpsManaged(backup.managed_by)).length
+		activeScheduled.filter((backup) => !isGitOpsManaged(backup.managed_by)).length
 	);
 	const gitopsCount = $derived(
-		backups.filter((backup) => isGitOpsManaged(backup.managed_by)).length
+		activeScheduled.filter((backup) => isGitOpsManaged(backup.managed_by)).length
 	);
 
 	async function refresh(): Promise<void> {

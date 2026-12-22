@@ -124,6 +124,8 @@ export const test = base.extend<
 		serverDeclarativeYAML: DreyServer;
 		serverAllowNonEmptyInit: DreyServer;
 		serverGitOps: DreyServer;
+		serverOwnerAuth: DreyServer;
+		serverBackupsV3: DreyServer;
 	}
 >({
 	server: [
@@ -180,16 +182,65 @@ export const test = base.extend<
 			}
 		},
 		{ scope: 'worker' }
+	],
+	serverOwnerAuth: [
+		async ({}, use) => {
+			const { server, cleanup } = await launchServer({ DREY_ADMIN_TOKEN: '' });
+			try {
+				await use(server);
+			} finally {
+				await cleanup();
+			}
+		},
+		{ scope: 'worker' }
+	],
+	serverBackupsV3: [
+		async ({}, use) => {
+			const { server, cleanup } = await launchServer();
+			try {
+				await use(server);
+			} finally {
+				await cleanup();
+			}
+		},
+		{ scope: 'worker' }
 	]
 });
 
 export { expect };
 
+export const OWNER_USERNAME = 'owner';
+export const OWNER_PASSWORD = 'drey-e2e-owner-123';
+
+/** Initialises the single owner account through the public setup endpoint. */
+export async function ensureOwner(
+	server: DreyServer,
+	username = OWNER_USERNAME,
+	password = OWNER_PASSWORD
+): Promise<void> {
+	const response = await fetch(`${server.baseURL}/api/v1/auth/setup`, {
+		method: 'POST',
+		headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify({ username, password })
+	});
+	if (response.status !== 200 && response.status !== 409) {
+		const body = await response.text().catch(() => '');
+		throw new Error(`owner setup failed with HTTP ${response.status}: ${body}`);
+	}
+}
+
 export async function login(page: import('@playwright/test').Page, server: DreyServer): Promise<void> {
+	await ensureOwner(server);
 	await page.goto(server.baseURL);
-	await page.locator('#admin-token').fill(server.adminToken);
-	await page.getByRole('button', { name: 'Sign in', exact: true }).click();
-	await expect(page.getByRole('heading', { name: 'Overview', level: 1 })).toBeVisible();
+	const loginField = page.locator('#login-username');
+	const overviewHeading = page.getByRole('heading', { name: 'Overview', level: 1 });
+	await expect(loginField.or(overviewHeading)).toBeVisible();
+	if (await loginField.isVisible().catch(() => false)) {
+		await loginField.fill(OWNER_USERNAME);
+		await page.locator('#login-password').fill(OWNER_PASSWORD);
+		await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+	}
+	await expect(overviewHeading).toBeVisible();
 }
 
 export async function apiRequest<T>(

@@ -186,17 +186,32 @@ describe('authenticated SSE stream', () => {
 		expect(events[1].status).toBe('completed_with_warnings');
 	});
 
-	it('refuses to stream without a stored token', async () => {
-		const fetchMock = vi.fn();
-		await expect(
-			streamRunEvents({
-				runID: 'run-1',
-				token: null,
-				fetchImpl: fetchMock as unknown as typeof fetch,
-				onEvent: vi.fn()
-			})
-		).rejects.toThrow('Sign in again to stream run events.');
-		expect(fetchMock).not.toHaveBeenCalled();
+	it('uses the cookie session without a bearer header when no legacy token is stored', async () => {
+		const body = new ReadableStream<Uint8Array>({
+			start(controller) {
+				controller.enqueue(
+					encoder.encode(
+						'event: run.completed\ndata: {"type":"run.completed","status":"completed","run_id":"run-1"}\n\n'
+					)
+				);
+				controller.close();
+			}
+		});
+		const fetchMock = vi.fn(
+			async (_input: RequestInfo | URL, _init?: RequestInit) => new Response(body, { status: 200 })
+		);
+		const events: RunEvent[] = [];
+		await streamRunEvents({
+			runID: 'run-1',
+			token: null,
+			fetchImpl: fetchMock as unknown as typeof fetch,
+			onEvent: (event) => events.push(event)
+		});
+		expect(fetchMock).toHaveBeenCalledOnce();
+		const [, init] = fetchMock.mock.calls[0];
+		expect(init?.credentials).toBe('include');
+		expect(init?.headers).not.toHaveProperty('Authorization');
+		expect(events.map((event) => event.type)).toEqual(['run.completed']);
 	});
 
 	it('surfaces problem details from a failed stream response', async () => {

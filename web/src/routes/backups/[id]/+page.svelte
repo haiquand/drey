@@ -16,7 +16,7 @@
 	import { Button } from '$lib/components/ui/button';
 	import * as Alert from '$lib/components/ui/alert';
 	import { i18n } from '$lib/i18n/index.svelte';
-	import { mockBackupsApi as api } from '$lib/mock/backups';
+	import { backupsV3Api as api } from '$lib/backups/v3/client';
 	import { isGitOpsManaged, type BackupRecord, type BackupRunRecord } from '$lib/backups/v3/model';
 	import {
 		formatBytes,
@@ -48,6 +48,7 @@
 
 	let logLines = $state<string[]>([]);
 	let logRunId = $state('');
+	let logRunStatus = $state('');
 	let logLive = $state(false);
 	let logLoading = $state(false);
 	let logAbort: AbortController | null = null;
@@ -91,14 +92,16 @@
 		if (!run) {
 			stopLogStream();
 			logRunId = '';
+			logRunStatus = '';
 			logLines = [];
 			logLive = false;
 			logLoading = false;
 			return;
 		}
-		if (run.id === logRunId) return;
+		if (run.id === logRunId && run.status === logRunStatus) return;
 		stopLogStream();
 		logRunId = run.id;
+		logRunStatus = run.status;
 		logLines = [];
 		logLoading = true;
 		const controller = new AbortController();
@@ -140,14 +143,23 @@
 
 	async function refresh(): Promise<void> {
 		try {
-			const [record, state] = await Promise.all([api.getBackup(backupId), api.getState()]);
+			const record = await api.getBackup(backupId);
 			backup = record;
-			backupsPaused = state.backups_paused;
 			error = null;
 			loadLog(record);
 		} catch {
 			backup = null;
 			error = i18n.t('backups.detail.notFoundDescription');
+			loading = false;
+			return;
+		}
+		// Pause state is supplementary; an auxiliary state failure must not turn
+		// an existing, valid backup into a not-found screen.
+		try {
+			const state = await api.getState();
+			backupsPaused = Boolean(state.backups_paused);
+		} catch {
+			backupsPaused = false;
 		} finally {
 			loading = false;
 		}
