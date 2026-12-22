@@ -64,6 +64,9 @@ function backup(overrides: Partial<Backup> = {}): Backup {
 		excludes: null,
 		tags: null,
 		retention: {},
+		last_run_status: 'never_run',
+		last_snapshot_id: '',
+		last_snapshot_size: 0,
 		created_at: CREATED_AT,
 		updated_at: CREATED_AT,
 		...overrides

@@ -13,6 +13,7 @@ import (
 	"github.com/haiquand/drey/internal/agenthub"
 	"github.com/haiquand/drey/internal/api"
 	"github.com/haiquand/drey/internal/core"
+	"github.com/haiquand/drey/internal/core/declarative"
 	"github.com/haiquand/drey/internal/core/job"
 	"github.com/haiquand/drey/internal/gitops/git"
 	gitopssync "github.com/haiquand/drey/internal/gitops/sync"
@@ -85,12 +86,14 @@ func newM3DependenciesWithGitOpsSecurity(st *store.Store, runner *core.Runner, b
 	)
 	state := &jobStateAdapter{st: st}
 	approvals := job.NewApprovalManager(job.ApprovalManagerConfig{Events: bus, State: &approvalStateAdapter{st: st}})
-	localStepRunner := &jobStepRunner{st: st, runner: runner, snapshotCache: snapshotCache, logger: logger, dataDir: dataDir, repoDir: repoDir}
+	localStepRunner := &jobStepRunner{st: st, runner: runner, snapshotCache: snapshotCache, logger: logger, dataDir: dataDir, repoDir: repoDir, hooks: dispatcher}
 	var stepRunner job.StepRunner = localStepRunner
+	var remoteRunner *remoteJobStepRunner
 	if hub != nil {
+		remoteRunner = &remoteJobStepRunner{st: st, hub: hub, snapshotCache: snapshotCache, logger: logger}
 		stepRunner = &job.StepRouter{
 			Local:   localStepRunner,
-			Remote:  &remoteJobStepRunner{st: st, hub: hub, snapshotCache: snapshotCache, logger: logger},
+			Remote:  remoteRunner,
 			Targets: &backupAgentResolver{st: st},
 		}
 	}
@@ -169,6 +172,18 @@ func newM3DependenciesWithGitOpsSecurity(st *store.Store, runner *core.Runner, b
 		return nil, err
 	}
 	runtime.backupStarter = apiServer
+	notifyFinalized := func(run *store.Run) {
+		if apiServer == nil || run == nil {
+			return
+		}
+		notifyCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		apiServer.NotifyRunFinalized(notifyCtx, run)
+		cancel()
+	}
+	localStepRunner.onRunFinalized = notifyFinalized
+	if remoteRunner != nil {
+		remoteRunner.onRunFinalized = notifyFinalized
+	}
 	return &m3Dependencies{
 		runtime: runtime, approvals: approvals,
 		hooks: dispatcher, scheduler: sched, syncPoller: syncPoller, apiServer: apiServer,
@@ -190,10 +205,11 @@ func (r *backupAgentResolver) BackupAgentID(ctx context.Context, backupID string
 // remoteJobStepRunner executes backup job steps through the agenthub when the
 // target backup is bound to a remote Agent. check/forget never use this runner.
 type remoteJobStepRunner struct {
-	st            *store.Store
-	hub           *agenthub.Hub
-	snapshotCache *core.SnapshotCache
-	logger        *slog.Logger
+	st             *store.Store
+	hub            *agenthub.Hub
+	snapshotCache  *core.SnapshotCache
+	logger         *slog.Logger
+	onRunFinalized func(*store.Run)
 }
 
 func (r *remoteJobStepRunner) log() *slog.Logger {
@@ -245,13 +261,15 @@ func (r *remoteJobStepRunner) RunStep(ctx context.Context, invocation job.StepIn
 		return job.StepResult{Status: job.StepFailed, Error: err.Error(), Err: err}, err
 	}
 	outcome, runErr := r.hub.RunBackup(ctx, agenthub.RunRequest{
-		RunID:     legacyRun.ID,
-		AgentID:   backup.AgentID,
-		RepoID:    backup.RepoID,
-		Operation: string(core.OperationBackup),
-		Sources:   sources,
-		Excludes:  excludes,
-		Tags:      backup.Tags,
+		RunID:      legacyRun.ID,
+		BackupID:   backup.ID,
+		BackupName: backup.Name,
+		AgentID:    backup.AgentID,
+		RepoID:     backup.RepoID,
+		Operation:  string(core.OperationBackup),
+		Sources:    sources,
+		Excludes:   excludes,
+		Tags:       backup.Tags,
 	})
 	// Persist the sanitized Agent output through the same path as local job
 	// steps. Older agents omit Output, so fall back to the terminal error.
@@ -260,6 +278,11 @@ func (r *remoteJobStepRunner) RunStep(ctx context.Context, invocation job.StepIn
 		logContent = outcome.ErrorMsg
 	}
 	persistJobRunLog(r.st, r.log(), legacyRun.ID, backup.ID, logContent)
+	if r.onRunFinalized != nil {
+		if stored, err := r.st.GetRun(ctx, legacyRun.ID); err == nil {
+			r.onRunFinalized(stored)
+		}
+	}
 	output := map[string]any{"run_id": legacyRun.ID}
 	if outcome.SnapshotID != "" {
 		output["snapshot_id"] = outcome.SnapshotID
@@ -638,6 +661,33 @@ type jobHookAdapter struct {
 	logger     *slog.Logger
 }
 
+func inlineHookRuntimeConfig(ctx context.Context, http job.HookHTTP) (hooks.Config, []byte, error) {
+	cfg := hooks.Config{
+		Method:       strings.ToUpper(strings.TrimSpace(http.Method)),
+		URL:          http.URL,
+		Headers:      http.Headers,
+		BodyTemplate: http.BodyTemplate,
+		SecretHeader: http.SecretHeader,
+		SecretPrefix: http.SecretPrefix,
+	}
+	normalized, err := cfg.Validate()
+	if err != nil {
+		return hooks.Config{}, nil, fmt.Errorf("inline hook config: %w", err)
+	}
+	var secret []byte
+	if strings.TrimSpace(http.Secret) != "" {
+		if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(http.Secret)), "env://") {
+			return hooks.Config{}, nil, errors.New("inline hook secret must be an env:// reference")
+		}
+		resolved, err := declarative.ResolveSecret(ctx, http.Secret, nil)
+		if err != nil {
+			return hooks.Config{}, nil, fmt.Errorf("resolve inline hook secret: %w", err)
+		}
+		secret = []byte(resolved)
+	}
+	return normalized, secret, nil
+}
+
 func (a *jobHookAdapter) Dispatch(ctx context.Context, event job.HookEvent) error {
 	trigger, ok := hookTriggerFor(event.Trigger)
 	if !ok {
@@ -647,14 +697,47 @@ func (a *jobHookAdapter) Dispatch(ctx context.Context, event job.HookEvent) erro
 	if err != nil {
 		return nil
 	}
-	ids := hookIDs(proc.Hooks, string(event.Trigger))
-	if len(ids) == 0 {
+	items := job.HooksFromMap(proc.Hooks).Items(string(event.Trigger))
+	if len(items) == 0 {
 		return nil
 	}
-	return a.dispatcher.Dispatch(ctx, trigger, ids, hooks.Payload{
+	payload := hooks.Payload{
 		JobName: event.JobName, RunID: event.RunID,
 		Status: string(event.Status), ErrorMsg: event.Error,
-	})
+	}
+	var (
+		namedIDs []string
+		errs     []error
+	)
+	for _, item := range items {
+		if item.Inline == nil {
+			if ref := strings.TrimSpace(item.Ref); ref != "" {
+				namedIDs = append(namedIDs, ref)
+			}
+			continue
+		}
+		if item.Inline.Enabled != nil && !*item.Inline.Enabled {
+			continue
+		}
+		cfg, secret, err := inlineHookRuntimeConfig(ctx, item.Inline.HTTP)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		name := strings.TrimSpace(item.Inline.Name)
+		if name == "" {
+			name = "inline"
+		}
+		if err := a.dispatcher.DispatchConfig(ctx, trigger, name, cfg, secret, payload); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if len(namedIDs) > 0 {
+		if err := a.dispatcher.Dispatch(ctx, trigger, namedIDs, payload); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func hookTriggerFor(trigger job.HookTrigger) (hooks.Trigger, bool) {
@@ -670,37 +753,15 @@ func hookTriggerFor(trigger job.HookTrigger) (hooks.Trigger, bool) {
 	}
 }
 
-func hookIDs(hookMap map[string]any, trigger string) []string {
-	value := hookMap[trigger]
-	var ids []string
-	switch typed := value.(type) {
-	case []any:
-		for _, item := range typed {
-			if text, ok := item.(string); ok && strings.TrimSpace(text) != "" {
-				ids = append(ids, strings.TrimSpace(text))
-			}
-		}
-	case []string:
-		for _, text := range typed {
-			if strings.TrimSpace(text) != "" {
-				ids = append(ids, strings.TrimSpace(text))
-			}
-		}
-	case string:
-		if strings.TrimSpace(typed) != "" {
-			ids = append(ids, strings.TrimSpace(typed))
-		}
-	}
-	return ids
-}
-
 type jobStepRunner struct {
-	st            *store.Store
-	runner        *core.Runner
-	snapshotCache *core.SnapshotCache
-	logger        *slog.Logger
-	dataDir       string
-	repoDir       string
+	st             *store.Store
+	runner         *core.Runner
+	snapshotCache  *core.SnapshotCache
+	hooks          *hooks.Dispatcher
+	logger         *slog.Logger
+	dataDir        string
+	repoDir        string
+	onRunFinalized func(*store.Run)
 }
 
 // validateBackupSourcesNotSelf applies the execution-boundary self-backup
@@ -771,12 +832,14 @@ func (r *jobStepRunner) cleanupRunLogsAfterForget(ctx context.Context, repo *sto
 		r.log().Warn("cleanup run logs: list snapshots failed", "repo_id", repo.ID, "error", err)
 		return
 	}
-	live := make([]string, 0)
-	if result != nil {
-		for i := range result.Snapshots {
-			if id := result.Snapshots[i].ID; id != "" {
-				live = append(live, id)
-			}
+	if result == nil || result.Status == core.StatusFailed || result.Status == core.StatusCompletedWithWarnings || result.ExitCode != 0 {
+		r.log().Warn("cleanup run logs skipped: direct restic snapshots was not successful", "repo_id", repo.ID)
+		return
+	}
+	live := make([]string, 0, len(result.Snapshots))
+	for i := range result.Snapshots {
+		if id := result.Snapshots[i].ID; id != "" {
+			live = append(live, id)
 		}
 	}
 	deleted, err := r.st.CleanupRunLogsForRepo(context.WithoutCancel(ctx), repo.ID, live, store.DefaultNoSnapshotRunLogRetention)
@@ -931,6 +994,39 @@ func (r *jobStepRunner) RunStep(ctx context.Context, invocation job.StepInvocati
 				Output: map[string]any{"run_id": legacyRun.ID}}, err
 		}
 		return job.StepResult{Status: job.StepCompleted, Output: map[string]any{"run_id": legacyRun.ID}}, nil
+	case job.ActionHTTP:
+		rawHTTP, ok := params["http"]
+		if !ok {
+			err := errors.New("job: http step requires params.http")
+			return job.StepResult{Status: job.StepFailed, Error: err.Error(), Err: err}, err
+		}
+		httpSpec, err := job.ParseHookHTTP(rawHTTP)
+		if err != nil {
+			return job.StepResult{Status: job.StepFailed, Error: err.Error(), Err: err}, err
+		}
+		cfg, secret, err := inlineHookRuntimeConfig(ctx, httpSpec)
+		if err != nil {
+			return job.StepResult{Status: job.StepFailed, Error: err.Error(), Err: err}, err
+		}
+		if r.hooks == nil {
+			err := errors.New("job: hook dispatcher is not configured")
+			return job.StepResult{Status: job.StepFailed, Error: err.Error(), Err: err}, err
+		}
+		result, err := r.hooks.SendConfig(ctx, cfg, secret, hooks.Payload{
+			JobName: invocation.JobName,
+			RunID:   invocation.RunID,
+			Status:  string(job.StepRunning),
+		})
+		if err != nil {
+			return job.StepResult{Status: job.StepFailed, Error: err.Error(), Err: err}, err
+		}
+		return job.StepResult{
+			Status: job.StepCompleted,
+			Output: map[string]any{
+				"status_code": result.StatusCode,
+				"duration_ms": result.Duration.Milliseconds(),
+			},
+		}, nil
 	case job.ActionForget:
 		repoID := paramString(params, "repo_id")
 		backupID := paramString(params, "backup_id")
@@ -1065,7 +1161,10 @@ func (r *jobStepRunner) finishLegacyRun(ctx context.Context, runID, repoID strin
 	} else {
 		params.Status = completedStatus
 	}
-	_, _ = r.st.FinishRun(context.WithoutCancel(ctx), runID, params)
+	storedRun, finishErr := r.st.FinishRun(context.WithoutCancel(ctx), runID, params)
+	if finishErr == nil && storedRun != nil && r.onRunFinalized != nil {
+		r.onRunFinalized(storedRun)
+	}
 	if invalidateSnapshots && r.snapshotCache != nil && repoID != "" {
 		r.snapshotCache.Delete(repoID)
 	}

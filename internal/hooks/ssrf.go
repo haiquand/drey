@@ -116,6 +116,29 @@ func validateDialIP(mode AllowedHosts, addr netip.Addr) error {
 	return nil
 }
 
+// ValidateHostEgress applies the egress policy to a configured hostname or IP
+// literal without performing DNS resolution. It is used for config-time
+// validation of notification hook targets; runtime dials still validate every
+// resolved IP through net.Dialer.Control.
+func ValidateHostEgress(mode AllowedHosts, host string) error {
+	trimmed := strings.TrimSpace(host)
+	trimmed = strings.TrimPrefix(strings.TrimSuffix(trimmed, "]"), "[")
+	if trimmed == "" {
+		return fmt.Errorf("%w: host is empty", ErrBlockedHost)
+	}
+	if addr, err := netip.ParseAddr(trimmed); err == nil {
+		return validateDialIP(mode, addr)
+	}
+	lower := strings.ToLower(strings.TrimSuffix(trimmed, "."))
+	if lower == "localhost" || strings.HasSuffix(lower, ".localhost") {
+		if normalizeAllowedHosts(mode) == AllowedHostsLoopback {
+			return nil
+		}
+		return fmt.Errorf("%w: loopback hostname", ErrBlockedHost)
+	}
+	return nil
+}
+
 // validateDialAddress parses a net.Dialer address ("ip:port") and applies the
 // egress policy. Unparseable addresses fail closed.
 func validateDialAddress(mode AllowedHosts, address string) error {

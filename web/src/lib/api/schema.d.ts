@@ -387,6 +387,43 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/git-providers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List reusable Git providers */
+        get: operations["listGitProviders"];
+        put?: never;
+        /** Create a reusable Git provider */
+        post: operations["createGitProvider"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/git-providers/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get one Git provider */
+        get: operations["getGitProvider"];
+        put?: never;
+        post?: never;
+        /** Delete an unused Git provider */
+        delete: operations["deleteGitProvider"];
+        options?: never;
+        head?: never;
+        /** Update a reusable Git provider */
+        patch: operations["updateGitProvider"];
+        trace?: never;
+    };
     "/api/v1/hooks": {
         parameters: {
             query?: never;
@@ -995,6 +1032,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/settings/notifications": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get global warning/error notification hook targets */
+        get: operations["getNotificationSettings"];
+        /** Update global warning/error notification hook targets */
+        put: operations["updateNotificationSettings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/notifications/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Send a test delivery through configured notification hooks */
+        post: operations["testNotificationSettings"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/sources": {
         parameters: {
             query?: never;
@@ -1493,6 +1565,13 @@ export interface components {
             created_at: string;
             excludes: string[] | null;
             id: string;
+            /** Format: date-time */
+            last_run_at?: string;
+            last_run_id?: string;
+            last_run_status: string;
+            last_snapshot_id: string;
+            /** Format: int64 */
+            last_snapshot_size: number;
             managed_by: string;
             name: string;
             repo_id?: string;
@@ -1573,6 +1652,19 @@ export interface components {
             sources?: string[] | null;
             tags?: string[] | null;
         };
+        CreateGitProviderRequest: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/CreateGitProviderRequest.json
+             */
+            readonly $schema?: string;
+            auth_secret?: string;
+            auth_type?: string;
+            base_url: string;
+            name: string;
+            provider_type?: string;
+        };
         CreateGitSyncRequest: {
             /**
              * Format: uri
@@ -1589,6 +1681,7 @@ export interface components {
             name: string;
             /** Format: int64 */
             poll_interval_sec?: number;
+            provider_id?: string;
             repo_url: string;
             scan_paths?: string[] | null;
         };
@@ -1775,6 +1868,33 @@ export interface components {
             path: string;
             truncated: boolean;
         };
+        GitProviderListResponse: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/GitProviderListResponse.json
+             */
+            readonly $schema?: string;
+            providers: components["schemas"]["GitProviderResponse"][] | null;
+        };
+        GitProviderResponse: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/GitProviderResponse.json
+             */
+            readonly $schema?: string;
+            auth_type: string;
+            base_url: string;
+            /** Format: date-time */
+            created_at: string;
+            has_auth_secret: boolean;
+            id: string;
+            name: string;
+            provider_type: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
         GitSyncListResponse: {
             /**
              * Format: uri
@@ -1810,12 +1930,35 @@ export interface components {
             name: string;
             /** Format: int64 */
             poll_interval_sec: number;
+            provider_id?: string;
             repo_url: string;
             scan_paths: string[] | null;
             /** Format: date-time */
             updated_at: string;
             webhook_secret?: string;
             webhook_url: string;
+        };
+        GlobalNotificationHooksRequest: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/GlobalNotificationHooksRequest.json
+             */
+            readonly $schema?: string;
+            /** @description Hook ids dispatched on failed run outcomes */
+            on_error?: string[] | null;
+            /** @description Hook ids dispatched on warning run outcomes */
+            on_warning?: string[] | null;
+        };
+        GlobalNotificationHooksResponse: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/GlobalNotificationHooksResponse.json
+             */
+            readonly $schema?: string;
+            on_error: string[] | null;
+            on_warning: string[] | null;
         };
         GrantListResponse: {
             /**
@@ -2011,6 +2154,37 @@ export interface components {
             readonly $schema?: string;
             yaml: string;
         };
+        NotificationTestRequest: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/NotificationTestRequest.json
+             */
+            readonly $schema?: string;
+            /** @description Specific hook id to test (skips configured targets) */
+            hook_id?: string;
+            /** @description Trigger to test: on_warning or on_error (default both) */
+            trigger?: string;
+        };
+        NotificationTestResponse: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/NotificationTestResponse.json
+             */
+            readonly $schema?: string;
+            results: components["schemas"]["NotificationTestResult"][] | null;
+            /** Format: int64 */
+            tested: number;
+        };
+        NotificationTestResult: {
+            /** Format: int64 */
+            duration_ms: number;
+            hook_id: string;
+            /** Format: int64 */
+            status_code: number;
+            trigger: string;
+        };
         OwnerAPITokenListResponse: {
             /**
              * Format: uri
@@ -2071,6 +2245,10 @@ export interface components {
             action: string;
             entity_type: string;
             fields: components["schemas"]["FieldDiff"][] | null;
+            file?: string;
+            /** Format: int64 */
+            line?: number;
+            location?: string;
             name: string;
             reason: string;
             requires_repo_confirm: boolean;
@@ -2477,6 +2655,19 @@ export interface components {
             sources?: string[];
             tags?: string[];
         };
+        UpdateGitProviderRequest: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/UpdateGitProviderRequest.json
+             */
+            readonly $schema?: string;
+            auth_secret?: string;
+            auth_type?: string;
+            base_url?: string;
+            name?: string;
+            provider_type?: string;
+        };
         UpdateGitSyncRequest: {
             /**
              * Format: uri
@@ -2493,6 +2684,7 @@ export interface components {
             name?: string;
             /** Format: int64 */
             poll_interval_sec?: number;
+            provider_id?: string;
             repo_url?: string;
             scan_paths?: string[];
         };
@@ -3671,6 +3863,166 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FsTreeResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    listGitProviders: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GitProviderListResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    createGitProvider: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateGitProviderRequest"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GitProviderResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    getGitProvider: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Git provider id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GitProviderResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    deleteGitProvider: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Git provider id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    updateGitProvider: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Git provider id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateGitProviderRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GitProviderResponse"];
                 };
             };
             /** @description Error */
@@ -5266,6 +5618,101 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RunLogResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    getNotificationSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GlobalNotificationHooksResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    updateNotificationSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GlobalNotificationHooksRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GlobalNotificationHooksResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    testNotificationSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NotificationTestRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationTestResponse"];
                 };
             };
             /** @description Error */

@@ -334,15 +334,54 @@ func (r *Runner) snapshots(ctx context.Context, repo Repository, opts SnapshotsO
 	if waitErr == nil || status == StatusCompletedWithWarnings {
 		var snapshots []Snapshot
 		trimmed := strings.TrimSpace(stdout)
-		if trimmed != "" {
-			if err := json.Unmarshal([]byte(trimmed), &snapshots); err != nil {
-				result.Status = StatusFailed
-				runErr = fmt.Errorf("%s: parse restic snapshots JSON: %w", op, err)
-			} else {
-				result.Snapshots = snapshots
-			}
+		if trimmed == "" {
+			result.Status = StatusFailed
+			runErr = fmt.Errorf("%s: parse restic snapshots JSON: empty output", op)
+		} else if err := json.Unmarshal([]byte(trimmed), &snapshots); err != nil {
+			result.Status = StatusFailed
+			runErr = fmt.Errorf("%s: parse restic snapshots JSON: %w", op, err)
+		} else {
+			result.Snapshots = snapshots
 		}
 	}
+	r.finishRun(repo, &result.CommandResult, "", runErr)
+	return result, runErr
+}
+
+// KeyPasswd rotates a repository password using `restic key passwd`. The old
+// password is supplied through RESTIC_PASSWORD and the new password through the
+// child's stdin, never argv, logs or persisted output.
+func (r *Runner) KeyPasswd(ctx context.Context, repo Repository, opts KeyPasswdOptions) (*KeyPasswdResult, error) {
+	if err := validateRepository(repo); err != nil {
+		return nil, err
+	}
+	if opts.NewPassword == "" {
+		return nil, fmt.Errorf("key passwd: new password must not be empty")
+	}
+	if strings.ContainsAny(opts.NewPassword, "\r\n") {
+		return nil, fmt.Errorf("key passwd: new password must not contain line breaks")
+	}
+	runID, release, err := r.startRun(ctx, repo, OperationKeyPasswd, opts.RunID, true)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+
+	cmd := r.newCommand(ctx, repo, []string{"key", "passwd"})
+	cmd.Stdin = strings.NewReader(opts.NewPassword + "\n")
+	stdout, stderr, waitErr := runCaptured(cmd)
+	status, code, runErr := classifyCommandOutput(ctx, OperationKeyPasswd, waitErr, stdout, stderr, repo.Password)
+	if runErr != nil {
+		runErr = fmt.Errorf("%s", sanitize(runErr.Error(), opts.NewPassword))
+	}
+	result := &KeyPasswdResult{CommandResult: CommandResult{
+		RunID:     runID,
+		Operation: OperationKeyPasswd,
+		Status:    status,
+		ExitCode:  code,
+		Output:    sanitize(sanitize(joinOutput(stdout, stderr), repo.Password), opts.NewPassword),
+		Warnings:  sanitizeWarnings(warningsFromStderr(stderr, repo.Password), opts.NewPassword),
+	}}
 	r.finishRun(repo, &result.CommandResult, "", runErr)
 	return result, runErr
 }

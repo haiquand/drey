@@ -1,10 +1,12 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"time"
 
+	"github.com/haiquand/drey/internal/core"
 	"github.com/haiquand/drey/internal/store"
 )
 
@@ -70,4 +72,43 @@ func trimmedPointer(value *string) *string {
 	}
 	trimmed := strings.TrimSpace(*value)
 	return &trimmed
+}
+
+// updateRepositoryRecord persists repository metadata and, when a new password
+// is supplied, rotates the restic key first with `restic key passwd`. A restic
+// failure leaves the stored password untouched; a DB failure attempts a
+// best-effort key rollback so disk and DB do not silently diverge.
+func (s *Server) updateRepositoryRecord(ctx context.Context, current *store.Repository, params store.UpdateRepositoryParams, newPassword []byte) (*store.Repository, error) {
+	if len(newPassword) == 0 {
+		updated, err := s.store.UpdateRepository(ctx, current.ID, params)
+		if err != nil {
+			return nil, apiError(err)
+		}
+		return updated, nil
+	}
+	oldPassword, err := s.store.DecryptRepositoryPassword(current)
+	if err != nil {
+		return nil, apiError(err)
+	}
+	if _, err := s.restic.KeyPasswd(ctx, core.Repository{
+		Location: current.Location,
+		Password: string(oldPassword),
+	}, core.KeyPasswdOptions{NewPassword: string(newPassword)}); err != nil {
+		return nil, apiResticError(err, oldPassword, newPassword)
+	}
+	updated, err := s.store.UpdateRepository(ctx, current.ID, params)
+	if err != nil {
+		// Best-effort rollback: restore the old key at the original location.
+		rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		if _, rollbackErr := s.restic.KeyPasswd(rollbackCtx, core.Repository{
+			Location: current.Location,
+			Password: string(newPassword),
+		}, core.KeyPasswdOptions{NewPassword: string(oldPassword)}); rollbackErr != nil {
+			s.logger.Error("repository password rollback failed after store update failure",
+				"repo_id", current.ID, "error", rollbackErr)
+		}
+		cancel()
+		return nil, apiError(err)
+	}
+	return updated, nil
 }

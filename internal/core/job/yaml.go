@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"regexp"
 	"sort"
 	"strconv"
@@ -26,12 +27,88 @@ type JobOn struct {
 	Overlap  string `yaml:"overlap,omitempty" json:"overlap,omitempty"`
 }
 
+// HookHTTP is the inline HTTP hook definition accepted in Job YAML hook lists
+// and inline http steps. Secret may be a literal or a secret reference; the
+// declarative validator resolves references before use.
+type HookHTTP struct {
+	URL          string            `yaml:"url" json:"url"`
+	Method       string            `yaml:"method,omitempty" json:"method,omitempty"`
+	Headers      map[string]string `yaml:"headers,omitempty" json:"headers,omitempty"`
+	BodyTemplate string            `yaml:"body_template,omitempty" json:"body_template,omitempty"`
+	SecretHeader string            `yaml:"secret_header,omitempty" json:"secret_header,omitempty"`
+	SecretPrefix string            `yaml:"secret_prefix,omitempty" json:"secret_prefix,omitempty"`
+	Secret       string            `yaml:"secret,omitempty" json:"secret,omitempty"`
+}
+
+// InlineHook is an inline `http:` hook node inside a Job hooks trigger list.
+type InlineHook struct {
+	Name    string   `yaml:"name,omitempty" json:"name,omitempty"`
+	Enabled *bool    `yaml:"enabled,omitempty" json:"enabled,omitempty"`
+	HTTP    HookHTTP `yaml:"http" json:"http"`
+}
+
+// HookItem is one ordered hook binding: either a named reference or an inline
+// HTTP hook definition.
+type HookItem struct {
+	Ref    string      `json:"ref,omitempty"`
+	Inline *InlineHook `json:"inline,omitempty"`
+}
+
 // JobHooks lists lifecycle hook names in YAML form (or hook ids when compiled
-// from storage).
+// from storage). Items preserves ordering when inline http nodes are mixed
+// with named references.
 type JobHooks struct {
-	OnStart   []string `yaml:"on_start,omitempty" json:"on_start,omitempty"`
-	OnSuccess []string `yaml:"on_success,omitempty" json:"on_success,omitempty"`
-	OnFailure []string `yaml:"on_failure,omitempty" json:"on_failure,omitempty"`
+	OnStart        []string   `yaml:"on_start,omitempty" json:"on_start,omitempty"`
+	OnSuccess      []string   `yaml:"on_success,omitempty" json:"on_success,omitempty"`
+	OnFailure      []string   `yaml:"on_failure,omitempty" json:"on_failure,omitempty"`
+	OnStartItems   []HookItem `yaml:"-" json:"-"`
+	OnSuccessItems []HookItem `yaml:"-" json:"-"`
+	OnFailureItems []HookItem `yaml:"-" json:"-"`
+}
+
+// Items returns the ordered bindings for one trigger, falling back to the
+// named reference list when no inline-aware sequence was parsed.
+func (h JobHooks) Items(trigger string) []HookItem {
+	var items []HookItem
+	var refs []string
+	switch trigger {
+	case "on_start":
+		items, refs = h.OnStartItems, h.OnStart
+	case "on_success":
+		items, refs = h.OnSuccessItems, h.OnSuccess
+	case "on_failure":
+		items, refs = h.OnFailureItems, h.OnFailure
+	default:
+		return nil
+	}
+	if len(items) > 0 {
+		return items
+	}
+	out := make([]HookItem, 0, len(refs))
+	for _, ref := range refs {
+		out = append(out, HookItem{Ref: ref})
+	}
+	return out
+}
+
+func (h *JobHooks) setItems(trigger string, items []HookItem) {
+	if h == nil {
+		return
+	}
+	var refs []string
+	for _, item := range items {
+		if item.Inline == nil && strings.TrimSpace(item.Ref) != "" {
+			refs = append(refs, item.Ref)
+		}
+	}
+	switch trigger {
+	case "on_start":
+		h.OnStartItems, h.OnStart = items, refs
+	case "on_success":
+		h.OnSuccessItems, h.OnSuccess = items, refs
+	case "on_failure":
+		h.OnFailureItems, h.OnFailure = items, refs
+	}
 }
 
 // YAMLRetry is the YAML/JSON representation of a step retry policy. Interval
@@ -219,6 +296,499 @@ func nodeStringList(node *yaml.Node, field string) ([]string, error) {
 	return out, nil
 }
 
+func nodeBool(node *yaml.Node, field string) (bool, error) {
+	node = derefNode(node)
+	if node == nil || node.Kind != yaml.ScalarNode || node.Tag != "!!bool" {
+		return false, fmt.Errorf("%w: %s must be a boolean", ErrInvalidDefinition, field)
+	}
+	value, err := strconv.ParseBool(strings.ToLower(strings.TrimSpace(node.Value)))
+	if err != nil {
+		return false, fmt.Errorf("%w: %s must be a boolean", ErrInvalidDefinition, field)
+	}
+	return value, nil
+}
+
+func parseHookHTTPNode(node *yaml.Node, context string) (HookHTTP, error) {
+	fields, _, err := nodeMapping(node, context, "url", "method", "headers", "body_template", "secret_header", "secret_prefix", "secret")
+	if err != nil {
+		return HookHTTP{}, err
+	}
+	var http HookHTTP
+	urlNode, ok := fields["url"]
+	if !ok {
+		return http, fmt.Errorf("%w: %s.url is required", ErrInvalidDefinition, context)
+	}
+	if http.URL, err = nodeString(urlNode, context+".url"); err != nil {
+		return http, err
+	}
+	http.URL = strings.TrimSpace(http.URL)
+	for _, item := range []struct {
+		key string
+		dst *string
+	}{
+		{"method", &http.Method},
+		{"body_template", &http.BodyTemplate},
+		{"secret_header", &http.SecretHeader},
+		{"secret_prefix", &http.SecretPrefix},
+		{"secret", &http.Secret},
+	} {
+		if raw, ok := fields[item.key]; ok {
+			if *item.dst, err = nodeString(raw, context+"."+item.key); err != nil {
+				return http, err
+			}
+		}
+	}
+	if raw, ok := fields["headers"]; ok {
+		headers, _, err := nodeMapping(raw, context+".headers")
+		if err != nil {
+			return http, err
+		}
+		http.Headers = make(map[string]string, len(headers))
+		for key, value := range headers {
+			text, err := nodeString(value, context+".headers."+key)
+			if err != nil {
+				return http, err
+			}
+			http.Headers[key] = text
+		}
+	}
+	return http, nil
+}
+
+func parseHookListNode(node *yaml.Node, context string) ([]string, []HookItem, error) {
+	node = derefNode(node)
+	if node == nil || node.Kind != yaml.SequenceNode {
+		return nil, nil, fmt.Errorf("%w: %s must be a list", ErrInvalidDefinition, context)
+	}
+	refs := make([]string, 0, len(node.Content))
+	items := make([]HookItem, 0, len(node.Content))
+	for index, item := range node.Content {
+		itemNode := derefNode(item)
+		itemContext := fmt.Sprintf("%s[%d]", context, index)
+		if itemNode == nil {
+			return nil, nil, fmt.Errorf("%w: %s must be a string or inline http hook", ErrInvalidDefinition, itemContext)
+		}
+		if itemNode.Kind == yaml.ScalarNode && itemNode.Tag == "!!str" {
+			ref := strings.TrimSpace(itemNode.Value)
+			if ref == "" {
+				return nil, nil, fmt.Errorf("%w: %s must not be empty", ErrInvalidDefinition, itemContext)
+			}
+			refs = append(refs, ref)
+			items = append(items, HookItem{Ref: ref})
+			continue
+		}
+		if itemNode.Kind != yaml.MappingNode {
+			return nil, nil, fmt.Errorf("%w: %s must be a string or inline http hook", ErrInvalidDefinition, itemContext)
+		}
+		fields, _, err := nodeMapping(itemNode, itemContext, "name", "http", "enabled")
+		if err != nil {
+			return nil, nil, err
+		}
+		httpNode, ok := fields["http"]
+		if !ok {
+			return nil, nil, fmt.Errorf("%w: %s.http is required", ErrInvalidDefinition, itemContext)
+		}
+		httpSpec, err := parseHookHTTPNode(httpNode, itemContext+".http")
+		if err != nil {
+			return nil, nil, err
+		}
+		inline := &InlineHook{HTTP: httpSpec}
+		if raw, ok := fields["name"]; ok {
+			if inline.Name, err = nodeString(raw, itemContext+".name"); err != nil {
+				return nil, nil, err
+			}
+			inline.Name = strings.TrimSpace(inline.Name)
+		}
+		if raw, ok := fields["enabled"]; ok {
+			enabled, err := nodeBool(raw, itemContext+".enabled")
+			if err != nil {
+				return nil, nil, err
+			}
+			inline.Enabled = &enabled
+		}
+		items = append(items, HookItem{Inline: inline})
+	}
+	return refs, items, nil
+}
+
+func hookHTTPToMap(http HookHTTP) map[string]any {
+	out := map[string]any{"url": http.URL}
+	if strings.TrimSpace(http.Method) != "" {
+		out["method"] = http.Method
+	}
+	if len(http.Headers) > 0 {
+		headers := make(map[string]any, len(http.Headers))
+		for key, value := range http.Headers {
+			headers[key] = value
+		}
+		out["headers"] = headers
+	}
+	if http.BodyTemplate != "" {
+		out["body_template"] = http.BodyTemplate
+	}
+	if http.SecretHeader != "" {
+		out["secret_header"] = http.SecretHeader
+	}
+	if http.SecretPrefix != "" {
+		out["secret_prefix"] = http.SecretPrefix
+	}
+	if http.Secret != "" {
+		out["secret"] = http.Secret
+	}
+	return out
+}
+
+func hookHTTPFromAny(raw any) (HookHTTP, bool) {
+	fields, ok := raw.(map[string]any)
+	if !ok {
+		return HookHTTP{}, false
+	}
+	var http HookHTTP
+	for key, value := range fields {
+		if text, ok := value.(string); ok {
+			switch key {
+			case "url":
+				http.URL = text
+			case "method":
+				http.Method = text
+			case "body_template":
+				http.BodyTemplate = text
+			case "secret_header":
+				http.SecretHeader = text
+			case "secret_prefix":
+				http.SecretPrefix = text
+			case "secret":
+				http.Secret = text
+			}
+		} else if key == "headers" {
+			if headers, ok := value.(map[string]any); ok {
+				http.Headers = make(map[string]string, len(headers))
+				for hk, hv := range headers {
+					if text, ok := hv.(string); ok {
+						http.Headers[hk] = text
+					}
+				}
+			}
+		}
+	}
+	return http, http.URL != ""
+}
+
+var inlineHeaderNamePattern = regexp.MustCompile(`^[!#$%&'*+.^_` + "`" + `|~0-9A-Za-z-]+$`)
+var inlineEnvSecretPattern = regexp.MustCompile(`^DREY_SECRET_[A-Z0-9_]+$`)
+
+var inlineForbiddenSecretPrefixes = []string{
+	"DREY_MASTER_KEY",
+	"DREY_ADMIN_TOKEN",
+	"SOPS_AGE_KEY",
+	"DREY_SETUP_TOKEN",
+	"DREY_AGENT_TOKEN",
+	"DREY_AGENT_TOKEN_FILE",
+}
+
+func validateInlineSecretReference(secret string) error {
+	if secret == "" {
+		return nil
+	}
+	if secret != strings.TrimSpace(secret) {
+		return fmt.Errorf("secret reference must not have leading or trailing whitespace")
+	}
+	if strings.ContainsAny(secret, "\r\n") {
+		return fmt.Errorf("secret reference must not contain line breaks")
+	}
+	lower := strings.ToLower(secret)
+	if !strings.HasPrefix(lower, "env://") {
+		return fmt.Errorf("secret must be an env://DREY_SECRET_* reference; literal secrets are not allowed")
+	}
+	name := secret[len("env://"):]
+	if !strings.HasPrefix(name, "DREY_SECRET_") || !inlineEnvSecretPattern.MatchString(name) {
+		return fmt.Errorf("secret env:// reference must name an allowed uppercase DREY_SECRET_* variable")
+	}
+	for _, prefix := range inlineForbiddenSecretPrefixes {
+		if strings.HasPrefix(name, prefix) {
+			return fmt.Errorf("secret env:// reference must not target a forbidden authority variable")
+		}
+	}
+	return nil
+}
+
+func hasInlineControlChars(value string) bool {
+	for i := 0; i < len(value); i++ {
+		if value[i] < 0x20 || value[i] == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+func normalizeInlineMethod(method string) (string, error) {
+	trimmed := strings.ToUpper(strings.TrimSpace(method))
+	if trimmed == "" {
+		return MethodPostValue, nil
+	}
+	switch trimmed {
+	case MethodGetValue, MethodPostValue, MethodPutValue:
+		return trimmed, nil
+	default:
+		return "", fmt.Errorf("method %q must be GET, POST or PUT", method)
+	}
+}
+
+const (
+	// MethodGetValue, MethodPostValue, MethodPutValue mirror internal/hooks.
+	MethodGetValue  = "GET"
+	MethodPostValue = "POST"
+	MethodPutValue  = "PUT"
+)
+
+func validateInlineHTTP(http HookHTTP, field string) error {
+	if http.URL != strings.TrimSpace(http.URL) {
+		return fmt.Errorf("%s.url must not have leading or trailing whitespace", field)
+	}
+	raw := http.URL
+	if raw == "" {
+		return fmt.Errorf("%s.url must not be empty", field)
+	}
+	if hasInlineControlChars(raw) {
+		return fmt.Errorf("%s.url contains control characters", field)
+	}
+	if http.Method != strings.TrimSpace(http.Method) {
+		return fmt.Errorf("%s.method must not have leading or trailing whitespace", field)
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("%s.url is not a valid URL", field)
+	}
+	switch strings.ToLower(parsed.Scheme) {
+	case "http", "https":
+	default:
+		return fmt.Errorf("%s.url must use http or https", field)
+	}
+	if parsed.Hostname() == "" {
+		return fmt.Errorf("%s.url must include a host", field)
+	}
+	if parsed.User != nil {
+		return fmt.Errorf("%s.url must not embed credentials", field)
+	}
+	if _, err := normalizeInlineMethod(http.Method); err != nil {
+		return fmt.Errorf("%s.method: %v", field, err)
+	}
+	if len(http.BodyTemplate) > 64<<10 {
+		return fmt.Errorf("%s.body_template exceeds 64KiB", field)
+	}
+	if len(http.Headers) > 32 {
+		return fmt.Errorf("%s.headers must contain at most 32 headers", field)
+	}
+	if http.SecretHeader != strings.TrimSpace(http.SecretHeader) {
+		return fmt.Errorf("%s.secret_header must not have leading or trailing whitespace", field)
+	}
+	secretHeader := http.SecretHeader
+	if secretHeader == "" {
+		secretHeader = "Authorization"
+	}
+	if !inlineHeaderNamePattern.MatchString(secretHeader) {
+		return fmt.Errorf("%s.secret_header is not a valid header name", field)
+	}
+	if hasInlineControlChars(http.SecretPrefix) {
+		return fmt.Errorf("%s.secret_prefix must not contain control characters or line breaks", field)
+	}
+	canonicalSecretHeader := strings.ToLower(secretHeader)
+	for name, value := range http.Headers {
+		if name != strings.TrimSpace(name) {
+			return fmt.Errorf("%s.headers header name must not have leading or trailing whitespace", field)
+		}
+		if name == "" || !inlineHeaderNamePattern.MatchString(name) {
+			return fmt.Errorf("%s.headers contains an invalid header name", field)
+		}
+		if hasInlineControlChars(value) {
+			return fmt.Errorf("%s.headers.%s must not contain control characters or line breaks", field, name)
+		}
+		if strings.ToLower(name) == canonicalSecretHeader {
+			return fmt.Errorf("%s.headers.%s is reserved for the hook secret", field, name)
+		}
+	}
+	if err := validateInlineSecretReference(http.Secret); err != nil {
+		return fmt.Errorf("%s.secret: %w", field, err)
+	}
+	return nil
+}
+
+func validateInlineHook(field string, inline *InlineHook) error {
+	if inline == nil {
+		return nil
+	}
+	if strings.TrimSpace(inline.Name) != "" && hasInlineControlChars(inline.Name) {
+		return fmt.Errorf("%w: %s.name contains control characters", ErrInvalidDefinition, field)
+	}
+	if err := validateInlineHTTP(inline.HTTP, field+".http"); err != nil {
+		return fmt.Errorf("%w: %s", ErrInvalidDefinition, err.Error())
+	}
+	return nil
+}
+
+// ParseHookHTTP parses and validates a raw inline http mapping. Literal
+// secrets are rejected; only env://DREY_SECRET_* references are accepted.
+func ParseHookHTTP(raw any) (HookHTTP, error) {
+	return parseHookHTTP(raw, "http")
+}
+
+func parseHookHTTP(raw any, field string) (HookHTTP, error) {
+	var http HookHTTP
+	switch typed := raw.(type) {
+	case HookHTTP:
+		http = typed
+	case *HookHTTP:
+		if typed == nil {
+			return HookHTTP{}, fmt.Errorf("%w: %s must be a mapping", ErrInvalidDefinition, field)
+		}
+		http = *typed
+	case map[string]any:
+		allowed := map[string]struct{}{
+			"url": {}, "method": {}, "headers": {}, "body_template": {},
+			"secret_header": {}, "secret_prefix": {}, "secret": {},
+		}
+		for key, value := range typed {
+			if _, ok := allowed[key]; !ok {
+				return HookHTTP{}, fmt.Errorf("%w: %s has unknown field %q", ErrInvalidDefinition, field, key)
+			}
+			switch key {
+			case "headers":
+				switch headers := value.(type) {
+				case nil:
+				case map[string]any:
+					http.Headers = make(map[string]string, len(headers))
+					for hk, hv := range headers {
+						text, ok := hv.(string)
+						if !ok {
+							return HookHTTP{}, fmt.Errorf("%w: %s.headers.%s must be a string", ErrInvalidDefinition, field, hk)
+						}
+						http.Headers[hk] = text
+					}
+				case map[string]string:
+					http.Headers = make(map[string]string, len(headers))
+					for hk, hv := range headers {
+						http.Headers[hk] = hv
+					}
+				default:
+					return HookHTTP{}, fmt.Errorf("%w: %s.headers must be a mapping", ErrInvalidDefinition, field)
+				}
+			default:
+				text, ok := value.(string)
+				if !ok {
+					return HookHTTP{}, fmt.Errorf("%w: %s.%s must be a string", ErrInvalidDefinition, field, key)
+				}
+				switch key {
+				case "url":
+					http.URL = text
+				case "method":
+					http.Method = text
+				case "body_template":
+					http.BodyTemplate = text
+				case "secret_header":
+					http.SecretHeader = text
+				case "secret_prefix":
+					http.SecretPrefix = text
+				case "secret":
+					http.Secret = text
+				}
+			}
+		}
+	default:
+		return HookHTTP{}, fmt.Errorf("%w: %s must be a mapping", ErrInvalidDefinition, field)
+	}
+	if err := validateInlineHTTP(http, field); err != nil {
+		return HookHTTP{}, fmt.Errorf("%w: %s", ErrInvalidDefinition, err.Error())
+	}
+	return http, nil
+}
+
+// ValidateHooksMap validates a raw stored/API job hooks map: named references
+// must be non-empty and every inline http node must pass full validation
+// (including secret-reference-only rules).
+func ValidateHooksMap(hooks map[string]any) error {
+	if hooks == nil {
+		return nil
+	}
+	for key := range hooks {
+		switch key {
+		case "on_start", "on_success", "on_failure":
+		default:
+			return fmt.Errorf("%w: hooks has unknown trigger %q", ErrInvalidDefinition, key)
+		}
+	}
+	for _, trigger := range []string{"on_start", "on_success", "on_failure"} {
+		value, ok := hooks[trigger]
+		if !ok || value == nil {
+			continue
+		}
+		validateItem := func(raw any, index int) error {
+			field := fmt.Sprintf("hooks.%s[%d]", trigger, index)
+			switch item := raw.(type) {
+			case string:
+				if strings.TrimSpace(item) == "" {
+					return fmt.Errorf("%w: %s must not be empty", ErrInvalidDefinition, field)
+				}
+				return nil
+			case map[string]any:
+				for key := range item {
+					switch key {
+					case "name", "http", "enabled":
+					default:
+						return fmt.Errorf("%w: %s has unknown field %q", ErrInvalidDefinition, field, key)
+					}
+				}
+				httpRaw, ok := item["http"]
+				if !ok {
+					return fmt.Errorf("%w: %s.http is required", ErrInvalidDefinition, field)
+				}
+				httpSpec, err := parseHookHTTP(httpRaw, field+".http")
+				if err != nil {
+					return err
+				}
+				inline := &InlineHook{HTTP: httpSpec}
+				if nameRaw, ok := item["name"]; ok {
+					name, ok := nameRaw.(string)
+					if !ok {
+						return fmt.Errorf("%w: %s.name must be a string", ErrInvalidDefinition, field)
+					}
+					inline.Name = strings.TrimSpace(name)
+				}
+				if enabledRaw, ok := item["enabled"]; ok {
+					enabled, ok := enabledRaw.(bool)
+					if !ok {
+						return fmt.Errorf("%w: %s.enabled must be a boolean", ErrInvalidDefinition, field)
+					}
+					inline.Enabled = &enabled
+				}
+				return validateInlineHook(field, inline)
+			default:
+				return fmt.Errorf("%w: %s must be a string or inline http hook", ErrInvalidDefinition, field)
+			}
+		}
+		switch typed := value.(type) {
+		case string:
+			if err := validateItem(typed, 0); err != nil {
+				return err
+			}
+		case []string:
+			for i, item := range typed {
+				if err := validateItem(item, i); err != nil {
+					return err
+				}
+			}
+		case []any:
+			for i, item := range typed {
+				if err := validateItem(item, i); err != nil {
+					return err
+				}
+			}
+		default:
+			return fmt.Errorf("%w: hooks.%s must be a list", ErrInvalidDefinition, trigger)
+		}
+	}
+	return nil
+}
+
 func nodeAny(node *yaml.Node) (any, error) {
 	node = derefNode(node)
 	if node == nil {
@@ -336,20 +906,16 @@ func ParseJobYAML(src []byte) (*JobYAML, error) {
 			return nil, err
 		}
 		hooks := &JobHooks{}
-		if item, ok := hookNode["on_start"]; ok {
-			if hooks.OnStart, err = nodeStringList(item, "hooks.on_start"); err != nil {
+		for _, trigger := range []string{"on_start", "on_success", "on_failure"} {
+			item, ok := hookNode[trigger]
+			if !ok {
+				continue
+			}
+			_, items, err := parseHookListNode(item, "hooks."+trigger)
+			if err != nil {
 				return nil, err
 			}
-		}
-		if item, ok := hookNode["on_success"]; ok {
-			if hooks.OnSuccess, err = nodeStringList(item, "hooks.on_success"); err != nil {
-				return nil, err
-			}
-		}
-		if item, ok := hookNode["on_failure"]; ok {
-			if hooks.OnFailure, err = nodeStringList(item, "hooks.on_failure"); err != nil {
-				return nil, err
-			}
+			hooks.setItems(trigger, items)
 		}
 		job.Hooks = hooks
 	}
@@ -361,7 +927,7 @@ func ParseJobYAML(src []byte) (*JobYAML, error) {
 		job.Steps = make([]YAMLStep, 0, len(stepSeq.Content))
 		for index, item := range stepSeq.Content {
 			context := fmt.Sprintf("steps[%d]", index)
-			stepNode, _, err := nodeMapping(item, context, "id", "uses", "needs", "with", "timeout", "retry", "continue_on")
+			stepNode, _, err := nodeMapping(item, context, "id", "uses", "needs", "with", "timeout", "retry", "continue_on", "http")
 			if err != nil {
 				return nil, err
 			}
@@ -375,6 +941,22 @@ func ParseJobYAML(src []byte) (*JobYAML, error) {
 				if step.Uses, err = nodeString(value, context+".uses"); err != nil {
 					return nil, err
 				}
+			}
+			if value, ok := stepNode["http"]; ok {
+				httpSpec, err := parseHookHTTPNode(value, context+".http")
+				if err != nil {
+					return nil, err
+				}
+				if strings.TrimSpace(step.Uses) == "" {
+					step.Uses = HTTPActionName
+				}
+				if strings.TrimSpace(step.Uses) != HTTPActionName {
+					return nil, fmt.Errorf("%w: %s.http can only be used with uses: http or omitted uses", ErrInvalidDefinition, context)
+				}
+				if step.With == nil {
+					step.With = map[string]any{}
+				}
+				step.With["http"] = hookHTTPToMap(httpSpec)
 			}
 			if value, ok := stepNode["needs"]; ok {
 				if step.Needs, err = nodeStringList(value, context+".needs"); err != nil {
@@ -390,7 +972,9 @@ func ParseJobYAML(src []byte) (*JobYAML, error) {
 				if err != nil {
 					return nil, err
 				}
-				step.With = make(map[string]any, len(withNode))
+				if step.With == nil {
+					step.With = make(map[string]any, len(withNode))
+				}
 				for key, raw := range withNode {
 					decoded, err := nodeAny(raw)
 					if err != nil {
@@ -556,15 +1140,33 @@ func validateJobYAML(job *JobYAML, registry *Registry) (*preparedJob, error) {
 
 	if job.Hooks != nil {
 		prepared.HasHook = true
-		var err error
-		if prepared.Hooks.OnStart, err = validateHookNames("hooks.on_start", job.Hooks.OnStart); err != nil {
-			return nil, err
-		}
-		if prepared.Hooks.OnSuccess, err = validateHookNames("hooks.on_success", job.Hooks.OnSuccess); err != nil {
-			return nil, err
-		}
-		if prepared.Hooks.OnFailure, err = validateHookNames("hooks.on_failure", job.Hooks.OnFailure); err != nil {
-			return nil, err
+		for _, trigger := range []string{"on_start", "on_success", "on_failure"} {
+			items := job.Hooks.Items(trigger)
+			refs := make([]string, 0, len(items))
+			for index, item := range items {
+				if item.Inline != nil {
+					if err := validateInlineHook(fmt.Sprintf("hooks.%s[%d]", trigger, index), item.Inline); err != nil {
+						return nil, err
+					}
+					continue
+				}
+				ref := strings.TrimSpace(item.Ref)
+				if ref == "" {
+					return nil, fmt.Errorf("%w: hooks.%s[%d] must not be empty", ErrInvalidDefinition, trigger, index)
+				}
+				refs = append(refs, ref)
+			}
+			switch trigger {
+			case "on_start":
+				prepared.Hooks.OnStart = refs
+				prepared.Hooks.OnStartItems = append([]HookItem(nil), items...)
+			case "on_success":
+				prepared.Hooks.OnSuccess = refs
+				prepared.Hooks.OnSuccessItems = append([]HookItem(nil), items...)
+			case "on_failure":
+				prepared.Hooks.OnFailure = refs
+				prepared.Hooks.OnFailureItems = append([]HookItem(nil), items...)
+			}
 		}
 	}
 
@@ -892,15 +1494,28 @@ func CompileJobYAMLWithRegistry(ctx context.Context, def *JobYAML, resolver Reso
 }
 
 func resolveHooks(ctx context.Context, hooks JobHooks, resolver Resolver) (JobHooks, error) {
-	resolveList := func(trigger string, names []string) ([]string, error) {
-		if len(names) == 0 {
-			return []string{}, nil
+	resolveTrigger := func(trigger string) ([]HookItem, error) {
+		items := hooks.Items(trigger)
+		if len(items) == 0 {
+			return []HookItem{}, nil
 		}
-		if resolver == nil {
-			return nil, fmt.Errorf("%w: hook resolver is required for hooks.%s", ErrInvalidDefinition, trigger)
-		}
-		ids := make([]string, 0, len(names))
-		for _, name := range names {
+		resolved := make([]HookItem, 0, len(items))
+		for _, item := range items {
+			if item.Inline != nil {
+				if err := validateInlineHook("hooks."+trigger, item.Inline); err != nil {
+					return nil, err
+				}
+				copyInline := *item.Inline
+				resolved = append(resolved, HookItem{Inline: &copyInline})
+				continue
+			}
+			name := strings.TrimSpace(item.Ref)
+			if name == "" {
+				return nil, fmt.Errorf("%w: hooks.%s contains an empty hook reference", ErrInvalidDefinition, trigger)
+			}
+			if resolver == nil {
+				return nil, fmt.Errorf("%w: hook resolver is required for hooks.%s", ErrInvalidDefinition, trigger)
+			}
 			id, err := resolver.ResolveHookByName(ctx, name)
 			if err != nil {
 				return nil, fmt.Errorf("%w: resolve hook %q: %w", ErrInvalidDefinition, name, err)
@@ -909,20 +1524,17 @@ func resolveHooks(ctx context.Context, hooks JobHooks, resolver Resolver) (JobHo
 			if id == "" {
 				return nil, fmt.Errorf("%w: hook %q resolved to an empty id", ErrInvalidDefinition, name)
 			}
-			ids = append(ids, id)
+			resolved = append(resolved, HookItem{Ref: id})
 		}
-		return ids, nil
+		return resolved, nil
 	}
 	var out JobHooks
-	var err error
-	if out.OnStart, err = resolveList("on_start", hooks.OnStart); err != nil {
-		return JobHooks{}, err
-	}
-	if out.OnSuccess, err = resolveList("on_success", hooks.OnSuccess); err != nil {
-		return JobHooks{}, err
-	}
-	if out.OnFailure, err = resolveList("on_failure", hooks.OnFailure); err != nil {
-		return JobHooks{}, err
+	for _, trigger := range []string{"on_start", "on_success", "on_failure"} {
+		items, err := resolveTrigger(trigger)
+		if err != nil {
+			return JobHooks{}, err
+		}
+		out.setItems(trigger, items)
 	}
 	return out, nil
 }
@@ -1002,16 +1614,110 @@ func (c *CompiledJob) HooksMap() map[string]any {
 }
 
 // HooksMapFromLists renders only non-empty hook trigger arrays as a JSON map.
+// String-only lists stay []string for backward compatibility; inline http
+// nodes are emitted as objects alongside named references.
 func HooksMapFromLists(hooks JobHooks) map[string]any {
 	out := map[string]any{}
-	if len(hooks.OnStart) > 0 {
-		out["on_start"] = append([]string(nil), hooks.OnStart...)
+	for _, trigger := range []string{"on_start", "on_success", "on_failure"} {
+		items := hooks.Items(trigger)
+		if len(items) == 0 {
+			continue
+		}
+		hasInline := false
+		refs := make([]string, 0, len(items))
+		for _, item := range items {
+			if item.Inline != nil {
+				hasInline = true
+				break
+			}
+			refs = append(refs, strings.TrimSpace(item.Ref))
+		}
+		if !hasInline {
+			out[trigger] = refs
+			continue
+		}
+		values := make([]any, 0, len(items))
+		for _, item := range items {
+			if item.Inline == nil {
+				values = append(values, strings.TrimSpace(item.Ref))
+				continue
+			}
+			entry := map[string]any{"http": hookHTTPToMap(item.Inline.HTTP)}
+			if item.Inline.Name != "" {
+				entry["name"] = item.Inline.Name
+			}
+			if item.Inline.Enabled != nil {
+				entry["enabled"] = *item.Inline.Enabled
+			}
+			values = append(values, entry)
+		}
+		out[trigger] = values
 	}
-	if len(hooks.OnSuccess) > 0 {
-		out["on_success"] = append([]string(nil), hooks.OnSuccess...)
-	}
-	if len(hooks.OnFailure) > 0 {
-		out["on_failure"] = append([]string(nil), hooks.OnFailure...)
+	return out
+}
+
+// HooksFromMap reads named references and inline http hook nodes from a stored
+// job hooks map preserving order.
+func HooksFromMap(hooks map[string]any) JobHooks {
+	var out JobHooks
+	for _, trigger := range []string{"on_start", "on_success", "on_failure"} {
+		value, ok := hooks[trigger]
+		if !ok || value == nil {
+			continue
+		}
+		var rawItems []any
+		switch typed := value.(type) {
+		case []any:
+			rawItems = typed
+		case []string:
+			items := make([]HookItem, 0, len(typed))
+			for _, item := range typed {
+				if trimmed := strings.TrimSpace(item); trimmed != "" {
+					items = append(items, HookItem{Ref: trimmed})
+				}
+			}
+			if len(items) > 0 {
+				out.setItems(trigger, items)
+			}
+			continue
+		case string:
+			if trimmed := strings.TrimSpace(typed); trimmed != "" {
+				out.setItems(trigger, []HookItem{{Ref: trimmed}})
+			}
+			continue
+		default:
+			continue
+		}
+		items := make([]HookItem, 0, len(rawItems))
+		for _, raw := range rawItems {
+			switch item := raw.(type) {
+			case string:
+				if trimmed := strings.TrimSpace(item); trimmed != "" {
+					items = append(items, HookItem{Ref: trimmed})
+				}
+			case map[string]any:
+				httpRaw, ok := item["http"]
+				if !ok {
+					continue
+				}
+				httpSpec, ok := hookHTTPFromAny(httpRaw)
+				if !ok {
+					continue
+				}
+				inline := &InlineHook{HTTP: httpSpec}
+				if name, ok := item["name"].(string); ok {
+					inline.Name = strings.TrimSpace(name)
+				}
+				if enabled, ok := item["enabled"].(bool); ok {
+					copy := enabled
+					inline.Enabled = &copy
+				}
+				items = append(items, HookItem{Inline: inline})
+			}
+		}
+		if len(items) > 0 {
+			out.setItems(trigger, items)
+		}
 	}
 	return out
 }

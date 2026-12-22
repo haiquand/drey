@@ -308,9 +308,9 @@ func (s *Server) updateRepositoryYAML(ctx context.Context, in *entityYAMLIDInput
 		}
 		params.Password = []byte(password)
 	}
-	updated, err := s.store.UpdateRepository(ctx, existing.ID, params)
+	updated, err := s.updateRepositoryRecord(ctx, existing, params, params.Password)
 	if err != nil {
-		return nil, apiError(err)
+		return nil, err
 	}
 	s.invalidateRepo(existing.Name)
 	if updated.Name != existing.Name {
@@ -1051,9 +1051,9 @@ func (s *Server) materializeRepository(ctx context.Context, onboarding *reposito
 	if onboarding.provided {
 		params.Password = []byte(onboarding.password)
 	}
-	updated, err := s.store.UpdateRepository(ctx, onboarding.existing.ID, params)
+	updated, err := s.updateRepositoryRecord(ctx, onboarding.existing, params, params.Password)
 	if err != nil {
-		return nil, apiError(err)
+		return nil, err
 	}
 	s.invalidateRepo(onboarding.existing.Name)
 	if updated.Name != onboarding.existing.Name {

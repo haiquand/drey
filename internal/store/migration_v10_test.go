@@ -51,8 +51,8 @@ func TestMigrationV10CreatesOwnerAPITokens(t *testing.T) {
 	defer s.Close()
 	ctx := context.Background()
 
-	if version, err := s.SchemaVersion(ctx); err != nil || version != 10 {
-		t.Fatalf("SchemaVersion() = %d, %v, want 10", version, err)
+	if version, err := s.SchemaVersion(ctx); err != nil || version != len(migrations) {
+		t.Fatalf("SchemaVersion() = %d, %v, want %d", version, err, len(migrations))
 	}
 	for _, column := range []string{
 		"id", "name", "token_prefix", "token_fingerprint", "token_hash",

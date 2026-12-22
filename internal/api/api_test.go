@@ -44,6 +44,9 @@ type fakeRestic struct {
 	snapshotsFn    func(ctx context.Context, repo core.Repository, opts core.SnapshotsOptions) (*core.SnapshotsResult, error)
 	backupCalls    []core.BackupOptions
 	backupFn       func(ctx context.Context, repo core.Repository, opts core.BackupOptions) (*core.BackupResult, error)
+	keyPasswdCalls []core.KeyPasswdOptions
+	keyPasswdRepo  []core.Repository
+	keyPasswdErr   error
 
 	// panicInit/panicSnapshots make the fake panic with an arbitrary value so
 	// handler-level panic handling can be tested.
@@ -161,6 +164,20 @@ func (f *fakeRestic) Snapshots(ctx context.Context, repo core.Repository, opts c
 	return out, nil
 }
 
+func (f *fakeRestic) KeyPasswd(_ context.Context, repo core.Repository, opts core.KeyPasswdOptions) (*core.KeyPasswdResult, error) {
+	f.mu.Lock()
+	f.keyPasswdCalls = append(f.keyPasswdCalls, opts)
+	f.keyPasswdRepo = append(f.keyPasswdRepo, repo)
+	err := f.keyPasswdErr
+	f.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	return &core.KeyPasswdResult{CommandResult: core.CommandResult{
+		Operation: core.OperationKeyPasswd, Status: core.StatusCompleted,
+	}}, nil
+}
+
 func (f *fakeRestic) Backup(ctx context.Context, repo core.Repository, opts core.BackupOptions) (*core.BackupResult, error) {
 	f.mu.Lock()
 	f.backupCalls = append(f.backupCalls, opts)
@@ -245,8 +262,17 @@ func testKey(t *testing.T) *secret.Key {
 
 func newTestStore(t *testing.T) *store.Store {
 	t.Helper()
+	return newTestStoreWithClock(t, nil)
+}
+
+func newTestStoreWithClock(t *testing.T, now func() time.Time) *store.Store {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "drey.db")
-	st, err := store.Open(context.Background(), path, store.WithSecretKey(testKey(t)))
+	opts := []store.Option{store.WithSecretKey(testKey(t))}
+	if now != nil {
+		opts = append(opts, store.WithClock(now))
+	}
+	st, err := store.Open(context.Background(), path, opts...)
 	if err != nil {
 		t.Fatalf("store.Open() error = %v", err)
 	}
@@ -315,9 +341,14 @@ func TestDocsAndOpenAPIDocumentsStayPublicBehindOwnerAuth(t *testing.T) {
 
 func newTestEnv(t *testing.T, mutate ...func(*Config)) *testEnv {
 	t.Helper()
+	return newTestEnvWithStore(t, newTestStore(t), mutate...)
+}
+
+func newTestEnvWithStore(t *testing.T, st *store.Store, mutate ...func(*Config)) *testEnv {
+	t.Helper()
 	env := &testEnv{
 		t:      t,
-		store:  newTestStore(t),
+		store:  st,
 		key:    testKey(t),
 		restic: &fakeRestic{},
 		events: core.NewEventBus(),

@@ -265,7 +265,7 @@ func compiledJobFromStored(stored *store.Job) (*job.CompiledJob, error) {
 	if err != nil {
 		return nil, err
 	}
-	compiled.Hooks = job.HookListsFromMap(stored.Hooks)
+	compiled.Hooks = job.HooksFromMap(stored.Hooks)
 	if strings.TrimSpace(stored.Schedule.CronExpr) != "" || stored.Schedule.Active() {
 		timezone := strings.TrimSpace(stored.Schedule.Timezone)
 		overlap := strings.TrimSpace(string(stored.Schedule.OverlapPolicy))

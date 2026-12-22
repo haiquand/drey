@@ -176,6 +176,15 @@ func (c *agentClient) run(ctx context.Context) error {
 				c.logger.Warn("agent connection failed; reconnecting", "error", safe, "retry_in", delay)
 			}
 		}
+		attempt := normalAttempt
+		if authRejected {
+			attempt = authAttempt
+		}
+		c.logger.Info("agent reconnect backoff",
+			"attempt", attempt,
+			"auth_rejected", authRejected,
+			"retry_in_ms", delay.Milliseconds(),
+		)
 
 		timer := time.NewTimer(delay)
 		select {
@@ -255,6 +264,16 @@ func (c *agentClient) connectAndServe(ctx context.Context) (connected bool, heal
 	serveErr := c.serveSession(ctx, conn, heartbeat)
 	healthyFor = time.Since(servedSince)
 	closed = true
+	reason := "connection closed"
+	if serveErr != nil {
+		reason = redactSecrets(serveErr.Error(), c.cfg.Token)
+	}
+	c.logger.Info("agent disconnected",
+		"agent_id", ack.AgentID,
+		"agent_name", ack.AgentName,
+		"reason", reason,
+		"connected_ms", healthyFor.Milliseconds(),
+	)
 	if ctx.Err() != nil {
 		return true, healthyFor, false, nil
 	}

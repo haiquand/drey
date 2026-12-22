@@ -54,8 +54,8 @@ func (s *Server) cachedSnapshots(ctx context.Context, repository *store.Reposito
 func (s *Server) loadSnapshotsCoalesced(ctx context.Context, repository *store.Repository, version core.SnapshotCacheVersion) (core.SnapshotCacheEntry, error) {
 	group := s.snapshotLoads
 	if group == nil {
-		entry, err := s.loadSnapshotsFromRestic(ctx, repository)
-		if err == nil && s.snapshotCache.SetIfUnchanged(repository.ID, version, entry) {
+		entry, eligible, err := s.loadSnapshotsFromRestic(ctx, repository)
+		if err == nil && s.snapshotCache.SetIfUnchanged(repository.ID, version, entry) && eligible {
 			s.cleanupRunLogsForSnapshots(ctx, repository.ID, entry.Snapshots)
 		}
 		return entry, err
@@ -95,11 +95,13 @@ func (s *Server) loadSnapshotsCoalesced(ctx context.Context, repository *store.R
 		cleanupFlight()
 	}()
 
-	entry, err := s.loadSnapshotsFromRestic(ctx, repository)
+	entry, eligible, err := s.loadSnapshotsFromRestic(ctx, repository)
 	if err == nil {
 		// Only publish the result if no invalidation/Clear happened while the
 		// restic call was in flight.
-		if s.snapshotCache.SetIfUnchanged(repository.ID, version, entry) {
+		if s.snapshotCache.SetIfUnchanged(repository.ID, version, entry) && eligible {
+			// Cleanup only after a direct restic snapshots --json call succeeded
+			// with a clean exit and parsed JSON.
 			s.cleanupRunLogsForSnapshots(ctx, repository.ID, entry.Snapshots)
 		}
 	}
@@ -107,17 +109,20 @@ func (s *Server) loadSnapshotsCoalesced(ctx context.Context, repository *store.R
 	return entry, err
 }
 
-func (s *Server) loadSnapshotsFromRestic(ctx context.Context, repository *store.Repository) (core.SnapshotCacheEntry, error) {
+func (s *Server) loadSnapshotsFromRestic(ctx context.Context, repository *store.Repository) (core.SnapshotCacheEntry, bool, error) {
 	password, err := s.store.DecryptRepositoryPassword(repository)
 	if err != nil {
-		return core.SnapshotCacheEntry{}, apiError(err)
+		return core.SnapshotCacheEntry{}, false, apiError(err)
 	}
 	result, err := s.restic.Snapshots(ctx, core.Repository{
 		Location: repository.Location,
 		Password: string(password),
 	}, core.SnapshotsOptions{})
 	if err != nil {
-		return core.SnapshotCacheEntry{}, apiResticStatusError(http.StatusBadGateway, err, password)
+		return core.SnapshotCacheEntry{}, false, apiResticStatusError(http.StatusBadGateway, err, password)
+	}
+	if result == nil {
+		return core.SnapshotCacheEntry{}, false, huma.Error502BadGateway("restic snapshots returned no result")
 	}
 	snapshots := append([]core.Snapshot(nil), result.Snapshots...)
 	if snapshots == nil {
@@ -129,7 +134,7 @@ func (s *Server) loadSnapshotsFromRestic(ctx context.Context, repository *store.
 		latest := snapshots[0]
 		entry.Latest = &latest
 	}
-	return entry, nil
+	return entry, snapshotsCleanupEligible(result), nil
 }
 
 func sortSnapshotsNewestFirst(snapshots []core.Snapshot) {

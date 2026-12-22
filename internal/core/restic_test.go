@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -76,6 +77,33 @@ func fakeResticMain(args []string) int {
 			return 44
 		}
 		fmt.Println(`[{"time":"2024-01-02T03:04:05Z","paths":["/data"],"hostname":"host-a","tags":["daily"],"id":"snap-1","short_id":"snap-1"}]`)
+		return 0
+	case "fake://key-passwd-ok":
+		if op != "key" || len(args) < 2 || args[1] != "passwd" {
+			return 44
+		}
+		line, err := bufio.NewReader(os.Stdin).ReadString('\n')
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "fake restic: missing new password on stdin")
+			return 45
+		}
+		if strings.TrimSpace(line) != "new-fake-secret" {
+			fmt.Fprintln(os.Stderr, "fake restic: unexpected new password on stdin")
+			return 46
+		}
+		fmt.Printf("saved new key old=%s new=%s\n", password, strings.TrimSpace(line))
+		return 0
+	case "fake://key-passwd-fail":
+		if op != "key" || len(args) < 2 || args[1] != "passwd" {
+			return 44
+		}
+		line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+		fmt.Fprintf(os.Stderr, "Fatal: key rotation failed old=%s new=%s\n", password, strings.TrimSpace(line))
+		return 1
+	case "fake://snapshots-empty":
+		if op != "snapshots" {
+			return 44
+		}
 		return 0
 	case "fake://backup-progress":
 		if op != "backup" {
@@ -963,5 +991,48 @@ func TestOperationValidation(t *testing.T) {
 	}
 	if _, err := runner.Restore(ctx, fakeRepo("fake://restore-ok"), RestoreOptions{SnapshotID: "snap-1"}); err == nil {
 		t.Fatal("Restore() without target returned nil error")
+	}
+}
+
+func TestKeyPasswdInvokesResticStdinAndSanitizesBothPasswords(t *testing.T) {
+	runner := newFakeRunner(t)
+	ctx := testContext(t)
+	result, err := runner.KeyPasswd(ctx, fakeRepo("fake://key-passwd-ok"), KeyPasswdOptions{NewPassword: "new-fake-secret"})
+	if err != nil {
+		t.Fatalf("KeyPasswd() error = %v", err)
+	}
+	if result.Operation != OperationKeyPasswd || result.Status != StatusCompleted {
+		t.Fatalf("KeyPasswd result = %+v", result)
+	}
+	if strings.Contains(result.Output, fakeResticPassword) || strings.Contains(result.Output, "new-fake-secret") {
+		t.Fatalf("KeyPasswd output leaked secrets: %q", result.Output)
+	}
+	if !strings.Contains(result.Output, "***") {
+		t.Fatalf("KeyPasswd output missing redaction marker: %q", result.Output)
+	}
+
+	failed, err := runner.KeyPasswd(ctx, fakeRepo("fake://key-passwd-fail"), KeyPasswdOptions{NewPassword: "new-fake-secret"})
+	if err == nil {
+		t.Fatal("KeyPasswd(fail) returned nil error")
+	}
+	if failed == nil || failed.Status != StatusFailed {
+		t.Fatalf("KeyPasswd(fail) result = %+v", failed)
+	}
+	if strings.Contains(err.Error(), fakeResticPassword) || strings.Contains(err.Error(), "new-fake-secret") {
+		t.Fatalf("KeyPasswd(fail) error leaked secrets: %v", err)
+	}
+	if strings.Contains(failed.Output, fakeResticPassword) || strings.Contains(failed.Output, "new-fake-secret") {
+		t.Fatalf("KeyPasswd(fail) output leaked secrets: %q", failed.Output)
+	}
+}
+
+func TestSnapshotsRejectsEmptyStdoutAsParseFailure(t *testing.T) {
+	runner := newFakeRunner(t)
+	result, err := runner.Snapshots(testContext(t), fakeRepo("fake://snapshots-empty"), SnapshotsOptions{})
+	if err == nil {
+		t.Fatal("Snapshots(empty stdout) returned nil error")
+	}
+	if result == nil || result.Status != StatusFailed {
+		t.Fatalf("Snapshots(empty stdout) result = %+v, want failed", result)
 	}
 }

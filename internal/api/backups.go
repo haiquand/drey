@@ -7,19 +7,24 @@ import (
 )
 
 type backupResponse struct {
-	ID        string            `json:"id"`
-	Name      string            `json:"name"`
-	RepoID    string            `json:"repo_id,omitempty"`
-	SourceID  string            `json:"source_id,omitempty"`
-	AgentID   string            `json:"agent_id,omitempty"`
-	ManagedBy string            `json:"managed_by"`
-	Sources   []string          `json:"sources"`
-	Excludes  []string          `json:"excludes"`
-	Tags      []string          `json:"tags"`
-	Retention map[string]any    `json:"retention"`
-	Schedule  *scheduleResponse `json:"schedule,omitempty"`
-	CreatedAt time.Time         `json:"created_at"`
-	UpdatedAt time.Time         `json:"updated_at"`
+	ID               string            `json:"id"`
+	Name             string            `json:"name"`
+	RepoID           string            `json:"repo_id,omitempty"`
+	SourceID         string            `json:"source_id,omitempty"`
+	AgentID          string            `json:"agent_id,omitempty"`
+	ManagedBy        string            `json:"managed_by"`
+	Sources          []string          `json:"sources"`
+	Excludes         []string          `json:"excludes"`
+	Tags             []string          `json:"tags"`
+	Retention        map[string]any    `json:"retention"`
+	Schedule         *scheduleResponse `json:"schedule,omitempty"`
+	LastRunID        string            `json:"last_run_id,omitempty"`
+	LastRunStatus    string            `json:"last_run_status"`
+	LastSnapshotID   string            `json:"last_snapshot_id"`
+	LastSnapshotSize int64             `json:"last_snapshot_size"`
+	LastRunAt        *time.Time        `json:"last_run_at,omitempty"`
+	CreatedAt        time.Time         `json:"created_at"`
+	UpdatedAt        time.Time         `json:"updated_at"`
 }
 
 type backupListResponse struct {
@@ -54,18 +59,23 @@ type updateBackupRequest struct {
 
 func toBackupResponse(backup *store.Backup) backupResponse {
 	return backupResponse{
-		ID:        backup.ID,
-		Name:      backup.Name,
-		RepoID:    backup.RepoID,
-		SourceID:  backup.SourceID,
-		AgentID:   backup.AgentID,
-		ManagedBy: backup.ManagedBy,
-		Sources:   backup.Sources,
-		Excludes:  backup.Excludes,
-		Tags:      backup.Tags,
-		Retention: backup.Retention,
-		Schedule:  toScheduleResponse(&backup.Schedule),
-		CreatedAt: backup.CreatedAt,
-		UpdatedAt: backup.UpdatedAt,
+		ID:               backup.ID,
+		Name:             backup.Name,
+		RepoID:           backup.RepoID,
+		SourceID:         backup.SourceID,
+		AgentID:          backup.AgentID,
+		ManagedBy:        backup.ManagedBy,
+		Sources:          backup.Sources,
+		Excludes:         backup.Excludes,
+		Tags:             backup.Tags,
+		Retention:        backup.Retention,
+		Schedule:         toScheduleResponse(&backup.Schedule),
+		LastRunID:        backup.LastRunID,
+		LastRunStatus:    backup.LastRunStatus,
+		LastSnapshotID:   backup.LastSnapshotID,
+		LastSnapshotSize: backup.LastSnapshotSize,
+		LastRunAt:        backup.LastRunAt,
+		CreatedAt:        backup.CreatedAt,
+		UpdatedAt:        backup.UpdatedAt,
 	}
 }

@@ -66,6 +66,11 @@ type PlanItem struct {
 	Reason              string      `json:"reason"`
 	Fields              []FieldDiff `json:"fields"`
 	RequiresRepoConfirm bool        `json:"requires_repo_confirm"`
+	// Source provenance for declarative entities, included on conflicts so
+	// operators can jump directly to file:line.
+	File     string `json:"file,omitempty"`
+	Line     int    `json:"line,omitempty"`
+	Location string `json:"location,omitempty"`
 
 	// blockedDelete marks a conflict emitted because deleting an owned entity
 	// would cascade to or break a foreign-managed dependent. It is internal

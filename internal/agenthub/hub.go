@@ -134,13 +134,15 @@ func (cfg *Config) applyDefaults() {
 
 // RunRequest describes a remote backup run bound to a pre-created run row.
 type RunRequest struct {
-	RunID     string
-	AgentID   string
-	RepoID    string
-	Operation string
-	Sources   []string
-	Excludes  []string
-	Tags      []string
+	RunID      string
+	BackupID   string
+	BackupName string
+	AgentID    string
+	RepoID     string
+	Operation  string
+	Sources    []string
+	Excludes   []string
+	Tags       []string
 }
 
 // RunOutcome is the terminal state persisted for a remote run. Output carries
@@ -163,6 +165,9 @@ type activeRun struct {
 	conn        *connection
 	lockRelease func()
 	secrets     []string
+
+	logMu    sync.Mutex
+	eventLog []string
 
 	once    sync.Once
 	outcome RunOutcome
@@ -862,6 +867,8 @@ func (h *Hub) RunBackup(ctx context.Context, req RunRequest) (RunOutcome, error)
 
 	payload := agentproto.RunDispatchPayload{
 		RunID:          req.RunID,
+		BackupID:       strings.TrimSpace(req.BackupID),
+		BackupName:     strings.TrimSpace(req.BackupName),
 		Operation:      req.Operation,
 		RepoURL:        repoURL,
 		RepoAuth:       repoAuth,
@@ -1082,6 +1089,16 @@ func (h *Hub) completeRun(run *activeRun, outcome RunOutcome) RunOutcome {
 		if outcome.Status == "" {
 			outcome.Status = store.RunStatusFailed
 		}
+		run.logMu.Lock()
+		streamedLog := strings.Join(run.eventLog, "\n")
+		run.logMu.Unlock()
+		if strings.TrimSpace(streamedLog) != "" {
+			if strings.TrimSpace(outcome.Output) == "" {
+				outcome.Output = streamedLog
+			} else if !strings.Contains(outcome.Output, streamedLog) {
+				outcome.Output = strings.TrimRight(outcome.Output, "\n") + "\n" + streamedLog
+			}
+		}
 		outcome.ErrorMsg = sanitizeSecrets(outcome.ErrorMsg, run.secrets...)
 		outcome.Output = sanitizeSecrets(outcome.Output, run.secrets...)
 		if len(outcome.Summary) > 0 {
@@ -1104,6 +1121,18 @@ func (h *Hub) completeRun(run *activeRun, outcome RunOutcome) RunOutcome {
 		}
 
 		ctx, cancel := context.WithTimeout(context.Background(), defaultPersistTimeout)
+		// Persist the sanitized run log before closing the terminal run row so
+		// observers that see a terminal status can immediately read its log
+		// (#136). A log write failure never blocks terminal state persistence.
+		logContent := outcome.Output
+		if strings.TrimSpace(logContent) == "" && strings.TrimSpace(outcome.ErrorMsg) != "" {
+			logContent = outcome.ErrorMsg
+		}
+		if strings.TrimSpace(logContent) != "" {
+			if _, logErr := h.cfg.Store.PutRunLog(ctx, run.runID, logContent); logErr != nil {
+				h.cfg.Logger.Error("agenthub: persist run log", "run_id", run.runID, "error", logErr)
+			}
+		}
 		_, err := h.cfg.Store.FinishRun(ctx, run.runID, store.FinishRunParams{
 			Status:     outcome.Status,
 			ExitCode:   cloneIntPtr(outcome.ExitCode),
@@ -1192,7 +1221,35 @@ func (h *Hub) handleRunEvent(conn *connection, payload agentproto.RunEventPayloa
 			})
 		}
 	}
+	h.recordRunEventLog(run, ev)
 	h.cfg.EventBus.Publish(ev)
+}
+
+func (h *Hub) recordRunEventLog(run *activeRun, ev core.Event) {
+	if run == nil {
+		return
+	}
+	parts := make([]string, 0, 3)
+	if ev.Type != "" {
+		parts = append(parts, string(ev.Type))
+	}
+	if msg := strings.TrimSpace(ev.Message); msg != "" {
+		parts = append(parts, msg)
+	}
+	if errText := strings.TrimSpace(ev.Error); errText != "" {
+		parts = append(parts, errText)
+	}
+	for _, warning := range ev.Warnings {
+		if msg := strings.TrimSpace(warning.Message); msg != "" {
+			parts = append(parts, msg)
+		}
+	}
+	if len(parts) == 0 {
+		return
+	}
+	run.logMu.Lock()
+	run.eventLog = append(run.eventLog, strings.Join(parts, ": "))
+	run.logMu.Unlock()
 }
 
 func (h *Hub) handleRunResult(conn *connection, payload agentproto.RunResultPayload) {

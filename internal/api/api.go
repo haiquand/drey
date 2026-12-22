@@ -79,6 +79,7 @@ type Restic interface {
 	VerifyExisting(ctx context.Context, repo core.Repository, options ...core.VerifyOptions) (*core.VerifyResult, error)
 	Snapshots(ctx context.Context, repo core.Repository, opts core.SnapshotsOptions) (*core.SnapshotsResult, error)
 	Backup(ctx context.Context, repo core.Repository, opts core.BackupOptions) (*core.BackupResult, error)
+	KeyPasswd(ctx context.Context, repo core.Repository, opts core.KeyPasswdOptions) (*core.KeyPasswdResult, error)
 }
 
 var _ Restic = (*core.Runner)(nil)
@@ -345,6 +346,7 @@ func (s *Server) buildRouter() http.Handler {
 	s.registerAuthOperations(s.humaAPI)
 	s.registerRunLogOperations(s.humaAPI)
 	s.registerBackupPauseOperations(s.humaAPI)
+	s.registerNotificationOperations(s.humaAPI)
 	s.registerOperations(s.humaAPI)
 	s.registerMaintenanceOperations(s.humaAPI)
 	s.registerM3Operations(s.humaAPI)
@@ -352,6 +354,7 @@ func (s *Server) buildRouter() http.Handler {
 	s.registerSourceOperations(s.humaAPI)
 	s.registerFSOperations(s.humaAPI)
 	s.registerAgentsOperations(s.humaAPI)
+	s.registerGitProviderOperations(s.humaAPI)
 	s.registerSyncOperations(s.humaAPI)
 	s.registerAuditOperations(s.humaAPI)
 	s.registerDetachOperations(s.humaAPI)

@@ -14,6 +14,7 @@ import (
 
 	"github.com/haiquand/drey/internal/core"
 	"github.com/haiquand/drey/internal/core/declarative"
+	"github.com/haiquand/drey/internal/gitops/git"
 	"github.com/haiquand/drey/internal/gitops/sops"
 	"github.com/haiquand/drey/internal/secret"
 	"github.com/haiquand/drey/internal/store"
@@ -1625,5 +1626,325 @@ func TestRepositoryDeleteCallbackCarriesRepositoryID(t *testing.T) {
 	if len(env.repoChanged) != 2 || env.repoChanged[1] != repoName ||
 		len(env.repoChangedIDs) != 2 || env.repoChangedIDs[1] != repo.ID {
 		t.Fatalf("delete callbacks = names %v ids %v, want %q/%q", env.repoChanged, env.repoChangedIDs, repoName, repo.ID)
+	}
+}
+
+func TestSOPSNonSecretDiffFieldsStayReadable(t *testing.T) {
+	env := newSyncEnv(t)
+	script := filepath.Join(t.TempDir(), "fake-sops.sh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\ncat \"$DREY_FAKE_SOPS_OUTPUT\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	plaintextPath := filepath.Join(t.TempDir(), "plain.yaml")
+	t.Setenv("DREY_FAKE_SOPS_OUTPUT", plaintextPath)
+	encryptedSOPS := "sops:\n  version: 3.8.1\n  age:\n    - recipient: age1test\n"
+	repoLocation := filepath.Join(t.TempDir(), "restic-repo")
+	sourcePath := filepath.Join(t.TempDir(), "photos")
+	hookURL := "https://hooks.example.com/readable"
+	body := fmt.Sprintf(`version: 1
+repositories:
+  - name: readable-repo
+    type: local
+    location: %s
+    password: %s
+sources:
+  - name: readable-source
+    paths:
+      - %s
+backups:
+  - name: readable-backup
+    repo_name: readable-repo
+    source_name: readable-source
+    tags: [readable-tag]
+hooks:
+  - name: readable-hook
+    http:
+      url: %s
+      headers:
+        X-Api-Key: %s
+      body_template: %s
+      secret: %s
+  - name: readable-hook
+    http:
+      url: https://hooks.example.com/second
+`,
+		quoteYAML(repoLocation), quoteYAML("readable-password-secret"),
+		quoteYAML(sourcePath), quoteYAML(hookURL), quoteYAML("readable-header-secret"),
+		quoteYAML(`{"token":"readable-body-secret"}`), quoteYAML("readable-hook-secret"))
+	// Remove duplicate hook name; second source line was only to keep fmt simple.
+	body = strings.Replace(body, "  - name: readable-hook\n    http:\n      url: https://hooks.example.com/second\n", "", 1)
+	if err := os.WriteFile(plaintextPath, []byte(body), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	env.gitRepo.commit(t, map[string]string{"secret-bundle.yaml": encryptedSOPS})
+	cfg := env.createSync("sops-readable", nil)
+	engine := env.newEngine(WithSopsOptions(sops.Options{SopsBinary: script}))
+	plan, err := engine.Plan(env.ctx, cfg.ID)
+	if err != nil {
+		t.Fatalf("Plan() error = %v", err)
+	}
+	if raw, _ := json.Marshal(plan); strings.Contains(string(raw), "readable-password-secret") ||
+		strings.Contains(string(raw), "readable-header-secret") ||
+		strings.Contains(string(raw), "readable-body-secret") || strings.Contains(string(raw), "readable-hook-secret") {
+		t.Fatalf("SOPS plan leaked secrets: %s", raw)
+	}
+	repoItem := findPlanItem(t, plan, string(declarative.EntityRepositories), "readable-repo")
+	var locationField *FieldDiff
+	for i := range repoItem.Fields {
+		if repoItem.Fields[i].Field == "location" {
+			locationField = &repoItem.Fields[i]
+		}
+		if repoItem.Fields[i].Field == "password" {
+			if !repoItem.Fields[i].Secret || repoItem.Fields[i].New != "***" {
+				t.Fatalf("SOPS password field not masked: %+v", repoItem.Fields[i])
+			}
+		}
+	}
+	if locationField == nil || locationField.Secret || locationField.New != repoLocation {
+		t.Fatalf("SOPS repository location field not readable: %+v", repoItem.Fields)
+	}
+	sourceItem := findPlanItem(t, plan, string(declarative.EntitySources), "readable-source")
+	if len(sourceItem.Fields) != 1 || sourceItem.Fields[0].Field != "paths" || sourceItem.Fields[0].Secret {
+		t.Fatalf("SOPS source paths field not readable: %+v", sourceItem.Fields)
+	}
+	hookItem := findPlanItem(t, plan, string(declarative.EntityHooks), "readable-hook")
+	foundURL, foundHeaders, foundBody := false, false, false
+	for _, field := range hookItem.Fields {
+		switch field.Field {
+		case "http.url":
+			foundURL = true
+			if field.Secret || field.New != hookURL {
+				t.Fatalf("SOPS hook URL field not readable: %+v", field)
+			}
+		case "http.headers":
+			foundHeaders = true
+			if !field.Secret || field.New != "***" {
+				t.Fatalf("SOPS hook headers field not masked: %+v", field)
+			}
+		case "http.body_template":
+			foundBody = true
+			if !field.Secret || field.New != "***" {
+				t.Fatalf("SOPS hook body template not masked: %+v", field)
+			}
+		}
+	}
+	if !foundURL || !foundHeaders || !foundBody {
+		t.Fatalf("SOPS hook fields missing readable url or masked secret fields: %+v", hookItem.Fields)
+	}
+}
+
+func TestConflictCarriesFileLineAndFieldDiff(t *testing.T) {
+	env := newSyncEnv(t)
+	if _, err := env.st.CreateRepository(env.ctx, store.CreateRepositoryParams{
+		Name: "ui-repo", Type: store.RepoTypeLocal, Location: "/tmp/ui-repo",
+		Origin: store.RepoOriginAttach, Password: []byte("ui-pass"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.st.CreateSource(env.ctx, store.CreateSourceParams{
+		Name: "ui-source", Paths: []string{"/tmp/ui-source"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	bundle := `version: 1
+repositories:
+  - name: ui-repo
+    type: local
+    location: /tmp/git-repo
+    password: "git-pass"
+sources:
+  - name: ui-source
+    paths:
+      - /tmp/git-source
+`
+	sha := env.gitRepo.commit(t, map[string]string{"bundle.yaml": bundle})
+	cfg := env.createSync("prod", nil)
+	engine := env.newEngine()
+	plan, err := engine.Plan(env.ctx, cfg.ID)
+	if err != nil {
+		t.Fatalf("Plan() error = %v", err)
+	}
+	for _, tc := range []struct {
+		entity, name, wantField string
+	}{
+		{string(declarative.EntityRepositories), "ui-repo", "location"},
+		{string(declarative.EntitySources), "ui-source", "paths"},
+	} {
+		item := findPlanItem(t, plan, tc.entity, tc.name)
+		if item.Action != ActionConflict {
+			t.Fatalf("conflict item %s/%s = %+v", tc.entity, tc.name, item)
+		}
+		if item.File != "bundle.yaml" || item.Line <= 0 || !strings.HasPrefix(item.Location, "bundle.yaml:") {
+			t.Fatalf("conflict provenance = file:%q line:%d location:%q", item.File, item.Line, item.Location)
+		}
+		foundManaged, foundField := false, false
+		for _, field := range item.Fields {
+			if field.Field == "managed_by" {
+				foundManaged = true
+			}
+			if field.Field == tc.wantField {
+				foundField = true
+			}
+		}
+		if !foundManaged || !foundField {
+			t.Fatalf("conflict field diff = %+v, want managed_by and %s", item.Fields, tc.wantField)
+		}
+	}
+	_, err = engine.Apply(env.ctx, ApplyRequest{SyncID: cfg.ID, ExpectedCommitSHA: sha})
+	if !errors.Is(err, ErrPlanHasConflicts) {
+		t.Fatalf("Apply(conflicts) error = %v, want ErrPlanHasConflicts", err)
+	}
+	if !strings.Contains(err.Error(), "bundle.yaml:") || !strings.Contains(err.Error(), "location") {
+		t.Fatalf("conflict error lacks file:line/fields: %v", err)
+	}
+}
+
+func TestGitProviderSecretWorksWhenBoundToSync(t *testing.T) {
+	env := newSyncEnv(t)
+	params := defaultFullBundle(t)
+	env.gitRepo.commit(t, map[string]string{"bundle.yaml": renderFullBundle(params)})
+	provider, err := env.st.CreateGitProvider(env.ctx, store.CreateGitProviderParams{
+		Name: "local-provider", ProviderType: store.GitProviderGeneric,
+		BaseURL: "https://github.com", AuthType: store.GitSyncAuthToken,
+		AuthSecret: []byte("provider-pat-secret"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := env.createSync("provider-bound", func(p *store.CreateGitSyncParams) {
+		p.AuthType = store.GitSyncAuthNone
+		p.ProviderID = provider.ID
+	})
+	engine := env.newEngine()
+	plan, err := engine.Plan(env.ctx, cfg.ID)
+	if err != nil {
+		t.Fatalf("Plan() error = %v", err)
+	}
+	if plan.Counts.Create != 5 {
+		t.Fatalf("provider-bound plan counts = %+v", plan.Counts)
+	}
+	stored, _ := env.st.GetGitSyncByID(env.ctx, cfg.ID)
+	if stored.ProviderID != provider.ID {
+		t.Fatalf("stored sync provider_id = %q, want %q", stored.ProviderID, provider.ID)
+	}
+	if strings.Contains(string(stored.LastPlan), "provider-pat-secret") {
+		t.Fatalf("provider secret leaked into last_plan_json: %s", stored.LastPlan)
+	}
+	assertNoSecretsInAudits(t, env.st, "provider-pat-secret")
+}
+
+func TestSOPSInlineJobHookLiteralSecretIsRejectedAndNeverPersisted(t *testing.T) {
+	env := newSyncEnv(t)
+	script := filepath.Join(t.TempDir(), "fake-sops.sh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\ncat \"$DREY_FAKE_SOPS_OUTPUT\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	plaintextPath := filepath.Join(t.TempDir(), "plain.yaml")
+	t.Setenv("DREY_FAKE_SOPS_OUTPUT", plaintextPath)
+	encryptedSOPS := "sops:\n  version: 3.8.1\n  age:\n    - recipient: age1test\n"
+	const literalSecret = "sops-inline-literal-secret-value"
+	plaintext := fmt.Sprintf(`version: 1
+jobs:
+  - name: sops-inline-job
+    hooks:
+      on_success:
+        - name: inline-sops
+          http:
+            url: https://hooks.example.com/inline
+            method: POST
+            secret: %s
+    steps:
+      - id: approve
+        uses: approval
+        with:
+          timeout: 1m
+`, quoteYAML(literalSecret))
+	if err := os.WriteFile(plaintextPath, []byte(plaintext), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	env.gitRepo.commit(t, map[string]string{"secret-bundle.yaml": encryptedSOPS})
+	cfg := env.createSync("sops-inline", nil)
+	engine := env.newEngine(WithSopsOptions(sops.Options{SopsBinary: script}))
+	_, err := engine.Plan(env.ctx, cfg.ID)
+	if err == nil {
+		t.Fatal("Plan() accepted SOPS-decrypted literal inline hook secret")
+	}
+	if strings.Contains(err.Error(), literalSecret) {
+		t.Fatalf("Plan error leaked literal inline secret: %v", err)
+	}
+	stored, _ := env.st.GetGitSyncByID(env.ctx, cfg.ID)
+	if strings.Contains(stored.LastError, literalSecret) || strings.Contains(string(stored.LastPlan), literalSecret) {
+		t.Fatalf("stored sync leaked literal inline secret: error=%q plan=%s", stored.LastError, stored.LastPlan)
+	}
+	assertNoSecretsInAudits(t, env.st, literalSecret)
+}
+
+func TestSOPSRedactNestedStringMapSecrets(t *testing.T) {
+	fields := []FieldDiff{{
+		Field: "hooks",
+		New: map[string]any{
+			"named": "alert",
+			"http":  map[string]string{"secret": "nested-secret-value", "url": "https://example.com"},
+		},
+	}}
+	redacted := redactFieldsForSOPS(fields)
+	raw, _ := json.Marshal(redacted)
+	if strings.Contains(string(raw), "nested-secret-value") {
+		t.Fatalf("nested map[string]string secret leaked: %s", raw)
+	}
+	if !strings.Contains(string(raw), "***") || !strings.Contains(string(raw), "alert") {
+		t.Fatalf("unexpected nested redaction result: %s", raw)
+	}
+}
+
+type recordingSyncPuller struct {
+	pat string
+}
+
+func (p *recordingSyncPuller) Sync(_ context.Context, req git.PullRequest) (git.PullResult, error) {
+	p.pat = req.PAT
+	return git.PullResult{}, errors.New("stop after recording pat")
+}
+
+func TestGitProviderAuthNoneDoesNotUseStoredProviderSecret(t *testing.T) {
+	env := newSyncEnv(t)
+	provider, err := env.st.CreateGitProvider(env.ctx, store.CreateGitProviderParams{
+		Name: "provider-mode-test", ProviderType: store.GitProviderGeneric,
+		BaseURL: "https://github.com", AuthType: store.GitSyncAuthToken,
+		AuthSecret: []byte("provider-secret-pat"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	none := store.GitSyncAuthNone
+	provider, err = env.st.UpdateGitProvider(env.ctx, provider.ID, store.UpdateGitProviderParams{AuthType: &none})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !provider.HasAuthSecret || provider.AuthType != store.GitSyncAuthNone {
+		t.Fatalf("provider update = %+v, want auth none retaining sealed secret", provider)
+	}
+	cfg := env.createSync("provider-none-sync", func(p *store.CreateGitSyncParams) {
+		p.ProviderID = provider.ID
+		p.AuthType = store.GitSyncAuthNone
+	})
+	puller := &recordingSyncPuller{}
+	engine := env.newEngine(WithPuller(puller))
+	if _, err := engine.Plan(env.ctx, cfg.ID); err == nil {
+		t.Fatal("Plan() unexpectedly succeeded with recording puller")
+	}
+	if puller.pat != "" {
+		t.Fatalf("provider auth_type none passed PAT %q to puller, want empty", puller.pat)
+	}
+	token := store.GitSyncAuthToken
+	if _, err := env.st.UpdateGitProvider(env.ctx, provider.ID, store.UpdateGitProviderParams{AuthType: &token}); err != nil {
+		t.Fatal(err)
+	}
+	puller.pat = ""
+	if _, err := engine.Plan(env.ctx, cfg.ID); err == nil {
+		t.Fatal("Plan() unexpectedly succeeded with recording puller")
+	}
+	if puller.pat != "provider-secret-pat" {
+		t.Fatalf("provider auth_type token passed PAT %q, want provider secret", puller.pat)
 	}
 }

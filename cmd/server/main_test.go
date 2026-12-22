@@ -56,6 +56,10 @@ func (stubRestic) Backup(context.Context, core.Repository, core.BackupOptions) (
 	return &core.BackupResult{}, nil
 }
 
+func (stubRestic) KeyPasswd(context.Context, core.Repository, core.KeyPasswdOptions) (*core.KeyPasswdResult, error) {
+	return &core.KeyPasswdResult{}, nil
+}
+
 func TestLoadConfigDefaults(t *testing.T) {
 	cfg, err := loadConfig(nil, envMap(nil))
 	if err != nil {

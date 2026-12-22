@@ -857,6 +857,161 @@ func (p *docParser) parseHook(item *yaml.Node, context string) (HookSpec, error)
 	return spec, nil
 }
 
+func (p *docParser) parseJobHTTP(node *yaml.Node, context string) (job.HookHTTP, error) {
+	fields, _, err := p.mapping(node, context,
+		"url", "method", "headers", "body_template", "secret_header", "secret_prefix", "secret")
+	if err != nil {
+		return job.HookHTTP{}, err
+	}
+	var http job.HookHTTP
+	urlNode, ok := fields["url"]
+	if !ok {
+		return http, p.invalid(node, "%s.url is required", context)
+	}
+	if http.URL, err = p.nodeString(urlNode, context+".url"); err != nil {
+		return http, err
+	}
+	http.URL = strings.TrimSpace(http.URL)
+	for _, item := range []struct {
+		key string
+		dst *string
+	}{
+		{"method", &http.Method},
+		{"body_template", &http.BodyTemplate},
+		{"secret_header", &http.SecretHeader},
+		{"secret_prefix", &http.SecretPrefix},
+		{"secret", &http.Secret},
+	} {
+		if raw, ok := fields[item.key]; ok {
+			if *item.dst, err = p.nodeString(raw, context+"."+item.key); err != nil {
+				return http, err
+			}
+		}
+	}
+	if raw, ok := fields["headers"]; ok {
+		node := derefNode(raw)
+		if node == nil || node.Kind != yaml.MappingNode {
+			return http, p.invalid(node, "%s.headers must be a mapping", context)
+		}
+		if len(node.Content)%2 != 0 {
+			return http, p.invalid(node, "%s.headers is not a valid mapping", context)
+		}
+		http.Headers = make(map[string]string, len(node.Content)/2)
+		for i := 0; i < len(node.Content); i += 2 {
+			keyNode := derefNode(node.Content[i])
+			if keyNode == nil || keyNode.Kind != yaml.ScalarNode {
+				return http, p.invalid(keyNode, "%s.headers keys must be strings", context)
+			}
+			value, err := p.nodeString(node.Content[i+1], context+".headers."+keyNode.Value)
+			if err != nil {
+				return http, err
+			}
+			http.Headers[keyNode.Value] = value
+		}
+	}
+	return http, nil
+}
+
+func jobHTTPToMap(http job.HookHTTP) map[string]any {
+	out := map[string]any{"url": http.URL}
+	if strings.TrimSpace(http.Method) != "" {
+		out["method"] = http.Method
+	}
+	if len(http.Headers) > 0 {
+		headers := make(map[string]any, len(http.Headers))
+		for key, value := range http.Headers {
+			headers[key] = value
+		}
+		out["headers"] = headers
+	}
+	if http.BodyTemplate != "" {
+		out["body_template"] = http.BodyTemplate
+	}
+	if http.SecretHeader != "" {
+		out["secret_header"] = http.SecretHeader
+	}
+	if http.SecretPrefix != "" {
+		out["secret_prefix"] = http.SecretPrefix
+	}
+	if http.Secret != "" {
+		out["secret"] = http.Secret
+	}
+	return out
+}
+
+func (p *docParser) parseJobHookList(node *yaml.Node, context string) ([]string, []job.HookItem, error) {
+	node = derefNode(node)
+	if node == nil || node.Kind != yaml.SequenceNode {
+		return nil, nil, p.invalid(node, "%s must be a list", context)
+	}
+	refs := make([]string, 0, len(node.Content))
+	items := make([]job.HookItem, 0, len(node.Content))
+	for index, raw := range node.Content {
+		itemContext := fmt.Sprintf("%s[%d]", context, index)
+		item := derefNode(raw)
+		if item == nil {
+			return nil, nil, p.invalid(item, "%s must be a string or inline http hook", itemContext)
+		}
+		if item.Kind == yaml.ScalarNode && item.Tag == "!!str" {
+			ref := strings.TrimSpace(item.Value)
+			if ref == "" {
+				return nil, nil, p.invalid(item, "%s must not be empty", itemContext)
+			}
+			refs = append(refs, ref)
+			items = append(items, job.HookItem{Ref: ref})
+			continue
+		}
+		if item.Kind != yaml.MappingNode {
+			return nil, nil, p.invalid(item, "%s must be a string or inline http hook", itemContext)
+		}
+		fields, _, err := p.mapping(item, itemContext, "name", "http", "enabled")
+		if err != nil {
+			return nil, nil, err
+		}
+		httpNode, ok := fields["http"]
+		if !ok {
+			return nil, nil, p.invalid(item, "%s.http is required", itemContext)
+		}
+		httpSpec, err := p.parseJobHTTP(httpNode, itemContext+".http")
+		if err != nil {
+			return nil, nil, err
+		}
+		inline := &job.InlineHook{HTTP: httpSpec}
+		if rawName, ok := fields["name"]; ok {
+			if inline.Name, err = p.nodeString(rawName, itemContext+".name"); err != nil {
+				return nil, nil, err
+			}
+			inline.Name = strings.TrimSpace(inline.Name)
+		}
+		if rawEnabled, ok := fields["enabled"]; ok {
+			enabled, err := p.nodeBool(rawEnabled, itemContext+".enabled")
+			if err != nil {
+				return nil, nil, err
+			}
+			inline.Enabled = &enabled
+		}
+		items = append(items, job.HookItem{Inline: inline})
+	}
+	return refs, items, nil
+}
+
+func setDeclarativeHookItems(hooks *job.JobHooks, trigger string, items []job.HookItem) {
+	refs := make([]string, 0, len(items))
+	for _, item := range items {
+		if item.Inline == nil && strings.TrimSpace(item.Ref) != "" {
+			refs = append(refs, item.Ref)
+		}
+	}
+	switch trigger {
+	case "on_start":
+		hooks.OnStart, hooks.OnStartItems = refs, items
+	case "on_success":
+		hooks.OnSuccess, hooks.OnSuccessItems = refs, items
+	case "on_failure":
+		hooks.OnFailure, hooks.OnFailureItems = refs, items
+	}
+}
+
 func (p *docParser) parseJobMapping(node *yaml.Node, context string, allowVersion bool) (*job.JobYAML, error) {
 	allowed := []string{"name", "on", "hooks", "steps"}
 	if allowVersion {
@@ -914,20 +1069,16 @@ func (p *docParser) parseJobMapping(node *yaml.Node, context string, allowVersio
 			return nil, err
 		}
 		hooks := &job.JobHooks{}
-		if item, ok := hookFields["on_start"]; ok {
-			if hooks.OnStart, err = p.nodeStringList(item, context+".hooks.on_start"); err != nil {
+		for _, trigger := range []string{"on_start", "on_success", "on_failure"} {
+			item, ok := hookFields[trigger]
+			if !ok {
+				continue
+			}
+			_, items, err := p.parseJobHookList(item, context+".hooks."+trigger)
+			if err != nil {
 				return nil, err
 			}
-		}
-		if item, ok := hookFields["on_success"]; ok {
-			if hooks.OnSuccess, err = p.nodeStringList(item, context+".hooks.on_success"); err != nil {
-				return nil, err
-			}
-		}
-		if item, ok := hookFields["on_failure"]; ok {
-			if hooks.OnFailure, err = p.nodeStringList(item, context+".hooks.on_failure"); err != nil {
-				return nil, err
-			}
+			setDeclarativeHookItems(hooks, trigger, items)
 		}
 		def.Hooks = hooks
 	}
@@ -940,7 +1091,7 @@ func (p *docParser) parseJobMapping(node *yaml.Node, context string, allowVersio
 		for index, item := range stepSeq.Content {
 			stepContext := fmt.Sprintf("%s.steps[%d]", context, index)
 			stepFields, _, err := p.mapping(item, stepContext,
-				"id", "uses", "needs", "with", "timeout", "retry", "continue_on")
+				"id", "uses", "needs", "with", "timeout", "retry", "continue_on", "http")
 			if err != nil {
 				return nil, err
 			}
@@ -954,6 +1105,22 @@ func (p *docParser) parseJobMapping(node *yaml.Node, context string, allowVersio
 				if step.Uses, err = p.nodeString(value, stepContext+".uses"); err != nil {
 					return nil, err
 				}
+			}
+			if value, ok := stepFields["http"]; ok {
+				httpSpec, err := p.parseJobHTTP(value, stepContext+".http")
+				if err != nil {
+					return nil, err
+				}
+				if strings.TrimSpace(step.Uses) == "" {
+					step.Uses = job.HTTPActionName
+				}
+				if strings.TrimSpace(step.Uses) != job.HTTPActionName {
+					return nil, p.invalid(value, "%s.http can only be used with uses: http or omitted uses", stepContext)
+				}
+				if step.With == nil {
+					step.With = map[string]any{}
+				}
+				step.With["http"] = jobHTTPToMap(httpSpec)
 			}
 			if value, ok := stepFields["needs"]; ok {
 				if step.Needs, err = p.nodeStringList(value, stepContext+".needs"); err != nil {
@@ -969,7 +1136,9 @@ func (p *docParser) parseJobMapping(node *yaml.Node, context string, allowVersio
 				if err != nil {
 					return nil, err
 				}
-				step.With = make(map[string]any, len(withNode))
+				if step.With == nil {
+					step.With = make(map[string]any, len(withNode))
+				}
 				for key, raw := range withNode {
 					decoded, err := p.nodeAny(raw)
 					if err != nil {

@@ -96,13 +96,15 @@ func (s *Server) runRemoteBackup(ctx context.Context, cancel context.CancelFunc,
 		return
 	}
 	outcome, _ := s.agents.RunBackup(ctx, agenthub.RunRequest{
-		RunID:     runID,
-		AgentID:   backup.AgentID,
-		RepoID:    backup.RepoID,
-		Operation: string(core.OperationBackup),
-		Sources:   backup.Sources,
-		Excludes:  backup.Excludes,
-		Tags:      backup.Tags,
+		RunID:      runID,
+		BackupID:   backup.ID,
+		BackupName: backup.Name,
+		AgentID:    backup.AgentID,
+		RepoID:     backup.RepoID,
+		Operation:  string(core.OperationBackup),
+		Sources:    backup.Sources,
+		Excludes:   backup.Excludes,
+		Tags:       backup.Tags,
 	})
 	// Persist the sanitized process output reported by the Agent through the
 	// same run_logs path as local backups. Older agents omit the field, leaving
@@ -116,6 +118,9 @@ func (s *Server) runRemoteBackup(ctx context.Context, cancel context.CancelFunc,
 	if outcome.Status == store.RunStatusCompleted || outcome.Status == store.RunStatusCompletedWithWarnings {
 		s.invalidateSnapshots(backup.RepoID)
 	}
+	notifyCtx, notifyCancel := context.WithTimeout(context.Background(), runPersistTimeout)
+	s.NotifyRunOutcome(notifyCtx, runID, backup.Name, outcome.Status, outcome.ErrorMsg)
+	notifyCancel()
 }
 
 func (s *Server) executeBackup(ctx context.Context, runID string, repository *store.Repository, password []byte, backup *store.Backup) (result *core.BackupResult, err error) {
@@ -206,7 +211,15 @@ func (s *Server) executeBackup(ctx context.Context, runID string, repository *st
 func (s *Server) finishRun(ctx context.Context, runID string, params store.FinishRunParams) (*store.Run, error) {
 	writeCtx, cancel := context.WithTimeout(ctx, runPersistTimeout)
 	defer cancel()
-	return s.store.FinishRun(writeCtx, runID, params)
+	run, err := s.store.FinishRun(writeCtx, runID, params)
+	if err == nil && run != nil {
+		// Global warning/error notifications are best-effort and never change
+		// the persisted run outcome.
+		notifyCtx, notifyCancel := context.WithTimeout(context.Background(), runPersistTimeout)
+		s.NotifyRunFinalized(notifyCtx, run)
+		notifyCancel()
+	}
+	return run, err
 }
 
 // finishParams translates a runner outcome into a stored terminal state.
