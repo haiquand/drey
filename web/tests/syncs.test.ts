@@ -3,6 +3,8 @@ import appShellSource from '../src/lib/components/AppShell.svelte?raw';
 import overviewPageSource from '../src/routes/+page.svelte?raw';
 import syncFormSource from '../src/routes/syncs/SyncFormDialog.svelte?raw';
 import syncPlanSource from '../src/routes/syncs/SyncPlanDialog.svelte?raw';
+import syncWebhookSecretSource from '../src/routes/syncs/SyncWebhookSecretDialog.svelte?raw';
+import syncPageSource from '../src/routes/syncs/+page.svelte?raw';
 import {
 	applySync,
 	auditStatusMeta,
@@ -325,6 +327,23 @@ describe('apply confirmation gating', () => {
 			confirm_repo_names: ['warn-a', 'warn-b']
 		});
 	});
+
+	it('fails closed when has_repo_warnings is set without matching confirmation items', () => {
+		const warningPlan = plan({
+			has_repo_warnings: true,
+			counts: { create: 0, update: 0, delete: 0, conflict: 0, warning: 1, unchanged: 0 },
+			items: []
+		});
+		const state = evaluateApplyConfirmation(warningPlan, {
+			confirmDeletes: true,
+			confirmRepoNames: { any: 'any' }
+		});
+		expect(requiredRepoConfirmNames(warningPlan)).toEqual([]);
+		expect(state.unresolvedRepoWarnings).toBe(true);
+		expect(state.ready).toBe(false);
+		expect(canApplyPlan(warningPlan, { confirmDeletes: true })).toBe(false);
+		expect(state.reasons.join(' ')).toContain('repository warnings');
+	});
 });
 
 describe('sync form mapping', () => {
@@ -495,14 +514,22 @@ describe('syncs UI source contracts', () => {
 		expect(overviewPageSource).toContain("href: '/syncs'");
 	});
 
-	it('keeps the sync form safe for numeric input and one-time secrets', () => {
+	it('keeps the sync form safe for numeric input and routes secrets through one dialog', () => {
 		expect(syncFormSource).toContain('inputmode="numeric"');
 		expect(syncFormSource).not.toContain('type="number"');
 		expect(syncFormSource).toContain('disabled={mode === \'edit\'}');
-		expect(syncFormSource).toContain('CodeBlock');
-		expect(syncFormSource).toContain('shown once');
+		expect(syncFormSource).not.toContain('createdSecret');
+		expect(syncFormSource).not.toContain('CodeBlock');
 		expect(syncFormSource).toContain('untrack');
-		expect(syncFormSource).toContain('createdSecret = null');
+		expect(syncWebhookSecretSource).toContain('CodeBlock');
+		expect(syncWebhookSecretSource).toContain('shown once');
+		expect(syncWebhookSecretSource).toContain("mode = 'rotated'");
+		expect(syncWebhookSecretSource).toContain("mode === 'created'");
+		expect(syncWebhookSecretSource).toContain('shown = null');
+		expect(syncWebhookSecretSource).toContain('untrack');
+		expect(syncPageSource).toContain("openWebhookSecretDialog('created'");
+		expect(syncPageSource).toContain("openWebhookSecretDialog('rotated'");
+		expect(syncPageSource).toContain('<SyncWebhookSecretDialog');
 	});
 
 	it('requires delete and repository confirmations in the plan dialog', () => {

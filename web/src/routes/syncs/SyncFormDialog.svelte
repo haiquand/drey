@@ -4,7 +4,6 @@
 	import Badge from '$lib/components/Badge.svelte';
 	import Button from '$lib/components/Button.svelte';
 	import Dialog from '$lib/components/Dialog.svelte';
-	import { CodeBlock } from '$lib/components/ui/code-block';
 	import { Input } from '$lib/components/ui/input';
 	import * as Select from '$lib/components/ui/select';
 	import { Textarea } from '$lib/components/ui/textarea';
@@ -14,8 +13,7 @@
 		syncToForm,
 		type GitSync,
 		type SyncFormSubmitResult,
-		type SyncFormValues,
-		type WebhookSecretInfo
+		type SyncFormValues
 	} from '$lib/syncs/flow';
 
 	interface Props {
@@ -46,7 +44,6 @@
 	let autoApply = $state(false);
 	let autoApplyDeletes = $state(false);
 	let enabled = $state(true);
-	let createdSecret = $state<WebhookSecretInfo | null>(null);
 	let lastKey = '';
 
 	const pollIssue = $derived(pollIntervalError(pollIntervalSec));
@@ -61,7 +58,6 @@
 		if (!isOpen) {
 			untrack(() => {
 				lastKey = '';
-				createdSecret = null;
 				authSecret = '';
 			});
 			return;
@@ -80,7 +76,6 @@
 			autoApply = values.autoApply;
 			autoApplyDeletes = values.autoApplyDeletes;
 			enabled = values.enabled;
-			createdSecret = null;
 		});
 	});
 
@@ -105,15 +100,6 @@
 		const result = await onSubmit(formValues());
 		if (!result.ok) return;
 		authSecret = '';
-		if (result.secret) {
-			createdSecret = result.secret;
-			return;
-		}
-		open = false;
-	}
-
-	function closeAfterSecret(): void {
-		createdSecret = null;
 		open = false;
 	}
 </script>
@@ -126,30 +112,7 @@
 		? 'Pull declarative Bundle YAML from a Git repository and converge Drey after a reviewed plan.'
 		: 'Update the repository, polling and auto-apply settings. Leave the PAT blank to keep the existing token.'}
 >
-	{#if createdSecret}
-		<div class="space-y-4">
-			<Alert variant="warning" title="Webhook secret shown once">
-				Copy the webhook URL and secret now. The secret is <strong>shown once</strong> and cannot be
-				retrieved again after this dialog closes; rotate the secret if you lose it.
-			</Alert>
-			<div class="space-y-2">
-				<p class="text-xs font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400">
-					Webhook URL for {createdSecret.syncName}
-				</p>
-				<CodeBlock code={createdSecret.webhookUrl} language="url" title="Webhook URL" />
-			</div>
-			<div class="space-y-2">
-				<p class="text-xs font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400">
-					One-time Webhook Secret
-				</p>
-				<CodeBlock code={createdSecret.webhookSecret} language="secret" title="Webhook Secret" />
-			</div>
-			<div class="flex justify-end">
-				<Button onclick={closeAfterSecret}>Done</Button>
-			</div>
-		</div>
-	{:else}
-		<form class="space-y-4" onsubmit={submit}>
+	<form class="space-y-4" onsubmit={submit}>
 			<div class="space-y-2">
 				<label class="text-sm font-medium" for="sync-name">
 					Name<span class="ml-0.5 text-rose-500" aria-hidden="true">*</span>
@@ -351,6 +314,5 @@
 					{saving ? 'Saving…' : mode === 'create' ? 'Create sync' : 'Save changes'}
 				</Button>
 			</div>
-		</form>
-	{/if}
+	</form>
 </Dialog>

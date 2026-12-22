@@ -7,6 +7,7 @@
 	import ManagedByBadge from '$lib/components/ManagedByBadge.svelte';
 	import { CodeBlock } from '$lib/components/ui/code-block';
 	import { api as apiClient } from '$lib/api/client';
+	import { createLatestRequestGuard } from '$lib/async/latest-request';
 	import { createJobsApi } from '$lib/jobs/client';
 	import { createSyncsApi } from '$lib/syncs/client';
 	import {
@@ -29,19 +30,29 @@
 	const syncClient = createSyncsApi();
 	const yamlState = $state<JobYamlState>(createJobYamlState());
 	const jobsState = $state<JobsState>(createJobsState());
+	const metaGuard = createLatestRequestGuard();
 	const jobId = $derived(page.params.id ?? '');
 	let loadedId = $state('');
 	let editOpen = $state(false);
 	let jobName = $state('');
 	let managedBy = $state('');
+	let metaLoading = $state(true);
+	let metaLoaded = $state(false);
 	let detachOpen = $state(false);
 	let detachBusy = $state(false);
 	let detachError = $state<string | null>(null);
+	const editLocked = $derived(metaLoading || !metaLoaded || isGitManaged(managedBy));
 
 	$effect(() => {
 		const id = jobId;
-		if (!id || id === loadedId) return;
+		if (id === loadedId) return;
 		loadedId = id;
+		jobName = '';
+		managedBy = '';
+		metaLoaded = false;
+		metaLoading = Boolean(id);
+		metaGuard.reset();
+		if (!id) return;
 		void load(id);
 	});
 
@@ -51,15 +62,30 @@
 	}
 
 	async function loadJobMeta(id: string): Promise<void> {
+		const { token } = metaGuard.next();
+		const isCurrent = () => metaGuard.isLatest(token) && id === jobId;
+		metaLoading = true;
+		metaLoaded = false;
+		managedBy = '';
 		try {
 			const { data, error, response } = await apiClient.GET('/api/v1/jobs/{id}', {
 				params: { path: { id } }
 			});
-			if (error || !response.ok || !data) return;
+			if (!isCurrent()) return;
+			if (error || !response.ok || !data) {
+				jobName = '';
+				managedBy = '';
+				return;
+			}
 			jobName = data.name;
 			managedBy = data.managed_by;
+			metaLoaded = true;
 		} catch {
-			// The YAML loader already surfaces connection errors.
+			if (!isCurrent()) return;
+			jobName = '';
+			managedBy = '';
+		} finally {
+			if (isCurrent()) metaLoading = false;
 		}
 	}
 
@@ -85,13 +111,21 @@
 
 	async function refresh(): Promise<void> {
 		if (!jobId) return;
-		await loadJobYaml(yamlState, api, jobId);
+		await Promise.all([loadJobYaml(yamlState, api, jobId), loadJobMeta(jobId)]);
 	}
 
 	function openEdit(): void {
+		if (editLocked) return;
 		jobsState.error = null;
 		jobsState.notice = null;
 		editOpen = true;
+	}
+
+	function editTitle(): string {
+		if (metaLoading) return 'Loading job metadata…';
+		if (!metaLoaded) return 'Job metadata unavailable; editing is disabled until it loads.';
+		if (isGitManaged(managedBy)) return gitManagedTitle(managedBy);
+		return 'Edit job YAML';
 	}
 
 	async function submitYaml(yaml: string): Promise<boolean> {
@@ -125,10 +159,8 @@
 				<Button variant="secondary" onclick={requestDetach}>Detach to UI</Button>
 			{/if}
 			<Button
-				disabled={isGitManaged(managedBy)}
-				title={isGitManaged(managedBy)
-					? gitManagedTitle(managedBy)
-					: 'Edit job YAML'}
+				disabled={editLocked}
+				title={editTitle()}
 				onclick={openEdit}
 			>
 				Edit YAML

@@ -101,6 +101,7 @@ export interface ApplyConfirmationState {
 	requiredRepoNames: string[];
 	confirmedRepoNames: string[];
 	missingRepoNames: string[];
+	unresolvedRepoWarnings: boolean;
 	reasons: string[];
 }
 
@@ -376,6 +377,9 @@ export function evaluateApplyConfirmation(
 ): ApplyConfirmationState {
 	const requiredRepoNames = requiredRepoConfirmNames(plan);
 	const blockedByConflicts = Boolean(plan?.has_conflicts || (plan?.counts?.conflict ?? 0) > 0);
+	const unresolvedRepoWarnings = Boolean(
+		plan?.has_repo_warnings && requiredRepoNames.length === 0
+	);
 	const hasDeletes = Boolean(plan?.has_deletes);
 	const deleteConfirmationRequired = hasDeletes;
 	const deleteConfirmed = !hasDeletes || Boolean(input.confirmDeletes);
@@ -394,12 +398,18 @@ export function evaluateApplyConfirmation(
 	if (missingRepoNames.length > 0) {
 		reasons.push(`Confirm repository name(s): ${missingRepoNames.join(', ')}.`);
 	}
+	if (unresolvedRepoWarnings) {
+		reasons.push(
+			'Plan reports repository warnings without matching confirmation items; re-run the plan or resolve the warnings before applying.'
+		);
+	}
 	return {
 		ready:
 			Boolean(plan) &&
 			!blockedByConflicts &&
 			deleteConfirmed &&
-			missingRepoNames.length === 0,
+			missingRepoNames.length === 0 &&
+			!unresolvedRepoWarnings,
 		blockedByConflicts,
 		hasDeletes,
 		deleteConfirmationRequired,
@@ -407,6 +417,7 @@ export function evaluateApplyConfirmation(
 		requiredRepoNames,
 		confirmedRepoNames,
 		missingRepoNames,
+		unresolvedRepoWarnings,
 		reasons
 	};
 }

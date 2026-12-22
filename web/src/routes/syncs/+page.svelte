@@ -47,14 +47,15 @@
 	let auditsOpen = $state(false);
 	let auditsTarget = $state<GitSync | null>(null);
 	let secretDialogOpen = $state(false);
-	let rotateSecretInfo = $state<WebhookSecretInfo | null>(null);
+	let secretDialogMode = $state<'created' | 'rotated'>('rotated');
+	let webhookSecretInfo = $state<WebhookSecretInfo | null>(null);
 
 	onMount(() => {
 		void loadSyncs(syncState, api);
 	});
 
 	$effect(() => {
-		if (!secretDialogOpen) rotateSecretInfo = null;
+		if (!secretDialogOpen) webhookSecretInfo = null;
 	});
 
 	$effect(() => {
@@ -77,20 +78,28 @@
 		formOpen = true;
 	}
 
+	function openWebhookSecretDialog(
+		mode: 'created' | 'rotated',
+		info: WebhookSecretInfo
+	): void {
+		secretDialogMode = mode;
+		webhookSecretInfo = info;
+		secretDialogOpen = true;
+	}
+
 	async function submitSync(values: SyncFormValues): Promise<SyncFormSubmitResult> {
 		if (formMode === 'create') {
 			const created = await createSync(syncState, api, values);
 			if (!created) return { ok: false };
-			return {
-				ok: true,
-				secret: created.webhookSecret
-					? {
-							syncName: created.sync.name,
-							webhookUrl: created.sync.webhook_url,
-							webhookSecret: created.webhookSecret
-						}
-					: null
-			};
+			formOpen = false;
+			if (created.webhookSecret) {
+				openWebhookSecretDialog('created', {
+					syncName: created.sync.name,
+					webhookUrl: created.sync.webhook_url,
+					webhookSecret: created.webhookSecret
+				});
+			}
+			return { ok: true };
 		}
 		if (!formTarget) return { ok: false };
 		const updated = await updateSync(syncState, api, formTarget.id, values);
@@ -167,12 +176,11 @@
 		syncState.notice = null;
 		const rotated = await rotateWebhookSecret(syncState, api, sync.id);
 		if (!rotated) return;
-		rotateSecretInfo = {
+		openWebhookSecretDialog('rotated', {
 			syncName: rotated.sync.name,
 			webhookUrl: rotated.sync.webhook_url,
 			webhookSecret: rotated.webhookSecret
-		};
-		secretDialogOpen = true;
+		});
 	}
 
 	function autoApplyLabel(sync: GitSync): string {
@@ -385,7 +393,11 @@
 	onLoadAll={loadAllAudits}
 />
 
-<SyncWebhookSecretDialog bind:open={secretDialogOpen} secretInfo={rotateSecretInfo} />
+<SyncWebhookSecretDialog
+	bind:open={secretDialogOpen}
+	mode={secretDialogMode}
+	secretInfo={webhookSecretInfo}
+/>
 
 <ConfirmDialog
 	bind:open={deleteOpen}
