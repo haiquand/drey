@@ -930,6 +930,53 @@ func TestSchedulerWithRealStorePersistsNextRun(t *testing.T) {
 	}
 }
 
+func TestQueuePolicyDefersPendingActivationDuringGlobalPause(t *testing.T) {
+	fake := newFakeStore()
+	backup := testBackup("a", "0 9 * * *", "UTC", store.ScheduleOverlapQueue)
+	backup.ManagedBy = store.DefaultManagedBy
+	fake.setBackups(backup)
+	trigger := &fakeTrigger{}
+	scheduler := startScheduler(t, fake, trigger, WithQueuePollInterval(time.Millisecond))
+	e := testEntry(t, scheduler, backupKey("a"))
+
+	fake.setActiveBackupRun("a", store.RunStatusRunning)
+	scheduler.fire(e)
+	waitFor(t, time.Second, "pending queued slot", func() bool {
+		e.fireMu.Lock()
+		defer e.fireMu.Unlock()
+		return e.pendingQueued
+	})
+
+	// Enable global pause before the active run completes. The pending queued
+	// activation must be deferred rather than silently dropped.
+	scheduler.SetBackupsPaused(true)
+	fake.setActiveBackupRun("a", store.RunStatusCompleted)
+	time.Sleep(30 * time.Millisecond)
+	if trigger.count() != 0 {
+		t.Fatalf("trigger calls while paused = %d, want 0", trigger.count())
+	}
+	e.fireMu.Lock()
+	pendingWhilePaused := e.pendingQueued
+	e.fireMu.Unlock()
+	if !pendingWhilePaused {
+		t.Fatal("queued activation was dropped by global pause")
+	}
+
+	scheduler.SetBackupsPaused(false)
+	waitFor(t, 2*time.Second, "deferred queued activation after resume", func() bool {
+		return trigger.count() == 1
+	})
+	waitFor(t, time.Second, "pending slot release after resume", func() bool {
+		e.fireMu.Lock()
+		defer e.fireMu.Unlock()
+		return !e.pendingQueued
+	})
+	time.Sleep(20 * time.Millisecond)
+	if trigger.count() != 1 {
+		t.Fatalf("trigger calls after resume = %d, want exactly 1", trigger.count())
+	}
+}
+
 func TestGlobalPauseSkipsNonGitBackupsButNotGitOrJobs(t *testing.T) {
 	logger, logs := testLogger()
 	fake := newFakeStore()

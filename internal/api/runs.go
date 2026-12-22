@@ -104,6 +104,15 @@ func (s *Server) runRemoteBackup(ctx context.Context, cancel context.CancelFunc,
 		Excludes:  backup.Excludes,
 		Tags:      backup.Tags,
 	})
+	// Persist the sanitized process output reported by the Agent through the
+	// same run_logs path as local backups. Older agents omit the field, leaving
+	// the log unavailable. The Hub has already sanitized Output/ErrorMsg with
+	// the repository password and ephemeral repository token.
+	logContent := outcome.Output
+	if logContent == "" && outcome.ErrorMsg != "" {
+		logContent = outcome.ErrorMsg
+	}
+	s.persistRunLog(runID, backup.ID, logContent)
 	if outcome.Status == store.RunStatusCompleted || outcome.Status == store.RunStatusCompletedWithWarnings {
 		s.invalidateSnapshots(backup.RepoID)
 	}

@@ -573,10 +573,13 @@ func (s *Scheduler) drainQueued(e *entry, runCtx context.Context) {
 			e.fireMu.Unlock()
 			return
 		}
-		if s.skipPausedBackup(target) {
-			e.pendingQueued = false
+		// A global pause defers an already-queued activation instead of
+		// dropping it: keep the pending slot occupied, re-check on each poll,
+		// and fire it once after the pause is lifted (provided the target is
+		// still registered and no run is active).
+		if s.pausedFlag.Load() && backupPauseApplies(target) {
 			e.fireMu.Unlock()
-			return
+			continue
 		}
 
 		_, active, err := s.activeRun(ctx, target)

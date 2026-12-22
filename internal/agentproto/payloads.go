@@ -262,13 +262,16 @@ func (p RunEventPayload) Validate() error {
 
 // RunResultPayload reports the terminal outcome of a run. Summary carries the
 // optional JSON summary (typically a BackupSummary object) matching the store's
-// run summary representation.
+// run summary representation. Output carries the sanitized restic process
+// output for persistence in run_logs; older agents may omit it, which decodes
+// as an empty string and leaves the log unavailable rather than failing.
 type RunResultPayload struct {
 	RunID      string          `json:"run_id"`
 	Status     string          `json:"status"`
 	ExitCode   int             `json:"exit_code"`
 	SnapshotID string          `json:"snapshot_id,omitempty"`
 	Summary    json.RawMessage `json:"summary,omitempty"`
+	Output     string          `json:"output,omitempty"`
 	Error      string          `json:"error,omitempty"`
 }
 

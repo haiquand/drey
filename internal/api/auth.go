@@ -208,15 +208,23 @@ func (s *Server) resolveRequestAuth(ctx context.Context, r *http.Request) (reque
 	}
 
 	// Owner session via Bearer. Skip when the bearer already matched the admin
-	// token so the admin token is never looked up as a session hash.
+	// token so the admin token is never looked up as a session hash. Only an
+	// invalid or expired session means "not authenticated"; any other store
+	// error (for example a transient SQLITE_BUSY) propagates so middleware logs
+	// it and returns 500 instead of masking it as a 401.
 	if !info.ViaAdminToken {
 		if token, ok := bearerToken(r); ok {
 			session, username, err := s.verifyOwnerSessionToken(ctx, token)
-			if err == nil {
+			switch {
+			case err == nil:
 				info.Authenticated = true
 				info.Username = username
 				info.SessionID = session.ID
 				info.SessionToken = session.TokenHash
+			case isSessionRejection(err):
+				// Fall through: other auth factors or the middleware decide.
+			default:
+				return requestAuth{}, fmt.Errorf("verify owner session: %w", err)
 			}
 		}
 	}
@@ -226,7 +234,8 @@ func (s *Server) resolveRequestAuth(ctx context.Context, r *http.Request) (reque
 	if cookie, err := r.Cookie(SessionCookieName); err == nil && strings.TrimSpace(cookie.Value) != "" {
 		token := strings.TrimSpace(cookie.Value)
 		session, username, err := s.verifyOwnerSessionToken(ctx, token)
-		if err == nil {
+		switch {
+		case err == nil:
 			info.CookieSessionID = session.ID
 			info.CookieToken = session.TokenHash
 			if !info.Authenticated {
@@ -235,10 +244,20 @@ func (s *Server) resolveRequestAuth(ctx context.Context, r *http.Request) (reque
 				info.SessionID = session.ID
 				info.SessionToken = session.TokenHash
 			}
+		case isSessionRejection(err):
+			// Fall through: the cookie is simply not a valid session.
+		default:
+			return requestAuth{}, fmt.Errorf("verify owner session cookie: %w", err)
 		}
 	}
 
 	return info, nil
+}
+
+// isSessionRejection reports whether a session verification error is a normal
+// unauthenticated outcome rather than a store failure.
+func isSessionRejection(err error) bool {
+	return errors.Is(err, store.ErrSessionInvalid) || errors.Is(err, store.ErrSessionExpired)
 }
 
 func (s *Server) verifyOwnerSessionToken(ctx context.Context, token string) (*store.OwnerSession, string, error) {
