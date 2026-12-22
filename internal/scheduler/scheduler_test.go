@@ -31,6 +31,7 @@ type fakeStore struct {
 	updates    []scheduleUpdate
 	listErr    error
 	updateErr  error
+	paused     bool
 }
 
 func newFakeStore() *fakeStore {
@@ -40,6 +41,18 @@ func newFakeStore() *fakeStore {
 		backupRuns: make(map[string][]store.Run),
 		jobRuns:    make(map[string][]store.JobRun),
 	}
+}
+
+func (f *fakeStore) GetBackupsPaused(context.Context) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.paused, nil
+}
+
+func (f *fakeStore) setBackupsPaused(paused bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.paused = paused
 }
 
 func (f *fakeStore) ListEnabledBackupSchedules(context.Context) ([]store.Backup, error) {
@@ -914,5 +927,42 @@ func TestSchedulerWithRealStorePersistsNextRun(t *testing.T) {
 	}
 	if want := time.Date(2026, time.January, 16, 3, 0, 0, 0, time.UTC); !stored.Schedule.NextRunAt.Equal(want) {
 		t.Fatalf("next_run_at = %v, want %v", stored.Schedule.NextRunAt, want)
+	}
+}
+
+func TestGlobalPauseSkipsNonGitBackupsButNotGitOrJobs(t *testing.T) {
+	logger, logs := testLogger()
+	fake := newFakeStore()
+	uiBackup := testBackup("ui", "0 9 * * *", "UTC", store.ScheduleOverlapSkip)
+	uiBackup.ManagedBy = store.DefaultManagedBy
+	gitBackup := testBackup("git", "0 9 * * *", "UTC", store.ScheduleOverlapSkip)
+	gitBackup.ManagedBy = "git:prod"
+	fake.setBackups(uiBackup, gitBackup)
+	fake.setJobs(testJob("job", "0 9 * * *", "UTC", store.ScheduleOverlapSkip))
+	fake.setBackupsPaused(true)
+	trigger := &fakeTrigger{}
+	scheduler := startScheduler(t, fake, trigger, WithLogger(logger))
+
+	if !scheduler.BackupsPaused() {
+		t.Fatal("Start() did not load persisted backups_paused setting")
+	}
+	scheduler.fire(testEntry(t, scheduler, backupKey("ui")))
+	scheduler.fire(testEntry(t, scheduler, backupKey("git")))
+	scheduler.fire(testEntry(t, scheduler, jobKey("job")))
+
+	if got := trigger.calledBackups(); len(got) != 1 || got[0].ID != "git" {
+		t.Fatalf("triggered backups while paused = %+v, want only git backup", got)
+	}
+	if got := trigger.calledJobs(); len(got) != 1 || got[0].ID != "job" {
+		t.Fatalf("triggered jobs while paused = %+v, want job to run", got)
+	}
+	if !strings.Contains(logs.String(), "backup paused globally") {
+		t.Fatalf("log = %q, want paused skip message", logs.String())
+	}
+
+	scheduler.SetBackupsPaused(false)
+	scheduler.fire(testEntry(t, scheduler, backupKey("ui")))
+	if got := trigger.calledBackups(); len(got) != 2 || got[1].ID != "ui" {
+		t.Fatalf("triggered backups after resume = %+v, want ui backup", got)
 	}
 }
