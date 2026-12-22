@@ -215,7 +215,7 @@
 			const name = backup.name;
 			await api.deleteBackup(backup.id);
 			deleteOpen = false;
-			toast.error(i18n.t('backups.toast.deleted', { name }));
+			toast.success(i18n.t('backups.toast.deleted', { name }));
 			await goto('/backups');
 		} catch (err) {
 			deleteError = err instanceof Error ? err.message : i18n.t('backups.toast.actionFailed');
