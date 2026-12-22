@@ -123,6 +123,7 @@ export const test = base.extend<
 		serverAgents: DreyServer;
 		serverDeclarativeYAML: DreyServer;
 		serverAllowNonEmptyInit: DreyServer;
+		serverGitOps: DreyServer;
 	}
 >({
 	server: [
@@ -161,6 +162,17 @@ export const test = base.extend<
 	serverAllowNonEmptyInit: [
 		async ({}, use) => {
 			const { server, cleanup } = await launchServer({ DREY_ALLOW_INIT_NONEMPTY_DIR: 'true' });
+			try {
+				await use(server);
+			} finally {
+				await cleanup();
+			}
+		},
+		{ scope: 'worker' }
+	],
+	serverGitOps: [
+		async ({}, use) => {
+			const { server, cleanup } = await launchServer();
 			try {
 				await use(server);
 			} finally {

@@ -108,7 +108,7 @@ func startDreyServerWithEnv(t *testing.T, resticBin string, extraEnv ...string) 
 		"RESTIC_CACHE_DIR=" + cacheDir,
 	}
 	serverEnv = append(serverEnv, extraEnv...)
-	cmd.Env = append(filteredEnv("DREY_", "RESTIC_", "HOME"), serverEnv...)
+	cmd.Env = append(filteredEnv("DREY_", "RESTIC_", "SOPS_", "HOME"), serverEnv...)
 	cmd.Stdout = logs
 	cmd.Stderr = logs
 	if err := cmd.Start(); err != nil {
