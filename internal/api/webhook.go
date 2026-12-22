@@ -25,7 +25,7 @@ import (
 const (
 	maxWebhookBodyBytes    = 1 << 20 // 1 MiB
 	webhookDeliveryTTL     = 24 * time.Hour
-	webhookDeliveryMaxSize = 4096
+	webhookDeliveryMaxSize = 10000
 	webhookSecretBytes     = 32
 	maxDeliveryIDBytes     = 256
 )

@@ -71,11 +71,16 @@ func newM3DependenciesWithAgentHub(st *store.Store, runner *core.Runner, bus *co
 }
 
 func newM3DependenciesWithGitOps(st *store.Store, runner *core.Runner, bus *core.EventBus, restHandler interface{ InvalidateRepository(string) }, setupToken, repoDir string, allowInitNonemptyDir bool, logger *slog.Logger, hub *agenthub.Hub, snapshotCache *core.SnapshotCache, dataDir, publicURL string, browseRoots ...string) (*m3Dependencies, error) {
+	return newM3DependenciesWithGitOpsSecurity(st, runner, bus, restHandler, setupToken, repoDir, allowInitNonemptyDir, logger, hub, snapshotCache, dataDir, publicURL, hooks.AllowedHostsExternal, browseRoots...)
+}
+
+func newM3DependenciesWithGitOpsSecurity(st *store.Store, runner *core.Runner, bus *core.EventBus, restHandler interface{ InvalidateRepository(string) }, setupToken, repoDir string, allowInitNonemptyDir bool, logger *slog.Logger, hub *agenthub.Hub, snapshotCache *core.SnapshotCache, dataDir, publicURL string, hookAllowedHosts hooks.AllowedHosts, browseRoots ...string) (*m3Dependencies, error) {
 	if snapshotCache == nil {
 		snapshotCache = core.NewSnapshotCache(core.DefaultSnapshotCacheTTL, time.Now)
 	}
 	dispatcher := hooks.NewDispatcher(st,
 		hooks.WithLogger(logger),
+		hooks.WithAllowedHosts(hookAllowedHosts),
 		hooks.WithAuditSink(recordHookFailure(st, bus, logger)),
 	)
 	state := &jobStateAdapter{st: st}
@@ -152,6 +157,7 @@ func newM3DependenciesWithGitOps(st *store.Store, runner *core.Runner, bus *core
 		AgentHub:             hub,
 		SnapshotCache:        snapshotCache,
 		RepoDir:              repoDir,
+		DataDir:              dataDir,
 		AllowInitNonemptyDir: allowInitNonemptyDir,
 		BrowseRoots:          browseRoots,
 		Version:              versionString(),

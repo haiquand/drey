@@ -28,6 +28,12 @@ var (
 	ErrCanceled = errors.New("hooks: hook request canceled")
 	// ErrTransport reports a request that never produced an HTTP response.
 	ErrTransport = errors.New("hooks: hook request failed")
+	// ErrBlockedHost reports a destination IP rejected by the SSRF egress
+	// policy (loopback/private/link-local/metadata/unspecified/multicast).
+	ErrBlockedHost = errors.New("hooks: destination host is blocked")
+	// ErrRedirectBlocked reports an HTTP redirect, which hooks never follow so
+	// a sealed secret header cannot be forwarded to another hop.
+	ErrRedirectBlocked = errors.New("hooks: redirects are not followed")
 	// ErrUnexpectedStatus reports a non-2xx hook response.
 	ErrUnexpectedStatus = errors.New("hooks: hook returned a non-2xx status")
 	// ErrHookNotFound reports a hook id that the store does not know.

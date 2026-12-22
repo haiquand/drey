@@ -1,0 +1,232 @@
+package api
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/haiquand/drey/internal/core"
+)
+
+func TestSelfBackupSourceValidationRejectsRepositoryAndDataDir(t *testing.T) {
+	base := t.TempDir()
+	dataDir := filepath.Join(base, "drey-data")
+	if err := os.MkdirAll(dataDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	env := newTestEnv(t, func(cfg *Config) { cfg.DataDir = dataDir })
+	repoDir := filepath.Join(base, "restic", "target")
+	if err := os.MkdirAll(filepath.Join(repoDir, "nested"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	repository := env.createRepositoryViaStore("self-guard", repoDir, "p")
+
+	linkPath := filepath.Join(base, "link-to-repo")
+	if err := os.Symlink(repoDir, linkPath); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	badSources := []string{
+		repoDir,
+		filepath.Join(repoDir, "nested"),
+		base,                          // ancestor containing the repository and data directory
+		filepath.Join(base, "restic"), // ancestor containing the target repository
+		filepath.Join(repoDir, "nonexistent-child"),
+		linkPath,
+		dataDir,
+		filepath.Join(dataDir, "data"),
+	}
+	for i, source := range badSources {
+		t.Run(fmt.Sprintf("source-%d", i), func(t *testing.T) {
+			rec := env.request(http.MethodPost, "/api/v1/backups", map[string]any{
+				"name": fmt.Sprintf("bad-self-%d", i), "repo_id": repository.ID, "sources": []string{source},
+			})
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("create backup with source %q status = %d, want 400: %s", source, rec.Code, rec.Body.String())
+			}
+		})
+	}
+
+	// Source creation rejects paths overlapping DREY_DATA_DIR too.
+	rec := env.request(http.MethodPost, "/api/v1/sources", map[string]any{
+		"name": "data-dir-source", "paths": []string{dataDir},
+	})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("create source with data dir status = %d, want 400: %s", rec.Code, rec.Body.String())
+	}
+
+	// A safe source is accepted; update into a protected path is rejected.
+	safeDir := filepath.Join(t.TempDir(), "safe-source")
+	created := env.request(http.MethodPost, "/api/v1/backups", map[string]any{
+		"name": "safe-self", "repo_id": repository.ID, "sources": []string{safeDir},
+	})
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create safe backup status = %d: %s", created.Code, created.Body.String())
+	}
+	var backup backupResponse
+	decodeBody(t, created, &backup)
+	patched := env.request(http.MethodPatch, "/api/v1/backups/"+backup.ID, map[string]any{
+		"sources": []string{repoDir},
+	})
+	if patched.Code != http.StatusBadRequest {
+		t.Fatalf("patch backup into repo status = %d, want 400: %s", patched.Code, patched.Body.String())
+	}
+
+	// Runtime StartBackup re-checks even rows inserted directly into the store.
+	legacy := env.createBackupViaStore("legacy-self", repository, repoDir)
+	runtimeRec := env.request(http.MethodPost, "/api/v1/backups/"+legacy.ID+"/backup", nil)
+	if runtimeRec.Code != http.StatusBadRequest {
+		t.Fatalf("start self-backup status = %d, want 400: %s", runtimeRec.Code, runtimeRec.Body.String())
+	}
+	if _, _, _, backups := env.restic.counts(); backups != 0 {
+		t.Fatalf("self-backup started restic %d times, want 0", backups)
+	}
+}
+
+func TestSnapshotDumpConcurrencySemaphoreReturns429(t *testing.T) {
+	env := newTestEnv(t)
+	repository := env.createRepositoryViaStore("dump-sem", "/srv/restic/dump-sem", "p")
+	const snapshotID = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+	started := make(chan struct{}, MaxConcurrentSnapshotDumps)
+	release := make(chan struct{})
+	env.restic.dumpFn = func(ctx context.Context, _ core.Repository, _ core.DumpOptions, dst io.Writer) error {
+		started <- struct{}{}
+		select {
+		case <-release:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		_, err := io.WriteString(dst, defaultDumpContent)
+		return err
+	}
+
+	target := "/api/v1/repos/" + repository.ID + "/snapshots/" + snapshotID + "/file?path=/x"
+	var wg sync.WaitGroup
+	results := make(chan int, MaxConcurrentSnapshotDumps)
+	router := env.server.Router()
+	for i := 0; i < MaxConcurrentSnapshotDumps; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			req := httptest.NewRequest(http.MethodGet, target, nil)
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			results <- rec.Code
+		}()
+	}
+	for i := 0; i < MaxConcurrentSnapshotDumps; i++ {
+		select {
+		case <-started:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for in-flight dumps")
+		}
+	}
+
+	req := httptest.NewRequest(http.MethodGet, target, nil)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("fourth concurrent dump status = %d, want 429: %s", rec.Code, rec.Body.String())
+	}
+
+	close(release)
+	done := make(chan struct{})
+	go func() { wg.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("in-flight dumps did not finish")
+	}
+	close(results)
+	for code := range results {
+		if code != http.StatusOK {
+			t.Fatalf("in-flight dump status = %d, want 200", code)
+		}
+	}
+	env.restic.mu.Lock()
+	dumpCalls := len(env.restic.dumpCalls)
+	env.restic.mu.Unlock()
+	if dumpCalls != MaxConcurrentSnapshotDumps {
+		t.Fatalf("dump invocations = %d, want %d", dumpCalls, MaxConcurrentSnapshotDumps)
+	}
+}
+
+func TestWebhookDeliveryCacheBoundAndTTL(t *testing.T) {
+	if webhookDeliveryMaxSize != 10000 {
+		t.Fatalf("webhookDeliveryMaxSize = %d, want 10000", webhookDeliveryMaxSize)
+	}
+	base := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+	cache := newWebhookDeliveryCache(time.Hour, 3)
+	for i := 0; i < 3; i++ {
+		if cache.seenOrAdd("github", "sync", fmt.Sprintf("id-%d", i), base) {
+			t.Fatalf("fresh delivery id-%d reported duplicate", i)
+		}
+	}
+	if !cache.seenOrAdd("github", "sync", "id-0", base.Add(time.Minute)) {
+		t.Fatal("duplicate within TTL was not detected")
+	}
+	if cache.seenOrAdd("github", "sync", "id-3", base.Add(2*time.Minute)) {
+		t.Fatal("new delivery after eviction reported duplicate")
+	}
+	cache.mu.Lock()
+	size := len(cache.entries)
+	cache.mu.Unlock()
+	if size > 3 {
+		t.Fatalf("cache size = %d, want <= 3", size)
+	}
+	// TTL expiry lets the same delivery id be accepted again.
+	if cache.seenOrAdd("github", "sync", "id-3", base.Add(2*time.Hour)) {
+		t.Fatal("expired delivery id reported duplicate")
+	}
+	// Concurrent inserts stay within the bound and do not race.
+	var wg sync.WaitGroup
+	for i := 0; i < 64; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			cache.seenOrAdd("gitea", "sync", fmt.Sprintf("concurrent-%d", i), base.Add(3*time.Hour))
+		}(i)
+	}
+	wg.Wait()
+	cache.mu.Lock()
+	size = len(cache.entries)
+	cache.mu.Unlock()
+	if size > 3 {
+		t.Fatalf("cache size after concurrent inserts = %d, want <= 3", size)
+	}
+}
+
+func TestWebhookOversizeAndBadSignatureDedup(t *testing.T) {
+	const secret = "whsec_wave2_secret"
+	env, engine, _, _ := newSyncAPIEnv(t)
+	cfg := newWebhookTestSync(t, env, "prod", "main", secret, false, true)
+	body := []byte(`{"ref":"refs/heads/main"}`)
+
+	huge := []byte(strings.Repeat("x", maxWebhookBodyBytes+1))
+	rec := webhookRequest(env, "github", cfg.ID, huge, map[string]string{
+		"X-Hub-Signature-256": hmacSignature(huge, secret),
+		"X-GitHub-Delivery":   "huge-delivery",
+	})
+	if rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized webhook status = %d, want 413", rec.Code)
+	}
+	// The oversized rejected delivery was not recorded.
+	validHugeID := webhookRequest(env, "github", cfg.ID, body, map[string]string{
+		"X-Hub-Signature-256": hmacSignature(body, secret),
+		"X-GitHub-Delivery":   "huge-delivery",
+	})
+	if validHugeID.Code != http.StatusAccepted {
+		t.Fatalf("valid delivery with previously rejected id status = %d, want 202: %s", validHugeID.Code, validHugeID.Body.String())
+	}
+	if plans, _ := engine.counts(); plans != 1 {
+		t.Fatalf("plans = %d, want 1", plans)
+	}
+}

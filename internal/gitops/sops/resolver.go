@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"sync"
 
@@ -14,8 +13,6 @@ import (
 
 	"github.com/haiquand/drey/internal/core/declarative"
 )
-
-var envVarPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 // Resolver implements declarative.SecretValueResolver for sops://<relpath>#<dot.path>
 // references, env://<VAR>, and plaintext pass-through. Decrypted documents are
@@ -134,8 +131,8 @@ func (r *Resolver) resolveSOPS(ctx context.Context, target string) (string, erro
 }
 
 func (r *Resolver) resolveEnv(name string) (string, error) {
-	if !envVarPattern.MatchString(name) {
-		return "", invalidReference("env:// reference must name a valid environment variable")
+	if !declarative.IsAllowedEnvSecretName(name) {
+		return "", invalidReference("env:// reference must name an allowed uppercase DREY_SECRET_* environment variable")
 	}
 	value := r.getenv(name)
 	if strings.TrimSpace(value) == "" {

@@ -247,20 +247,29 @@ hooks:
 		t.Fatalf("bundle apply with omitted hook secret changed stored secret: %q, %v", bundleHookSecret, err)
 	}
 
-	// Reserved secret URIs fail cleanly with the M5-reserved message and no raw leak.
-	for _, rawSecret := range []string{"sops://repo-key", "env://DREY_REPO_PASSWORD", "file:///run/secrets/repo"} {
-		name := "reserved-" + strings.ReplaceAll(strings.Split(rawSecret, ":")[0], "/", "-")
+	// Reserved secret URIs fail cleanly and env:// only allows DREY_SECRET_*.
+	for i, tc := range []struct {
+		rawSecret string
+		wantText  string
+	}{
+		{"sops://repo-key", "M5"},
+		{"file:///run/secrets/repo", "M5"},
+		{"env://DREY_REPO_PASSWORD", "DREY_SECRET_"},
+		{"env://DREY_MASTER_KEY", "DREY_SECRET_"},
+	} {
+		rawSecret := tc.rawSecret
+		name := fmt.Sprintf("reserved-%d", i)
 		doc := fmt.Sprintf("version: 1\nname: %s\ntype: local\nlocation: %s\npassword: %q\n", name, filepath.Join(t.TempDir(), name), rawSecret)
 		rec := env.request(http.MethodPost, "/api/v1/repos/yaml", map[string]any{"yaml": doc})
 		if rec.Code < 400 {
 			t.Fatalf("reserved secret %q unexpectedly accepted: %d %s", rawSecret, rec.Code, rec.Body.String())
 		}
 		body := rec.Body.String()
-		if !strings.Contains(body, "M5") {
-			t.Fatalf("reserved secret error lacks M5 message: %s", body)
+		if !strings.Contains(body, tc.wantText) {
+			t.Fatalf("secret %q error lacks %q: %s", rawSecret, tc.wantText, body)
 		}
-		if strings.Contains(body, "repo-key") || strings.Contains(body, "DREY_REPO_PASSWORD") || strings.Contains(body, "/run/secrets/repo") {
-			t.Fatalf("reserved secret error leaked raw value: %s", body)
+		if strings.Contains(body, "repo-key") || strings.Contains(body, "DREY_REPO_PASSWORD") || strings.Contains(body, "DREY_MASTER_KEY") || strings.Contains(body, "/run/secrets/repo") {
+			t.Fatalf("secret error leaked raw value: %s", body)
 		}
 		if _, err := env.store.GetRepositoryByName(ctx, name); err == nil {
 			t.Fatalf("reserved secret created repository %q", name)

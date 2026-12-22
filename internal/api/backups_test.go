@@ -52,14 +52,14 @@ func TestBackupCRUD(t *testing.T) {
 
 	patched := env.request(http.MethodPatch, "/api/v1/backups/"+backup.ID, map[string]any{
 		"name":    "weekly",
-		"sources": []string{"/srv"},
+		"sources": []string{"/var/backup-data"},
 	})
 	if patched.Code != http.StatusOK {
 		t.Fatalf("patch status = %d, want 200: %s", patched.Code, patched.Body.String())
 	}
 	var updated backupResponse
 	decodeBody(t, patched, &updated)
-	if updated.Name != "weekly" || updated.Sources[0] != "/srv" {
+	if updated.Name != "weekly" || updated.Sources[0] != "/var/backup-data" {
 		t.Fatalf("patched backup = %+v", updated)
 	}
 

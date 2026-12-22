@@ -37,6 +37,7 @@ type syncTestRepo struct {
 
 func newSyncTestRepo(t *testing.T) *syncTestRepo {
 	t.Helper()
+	t.Setenv("DREY_GITOPS_ALLOW_LOCAL_REPOS", "true")
 	root := t.TempDir()
 	bare := filepath.Join(root, "repo.git")
 	work := filepath.Join(root, "work")

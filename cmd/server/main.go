@@ -33,6 +33,7 @@ import (
 	"github.com/haiquand/drey/internal/api"
 	"github.com/haiquand/drey/internal/assets"
 	"github.com/haiquand/drey/internal/core"
+	"github.com/haiquand/drey/internal/hooks"
 	"github.com/haiquand/drey/internal/restserver"
 	"github.com/haiquand/drey/internal/secret"
 	"github.com/haiquand/drey/internal/store"
@@ -82,6 +83,8 @@ type config struct {
 	logLevel             slog.Level
 	shutdownTimeout      time.Duration
 	publicURL            string
+	hookAllowedHosts     hooks.AllowedHosts
+	hookAllowedHostWarn  string
 }
 
 func loadConfig(args []string, getenv func(string) string) (config, error) {
@@ -89,12 +92,13 @@ func loadConfig(args []string, getenv func(string) string) (config, error) {
 		getenv = os.Getenv
 	}
 	cfg := config{
-		listen:          defaultListen,
-		dataDir:         defaultDataDir,
-		dbPath:          defaultDBPath,
-		resticPath:      defaultResticPath,
-		logLevel:        slog.LevelInfo,
-		shutdownTimeout: defaultShutdownTimeout,
+		listen:           defaultListen,
+		dataDir:          defaultDataDir,
+		dbPath:           defaultDBPath,
+		resticPath:       defaultResticPath,
+		logLevel:         slog.LevelInfo,
+		shutdownTimeout:  defaultShutdownTimeout,
+		hookAllowedHosts: hooks.AllowedHostsExternal,
 	}
 	dataDirEnv := strings.TrimSpace(getenv("DREY_DATA_DIR"))
 	if dataDirEnv != "" {
@@ -121,6 +125,13 @@ func loadConfig(args []string, getenv func(string) string) (config, error) {
 		return config{}, err
 	}
 	cfg.allowInitNonemptyDir = allowInitNonemptyDir
+	if raw := strings.TrimSpace(getenv(hooks.EnvAllowedHosts)); raw != "" {
+		mode, ok := hooks.ParseAllowedHosts(raw)
+		cfg.hookAllowedHosts = mode
+		if !ok {
+			cfg.hookAllowedHostWarn = fmt.Sprintf("%s=%q is not recognized; failing closed to %q", hooks.EnvAllowedHosts, raw, hooks.AllowedHostsExternal)
+		}
+	}
 	logLevel := strings.TrimSpace(getenv("DREY_LOG_LEVEL"))
 	if logLevel == "" {
 		logLevel = defaultLogLevel
@@ -349,6 +360,9 @@ func runServer(ctx context.Context, args []string, getenv func(string) string, o
 		return err
 	}
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: cfg.logLevel}))
+	if cfg.hookAllowedHostWarn != "" {
+		logger.Warn(cfg.hookAllowedHostWarn)
+	}
 
 	key, err := secret.LoadKeyFromEnvFunc(getenv, nil)
 	if err != nil {
@@ -421,7 +435,7 @@ func runServer(ctx context.Context, args []string, getenv func(string) string, o
 		return err
 	}
 	defer hub.Close()
-	deps, err := newM3DependenciesWithGitOps(st, runner, bus, restHandler, setupToken, cfg.repoDir, cfg.allowInitNonemptyDir, logger, hub, snapshotCache, cfg.dataDir, cfg.publicURL, cfg.browseRoots...)
+	deps, err := newM3DependenciesWithGitOpsSecurity(st, runner, bus, restHandler, setupToken, cfg.repoDir, cfg.allowInitNonemptyDir, logger, hub, snapshotCache, cfg.dataDir, cfg.publicURL, cfg.hookAllowedHosts, cfg.browseRoots...)
 	if err != nil {
 		return err
 	}
@@ -455,6 +469,7 @@ func runServer(ctx context.Context, args []string, getenv func(string) string, o
 		"db", cfg.dbPath,
 		"repo_dir", cfg.repoDir,
 		"gitops_dir", cfg.gitopsDir,
+		"hook_allowed_hosts", string(cfg.hookAllowedHosts),
 		"allow_init_nonempty_dir", cfg.allowInitNonemptyDir,
 		"restic", cfg.resticPath,
 		"rest_prefix", restHandler.Prefix(),

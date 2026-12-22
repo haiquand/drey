@@ -43,6 +43,10 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 	if cfg.TokenFileWarning != "" {
 		logger.Warn(cfg.TokenFileWarning)
 	}
+	if isPlaintextRemoteServer(cfg.ServerURL) {
+		logger.Warn("plaintext WebSocket connection to non-loopback server; use wss:// to protect the Agent token and run data",
+			"server", wsEndpoint(cfg.ServerURL))
+	}
 	logger.Info("drey-agent starting",
 		"server", wsEndpoint(cfg.ServerURL),
 		"restic_bin", cfg.ResticPath,
