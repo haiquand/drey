@@ -158,15 +158,16 @@ func repoOnlyBundle(name, repoType, location, password string) string {
 }
 
 type syncEnv struct {
-	t             *testing.T
-	ctx           context.Context
-	st            *store.Store
-	dataDir       string
-	gitRepo       *syncTestRepo
-	initCalls     []string
-	verifyCalls   []string
-	repoChanged   []string
-	scheduleCalls int
+	t              *testing.T
+	ctx            context.Context
+	st             *store.Store
+	dataDir        string
+	gitRepo        *syncTestRepo
+	initCalls      []string
+	verifyCalls    []string
+	repoChanged    []string
+	repoChangedIDs []string
+	scheduleCalls  int
 }
 
 func newSyncEnv(t *testing.T) *syncEnv {
@@ -202,8 +203,9 @@ func (env *syncEnv) newEngine(opts ...Option) *Engine {
 			env.verifyCalls = append(env.verifyCalls, repo.Location)
 			return nil
 		}),
-		WithOnRepoChanged(func(_ context.Context, name string) {
+		WithOnRepoChanged(func(_ context.Context, name, id string) {
 			env.repoChanged = append(env.repoChanged, name)
+			env.repoChangedIDs = append(env.repoChangedIDs, id)
 		}),
 		WithOnScheduleChanged(func(context.Context) {
 			env.scheduleCalls++
@@ -1582,5 +1584,45 @@ func TestRedactedErrorPreservesSentinelErrors(t *testing.T) {
 		if !errors.Is(wrapped, sentinel) {
 			t.Fatalf("nested wrapped error %v lost sentinel %v", wrapped, sentinel)
 		}
+	}
+}
+
+func TestRepositoryDeleteCallbackCarriesRepositoryID(t *testing.T) {
+	env := newSyncEnv(t)
+	const repoName = "delete-callback-repo"
+	location := filepath.Join(t.TempDir(), "restic-repo")
+	bundle := repoOnlyBundle(repoName, "local", location, "delete-pass")
+	sha1 := env.gitRepo.commit(t, map[string]string{"bundle.yaml": bundle})
+	cfg := env.createSync("prod", nil)
+	engine := env.newEngine()
+
+	if _, err := engine.Apply(env.ctx, ApplyRequest{SyncID: cfg.ID, ExpectedCommitSHA: sha1}); err != nil {
+		t.Fatalf("Apply(create) error = %v", err)
+	}
+	repo, err := env.st.GetRepositoryByName(env.ctx, repoName)
+	if err != nil {
+		t.Fatalf("GetRepositoryByName() error = %v", err)
+	}
+	if len(env.repoChanged) != 1 || env.repoChanged[0] != repoName ||
+		len(env.repoChangedIDs) != 1 || env.repoChangedIDs[0] != repo.ID {
+		t.Fatalf("create callbacks = names %v ids %v, want %q/%q", env.repoChanged, env.repoChangedIDs, repoName, repo.ID)
+	}
+
+	sha2 := env.gitRepo.commit(t, map[string]string{"bundle.yaml": "version: 1\n"})
+	deleteRes, err := engine.Apply(env.ctx, ApplyRequest{
+		SyncID: cfg.ID, ExpectedCommitSHA: sha2, ConfirmDeletes: true,
+	})
+	if err != nil {
+		t.Fatalf("Apply(delete) error = %v", err)
+	}
+	if deleteRes.Deleted != 1 || deleteRes.Status != store.GitSyncStatusSucceeded {
+		t.Fatalf("delete apply result = %+v", deleteRes)
+	}
+	if _, err := env.st.GetRepositoryByName(env.ctx, repoName); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("repository still exists after delete: %v", err)
+	}
+	if len(env.repoChanged) != 2 || env.repoChanged[1] != repoName ||
+		len(env.repoChangedIDs) != 2 || env.repoChangedIDs[1] != repo.ID {
+		t.Fatalf("delete callbacks = names %v ids %v, want %q/%q", env.repoChanged, env.repoChangedIDs, repoName, repo.ID)
 	}
 }

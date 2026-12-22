@@ -364,6 +364,10 @@ func (s *Server) getRepository(ctx context.Context, in *repositoryIDInput) (*rep
 // succeeded, so a failed init/attach leaves no half-configured row behind.
 func (s *Server) createRepository(ctx context.Context, in *createRepositoryInput) (*repositoryOutput, error) {
 	req := in.Body
+	managedBy, err := validateUICreateManagedBy(req.ManagedBy)
+	if err != nil {
+		return nil, err
+	}
 	name, err := validateRepositoryName(req.Name)
 	if err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
@@ -413,7 +417,7 @@ func (s *Server) createRepository(ctx context.Context, in *createRepositoryInput
 		Name:      name,
 		Type:      repoType,
 		Location:  location,
-		ManagedBy: strings.TrimSpace(req.ManagedBy),
+		ManagedBy: managedBy,
 		Origin:    origin,
 		Password:  []byte(req.Password),
 	})
@@ -439,7 +443,14 @@ func (s *Server) updateRepository(ctx context.Context, in *updateRepositoryInput
 	if err := rejectGitManaged("repository", current.Name, current.ManagedBy); err != nil {
 		return nil, err
 	}
-	params := store.UpdateRepositoryParams{ManagedBy: trimmedPointer(in.Body.ManagedBy)}
+	params := store.UpdateRepositoryParams{}
+	if in.Body.ManagedBy != nil {
+		managedBy, err := validateUIUpdateManagedBy(*in.Body.ManagedBy)
+		if err != nil {
+			return nil, err
+		}
+		params.ManagedBy = &managedBy
+	}
 	if in.Body.Name != nil {
 		name, err := validateRepositoryName(*in.Body.Name)
 		if err != nil {
@@ -591,6 +602,10 @@ func (s *Server) getBackup(ctx context.Context, in *backupIDInput) (*backupOutpu
 }
 
 func (s *Server) createBackup(ctx context.Context, in *createBackupInput) (*backupOutput, error) {
+	managedBy, err := validateUICreateManagedBy(in.Body.ManagedBy)
+	if err != nil {
+		return nil, err
+	}
 	name, err := requiredText("name", in.Body.Name)
 	if err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
@@ -637,7 +652,7 @@ func (s *Server) createBackup(ctx context.Context, in *createBackupInput) (*back
 		RepoID:    repoID,
 		SourceID:  sourceID,
 		AgentID:   agentID,
-		ManagedBy: strings.TrimSpace(in.Body.ManagedBy),
+		ManagedBy: managedBy,
 		Sources:   sources,
 		Excludes:  excludes,
 		Tags:      in.Body.Tags,
@@ -665,9 +680,15 @@ func (s *Server) updateBackup(ctx context.Context, in *updateBackupInput) (*back
 	params := store.UpdateBackupParams{
 		Name:      trimmedPointer(in.Body.Name),
 		RepoID:    trimmedPointer(in.Body.RepoID),
-		ManagedBy: trimmedPointer(in.Body.ManagedBy),
 		Tags:      in.Body.Tags,
 		Retention: in.Body.Retention,
+	}
+	if in.Body.ManagedBy != nil {
+		managedBy, err := validateUIUpdateManagedBy(*in.Body.ManagedBy)
+		if err != nil {
+			return nil, err
+		}
+		params.ManagedBy = &managedBy
 	}
 	effectiveAgentID := current.AgentID
 	if in.Body.AgentID != nil {

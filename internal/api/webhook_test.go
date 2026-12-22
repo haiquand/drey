@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	gitopssync "github.com/haiquand/drey/internal/gitops/sync"
 	"github.com/haiquand/drey/internal/store"
 )
 
@@ -336,4 +337,144 @@ func TestWebhookDisabledUnknownProviderOversizedAndAdminTokenIndependent(t *test
 			t.Fatalf("missing credential triggered plan")
 		}
 	})
+}
+
+func TestWebhookApplyStatusDerivedFromApplyResult(t *testing.T) {
+	const secret = "whsec_apply_status_secret"
+	body := []byte(`{"ref":"refs/heads/main"}`)
+
+	cases := []struct {
+		name       string
+		applyState string
+		wantStatus string
+	}{
+		{"succeeded becomes applied", store.GitSyncStatusSucceeded, "applied"},
+		{"pending approval stays pending", store.GitSyncStatusPendingApproval, "pending_approval"},
+		{"noop is not applied", store.GitSyncStatusNoop, "pending_approval"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			env, engine, _, _ := newSyncAPIEnv(t)
+			cfg := newWebhookTestSync(t, env, "prod", "main", secret, true, true)
+			engine.applyFn = func(context.Context, gitopssync.ApplyRequest) (*gitopssync.ApplyResult, error) {
+				return &gitopssync.ApplyResult{Status: tc.applyState}, nil
+			}
+			rec := webhookRequest(env, "github", cfg.ID, body, map[string]string{
+				"X-Hub-Signature-256": hmacSignature(body, secret),
+				"X-GitHub-Delivery":   "status-delivery-" + tc.name,
+			})
+			if rec.Code != http.StatusAccepted {
+				t.Fatalf("status = %d, want 202: %s", rec.Code, rec.Body.String())
+			}
+			var resp webhookResponse
+			decodeBody(t, rec, &resp)
+			if resp.Status != tc.wantStatus {
+				t.Fatalf("webhook response status = %q, want %q: %+v", resp.Status, tc.wantStatus, resp)
+			}
+			if !resp.Triggered || resp.Apply == nil {
+				t.Fatalf("webhook response missing trigger/apply = %+v", resp)
+			}
+		})
+	}
+}
+
+func TestWebhookMissingRefSkippedForNonGenericProviders(t *testing.T) {
+	const secret = "whsec_missing_ref_secret"
+	body := []byte(`{"zen":"Keep it logically awesome.","hook_id":1}`)
+
+	providers := []struct {
+		name    string
+		headers map[string]string
+	}{
+		{"github", map[string]string{
+			"X-Hub-Signature-256": hmacSignature(body, secret),
+			"X-GitHub-Delivery":   "ping-github-1",
+		}},
+		{"gitea", map[string]string{
+			"X-Hub-Signature-256": hmacSignature(body, secret),
+			"X-Gitea-Delivery":    "ping-gitea-1",
+		}},
+		{"gitlab", map[string]string{
+			"X-Gitlab-Token":      secret,
+			"X-Gitlab-Event-UUID": "ping-gitlab-1",
+		}},
+	}
+	for _, provider := range providers {
+		t.Run(provider.name, func(t *testing.T) {
+			env, engine, _, _ := newSyncAPIEnv(t)
+			cfg := newWebhookTestSync(t, env, "prod", "main", secret, true, true)
+			rec := webhookRequest(env, provider.name, cfg.ID, body, provider.headers)
+			if rec.Code != http.StatusOK && rec.Code != http.StatusAccepted {
+				t.Fatalf("status = %d, want 200/202: %s", rec.Code, rec.Body.String())
+			}
+			var resp webhookResponse
+			decodeBody(t, rec, &resp)
+			if !resp.Skipped || resp.Triggered || resp.Reason != "missing ref" {
+				t.Fatalf("missing ref response = %+v", resp)
+			}
+			if plans, applies := engine.counts(); plans != 0 || applies != 0 {
+				t.Fatalf("missing ref triggered plans/applies %d/%d", plans, applies)
+			}
+		})
+	}
+
+	t.Run("generic missing ref still triggers", func(t *testing.T) {
+		env, engine, _, _ := newSyncAPIEnv(t)
+		cfg := newWebhookTestSync(t, env, "prod", "main", secret, false, true)
+		rec := webhookRequest(env, "generic", cfg.ID, body, map[string]string{
+			"X-Drey-Signature-256": hmacSignature(body, secret),
+		})
+		if rec.Code != http.StatusAccepted {
+			t.Fatalf("generic status = %d, want 202: %s", rec.Code, rec.Body.String())
+		}
+		if plans, _ := engine.counts(); plans != 1 {
+			t.Fatalf("generic missing ref plans = %d, want 1", plans)
+		}
+	})
+}
+
+func TestWebhookDeliveryDedupKeyIncludesProvider(t *testing.T) {
+	const secret = "whsec_provider_dedup_secret"
+	body := []byte(`{"ref":"refs/heads/main"}`)
+	env, engine, _, _ := newSyncAPIEnv(t)
+	cfg := newWebhookTestSync(t, env, "prod", "main", secret, false, true)
+	const deliveryID = "shared-delivery-1"
+
+	first := webhookRequest(env, "github", cfg.ID, body, map[string]string{
+		"X-Hub-Signature-256": hmacSignature(body, secret),
+		"X-GitHub-Delivery":   deliveryID,
+	})
+	if first.Code != http.StatusAccepted {
+		t.Fatalf("github status = %d: %s", first.Code, first.Body.String())
+	}
+	duplicate := webhookRequest(env, "github", cfg.ID, body, map[string]string{
+		"X-Hub-Signature-256": hmacSignature(body, secret),
+		"X-GitHub-Delivery":   deliveryID,
+	})
+	if duplicate.Code != http.StatusOK && duplicate.Code != http.StatusAccepted {
+		t.Fatalf("duplicate status = %d: %s", duplicate.Code, duplicate.Body.String())
+	}
+	var dupResp webhookResponse
+	decodeBody(t, duplicate, &dupResp)
+	if !dupResp.Deduplicated {
+		t.Fatalf("same provider duplicate was not deduplicated: %+v", dupResp)
+	}
+
+	gitea := webhookRequest(env, "gitea", cfg.ID, body, map[string]string{
+		"X-Hub-Signature-256": hmacSignature(body, secret),
+		"X-Gitea-Delivery":    deliveryID,
+	})
+	if gitea.Code != http.StatusAccepted {
+		t.Fatalf("gitea same delivery id status = %d, want 202: %s", gitea.Code, gitea.Body.String())
+	}
+	generic := webhookRequest(env, "generic", cfg.ID, body, map[string]string{
+		"X-Drey-Signature-256": hmacSignature(body, secret),
+		"X-Drey-Delivery":      deliveryID,
+	})
+	if generic.Code != http.StatusAccepted {
+		t.Fatalf("generic same delivery id status = %d, want 202: %s", generic.Code, generic.Body.String())
+	}
+	if plans, applies := engine.counts(); plans != 3 || applies != 0 {
+		t.Fatalf("provider-scoped dedup plans/applies = %d/%d, want 3/0", plans, applies)
+	}
 }

@@ -29,6 +29,16 @@ type GitSyncEngine interface {
 
 var _ GitSyncEngine = (*gitopssync.Engine)(nil)
 
+const (
+	// minSyncPollIntervalSec is the minimum accepted poll cadence. The store
+	// enforces it on writes; the poller enforces it again as defense-in-depth
+	// for rows written by migrations or older binaries.
+	minSyncPollIntervalSec = 60
+	// defaultSyncPollTimeout bounds one plan/apply poll independently of the
+	// scheduling loop's cancellation lifecycle.
+	defaultSyncPollTimeout = 5 * time.Minute
+)
+
 // SyncPoller watches enabled GitOps syncs and triggers a Plan (and Apply when
 // auto_apply is enabled) on their configured poll_interval_sec cadence.
 type SyncPoller struct {
@@ -38,6 +48,8 @@ type SyncPoller struct {
 	// unit is the duration represented by one poll_interval_sec second. It is
 	// time.Second in production and can be shortened in deterministic tests.
 	unit time.Duration
+	// pollTimeout bounds one detached plan/apply poll.
+	pollTimeout time.Duration
 
 	mu      sync.Mutex
 	started bool
@@ -84,11 +96,12 @@ func NewSyncPoller(st GitSyncStore, engine GitSyncEngine, opts ...SyncPollerOpti
 		return nil, errors.New("scheduler: git sync engine is required")
 	}
 	p := &SyncPoller{
-		store:   st,
-		engine:  engine,
-		logger:  slog.New(slog.NewTextHandler(discardWriter{}, nil)),
-		unit:    time.Second,
-		entries: make(map[string]*syncPollerEntry),
+		store:       st,
+		engine:      engine,
+		logger:      slog.New(slog.NewTextHandler(discardWriter{}, nil)),
+		unit:        time.Second,
+		pollTimeout: defaultSyncPollTimeout,
+		entries:     make(map[string]*syncPollerEntry),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -226,11 +239,11 @@ func (p *SyncPoller) Stop(ctx context.Context) error {
 }
 
 func (p *SyncPoller) pollable(cfg *store.GitSync) bool {
-	return cfg != nil && cfg.Enabled && cfg.PollIntervalSec > 0
+	return cfg != nil && cfg.Enabled && cfg.PollIntervalSec >= minSyncPollIntervalSec
 }
 
 func (p *SyncPoller) intervalFor(seconds int) time.Duration {
-	if seconds <= 0 {
+	if seconds < minSyncPollIntervalSec {
 		return 0
 	}
 	unit := p.unit
@@ -271,15 +284,27 @@ func (p *SyncPoller) runLoop(ctx context.Context, syncID string, interval time.D
 			return
 		case <-timer.C:
 			p.pollOnce(ctx, syncID)
+			if ctx.Err() != nil {
+				return
+			}
 			timer.Reset(interval)
 		}
 	}
 }
 
-func (p *SyncPoller) pollOnce(ctx context.Context, syncID string) {
-	if ctx.Err() != nil {
+func (p *SyncPoller) pollOnce(loopCtx context.Context, syncID string) {
+	if loopCtx.Err() != nil {
 		return
 	}
+	// Run the actual plan/apply on a detached per-poll timeout context so a
+	// Reload or Stop cancelling the scheduling loop does not abort an in-flight
+	// GitOps operation halfway through.
+	timeout := p.pollTimeout
+	if timeout <= 0 {
+		timeout = defaultSyncPollTimeout
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(loopCtx), timeout)
+	defer cancel()
 	syncs, err := p.store.ListGitSyncs(ctx)
 	if err != nil {
 		p.logger.Warn("sync poller: reload sync failed", "sync_id", syncID, "error", err)

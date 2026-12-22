@@ -17,6 +17,32 @@ func isGitManaged(managedBy string) bool {
 	return strings.HasPrefix(strings.TrimSpace(managedBy), gitManagedPrefix)
 }
 
+// validateUICreateManagedBy rejects client-supplied managed_by ownership on UI
+// create endpoints. Only the empty default and the UI owner are accepted;
+// Git-owned entities are created exclusively by internal GitOps sync apply.
+func validateUICreateManagedBy(raw string) (string, error) {
+	managedBy := strings.TrimSpace(raw)
+	if managedBy == "" || managedBy == store.DefaultManagedBy {
+		return managedBy, nil
+	}
+	return "", huma.Error400BadRequest(fmt.Sprintf(
+		"managed_by %q is not allowed; UI-created resources must be %q or omitted",
+		managedBy, store.DefaultManagedBy,
+	))
+}
+
+// validateUIUpdateManagedBy prevents UI updates from claiming Git ownership
+// while preserving existing non-Git legacy managed_by values.
+func validateUIUpdateManagedBy(raw string) (string, error) {
+	managedBy := strings.TrimSpace(raw)
+	if isGitManaged(managedBy) {
+		return "", huma.Error400BadRequest(fmt.Sprintf(
+			"managed_by %q is not allowed; UI resources cannot claim Git ownership", managedBy,
+		))
+	}
+	return managedBy, nil
+}
+
 func gitSyncOwner(managedBy string) string {
 	trimmed := strings.TrimSpace(managedBy)
 	if !strings.HasPrefix(trimmed, gitManagedPrefix) {

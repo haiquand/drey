@@ -227,3 +227,192 @@ func TestSyncPollerValidationAndErrorLogging(t *testing.T) {
 		t.Fatalf("Reload() error = %v, want wrapped reload error", err)
 	}
 }
+
+func TestSyncPollerEnforcesMinimumPollInterval(t *testing.T) {
+	st := &pollerFakeStore{}
+	engine := newPollerFakeEngine()
+	poller, err := NewSyncPoller(st, engine, WithSyncPollerIntervalUnit(time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, seconds := range []int{0, -1, 1, 30, 59} {
+		cfg := &store.GitSync{ID: "sync-short", Enabled: true, PollIntervalSec: seconds}
+		if poller.pollable(cfg) {
+			t.Fatalf("pollable(PollIntervalSec=%d) = true, want false", seconds)
+		}
+		if got := poller.intervalFor(seconds); got != 0 {
+			t.Fatalf("intervalFor(%d) = %v, want 0", seconds, got)
+		}
+	}
+	valid := &store.GitSync{ID: "sync-valid", Enabled: true, PollIntervalSec: 60}
+	if !poller.pollable(valid) {
+		t.Fatal("pollable(PollIntervalSec=60) = false, want true")
+	}
+	if got := poller.intervalFor(60); got != 60*time.Millisecond {
+		t.Fatalf("intervalFor(60) = %v, want %v", got, 60*time.Millisecond)
+	}
+
+	st.set(
+		store.GitSync{ID: "sync-too-fast", Name: "fast", Enabled: true, PollIntervalSec: 30},
+		store.GitSync{ID: "sync-valid", Name: "valid", Enabled: true, PollIntervalSec: 60},
+	)
+	if err := poller.Start(context.Background()); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	defer func() {
+		stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if err := poller.Stop(stopCtx); err != nil {
+			t.Fatalf("Stop() error = %v", err)
+		}
+	}()
+	poller.mu.Lock()
+	_, fastRegistered := poller.entries["sync-too-fast"]
+	_, validRegistered := poller.entries["sync-valid"]
+	poller.mu.Unlock()
+	if fastRegistered {
+		t.Fatal("sync with 30s poll interval was registered")
+	}
+	if !validRegistered {
+		t.Fatal("sync with 60s poll interval was not registered")
+	}
+	time.Sleep(10 * time.Millisecond)
+	if plans, _ := engine.snapshot(); plans["sync-too-fast"] != 0 {
+		t.Fatalf("too-fast sync polled: %v", plans)
+	}
+}
+
+type blockingPollerEngine struct {
+	planStarted  chan context.Context
+	applyStarted chan context.Context
+	planRelease  chan struct{}
+	applyRelease chan struct{}
+}
+
+func newBlockingPollerEngine() *blockingPollerEngine {
+	return &blockingPollerEngine{
+		planStarted:  make(chan context.Context, 1),
+		applyStarted: make(chan context.Context, 1),
+		planRelease:  make(chan struct{}),
+		applyRelease: make(chan struct{}),
+	}
+}
+
+func (e *blockingPollerEngine) PlanWithRequest(ctx context.Context, req gitopssync.PlanRequest) (*gitopssync.SyncPlan, error) {
+	select {
+	case e.planStarted <- ctx:
+	default:
+	}
+	<-e.planRelease
+	return &gitopssync.SyncPlan{SyncID: req.SyncID, Items: []gitopssync.PlanItem{}}, nil
+}
+
+func (e *blockingPollerEngine) Apply(ctx context.Context, req gitopssync.ApplyRequest) (*gitopssync.ApplyResult, error) {
+	select {
+	case e.applyStarted <- ctx:
+	default:
+	}
+	<-e.applyRelease
+	return &gitopssync.ApplyResult{Plan: &gitopssync.SyncPlan{SyncID: req.SyncID}, Status: store.GitSyncStatusSucceeded}, nil
+}
+
+func waitForContext(t *testing.T, ch <-chan context.Context) context.Context {
+	t.Helper()
+	select {
+	case ctx := <-ch:
+		return ctx
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for engine call")
+		return nil
+	}
+}
+
+func TestSyncPollerPollContextDetachedFromReload(t *testing.T) {
+	st := &pollerFakeStore{}
+	st.set(store.GitSync{ID: "sync-a", Name: "a", Enabled: true, PollIntervalSec: 60, AutoApply: true})
+	engine := newBlockingPollerEngine()
+	poller, err := NewSyncPoller(st, engine, WithSyncPollerIntervalUnit(time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := poller.Start(context.Background()); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	planCtx := waitForContext(t, engine.planStarted)
+	if _, ok := planCtx.Deadline(); !ok {
+		t.Fatal("poll plan context has no per-poll timeout deadline")
+	}
+
+	// Reload disables the sync and cancels the scheduling loop while the poll is
+	// in flight. The detached per-poll context must remain live.
+	st.set(store.GitSync{ID: "sync-a", Name: "a", Enabled: false, PollIntervalSec: 60, AutoApply: true})
+	if err := poller.Reload(context.Background()); err != nil {
+		t.Fatalf("Reload() error = %v", err)
+	}
+	time.Sleep(15 * time.Millisecond)
+	if err := planCtx.Err(); err != nil {
+		t.Fatalf("in-flight plan context was canceled by Reload: %v", err)
+	}
+
+	close(engine.planRelease)
+	applyCtx := waitForContext(t, engine.applyStarted)
+	if err := applyCtx.Err(); err != nil {
+		t.Fatalf("apply context was canceled after Reload: %v", err)
+	}
+	if _, ok := applyCtx.Deadline(); !ok {
+		t.Fatal("poll apply context has no per-poll timeout deadline")
+	}
+	close(engine.applyRelease)
+
+	stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := poller.Stop(stopCtx); err != nil {
+		t.Fatalf("Stop() error = %v", err)
+	}
+}
+
+func TestSyncPollerPollContextDetachedFromStop(t *testing.T) {
+	st := &pollerFakeStore{}
+	st.set(store.GitSync{ID: "sync-a", Name: "a", Enabled: true, PollIntervalSec: 60, AutoApply: true})
+	engine := newBlockingPollerEngine()
+	poller, err := NewSyncPoller(st, engine, WithSyncPollerIntervalUnit(time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := poller.Start(context.Background()); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	planCtx := waitForContext(t, engine.planStarted)
+
+	stopDone := make(chan error, 1)
+	go func() {
+		stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		stopDone <- poller.Stop(stopCtx)
+	}()
+	// Stop cancels the loop and waits for the in-flight poll, but the detached
+	// poll context must not be canceled directly.
+	select {
+	case err := <-stopDone:
+		t.Fatalf("Stop() returned while plan still in flight: %v", err)
+	case <-time.After(15 * time.Millisecond):
+	}
+	if err := planCtx.Err(); err != nil {
+		t.Fatalf("in-flight plan context was canceled by Stop: %v", err)
+	}
+
+	close(engine.planRelease)
+	applyCtx := waitForContext(t, engine.applyStarted)
+	if err := applyCtx.Err(); err != nil {
+		t.Fatalf("apply context was canceled by Stop: %v", err)
+	}
+	close(engine.applyRelease)
+	select {
+	case err := <-stopDone:
+		if err != nil {
+			t.Fatalf("Stop() error = %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Stop() did not return after in-flight poll finished")
+	}
+}

@@ -1,10 +1,13 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/haiquand/drey/internal/store"
 )
 
 func TestSourceCRUD(t *testing.T) {
@@ -196,17 +199,16 @@ func TestSourceUpdateCrossFieldInvariants(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			env := newTestEnv(t)
-			created := env.request(http.MethodPost, "/api/v1/sources", map[string]any{
-				"name":       original.name,
-				"paths":      original.paths,
-				"excludes":   original.excludes,
-				"managed_by": original.managedBy,
+			// Seed the source directly so the legacy non-UI managed_by value can be
+			// exercised without going through the restricted UI create endpoint.
+			seeded, err := env.store.CreateSource(context.Background(), store.CreateSourceParams{
+				Name: original.name, Paths: original.paths, Excludes: original.excludes,
+				ManagedBy: original.managedBy,
 			})
-			if created.Code != http.StatusCreated {
-				t.Fatalf("create source status = %d: %s", created.Code, created.Body.String())
+			if err != nil {
+				t.Fatalf("seed source error = %v", err)
 			}
-			var before sourceResponse
-			decodeBody(t, created, &before)
+			before := toSourceResponse(seeded)
 
 			rec := env.request(http.MethodPut, "/api/v1/sources/"+before.ID, tc.payload)
 			if rec.Code != tc.wantStatus {

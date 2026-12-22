@@ -656,3 +656,210 @@ func TestUnifiedAuditInstrumentationIsSecretFree(t *testing.T) {
 		t.Fatal("audit list is empty")
 	}
 }
+
+func TestGitSyncValidationRejectsUnsafeURLAndBranch(t *testing.T) {
+	env, _, _, _ := newSyncAPIEnv(t)
+
+	invalidCreates := map[string]map[string]any{
+		"userinfo url": {
+			"name": "userinfo", "repo_url": "https://user:pass@example.com/infra.git",
+		},
+		"flag url": {
+			"name": "flag-url", "repo_url": "--upload-pack=evil",
+		},
+		"remote helper url": {
+			"name": "remote-helper", "repo_url": "ext::sh -c id",
+		},
+		"unsupported scheme": {
+			"name": "bad-scheme", "repo_url": "ftp://example.com/infra.git",
+		},
+		"flag branch": {
+			"name": "flag-branch", "repo_url": "https://example.com/infra.git", "branch": "-main",
+		},
+		"http with token": {
+			"name": "http-token", "repo_url": "http://example.com/infra.git",
+			"auth_type": "token", "auth_secret": "pat-secret",
+		},
+	}
+	for name, payload := range invalidCreates {
+		t.Run("create "+name, func(t *testing.T) {
+			rec := env.request(http.MethodPost, "/api/v1/syncs", payload)
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400: %s", rec.Code, rec.Body.String())
+			}
+		})
+	}
+	if syncs, err := env.store.ListGitSyncs(context.Background()); err != nil || len(syncs) != 0 {
+		t.Fatalf("invalid creates persisted syncs = %+v, %v", syncs, err)
+	}
+
+	rec := env.request(http.MethodPost, "/api/v1/syncs", map[string]any{
+		"name": "prod", "repo_url": "https://example.com/infra.git", "branch": "main",
+		"auth_type": "token", "auth_secret": "pat-secret",
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("valid create status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var created gitSyncResponse
+	decodeBody(t, rec, &created)
+
+	invalidUpdates := map[string]map[string]any{
+		"userinfo url": {"repo_url": "https://user:pass@example.com/infra.git"},
+		"flag url":     {"repo_url": "-oProxyCommand=evil"},
+		"helper url":   {"repo_url": "ext::sh -c id"},
+		"flag branch":  {"branch": "-release"},
+		"http url":     {"repo_url": "http://example.com/infra.git"},
+	}
+	for name, payload := range invalidUpdates {
+		t.Run("update "+name, func(t *testing.T) {
+			rec := env.request(http.MethodPatch, "/api/v1/syncs/"+created.ID, payload)
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400: %s", rec.Code, rec.Body.String())
+			}
+		})
+	}
+	stored, err := env.store.GetGitSyncByID(context.Background(), created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.RepoURL != "https://example.com/infra.git" || stored.Branch != "main" {
+		t.Fatalf("invalid updates mutated sync = %+v", stored)
+	}
+}
+
+func TestGitSyncUpdateAuthSecretRules(t *testing.T) {
+	env, _, _, _ := newSyncAPIEnv(t)
+	rec := env.request(http.MethodPost, "/api/v1/syncs", map[string]any{
+		"name": "auth-rules", "repo_url": "https://example.com/infra.git",
+		"auth_type": "none",
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var created gitSyncResponse
+	decodeBody(t, rec, &created)
+	if created.HasAuthSecret {
+		t.Fatalf("created sync unexpectedly has auth secret: %+v", created)
+	}
+
+	// Switching to token without any existing or newly supplied secret is rejected.
+	rec = env.request(http.MethodPatch, "/api/v1/syncs/"+created.ID, map[string]any{
+		"auth_type": "token",
+	})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("token without secret status = %d, want 400: %s", rec.Code, rec.Body.String())
+	}
+	stored, err := env.store.GetGitSyncByID(context.Background(), created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.AuthType != store.GitSyncAuthNone || stored.HasAuthSecret {
+		t.Fatalf("rejected update mutated auth config: %+v", stored)
+	}
+
+	// Providing a secret alongside token succeeds.
+	rec = env.request(http.MethodPatch, "/api/v1/syncs/"+created.ID, map[string]any{
+		"auth_type":   "token",
+		"auth_secret": "pat-secret-value",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("token with secret status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var withToken gitSyncResponse
+	decodeBody(t, rec, &withToken)
+	if withToken.AuthType != "token" || !withToken.HasAuthSecret {
+		t.Fatalf("token update response = %+v", withToken)
+	}
+	if got, err := env.store.DecryptGitSyncAuthSecret(context.Background(), created.ID); err != nil || string(got) != "pat-secret-value" {
+		t.Fatalf("stored auth secret = %q, %v", got, err)
+	}
+
+	// Keeping token while patching unrelated fields reuses the existing secret.
+	rec = env.request(http.MethodPatch, "/api/v1/syncs/"+created.ID, map[string]any{
+		"auth_type":  "token",
+		"auto_apply": true,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("keep token status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var kept gitSyncResponse
+	decodeBody(t, rec, &kept)
+	if !kept.HasAuthSecret || !kept.AutoApply {
+		t.Fatalf("kept token response = %+v", kept)
+	}
+
+	// Switching to none clears the sealed auth secret.
+	rec = env.request(http.MethodPatch, "/api/v1/syncs/"+created.ID, map[string]any{
+		"auth_type": "none",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("switch to none status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var cleared gitSyncResponse
+	decodeBody(t, rec, &cleared)
+	if cleared.AuthType != "none" || cleared.HasAuthSecret {
+		t.Fatalf("cleared auth response = %+v", cleared)
+	}
+	if _, err := env.store.DecryptGitSyncAuthSecret(context.Background(), created.ID); !errors.Is(err, store.ErrInvalid) {
+		t.Fatalf("DecryptGitSyncAuthSecret after clear error = %v, want ErrInvalid", err)
+	}
+}
+
+func TestGitSyncConfigChangeClearsStalePlanState(t *testing.T) {
+	ctx := context.Background()
+	cases := []struct {
+		name    string
+		payload map[string]any
+	}{
+		{"branch", map[string]any{"branch": "release"}},
+		{"repo_url", map[string]any{"repo_url": "https://example.com/other.git"}},
+		{"scan_paths", map[string]any{"scan_paths": []string{"infra"}}},
+		{"auth config", map[string]any{"auth_type": "token", "auth_secret": "rotated-pat"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			env, _, _, _ := newSyncAPIEnv(t)
+			rec := env.request(http.MethodPost, "/api/v1/syncs", map[string]any{
+				"name": "stale-plan", "repo_url": "https://example.com/infra.git",
+				"branch": "main", "scan_paths": []string{"."},
+			})
+			if rec.Code != http.StatusCreated {
+				t.Fatalf("create status = %d: %s", rec.Code, rec.Body.String())
+			}
+			var created gitSyncResponse
+			decodeBody(t, rec, &created)
+
+			stalePlan := json.RawMessage(`{"sync_id":"stale","items":[{"name":"old"}]}`)
+			staleSHA := "deadbeefdeadbeef"
+			staleStatus := store.GitSyncStatusPendingApproval
+			staleError := "stale plan error"
+			if _, err := env.store.UpdateGitSync(ctx, created.ID, store.UpdateGitSyncParams{
+				LastPlan:      &stalePlan,
+				LastCommitSHA: &staleSHA,
+				LastStatus:    &staleStatus,
+				LastError:     &staleError,
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			rec = env.request(http.MethodPatch, "/api/v1/syncs/"+created.ID, tc.payload)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("update status = %d: %s", rec.Code, rec.Body.String())
+			}
+			var updated gitSyncResponse
+			decodeBody(t, rec, &updated)
+			if updated.LastCommitSHA != "" || updated.LastStatus != store.GitSyncStatusIdle ||
+				updated.LastError != "" || updated.LastPlan != nil {
+				t.Fatalf("stale state was not cleared: %+v", updated)
+			}
+			stored, err := env.store.GetGitSyncByID(ctx, created.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(stored.LastPlan) != 0 || stored.LastCommitSHA != "" ||
+				stored.LastStatus != store.GitSyncStatusIdle || stored.LastError != "" {
+				t.Fatalf("stored stale state was not cleared: %+v", stored)
+			}
+		})
+	}
+}

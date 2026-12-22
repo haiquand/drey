@@ -22,8 +22,13 @@ type applyRunner struct {
 
 	result          *ApplyResult
 	scheduleChanged bool
-	repoChanged     []string
+	repoChanged     []repoChange
 	repoChangedSet  map[string]struct{}
+}
+
+type repoChange struct {
+	name string
+	id   string
 }
 
 func (r *applyRunner) run(ctx context.Context) (*ApplyResult, error) {
@@ -120,12 +125,13 @@ func isUpsertAction(action PlanAction) bool {
 func (r *applyRunner) flushCallbacks(ctx context.Context) {
 	if r.engine.onRepoChanged != nil {
 		seen := make(map[string]struct{}, len(r.repoChanged))
-		for _, name := range r.repoChanged {
-			if _, dup := seen[name]; dup {
+		for _, change := range r.repoChanged {
+			key := change.name + "\x00" + change.id
+			if _, dup := seen[key]; dup {
 				continue
 			}
-			seen[name] = struct{}{}
-			r.engine.onRepoChanged(ctx, name)
+			seen[key] = struct{}{}
+			r.engine.onRepoChanged(ctx, change.name, change.id)
 		}
 	}
 	if r.scheduleChanged && r.engine.onScheduleChanged != nil {
@@ -133,15 +139,16 @@ func (r *applyRunner) flushCallbacks(ctx context.Context) {
 	}
 }
 
-func (r *applyRunner) markRepoChanged(name string) {
+func (r *applyRunner) markRepoChanged(name, id string) {
 	if r.repoChangedSet == nil {
 		r.repoChangedSet = make(map[string]struct{})
 	}
-	if _, ok := r.repoChangedSet[name]; ok {
+	key := name + "\x00" + id
+	if _, ok := r.repoChangedSet[key]; ok {
 		return
 	}
-	r.repoChangedSet[name] = struct{}{}
-	r.repoChanged = append(r.repoChanged, name)
+	r.repoChangedSet[key] = struct{}{}
+	r.repoChanged = append(r.repoChanged, repoChange{name: name, id: id})
 }
 
 func (r *applyRunner) findRepositorySpec(name string) (declarative.RepositorySpec, bool) {
@@ -265,21 +272,24 @@ func (r *applyRunner) applyRepository(ctx context.Context, spec declarative.Repo
 		}
 	}
 
+	repoID := ""
 	if existing == nil {
 		origin := store.RepoOriginInit
 		if onboardingAction == "attach" {
 			origin = store.RepoOriginAttach
 		}
-		if _, err := r.engine.store.CreateRepository(ctx, store.CreateRepositoryParams{
+		created, err := r.engine.store.CreateRepository(ctx, store.CreateRepositoryParams{
 			Name:      spec.Name,
 			Type:      repoType,
 			Location:  location,
 			ManagedBy: own,
 			Origin:    origin,
 			Password:  []byte(password),
-		}); err != nil {
+		})
+		if err != nil {
 			return err
 		}
+		repoID = created.ID
 		r.result.Created++
 	} else {
 		name := spec.Name
@@ -295,12 +305,13 @@ func (r *applyRunner) applyRepository(ctx context.Context, spec declarative.Repo
 		if err != nil {
 			return err
 		}
+		repoID = updated.ID
 		r.result.Updated++
 		if updated.Name != existing.Name {
-			r.markRepoChanged(existing.Name)
+			r.markRepoChanged(existing.Name, existing.ID)
 		}
 	}
-	r.markRepoChanged(spec.Name)
+	r.markRepoChanged(spec.Name, repoID)
 	r.result.Applied++
 	return nil
 }
@@ -601,7 +612,7 @@ func (r *applyRunner) deleteItem(ctx context.Context, item PlanItem) error {
 		if err := r.engine.store.DeleteRepository(ctx, item.ResourceID); err != nil {
 			return r.handleDeleteError(err)
 		}
-		r.markRepoChanged(item.Name)
+		r.markRepoChanged(item.Name, item.ResourceID)
 	default:
 		return fmt.Errorf("%w: unknown entity type %q", ErrValidation, item.EntityType)
 	}

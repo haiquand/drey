@@ -31,6 +31,29 @@ type m3Dependencies struct {
 	apiServer  *api.Server
 }
 
+// gitOpsRepoChangedHandler invalidates request and snapshot caches after a
+// GitOps repository mutation. It uses the repository ID carried by the
+// callback so deletions still evict the snapshot cache after the row is gone.
+func gitOpsRepoChangedHandler(st *store.Store, restHandler interface{ InvalidateRepository(string) }, snapshotCache *core.SnapshotCache) gitopssync.RepoChangedFunc {
+	return func(ctx context.Context, name, id string) {
+		if restHandler != nil {
+			restHandler.InvalidateRepository(name)
+		}
+		if snapshotCache == nil {
+			return
+		}
+		repoID := strings.TrimSpace(id)
+		if repoID == "" && st != nil {
+			if repository, err := st.GetRepositoryByName(ctx, name); err == nil {
+				repoID = repository.ID
+			}
+		}
+		if repoID != "" {
+			snapshotCache.Delete(repoID)
+		}
+	}
+}
+
 func newM3Dependencies(st *store.Store, runner *core.Runner, bus *core.EventBus, restHandler interface{ InvalidateRepository(string) }, adminToken string, logger *slog.Logger) (*m3Dependencies, error) {
 	return newM3DependenciesWithRepoDir(st, runner, bus, restHandler, adminToken, "", logger)
 }
@@ -88,16 +111,7 @@ func newM3DependenciesWithGitOps(st *store.Store, runner *core.Runner, bus *core
 			_, err := runner.VerifyExisting(ctx, repo)
 			return err
 		}),
-		gitopssync.WithOnRepoChanged(func(ctx context.Context, name string) {
-			if restHandler != nil {
-				restHandler.InvalidateRepository(name)
-			}
-			if snapshotCache != nil {
-				if repository, err := st.GetRepositoryByName(ctx, name); err == nil {
-					snapshotCache.Delete(repository.ID)
-				}
-			}
-		}),
+		gitopssync.WithOnRepoChanged(gitOpsRepoChangedHandler(st, restHandler, snapshotCache)),
 		gitopssync.WithOnScheduleChanged(func(ctx context.Context) {
 			if err := sched.Reload(ctx); err != nil && !errors.Is(err, scheduler.ErrNotStarted) {
 				logger.Error("scheduler: reload schedules failed", "error", err)

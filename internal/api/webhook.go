@@ -73,10 +73,10 @@ func newWebhookDeliveryCache(ttl time.Duration, maxEntries int) *webhookDelivery
 
 // seenOrAdd records a delivery id and reports whether it was already present in
 // the TTL window. Keys are bounded in memory and expired entries are pruned.
-func (c *webhookDeliveryCache) seenOrAdd(syncID, deliveryID string, now time.Time) bool {
+func (c *webhookDeliveryCache) seenOrAdd(provider, syncID, deliveryID string, now time.Time) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	key := syncID + "\x00" + deliveryID
+	key := provider + "\x00" + syncID + "\x00" + deliveryID
 	if expires, ok := c.entries[key]; ok {
 		if now.Before(expires) {
 			return true
@@ -303,7 +303,7 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 		if s.webhookDeliveries == nil {
 			s.webhookDeliveries = newWebhookDeliveryCache(webhookDeliveryTTL, webhookDeliveryMaxSize)
 		}
-		if s.webhookDeliveries.seenOrAdd(cfg.ID, deliveryID, now()) {
+		if s.webhookDeliveries.seenOrAdd(provider, cfg.ID, deliveryID, now()) {
 			writeJSON(w, http.StatusOK, webhookResponse{
 				Status:       "deduplicated",
 				SyncID:       cfg.ID,
@@ -314,7 +314,18 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if ref := webhookRef(body); ref != "" && ref != "refs/heads/"+cfg.Branch {
+	ref := webhookRef(body)
+	if provider != "generic" && ref == "" {
+		writeJSON(w, http.StatusOK, webhookResponse{
+			Status:   "skipped",
+			SyncID:   cfg.ID,
+			SyncName: cfg.Name,
+			Skipped:  true,
+			Reason:   "missing ref",
+		})
+		return
+	}
+	if ref != "" && ref != "refs/heads/"+cfg.Branch {
 		writeJSON(w, http.StatusOK, webhookResponse{
 			Status:   "skipped",
 			SyncID:   cfg.ID,
@@ -358,7 +369,11 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 			writeAPIError(w, apiGitSyncError(applyErr))
 			return
 		}
-		response.Status = "applied"
+		if result != nil && result.Status == store.GitSyncStatusSucceeded {
+			response.Status = "applied"
+		} else {
+			response.Status = "pending_approval"
+		}
 		response.Apply = result
 	}
 	writeJSON(w, http.StatusAccepted, response)

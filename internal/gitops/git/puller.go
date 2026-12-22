@@ -122,6 +122,13 @@ func ValidateSyncID(syncID string) (string, error) {
 	return syncID, nil
 }
 
+// ValidateRepoURL validates a Git repository URL or local path. It rejects
+// flag-like values, embedded credentials, git remote-helper syntax, unsupported
+// schemes and control characters.
+func ValidateRepoURL(raw string) (string, error) {
+	return validateRepoURL(raw)
+}
+
 func validateRepoURL(raw string) (string, error) {
 	repoURL := strings.TrimSpace(raw)
 	if repoURL == "" {
@@ -181,6 +188,12 @@ func isWindowsAbsoluteURLPath(value string) bool {
 	c := value[0]
 	return ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) &&
 		value[1] == ':' && (value[2] == '\\' || value[2] == '/')
+}
+
+// ValidateBranch validates a Git branch name, rejecting empty, flag-like and
+// control-character values.
+func ValidateBranch(raw string) (string, error) {
+	return validateBranch(raw)
 }
 
 func validateBranch(raw string) (string, error) {

@@ -29,8 +29,10 @@ type RepoInitFunc func(ctx context.Context, repo core.Repository) error
 type RepoVerifyFunc func(ctx context.Context, repo core.Repository) error
 
 // RepoChangedFunc is invoked after a repository is created, updated or
-// detached so callers can invalidate snapshot caches.
-type RepoChangedFunc func(ctx context.Context, repoName string)
+// detached so callers can invalidate snapshot caches. repoID is the deleted or
+// mutated repository's id; it remains valid after deletion when looking up the
+// repository by name would no longer work.
+type RepoChangedFunc func(ctx context.Context, repoName, repoID string)
 
 // ScheduleChangedFunc is invoked after backups or jobs change so callers can
 // reload the cron scheduler.

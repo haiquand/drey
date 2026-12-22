@@ -50,14 +50,14 @@ func writeMockSops(t *testing.T, script string) string {
 
 func successScript() string {
 	return `#!/bin/sh
-printf '%s\n' "$1|$2" >> "$MOCK_SOPS_LOG"
+printf '%s\n' "$1|$2|$3" >> "$MOCK_SOPS_LOG"
 cat "$MOCK_SOPS_OUTPUT"
 `
 }
 
 func failureScript() string {
 	return `#!/bin/sh
-printf '%s\n' "$1|$2" >> "$MOCK_SOPS_LOG"
+printf '%s\n' "$1|$2|$3" >> "$MOCK_SOPS_LOG"
 printf 'DECRYPTED_STDOUT_SECRET_DO_NOT_LEAK\n'
 printf 'DECRYPTED_STDERR_SECRET_DO_NOT_LEAK\n' >&2
 exit 7
@@ -148,7 +148,7 @@ func TestDecryptFileInMemoryAndRedactsErrors(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadFile(log) error = %v", err)
 	}
-	wantLog := "-d|" + encryptedPath + "\n"
+	wantLog := "-d|--|" + encryptedPath + "\n"
 	if string(logData) != wantLog {
 		t.Fatalf("mock sops args log = %q, want %q", logData, wantLog)
 	}

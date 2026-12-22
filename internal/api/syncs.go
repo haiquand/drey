@@ -11,6 +11,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/haiquand/drey/internal/gitops/git"
 	gitopssync "github.com/haiquand/drey/internal/gitops/sync"
 	"github.com/haiquand/drey/internal/scheduler"
 	"github.com/haiquand/drey/internal/store"
@@ -284,18 +285,80 @@ func (s *Server) getGitSync(ctx context.Context, in *gitSyncIDInput) (*gitSyncOu
 	return &gitSyncOutput{Body: s.toGitSyncResponse(cfg)}, nil
 }
 
-func (s *Server) createGitSync(ctx context.Context, in *createGitSyncInput) (*gitSyncOutput, error) {
-	webhookSecret, err := generateWebhookSecret()
+const defaultGitSyncBranch = "main"
+
+func validateGitSyncRepoURL(raw string) (string, error) {
+	repoURL, err := git.ValidateRepoURL(raw)
 	if err != nil {
-		return nil, huma.Error500InternalServerError("cannot generate webhook secret")
+		return "", huma.Error400BadRequest(err.Error())
 	}
+	return repoURL, nil
+}
+
+func validateGitSyncBranch(raw string) (string, error) {
+	branch, err := git.ValidateBranch(raw)
+	if err != nil {
+		return "", huma.Error400BadRequest(err.Error())
+	}
+	return branch, nil
+}
+
+func validateGitSyncAuthType(authType store.GitSyncAuthType) error {
+	if authType != store.GitSyncAuthNone && authType != store.GitSyncAuthToken {
+		return huma.Error400BadRequest(`auth_type must be "none" or "token"`)
+	}
+	return nil
+}
+
+func requireHTTPSForTokenAuth(authType store.GitSyncAuthType, repoURL string) error {
+	if authType == store.GitSyncAuthToken && !strings.HasPrefix(strings.ToLower(repoURL), "https://") {
+		return huma.Error400BadRequest(`auth_type "token" requires an https:// repo_url`)
+	}
+	return nil
+}
+
+func stringSlicesEqual(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Server) createGitSync(ctx context.Context, in *createGitSyncInput) (*gitSyncOutput, error) {
 	authType := store.GitSyncAuthType(strings.TrimSpace(in.Body.AuthType))
 	if authType == "" {
 		authType = store.GitSyncAuthNone
 	}
+	if err := validateGitSyncAuthType(authType); err != nil {
+		return nil, err
+	}
+	repoURL, err := validateGitSyncRepoURL(in.Body.RepoURL)
+	if err != nil {
+		return nil, err
+	}
+	branch := strings.TrimSpace(in.Body.Branch)
+	if branch == "" {
+		branch = defaultGitSyncBranch
+	}
+	branch, err = validateGitSyncBranch(branch)
+	if err != nil {
+		return nil, err
+	}
+	if err := requireHTTPSForTokenAuth(authType, repoURL); err != nil {
+		return nil, err
+	}
 	authSecret := strings.TrimSpace(in.Body.AuthSecret)
 	if authType == store.GitSyncAuthToken && authSecret == "" {
 		return nil, huma.Error400BadRequest("auth_secret is required when auth_type is token")
+	}
+	webhookSecret, err := generateWebhookSecret()
+	if err != nil {
+		return nil, huma.Error500InternalServerError("cannot generate webhook secret")
 	}
 	var authBytes []byte
 	if authType == store.GitSyncAuthToken {
@@ -303,8 +366,8 @@ func (s *Server) createGitSync(ctx context.Context, in *createGitSyncInput) (*gi
 	}
 	created, err := s.store.CreateGitSync(ctx, store.CreateGitSyncParams{
 		Name:             in.Body.Name,
-		RepoURL:          in.Body.RepoURL,
-		Branch:           in.Body.Branch,
+		RepoURL:          repoURL,
+		Branch:           branch,
 		ScanPaths:        in.Body.ScanPaths,
 		AuthType:         authType,
 		AuthSecret:       authBytes,
@@ -340,46 +403,112 @@ func (s *Server) updateGitSync(ctx context.Context, in *updateGitSyncInput) (*gi
 		return nil, apiError(err)
 	}
 	params := store.UpdateGitSyncParams{}
-	changed := make([]string, 0, 8)
+	changed := make([]string, 0, 10)
+	configChanged := false
 	if in.Body.Name != nil {
 		name := strings.TrimSpace(*in.Body.Name)
 		if name != current.Name {
 			return nil, huma.Error409Conflict("git sync name cannot be changed while the sync exists; create a new sync and delete this one to rename it")
 		}
 	}
+	effectiveRepoURL := current.RepoURL
 	if in.Body.RepoURL != nil {
-		params.RepoURL = in.Body.RepoURL
+		repoURL, err := validateGitSyncRepoURL(*in.Body.RepoURL)
+		if err != nil {
+			return nil, err
+		}
+		params.RepoURL = &repoURL
+		effectiveRepoURL = repoURL
 		changed = append(changed, "repo_url")
+		if repoURL != current.RepoURL {
+			configChanged = true
+		}
 	}
+	effectiveBranch := current.Branch
 	if in.Body.Branch != nil {
-		params.Branch = in.Body.Branch
+		branch, err := validateGitSyncBranch(*in.Body.Branch)
+		if err != nil {
+			return nil, err
+		}
+		params.Branch = &branch
+		effectiveBranch = branch
 		changed = append(changed, "branch")
+		if branch != current.Branch {
+			configChanged = true
+		}
 	}
 	if in.Body.ScanPaths != nil {
-		params.ScanPaths = in.Body.ScanPaths
+		paths := append([]string(nil), (*in.Body.ScanPaths)...)
+		if len(paths) == 0 {
+			paths = []string{"."}
+		}
+		params.ScanPaths = &paths
 		changed = append(changed, "scan_paths")
+		if !stringSlicesEqual(paths, current.ScanPaths) {
+			configChanged = true
+		}
 	}
+	// Validate the effective repository URL and branch even when unchanged.
+	if _, err := validateGitSyncRepoURL(effectiveRepoURL); err != nil {
+		return nil, err
+	}
+	if _, err := validateGitSyncBranch(effectiveBranch); err != nil {
+		return nil, err
+	}
+
+	effectiveAuthType := current.AuthType
 	if in.Body.AuthType != nil {
 		authType := store.GitSyncAuthType(strings.TrimSpace(*in.Body.AuthType))
 		if authType == "" {
 			authType = store.GitSyncAuthNone
 		}
+		if err := validateGitSyncAuthType(authType); err != nil {
+			return nil, err
+		}
 		params.AuthType = &authType
+		effectiveAuthType = authType
 		changed = append(changed, "auth_type")
-		if authType == store.GitSyncAuthNone && in.Body.AuthSecret == nil {
-			empty := []byte{}
-			params.AuthSecret = empty
-			changed = append(changed, "auth_secret")
+		if authType != current.AuthType {
+			configChanged = true
 		}
 	}
+	if err := validateGitSyncAuthType(effectiveAuthType); err != nil {
+		return nil, err
+	}
+	var newSecret []byte
 	if in.Body.AuthSecret != nil {
 		secret := strings.TrimSpace(*in.Body.AuthSecret)
 		if secret == "" {
-			params.AuthSecret = []byte{}
+			newSecret = []byte{}
 		} else {
-			params.AuthSecret = []byte(secret)
+			newSecret = []byte(secret)
 		}
+	}
+	if effectiveAuthType == store.GitSyncAuthNone {
+		// Switching to (or remaining on) auth_type "none" clears any sealed auth
+		// secret, regardless of whether one was supplied in the request.
+		if newSecret != nil || current.HasAuthSecret || current.AuthType != store.GitSyncAuthNone {
+			newSecret = []byte{}
+		}
+	}
+	effectiveHasSecret := current.HasAuthSecret
+	if newSecret != nil {
+		effectiveHasSecret = len(newSecret) > 0
+		params.AuthSecret = newSecret
 		changed = append(changed, "auth_secret")
+		if len(newSecret) == 0 {
+			if current.HasAuthSecret {
+				configChanged = true
+			}
+		} else {
+			configChanged = true
+		}
+	}
+	if effectiveAuthType == store.GitSyncAuthToken && !effectiveHasSecret {
+		return nil, huma.Error400BadRequest("auth_secret is required when auth_type is token")
+	}
+	if err := requireHTTPSForTokenAuth(effectiveAuthType, effectiveRepoURL); err != nil {
+		return nil, err
 	}
 	if in.Body.PollIntervalSec != nil {
 		params.PollIntervalSec = in.Body.PollIntervalSec
@@ -396,6 +525,15 @@ func (s *Server) updateGitSync(ctx context.Context, in *updateGitSyncInput) (*gi
 	if in.Body.Enabled != nil {
 		params.Enabled = in.Body.Enabled
 		changed = append(changed, "enabled")
+	}
+	if configChanged {
+		empty := ""
+		idle := store.GitSyncStatusIdle
+		var emptyPlan json.RawMessage
+		params.LastCommitSHA = &empty
+		params.LastStatus = &idle
+		params.LastError = &empty
+		params.LastPlan = &emptyPlan
 	}
 	updated, err := s.store.UpdateGitSync(ctx, in.ID, params)
 	if err != nil {

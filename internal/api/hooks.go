@@ -104,6 +104,10 @@ func (s *Server) getHook(ctx context.Context, in *hookIDInput) (*hookOutput, err
 }
 
 func (s *Server) createHook(ctx context.Context, in *createHookInput) (*hookOutput, error) {
+	managedBy, err := validateUICreateManagedBy(in.Body.ManagedBy)
+	if err != nil {
+		return nil, err
+	}
 	name, err := requiredText("name", in.Body.Name)
 	if err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
@@ -131,7 +135,7 @@ func (s *Server) createHook(ctx context.Context, in *createHookInput) (*hookOutp
 	}
 	hook, err := s.store.CreateHook(ctx, store.CreateHookParams{
 		Name: name, Type: hookType, Config: in.Body.Config, Secret: secret, Enabled: enabled,
-		ManagedBy: strings.TrimSpace(in.Body.ManagedBy),
+		ManagedBy: managedBy,
 	})
 	if err != nil {
 		return nil, apiError(err)
@@ -149,7 +153,13 @@ func (s *Server) updateHook(ctx context.Context, in *updateHookInput) (*hookOutp
 	}
 	params := store.UpdateHookParams{
 		Name: trimmedPointer(in.Body.Name), Enabled: in.Body.Enabled,
-		ManagedBy: trimmedPointer(in.Body.ManagedBy),
+	}
+	if in.Body.ManagedBy != nil {
+		managedBy, err := validateUIUpdateManagedBy(*in.Body.ManagedBy)
+		if err != nil {
+			return nil, err
+		}
+		params.ManagedBy = &managedBy
 	}
 	if in.Body.Type != nil {
 		hookType := store.HookType(strings.TrimSpace(*in.Body.Type))

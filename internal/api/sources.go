@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -144,6 +143,10 @@ func (s *Server) getSource(ctx context.Context, in *sourceIDInput) (*sourceOutpu
 }
 
 func (s *Server) createSource(ctx context.Context, in *createSourceInput) (*sourceOutput, error) {
+	managedBy, err := validateUICreateManagedBy(in.Body.ManagedBy)
+	if err != nil {
+		return nil, err
+	}
 	name, err := requiredText("name", in.Body.Name)
 	if err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
@@ -157,7 +160,7 @@ func (s *Server) createSource(ctx context.Context, in *createSourceInput) (*sour
 		return nil, huma.Error400BadRequest(err.Error())
 	}
 	created, err := s.store.CreateSource(ctx, store.CreateSourceParams{
-		Name: name, Paths: paths, Excludes: excludes, ManagedBy: strings.TrimSpace(in.Body.ManagedBy),
+		Name: name, Paths: paths, Excludes: excludes, ManagedBy: managedBy,
 	})
 	if err != nil {
 		return nil, apiError(err)
@@ -196,7 +199,10 @@ func (s *Server) updateSource(ctx context.Context, in *updateSourceInput) (*sour
 		params.Excludes = &excludes
 	}
 	if in.Body.ManagedBy != nil {
-		managedBy := strings.TrimSpace(*in.Body.ManagedBy)
+		managedBy, err := validateUIUpdateManagedBy(*in.Body.ManagedBy)
+		if err != nil {
+			return nil, err
+		}
 		if managedBy == "" {
 			return nil, huma.Error400BadRequest("managed_by must not be empty")
 		}

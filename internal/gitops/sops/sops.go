@@ -155,7 +155,7 @@ func DecryptBytesWithOptions(ctx context.Context, filePath string, raw []byte, o
 		return nil, fmt.Errorf("%w: file path is empty", ErrDecrypt)
 	}
 	// Explicit argument slice: no shell interpolation.
-	cmd := exec.CommandContext(ctx, opts.binary(), "-d", filePath)
+	cmd := exec.CommandContext(ctx, opts.binary(), "-d", "--", filePath)
 	if len(opts.Env) > 0 {
 		cmd.Env = append(os.Environ(), opts.Env...)
 	}
