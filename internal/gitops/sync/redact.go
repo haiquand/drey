@@ -1,0 +1,135 @@
+package sync
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/haiquand/drey/internal/core/declarative"
+)
+
+// combineErrors preserves the primary error for errors.Is while surfacing
+// secondary audit/state persistence failures instead of discarding them.
+func combineErrors(primary error, extras ...error) error {
+	var parts []string
+	for _, extra := range extras {
+		if extra != nil {
+			parts = append(parts, extra.Error())
+		}
+	}
+	if len(parts) == 0 {
+		return primary
+	}
+	suffix := strings.Join(parts, "; ")
+	if primary != nil {
+		return fmt.Errorf("%w (additionally: %s)", primary, suffix)
+	}
+	return errors.New(suffix)
+}
+
+// finalizeFields redacts every diff value for entities that originate from a
+// whole-file SOPS document.
+func (b *planBuilder) finalizeFields(loc declarative.SourceLocation, fields []FieldDiff) []FieldDiff {
+	if b == nil || b.sopsFiles == nil || !b.sopsFiles[loc.File] {
+		return fields
+	}
+	return redactFieldsForSOPS(fields)
+}
+
+func redactFieldsForSOPS(fields []FieldDiff) []FieldDiff {
+	if fields == nil {
+		return nil
+	}
+	out := make([]FieldDiff, len(fields))
+	for i, field := range fields {
+		if field.Old != nil {
+			field.Old = "***"
+		}
+		if field.New != nil {
+			field.New = "***"
+		}
+		field.Secret = true
+		out[i] = field
+	}
+	return out
+}
+
+// maskHeadersValue redacts every header value while keeping header names so
+// the UI can still show which headers changed.
+func maskHeadersValue(value any) any {
+	if value == nil {
+		return nil
+	}
+	out := map[string]any{}
+	switch typed := value.(type) {
+	case map[string]any:
+		for key := range typed {
+			out[key] = "***"
+		}
+	case map[string]string:
+		for key := range typed {
+			out[key] = "***"
+		}
+	default:
+		return "***"
+	}
+	return out
+}
+
+func maskBodyTemplateValue(value any) any {
+	if value == nil {
+		return nil
+	}
+	if text, ok := value.(string); ok && text == "" {
+		return ""
+	}
+	return "***"
+}
+
+// scrubPlanSecrets scrubs registered secret values from returned/persisted plan
+// field diffs and reasons before the plan can be serialized.
+func scrubPlanSecrets(plan *SyncPlan, red *redactor) {
+	if plan == nil || red == nil {
+		return
+	}
+	for i := range plan.Items {
+		plan.Items[i].Reason = red.scrub(plan.Items[i].Reason)
+		for j := range plan.Items[i].Fields {
+			plan.Items[i].Fields[j].Old = scrubAnyValue(plan.Items[i].Fields[j].Old, red)
+			plan.Items[i].Fields[j].New = scrubAnyValue(plan.Items[i].Fields[j].New, red)
+		}
+	}
+}
+
+func scrubAnyValue(value any, red *redactor) any {
+	switch typed := value.(type) {
+	case string:
+		return red.scrub(typed)
+	case []string:
+		out := make([]string, len(typed))
+		for i, item := range typed {
+			out[i] = red.scrub(item)
+		}
+		return out
+	case []any:
+		out := make([]any, len(typed))
+		for i, item := range typed {
+			out[i] = scrubAnyValue(item, red)
+		}
+		return out
+	case map[string]any:
+		out := make(map[string]any, len(typed))
+		for key, item := range typed {
+			out[key] = scrubAnyValue(item, red)
+		}
+		return out
+	case map[string]string:
+		out := make(map[string]string, len(typed))
+		for key, item := range typed {
+			out[key] = red.scrub(item)
+		}
+		return out
+	default:
+		return value
+	}
+}
