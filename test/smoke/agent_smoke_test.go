@@ -440,6 +440,19 @@ func TestDreyAgentSmoke(t *testing.T) {
 			t.Fatalf("completed run agent_id = %q, want %q", completedRun.AgentID, agent.ID)
 		}
 
+		// Agent-reported output converges into the same run_logs API as local
+		// runs, with secrets sanitized.
+		logRes := server.api(t, http.MethodGet, "/api/v1/runs/"+url.PathEscape(accepted.ID)+"/log", nil)
+		requireStatus(t, logRes, http.StatusOK)
+		var remoteLog m61RunLog
+		logRes.decode(t, &remoteLog)
+		if !remoteLog.Available || strings.TrimSpace(remoteLog.Content) == "" {
+			t.Fatalf("remote run log = %+v, want available non-empty content", remoteLog)
+		}
+		if strings.Contains(remoteLog.Content, smokeRepoPassword) {
+			t.Fatal("remote run log leaked the repository password")
+		}
+
 		// Cross-check with the real restic CLI that the snapshot exists and has
 		// the expected files from the source directory.
 		cliSnapshots := runRestic(t, resticBin, repo.Location, resticCLIEnv(t), "snapshots", "--json")
