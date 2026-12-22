@@ -205,6 +205,51 @@ describe('theme boot hardening', () => {
 	});
 });
 
+describe('token storage helpers', () => {
+	const originalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+
+	afterEach(() => {
+		if (originalStorage) {
+			Object.defineProperty(globalThis, 'localStorage', originalStorage);
+		} else {
+			Reflect.deleteProperty(globalThis, 'localStorage');
+		}
+	});
+
+	it('reads, writes and clears the stored token normally', () => {
+		const storage = installStorage();
+
+		setStoredToken('normal-token');
+		expect(storage.getItem('drey.admin.token')).toBe('normal-token');
+		expect(getStoredToken()).toBe('normal-token');
+
+		clearStoredToken();
+		expect(storage.getItem('drey.admin.token')).toBeNull();
+		expect(getStoredToken()).toBeNull();
+	});
+
+	it('treats an unavailable localStorage object as no storage', () => {
+		Object.defineProperty(globalThis, 'localStorage', { value: undefined, configurable: true });
+
+		expect(getStoredToken()).toBeNull();
+		expect(() => setStoredToken('unused')).not.toThrow();
+		expect(() => clearStoredToken()).not.toThrow();
+	});
+
+	it('never throws when resolving the localStorage getter itself throws SecurityError', () => {
+		Object.defineProperty(globalThis, 'localStorage', {
+			get() {
+				storageDenied();
+			},
+			configurable: true
+		});
+
+		expect(getStoredToken()).toBeNull();
+		expect(() => setStoredToken('unused')).not.toThrow();
+		expect(() => clearStoredToken()).not.toThrow();
+	});
+});
+
 describe('auth loading unwinds when storage throws', () => {
 	afterEach(() => {
 		vi.unstubAllGlobals();
