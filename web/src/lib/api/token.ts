@@ -2,12 +2,22 @@ const TOKEN_KEY = 'drey.admin.token';
 
 export function getStoredToken(): string | null {
 	if (typeof localStorage === 'undefined') return null;
-	return localStorage.getItem(TOKEN_KEY);
+	try {
+		return localStorage.getItem(TOKEN_KEY);
+	} catch {
+		// Storage access can throw SecurityError in restricted browsers; fall
+		// back to the HttpOnly cookie session.
+		return null;
+	}
 }
 
 export function setStoredToken(token: string): void {
 	if (typeof localStorage === 'undefined') return;
-	localStorage.setItem(TOKEN_KEY, token);
+	try {
+		localStorage.setItem(TOKEN_KEY, token);
+	} catch {
+		// Persisting is best-effort; in-memory/session auth still works.
+	}
 }
 
 /**

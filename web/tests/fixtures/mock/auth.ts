@@ -1,8 +1,8 @@
 /**
- * Isolated Mock Auth API matching the frozen contract in M6.1 spec §3.2.
+ * Test-only in-memory auth fixture matching the frozen M6.1 contract.
  *
- * Wave 2 replaces this adapter with the generated OpenAPI client (`/api/v1/auth/*`).
- * No real credentials are persisted; sessions live in memory only.
+ * Production auth uses the generated OpenAPI client (`/api/v1/auth/*`) with
+ * an HttpOnly cookie session. Nothing under `src/lib` imports this fixture.
  */
 
 export interface AuthStatusResponse {

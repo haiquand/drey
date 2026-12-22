@@ -16,7 +16,7 @@
 			const state = await api.getState();
 			if (state.version?.version) version = state.version.version;
 		} catch {
-			// Keep the fallback version label when the mock API is unavailable.
+			// Keep the fallback version label when the control plane is unavailable.
 		} finally {
 			loading = false;
 		}

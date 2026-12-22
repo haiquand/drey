@@ -64,6 +64,7 @@ export const zhCN: Record<MessageKey, string> = {
 	'auth.error.notInitialized': '请先完成初始化设置再登录。',
 	'auth.error.network': '无法连接控制平面，请检查网络后重试。',
 	'auth.error.generic': '认证失败，请重试。',
+	'auth.error.logoutFailed': '无法连接控制平面完成退出登录，本地会话已清除。',
 
 	'backups.list.title': '备份',
 	'backups.list.subtitle': '管理定时备份计划、保留策略与手动执行。点击任意行进入详情页。',

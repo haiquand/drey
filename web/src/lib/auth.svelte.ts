@@ -152,17 +152,26 @@ class AuthStore {
 		}
 	}
 
-	logout(): void {
+	async logout(): Promise<void> {
 		const wasAuthenticated = this.authenticated || this.token !== null;
-		this.token = null;
 		this.error = null;
-		this.authenticated = false;
-		this.username = '';
-		this.clearLegacyToken();
-		if (wasAuthenticated) {
-			void api
-				.POST('/api/v1/auth/logout')
-				.catch(() => undefined);
+		try {
+			if (wasAuthenticated) {
+				const result = await api.POST('/api/v1/auth/logout');
+				if ((result.error || !result.response.ok) && result.response.status !== 401) {
+					this.error = 'auth.error.logoutFailed';
+				}
+			}
+		} catch {
+			if (wasAuthenticated) this.error = 'auth.error.logoutFailed';
+		} finally {
+			// Clear local state only after the server cookie-clearing response
+			// settles so layout navigation cannot race an in-flight logout.
+			this.token = null;
+			this.authenticated = false;
+			this.username = '';
+			this.loading = false;
+			this.clearLegacyToken();
 		}
 	}
 

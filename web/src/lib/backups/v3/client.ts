@@ -290,9 +290,13 @@ function mapBackup(backup: RealBackup, ctx: MappingContext): BackupRecord {
 }
 
 async function loadSources(): Promise<RealSource[]> {
-	const result = await api.GET('/api/v1/sources');
-	const data = unwrapOptional(result);
-	return data?.sources ?? [];
+	try {
+		const result = await api.GET('/api/v1/sources');
+		const data = unwrapOptional(result);
+		return data?.sources ?? [];
+	} catch {
+		return [];
+	}
 }
 
 async function loadAgents(): Promise<RealAgent[]> {
@@ -314,7 +318,7 @@ async function loadRunsForBackup(backupId: string): Promise<RealRun[]> {
 
 async function loadRepoSnapshots(
 	repoId: string,
-	state: RealState
+	state?: RealState
 ): Promise<RealSnapshot[]> {
 	try {
 		const result = await api.GET('/api/v1/repos/{repoID}/snapshots', {
@@ -325,8 +329,57 @@ async function loadRepoSnapshots(
 	} catch {
 		// Fall back to the state summary below.
 	}
-	const summary = (state.snapshot_summaries ?? []).find((entry) => entry.repo_id === repoId);
+	const summary = (state?.snapshot_summaries ?? []).find((entry) => entry.repo_id === repoId);
 	return summary?.latest ? [summary.latest] : [];
+}
+
+async function loadRepositoriesFallback(): Promise<RealRepository[]> {
+	try {
+		const result = await api.GET('/api/v1/repos');
+		return unwrapOptional(result)?.repositories ?? [];
+	} catch {
+		return [];
+	}
+}
+
+async function loadBackupRecord(id: string): Promise<BackupRecord> {
+	// The single-backup endpoint is the success criterion. Auxiliary context
+	// (state/sources/agents/runs/snapshots) is best-effort so an unrelated
+	// endpoint failure never turns an existing backup into "not found".
+	const backup = unwrap(
+		await api.GET('/api/v1/backups/{backupID}', {
+			params: { path: { backupID: id } }
+		})
+	);
+	const stateResult = await api.GET('/api/v1/state').catch(() => undefined);
+	const state =
+		stateResult && !stateResult.error && stateResult.response.ok
+			? stateResult.data
+			: undefined;
+	const [sources, agents, repositories, runs, snapshots] = await Promise.all([
+		loadSources(),
+		loadAgents(),
+		state?.repositories ? Promise.resolve(state.repositories) : loadRepositoriesFallback(),
+		loadRunsForBackup(backup.id).catch(
+			() => (state?.recent_runs ?? []).filter((run) => run.backup_id === backup.id)
+		),
+		backup.repo_id ? loadRepoSnapshots(backup.repo_id, state) : Promise.resolve([])
+	]);
+	const repoId = backup.repo_id ?? '';
+	const ctx: MappingContext = {
+		defaultTimezone: state?.default_timezone || 'UTC',
+		sources: new Map(
+			sources.map((source) => [source.id, { id: source.id, name: source.name }])
+		),
+		repositories: new Map(
+			repositories.map((repo: RealRepository) => [repo.id, { id: repo.id, name: repo.name }])
+		),
+		agents: new Map(agents.map((agent) => [agent.id, agent.name])),
+		runsByBackup: new Map([[backup.id, runs]]),
+		snapshotsByRepo: new Map([[repoId, snapshots]]),
+		repoBackupCounts: new Map([[repoId, 1]])
+	};
+	return mapBackup(backup, ctx);
 }
 
 async function buildState(): Promise<BackupStateResponse> {
@@ -457,10 +510,7 @@ export function createBackupsV3Api(): BackupsV3Api {
 		},
 
 		async getBackup(id: string): Promise<BackupRecord> {
-			const state = await buildState();
-			const record = state.backups.find((backup) => backup.id === id);
-			if (!record) throw new ApiError('Backup not found.', 404);
-			return record;
+			return loadBackupRecord(id);
 		},
 
 		async createBackup(input: BackupWriteInput): Promise<BackupRecord> {
@@ -469,21 +519,7 @@ export function createBackupsV3Api(): BackupsV3Api {
 					body: writeInputToPayload(input)
 				})
 			);
-			return (await buildState()).backups.find((backup) => backup.id === created.id) ?? {
-				id: created.id,
-				name: created.name,
-				source_id: created.source_id ?? '',
-				source_name: '',
-				repo_id: created.repo_id ?? '',
-				repo_name: created.repo_id ?? '',
-				managed_by: created.managed_by || 'ui',
-				tags: created.tags ?? [],
-				retention: mapRetention(created.retention),
-				schedule: mapSchedule(created.schedule, 'UTC'),
-				status: 'idle',
-				snapshots: [],
-				runs: []
-			};
+			return loadBackupRecord(created.id);
 		},
 
 		async updateBackup(id: string, input: BackupWriteInput): Promise<BackupRecord> {
@@ -493,10 +529,7 @@ export function createBackupsV3Api(): BackupsV3Api {
 					body: writeInputToPayload(input)
 				})
 			);
-			const state = await buildState();
-			const record = state.backups.find((backup) => backup.id === updated.id);
-			if (!record) throw new ApiError('Backup not found.', 404);
-			return record;
+			return loadBackupRecord(updated.id);
 		},
 
 		async deleteBackup(id: string): Promise<void> {
@@ -515,10 +548,7 @@ export function createBackupsV3Api(): BackupsV3Api {
 					body: { schedule: { enabled } }
 				})
 			);
-			const state = await buildState();
-			const record = state.backups.find((backup) => backup.id === id);
-			if (!record) throw new ApiError('Backup not found.', 404);
-			return record;
+			return loadBackupRecord(id);
 		},
 
 		async startBackup(id: string): Promise<BackupRunRecord> {
@@ -531,9 +561,7 @@ export function createBackupsV3Api(): BackupsV3Api {
 		},
 
 		async stopBackup(id: string): Promise<BackupRecord> {
-			const state = await buildState();
-			const record = state.backups.find((backup) => backup.id === id);
-			if (!record) throw new ApiError('Backup not found.', 404);
+			const record = await loadBackupRecord(id);
 			const active = record.runs.find((run) => run.status === 'running');
 			if (active) {
 				const result = await api.POST('/api/v1/runs/{runID}/cancel', {
@@ -543,7 +571,7 @@ export function createBackupsV3Api(): BackupsV3Api {
 					throw new ApiError(problemMessage(result.error, result.response.status), result.response.status);
 				}
 			}
-			return (await buildState()).backups.find((backup) => backup.id === id) ?? record;
+			return loadBackupRecord(id);
 		},
 
 		async pauseAll(): Promise<PauseAllResponse> {

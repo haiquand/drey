@@ -94,6 +94,8 @@ test.describe.serial('Owner auth setup and login flow', () => {
 		const cookies = await page.context().cookies(server.baseURL);
 		const sessionCookie = cookies.find((cookie) => cookie.name === 'drey_session');
 		expect(sessionCookie?.httpOnly).toBe(true);
+		const revokedSessionToken = sessionCookie?.value ?? '';
+		expect(revokedSessionToken).not.toBe('');
 
 		// Re-login through the account capsule menu and verify logout.
 		await page.goto(server.baseURL);
@@ -101,6 +103,18 @@ test.describe.serial('Owner auth setup and login flow', () => {
 		await page.locator('button').filter({ hasText: OWNER_USERNAME }).last().click();
 		await page.getByRole('menuitem', { name: 'Log out', exact: true }).click();
 		await expect(page).toHaveURL(/\/login$/);
+
+		// Logout is awaited: reload stays on /login, cookie is gone, and the old
+		// session token is rejected server-side.
+		await page.reload();
+		await expect(page).toHaveURL(/\/login$/);
+		await expect(page.getByRole('heading', { name: 'Sign in to Drey', level: 1 })).toBeVisible();
+		const postLogoutCookies = await page.context().cookies(server.baseURL);
+		expect(postLogoutCookies.some((cookie) => cookie.name === 'drey_session')).toBe(false);
+		const revokedCheck = await fetch(`${server.baseURL}/api/v1/repos`, {
+			headers: { Cookie: `drey_session=${revokedSessionToken}` }
+		});
+		expect(revokedCheck.status).toBe(401);
 
 		// Registration is closed: /setup redirects to /login once initialized.
 		await page.goto(`${server.baseURL}/setup`);
@@ -271,8 +285,9 @@ backups:
 		await page.getByRole('button', { name: 'Pause all', exact: true }).click();
 		const dialog = page.locator('[data-slot="alert-dialog-content"]');
 		await expect(dialog).toBeVisible();
-		await expect(dialog.getByText('2 UI-managed backups will pause.', { exact: true })).toBeVisible();
+		await expect(dialog.getByText('1 UI-managed backups will pause.', { exact: true })).toBeVisible();
 		await expect(dialog.getByText('1 GitOps-managed backups stay active.', { exact: true })).toBeVisible();
+		await expect(dialog.getByText('2 UI-managed backups will pause.', { exact: true })).toHaveCount(0);
 		await dialog.getByRole('button', { name: 'Pause all', exact: true }).click();
 		await expect(dialog).toBeHidden();
 		await expect(page.getByText('Global scheduling paused', { exact: true })).toBeVisible();

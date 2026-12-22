@@ -10,7 +10,10 @@ export function setUnauthorizedHandler(handler: (() => void) | undefined): void 
 
 export const api = createClient<paths>({
 	baseUrl: import.meta.env?.VITE_API_BASE_URL ?? '',
-	credentials: 'include'
+	credentials: 'include',
+	// Resolve fetch lazily so test doubles and polyfills installed after module
+	// evaluation still take effect.
+	fetch: (request) => globalThis.fetch(request)
 });
 
 api.use({

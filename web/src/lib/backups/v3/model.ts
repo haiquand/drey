@@ -1,8 +1,8 @@
 /**
  * Frozen frontend view-model contract for Backups V3.
  *
- * Pages consume the generated OpenAPI adapter in `./client`; the isolated mock
- * remains only for unit tests.
+ * Pages consume the generated OpenAPI adapter in `./client`; the test-only
+ * fixture lives under `tests/fixtures/mock`.
  */
 
 export type OverlapPolicy = 'skip' | 'queue';

@@ -143,14 +143,23 @@
 
 	async function refresh(): Promise<void> {
 		try {
-			const [record, state] = await Promise.all([api.getBackup(backupId), api.getState()]);
+			const record = await api.getBackup(backupId);
 			backup = record;
-			backupsPaused = state.backups_paused;
 			error = null;
 			loadLog(record);
 		} catch {
 			backup = null;
 			error = i18n.t('backups.detail.notFoundDescription');
+			loading = false;
+			return;
+		}
+		// Pause state is supplementary; an auxiliary state failure must not turn
+		// an existing, valid backup into a not-found screen.
+		try {
+			const state = await api.getState();
+			backupsPaused = Boolean(state.backups_paused);
+		} catch {
+			backupsPaused = false;
 		} finally {
 			loading = false;
 		}

@@ -208,6 +208,7 @@ describe('theme boot hardening', () => {
 describe('auth loading unwinds when storage throws', () => {
 	afterEach(() => {
 		vi.unstubAllGlobals();
+		vi.unstubAllEnvs();
 	});
 
 	it('treats a denied stored-token read as no token, not a network error', async () => {
@@ -258,25 +259,32 @@ describe('auth loading unwinds when storage throws', () => {
 		expect(state.error).toContain('Cannot reach the control plane');
 	});
 
-	it('logs out without throwing when storage removal is denied', () => {
+	it('logs out without throwing when storage removal is denied', async () => {
+		vi.resetModules();
+		vi.stubEnv('VITE_API_BASE_URL', 'http://localhost');
 		vi.stubGlobal('localStorage', throwingStorage());
-		auth.token = 'in-memory-token';
-		auth.error = 'previous error';
+		const fetchMock = vi.fn(async () => new Response(null, { status: 204 }));
+		vi.stubGlobal('fetch', fetchMock);
+		const { auth: freshAuth } = await import('../src/lib/auth.svelte');
+		freshAuth.token = 'in-memory-token';
+		freshAuth.error = 'previous error';
 
-		expect(() => auth.logout()).not.toThrow();
-		expect(auth.token).toBeNull();
-		expect(auth.error).toBeNull();
+		await expect(freshAuth.logout()).resolves.toBeUndefined();
+		expect(fetchMock).toHaveBeenCalledOnce();
+		expect(freshAuth.token).toBeNull();
+		expect(freshAuth.error).toBeNull();
 		expect(() => clearStoredToken()).not.toThrow();
 	});
 
-	it('clears loading when persisting the token throws during login', async () => {
+	it('falls back to an in-memory session when persisting the token is denied', async () => {
 		vi.stubGlobal('localStorage', throwingStorage());
 		const state = newState();
 
-		await expect(performLogin(state, 'token', async () => ({ status: 200 }), setStoredToken)).resolves.toBe(false);
+		await expect(performLogin(state, 'token', async () => ({ status: 200 }), setStoredToken)).resolves.toBe(true);
 
 		expect(state.loading).toBe(false);
-		expect(state.token).toBeNull();
+		expect(state.token).toBe('token');
+		expect(getStoredToken()).toBeNull();
 	});
 });
 
