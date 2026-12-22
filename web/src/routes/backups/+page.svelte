@@ -1,403 +1,597 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
-	import Alert from '$lib/components/Alert.svelte';
-	import Badge from '$lib/components/Badge.svelte';
-	import Button from '$lib/components/Button.svelte';
-	import Card from '$lib/components/Card.svelte';
-	import CopyButton from '$lib/components/CopyButton.svelte';
-	import DetachConfirmDialog from '$lib/components/DetachConfirmDialog.svelte';
-	import EntityYamlDialog from '$lib/components/EntityYamlDialog.svelte';
-	import ManagedByBadge from '$lib/components/ManagedByBadge.svelte';
-	import { api as apiClient } from '$lib/api/client';
-	import { agentName } from '$lib/agents/flow';
-	import { createBackupsApi } from '$lib/backups/client';
-	import { createSyncsApi } from '$lib/syncs/client';
+	import { toast } from 'svelte-sonner';
+	import PlusIcon from '@lucide/svelte/icons/plus';
+	import PauseIcon from '@lucide/svelte/icons/pause';
+	import PlayIcon from '@lucide/svelte/icons/play';
+	import SquareIcon from '@lucide/svelte/icons/square';
+	import LockIcon from '@lucide/svelte/icons/lock';
+	import PauseCircleIcon from '@lucide/svelte/icons/pause-circle';
+	import * as Table from '$lib/components/ui/table';
+	import { Button } from '$lib/components/ui/button';
+	import { Switch } from '$lib/components/ui/switch';
+	import { Progress } from '$lib/components/ui/progress';
+	import * as Tooltip from '$lib/components/ui/tooltip';
+	import * as Alert from '$lib/components/ui/alert';
+	import { i18n } from '$lib/i18n/index.svelte';
+	import { backupsV3Api as api } from '$lib/backups/v3/client';
 	import {
-		describeError as describeSyncError,
-		gitManagedTitle,
-		isGitManaged
-	} from '$lib/syncs/flow';
+		isGitOpsManaged,
+		type BackupDisplayStatus,
+		type BackupRecord
+	} from '$lib/backups/v3/model';
 	import {
-		boundSourcePaths,
-		createBackup,
-		createBackupsState,
-		deleteBackup,
-		loadBackups,
-		repositoryName,
-		retentionSummary,
-		runBackup,
-		sourceForBackup,
-		sourceName,
-		updateBackup,
-		type Backup,
-		type BackupFormValues,
-		type BackupsState
-	} from '$lib/backups/flow';
-	import { resolveDefaultTimezone, scheduleSummary } from '$lib/schedule';
-	import ConfirmDialog from './ConfirmDialog.svelte';
-	import BackupFormDialog from './BackupFormDialog.svelte';
+		formatBytes,
+		formatClockTime,
+		formatExactTooltip,
+		formatRelativeTime
+	} from '$lib/backups/v3/format';
+	import { formatScheduleShort } from '$lib/backups/v3/cron';
+	import { retentionShortSummary } from '$lib/backups/v3/form';
+	import { resolveBackupDisplayStatus } from '$lib/backups/v3/status';
+	import BackupStatusBadge from '$lib/components/backups/BackupStatusBadge.svelte';
+	import GitOpsBadge from '$lib/components/backups/GitOpsBadge.svelte';
+	import PauseAllConfirm from '$lib/components/backups/PauseAllConfirm.svelte';
+	import { cn } from '$lib/utils';
 
-	const api = createBackupsApi();
-	const syncClient = createSyncsApi();
-	const backupsState = $state<BackupsState>(createBackupsState());
+	type FilterId = 'all' | 'success' | 'failed' | 'running' | 'paused';
 
-	let formOpen = $state(false);
-	let formMode = $state<'create' | 'edit'>('create');
-	let formTarget = $state<Backup | null>(null);
-	let deleteOpen = $state(false);
-	let deleteTarget = $state<Backup | null>(null);
-	let defaultTimezone = $state(resolveDefaultTimezone(undefined));
-	let yamlDialogOpen = $state(false);
-	let yamlDialogMode = $state<'view' | 'edit' | 'import'>('import');
-	let yamlTarget = $state<Backup | null>(null);
-	let detachOpen = $state(false);
-	let detachTarget = $state<Backup | null>(null);
-	let detachBusy = $state(false);
-	let detachError = $state<string | null>(null);
+	let loading = $state(true);
+	let error = $state<string | null>(null);
+	let backups = $state<BackupRecord[]>([]);
+	let backupsPaused = $state(false);
+	let filter = $state<FilterId>('all');
+	let pauseDialogOpen = $state(false);
+	let busy = $state(false);
+	let mutatingId = $state<string | null>(null);
+	let now = $state(Date.now());
 
-	onMount(() => {
-		void Promise.all([loadBackups(backupsState, api), loadDefaultTimezone()]);
+	function effectiveStatus(backup: BackupRecord): BackupDisplayStatus {
+		return resolveBackupDisplayStatus(backup, backupsPaused);
+	}
+
+	function isDimmed(backup: BackupRecord): boolean {
+		const gitops = isGitOpsManaged(backup.managed_by);
+		return !gitops && (backupsPaused || !backup.schedule?.enabled || effectiveStatus(backup) === 'paused');
+	}
+
+	const counts = $derived.by(() => {
+		const result: Record<FilterId, number> = {
+			all: backups.length,
+			success: 0,
+			failed: 0,
+			running: 0,
+			paused: 0
+		};
+		for (const backup of backups) {
+			const status = effectiveStatus(backup);
+			if (status === 'success') result.success += 1;
+			if (status === 'failed') result.failed += 1;
+			if (status === 'running') result.running += 1;
+			if (status === 'paused') result.paused += 1;
+		}
+		return result;
 	});
 
-	async function loadDefaultTimezone(): Promise<void> {
+	const filterPills = $derived.by(() => {
+		const pills: { id: FilterId; labelKey: Parameters<typeof i18n.t>[0]; count: number }[] = [
+			{ id: 'all', labelKey: 'backups.list.filter.all', count: counts.all },
+			{ id: 'success', labelKey: 'backups.list.filter.success', count: counts.success },
+			{ id: 'failed', labelKey: 'backups.list.filter.failed', count: counts.failed }
+		];
+		if (counts.running > 0) {
+			pills.push({
+				id: 'running',
+				labelKey: 'backups.list.filter.running',
+				count: counts.running
+			});
+		}
+		if (counts.paused > 0) {
+			pills.push({
+				id: 'paused',
+				labelKey: 'backups.list.filter.paused',
+				count: counts.paused
+			});
+		}
+		return pills;
+	});
+
+	const filtered = $derived(
+		filter === 'all' ? backups : backups.filter((backup) => effectiveStatus(backup) === filter)
+	);
+
+	// Mirrors backend `countScheduledBackupScopes`: only active schedules
+	// (`enabled && cron_expr != ""`) are affected by global pause/resume.
+	const activeScheduled = $derived(
+		backups.filter(
+			(backup) =>
+				Boolean(backup.schedule?.enabled) && (backup.schedule?.cron_expr ?? '').trim() !== ''
+		)
+	);
+	const uiManagedCount = $derived(
+		activeScheduled.filter((backup) => !isGitOpsManaged(backup.managed_by)).length
+	);
+	const gitopsCount = $derived(
+		activeScheduled.filter((backup) => isGitOpsManaged(backup.managed_by)).length
+	);
+
+	async function refresh(): Promise<void> {
 		try {
-			const { data, error, response } = await apiClient.GET('/api/v1/state');
-			if (error || !response.ok || !data) return;
-			defaultTimezone = resolveDefaultTimezone(data.default_timezone);
+			const state = await api.getState();
+			backupsPaused = state.backups_paused;
+			backups = state.backups;
+			error = null;
 		} catch {
-			defaultTimezone = resolveDefaultTimezone(undefined);
-		}
-	}
-
-	function openCreate(): void {
-		backupsState.error = null;
-		formTarget = null;
-		formMode = 'create';
-		formOpen = true;
-	}
-
-	function openEdit(backup: Backup): void {
-		backupsState.error = null;
-		formTarget = backup;
-		formMode = 'edit';
-		formOpen = true;
-	}
-
-	function openImportYaml(): void {
-		backupsState.error = null;
-		yamlTarget = null;
-		yamlDialogMode = 'import';
-		yamlDialogOpen = true;
-	}
-
-	function openYamlDialog(backup: Backup, mode: 'view' | 'edit'): void {
-		backupsState.error = null;
-		yamlTarget = backup;
-		yamlDialogMode = mode;
-		yamlDialogOpen = true;
-	}
-
-	async function refreshAfterYaml(): Promise<void> {
-		await loadBackups(backupsState, api);
-	}
-
-	function requestDelete(backup: Backup): void {
-		backupsState.error = null;
-		deleteTarget = backup;
-		deleteOpen = true;
-	}
-
-	async function submitBackup(values: BackupFormValues): Promise<boolean> {
-		const saved =
-			formMode === 'create'
-				? await createBackup(backupsState, api, values)
-				: formTarget
-					? await updateBackup(backupsState, api, formTarget.id, values)
-					: null;
-		return saved !== null;
-	}
-
-	async function confirmDelete(): Promise<void> {
-		if (!deleteTarget) return;
-		const deleted = await deleteBackup(backupsState, api, deleteTarget.id);
-		if (deleted) {
-			deleteTarget = null;
-			deleteOpen = false;
-		}
-	}
-
-	function requestDetach(backup: Backup): void {
-		detachError = null;
-		detachTarget = backup;
-		detachOpen = true;
-	}
-
-	async function confirmDetach(): Promise<void> {
-		if (!detachTarget) return;
-		detachBusy = true;
-		detachError = null;
-		try {
-			await syncClient.detachBackup(detachTarget.id);
-			detachTarget = null;
-			detachOpen = false;
-			await loadBackups(backupsState, api);
-		} catch (error) {
-			detachError = describeSyncError(error);
+			error = i18n.t('backups.list.error.load');
 		} finally {
-			detachBusy = false;
+			loading = false;
 		}
 	}
 
-	async function runNow(backup: Backup): Promise<void> {
-		const run = await runBackup(backupsState, api, backup.id);
-		if (run) {
-			await goto(`/runs?run=${encodeURIComponent(run.id)}`);
+	onMount(() => {
+		void refresh();
+		const unsubscribe = api.subscribe?.(() => {
+			void refresh();
+		});
+		const clock = setInterval(() => {
+			now = Date.now();
+		}, 30_000);
+		return () => {
+			unsubscribe?.();
+			clearInterval(clock);
+		};
+	});
+
+	function nextRunLabel(backup: BackupRecord): string {
+		const gitops = isGitOpsManaged(backup.managed_by);
+		if (!backup.schedule?.enabled || !backup.schedule.next_run_at) {
+			return i18n.t('backups.list.nextRunEmpty');
 		}
+		if (!gitops && backupsPaused) return i18n.t('backups.list.nextRunEmpty');
+		if (backup.status === 'running') return i18n.t('backups.list.nextRunEmpty');
+		return formatRelativeTime(backup.schedule.next_run_at, now, i18n.locale);
+	}
+
+	function nextRunTooltip(backup: BackupRecord): string {
+		if (!backup.schedule?.next_run_at) return '';
+		return formatExactTooltip(backup.schedule.next_run_at, i18n.locale);
+	}
+
+	function failureLine(backup: BackupRecord): string {
+		const run = backup.last_run;
+		const time = formatClockTime(
+			run?.finished_at ?? run?.started_at,
+			i18n.locale,
+			backup.schedule?.timezone
+		);
+		return i18n.t('backups.list.failedAt', {
+			time,
+			message: run?.error ?? i18n.t('common.unknown')
+		});
+	}
+
+	function snapshotTooltip(backup: BackupRecord): string {
+		const snapshot = backup.last_snapshot;
+		if (!snapshot) return '';
+		const exact = formatExactTooltip(snapshot.time, i18n.locale);
+		const logical = i18n.t('time.tooltip.logicalSize', {
+			size: formatBytes(snapshot.size_bytes, i18n.locale)
+		});
+		return `${exact}\n${logical}`;
+	}
+
+	async function toggleEnabled(backup: BackupRecord, enabled: boolean): Promise<void> {
+		if (isGitOpsManaged(backup.managed_by)) return;
+		mutatingId = backup.id;
+		try {
+			await api.setBackupEnabled(backup.id, enabled);
+			await refresh();
+		} catch {
+			toast.error(i18n.t('backups.list.error.action'));
+		} finally {
+			mutatingId = null;
+		}
+	}
+
+	async function startBackup(backup: BackupRecord): Promise<void> {
+		try {
+			await api.startBackup(backup.id);
+			await refresh();
+		} catch {
+			toast.error(i18n.t('backups.list.error.action'));
+		}
+	}
+
+	async function stopBackup(backup: BackupRecord): Promise<void> {
+		try {
+			await api.stopBackup(backup.id);
+			await refresh();
+		} catch {
+			toast.error(i18n.t('backups.list.error.action'));
+		}
+	}
+
+	async function undoToggle(): Promise<void> {
+		try {
+			await api.resumeAll();
+			await refresh();
+			toast.success(i18n.t('backups.pauseDialog.toastUndone'));
+		} catch {
+			toast.error(i18n.t('backups.list.error.action'));
+		}
+	}
+
+	async function confirmPauseAll(): Promise<void> {
+		busy = true;
+		try {
+			const result = await api.pauseAll();
+			backupsPaused = true;
+			pauseDialogOpen = false;
+			await refresh();
+			toast.warning(i18n.t('backups.pauseDialog.toastTitle', { n: result.affected_count }), {
+				description: i18n.t('backups.pauseDialog.toastDescription', {
+					n: result.gitops_unaffected_count
+				}),
+				duration: 6000,
+				action: {
+					label: i18n.t('common.undo'),
+					onClick: () => {
+						void undoToggle();
+					}
+				}
+			});
+		} catch {
+			toast.error(i18n.t('backups.list.error.action'));
+		} finally {
+			busy = false;
+		}
+	}
+
+	async function resumeAll(): Promise<void> {
+		busy = true;
+		try {
+			const result = await api.resumeAll();
+			backupsPaused = false;
+			await refresh();
+			toast.success(
+				i18n.t('backups.resumeDialog.toastTitle', { n: result.affected_count })
+			);
+		} catch {
+			toast.error(i18n.t('backups.list.error.action'));
+		} finally {
+			busy = false;
+		}
+	}
+
+	function openBackup(backup: BackupRecord): void {
+		void goto(`/backups/${encodeURIComponent(backup.id)}`);
 	}
 </script>
 
-<div class="space-y-6">
-	<div class="flex flex-wrap items-start justify-between gap-4">
+<div class="space-y-5">
+	<div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
 		<div>
-			<h1 class="text-2xl font-semibold tracking-tight">Backups</h1>
-			<p class="mt-2 max-w-2xl text-sm text-slate-500 dark:text-slate-400">
-				Define what to back up, where it goes, and how long snapshots are retained. Run any backup on
-				demand and follow it live.
-			</p>
+			<h1 class="text-2xl font-semibold tracking-tight">{i18n.t('backups.list.title')}</h1>
+			<p class="mt-1 text-sm text-muted-foreground">{i18n.t('backups.list.subtitle')}</p>
 		</div>
-		<div class="flex flex-wrap gap-2">
-			<Button variant="outline" onclick={openImportYaml}>Import YAML</Button>
-			<Button onclick={openCreate} disabled={backupsState.repositories.length === 0}>
-				Create backup
+		<div class="flex flex-wrap items-center gap-2">
+			<Button
+				variant="outline"
+				class="rounded-full"
+				disabled={busy}
+				onclick={() => {
+					if (backupsPaused) void resumeAll();
+					else pauseDialogOpen = true;
+				}}
+			>
+				{#if backupsPaused}
+					<PlayIcon class="size-3.5" aria-hidden="true" />
+					{i18n.t('backups.list.resumeAll')}
+				{:else}
+					<PauseIcon class="size-3.5" aria-hidden="true" />
+					{i18n.t('backups.list.pauseAll')}
+				{/if}
+			</Button>
+			<Button href="/backups/new" class="rounded-full">
+				<PlusIcon class="size-3.5" aria-hidden="true" />
+				{i18n.t('backups.list.newBackup')}
 			</Button>
 		</div>
 	</div>
 
-	{#if backupsState.error}
-		<Alert variant="error" title="Backup operation failed">{backupsState.error}</Alert>
-	{/if}
-	{#if !backupsState.loading && backupsState.repositories.length === 0}
-		<Alert variant="info" title="No repositories available">
-			Register a repository on the Repositories page before creating a backup.
-		</Alert>
-	{/if}
-	{#if !backupsState.loading && backupsState.sources.length === 0}
-		<Alert variant="warning" title="No sources available">
-			Create a source with the directory tree picker before creating a backup.
-			<a class="font-medium underline underline-offset-2" href="/sources">Go to Sources</a>
-		</Alert>
-	{/if}
-
-	{#if backupsState.loading}
-		<Card class="p-6 text-sm text-slate-500 dark:text-slate-400">Loading backups…</Card>
-	{:else if backupsState.backups.length === 0}
-		<Card class="p-10 text-center">
-			<p class="text-sm font-medium">No backups yet</p>
-			<p class="mt-1 text-sm text-slate-500 dark:text-slate-400">
-				Create a backup to schedule consistent backups with restic.
-			</p>
-			<Button class="mt-4" size="sm" onclick={openCreate} disabled={backupsState.repositories.length === 0}>
-				Create backup
+	{#if error}
+		<Alert.Root
+			variant="destructive"
+			class="flex items-center justify-between gap-3 rounded-2xl border-rose-200 bg-rose-50 text-rose-800 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-200"
+		>
+			<Alert.Description>{error}</Alert.Description>
+			<Button variant="outline" size="sm" class="rounded-full" onclick={() => void refresh()}>
+				{i18n.t('common.retry')}
 			</Button>
-		</Card>
-	{:else}
-		<div class="space-y-4">
-			{#each backupsState.backups as backup (backup.id)}
-				<Card class="p-5 md:p-6">
-					<div class="flex flex-wrap items-start justify-between gap-4">
-						<div class="min-w-0">
-							<div class="flex flex-wrap items-center gap-2">
-								<h2 class="truncate text-lg font-semibold">{backup.name}</h2>
-								<Badge variant="muted">{repositoryName(backupsState.repositories, backup.repo_id)}</Badge>
-								{#if backup.agent_id}
-									<Badge variant="default">
-										Agent: {agentName(backupsState.agents, backup.agent_id)}
-									</Badge>
-								{:else}
-									<Badge variant="default">
-										Source: {sourceName(backupsState.sources, backup.source_id)}
-									</Badge>
-								{/if}
-								<ManagedByBadge managedBy={backup.managed_by} />
-							</div>
-							<div class="mt-2 flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-								<span>Retention: {retentionSummary(backup.retention)}</span>
-								<span aria-hidden="true">·</span>
-								<span>Schedule: {scheduleSummary(backup.schedule)}</span>
-							</div>
-							<div class="mt-2 flex items-center gap-1">
-								<span class="font-mono text-xs text-slate-500 dark:text-slate-400">ID: {backup.id}</span>
-								<CopyButton value={backup.id} label="Copy ID" />
-							</div>
-						</div>
-						<div class="flex flex-wrap gap-2">
-							<Button
-								size="sm"
-								onclick={() => runNow(backup)}
-								disabled={backupsState.runningBackupId !== null}
-							>
-								{backupsState.runningBackupId === backup.id ? 'Starting…' : 'Run backup'}
-							</Button>
-							<Button variant="outline" size="sm" onclick={() => openYamlDialog(backup, 'view')}>
-								View YAML
-							</Button>
-							<Button
-								variant="outline"
-								size="sm"
-								disabled={isGitManaged(backup.managed_by)}
-								title={isGitManaged(backup.managed_by)
-									? gitManagedTitle(backup.managed_by)
-									: 'Edit backup YAML'}
-								onclick={() => openYamlDialog(backup, 'edit')}
-							>
-								Edit YAML
-							</Button>
-							{#if isGitManaged(backup.managed_by)}
-								<Button variant="secondary" size="sm" onclick={() => requestDetach(backup)}>
-									Detach to UI
-								</Button>
-							{/if}
-							<Button
-								variant="outline"
-								size="sm"
-								disabled={isGitManaged(backup.managed_by)}
-								title={isGitManaged(backup.managed_by)
-									? gitManagedTitle(backup.managed_by)
-									: 'Edit backup'}
-								onclick={() => openEdit(backup)}
-							>
-								Edit
-							</Button>
-							<Button
-								variant="danger"
-								size="sm"
-								disabled={isGitManaged(backup.managed_by)}
-								title={isGitManaged(backup.managed_by)
-									? gitManagedTitle(backup.managed_by)
-									: 'Delete backup'}
-								onclick={() => requestDelete(backup)}
-							>
-								Delete
-							</Button>
-						</div>
-					</div>
+		</Alert.Root>
+	{/if}
 
-					<div class="mt-5 grid gap-4 lg:grid-cols-3">
-						<div>
-							<p class="text-xs font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400">
-								{backup.agent_id ? 'Remote execution node' : 'Bound source'}
-							</p>
-							{#if backup.agent_id}
-								<p class="mt-2 text-sm font-medium">
-									{agentName(backupsState.agents, backup.agent_id)}
-								</p>
-								{#if (backup.sources ?? []).length > 0}
-									<ul class="mt-2 space-y-1">
-										{#each backup.sources ?? [] as path (path)}
-											<li class="break-all font-mono text-xs text-slate-700 dark:text-slate-300">{path}</li>
-										{/each}
-									</ul>
-								{:else}
-									<p class="mt-2 text-xs text-slate-500 dark:text-slate-400">No remote paths configured</p>
-								{/if}
-							{:else if sourceForBackup(backupsState.sources, backup)}
-								<p class="mt-2 text-sm font-medium">
-									{sourceForBackup(backupsState.sources, backup)?.name}
-								</p>
-							{:else if backup.source_id}
-								<p class="mt-2 break-all font-mono text-xs text-slate-500 dark:text-slate-400">
-									{backup.source_id}
-								</p>
-							{:else}
-								<p class="mt-2 text-xs text-amber-600 dark:text-amber-400">Source not bound</p>
-							{/if}
-							{#if !backup.agent_id}
-								{#if boundSourcePaths(backupsState.sources, backup).length > 0}
-									<ul class="mt-2 space-y-1">
-										{#each boundSourcePaths(backupsState.sources, backup) as path (path)}
-											<li class="break-all font-mono text-xs text-slate-700 dark:text-slate-300">{path}</li>
-										{/each}
-									</ul>
-								{:else}
-									<p class="mt-2 text-xs text-slate-500 dark:text-slate-400">No paths configured</p>
-								{/if}
-							{/if}
-						</div>
-						<div>
-							<p class="text-xs font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400">
-								Excludes
-							</p>
-							{#if backup.excludes && backup.excludes.length > 0}
-								<ul class="mt-2 space-y-1">
-									{#each backup.excludes as exclude (exclude)}
-										<li class="break-all font-mono text-xs text-slate-700 dark:text-slate-300">{exclude}</li>
-									{/each}
-								</ul>
-							{:else}
-								<p class="mt-2 text-xs text-slate-500 dark:text-slate-400">No exclusions</p>
-							{/if}
-						</div>
-						<div>
-							<p class="text-xs font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400">
-								Tags
-							</p>
-							{#if backup.tags && backup.tags.length > 0}
-								<div class="mt-2 flex flex-wrap gap-1.5">
-									{#each backup.tags as tag (tag)}
-										<Badge variant="muted">{tag}</Badge>
-									{/each}
+	{#if backupsPaused}
+		<div
+			class="animate-fade-in flex flex-col gap-3 rounded-2xl border border-l-[3px] border-amber-300 border-l-amber-500 bg-amber-50/90 px-5 py-3.5 dark:border-amber-900/60 dark:border-l-amber-500 dark:bg-amber-950/35 sm:flex-row sm:items-center sm:justify-between"
+		>
+			<div class="flex items-center gap-3">
+				<span
+					class="flex size-8 shrink-0 items-center justify-center rounded-full bg-amber-100 text-amber-700 dark:bg-amber-900/60 dark:text-amber-300"
+				>
+					<PauseCircleIcon class="size-4" aria-hidden="true" />
+				</span>
+				<div class="text-xs">
+					<p class="font-semibold text-amber-950 dark:text-amber-100">
+						{i18n.t('backups.list.pausedBannerTitle')}
+					</p>
+					<p class="mt-0.5 text-amber-800/80 dark:text-amber-300/80">
+						{i18n.t('backups.list.pausedBannerDescription')}
+					</p>
+				</div>
+			</div>
+			<Button
+				size="sm"
+				class="shrink-0 self-start rounded-full bg-amber-600 text-white hover:bg-amber-700 sm:self-auto"
+				disabled={busy}
+				onclick={() => void resumeAll()}
+			>
+				{i18n.t('backups.list.resumeAll')}
+			</Button>
+		</div>
+	{/if}
+
+	<div class="flex flex-wrap items-center gap-1.5">
+		{#each filterPills as pill (pill.id)}
+			<Button
+				type="button"
+				size="sm"
+				variant={filter === pill.id ? 'default' : 'outline'}
+				class={cn(
+					'rounded-full px-3.5 text-xs tabular-nums',
+					filter !== pill.id && 'bg-card text-muted-foreground'
+				)}
+				aria-pressed={filter === pill.id}
+				onclick={() => (filter = pill.id)}
+			>
+				{i18n.t(pill.labelKey)} ({pill.count})
+			</Button>
+		{/each}
+	</div>
+
+	{#if loading}
+		<div class="rounded-2xl border border-border bg-card p-10 text-center text-sm text-muted-foreground">
+			{i18n.t('backups.list.loading')}
+		</div>
+	{:else if backups.length === 0}
+		<div class="rounded-2xl border border-border bg-card p-10 text-center">
+			<p class="text-sm font-medium">{i18n.t('backups.list.emptyTitle')}</p>
+			<p class="mt-1 text-sm text-muted-foreground">
+				{i18n.t('backups.list.emptyDescription')}
+			</p>
+			<Button href="/backups/new" size="sm" class="mt-4 rounded-full">
+				<PlusIcon class="size-3.5" aria-hidden="true" />
+				{i18n.t('backups.list.newBackup')}
+			</Button>
+		</div>
+	{:else}
+		<div class="overflow-hidden rounded-2xl border border-border bg-card shadow-xs">
+			<Table.Root>
+				<Table.Header>
+					<Table.Row
+						class="border-b border-border bg-muted/40 text-[11px] uppercase tracking-wider text-muted-foreground hover:bg-transparent"
+					>
+						<Table.Head class="h-auto py-3.5 pl-6 pr-3 font-medium">
+							{i18n.t('backups.list.table.backup')}
+						</Table.Head>
+						<Table.Head class="h-auto px-3 py-3.5 font-medium">
+							{i18n.t('backups.list.table.schedule')}
+						</Table.Head>
+						<Table.Head class="h-auto px-3 py-3.5 font-medium">
+							{i18n.t('backups.list.table.nextRun')}
+						</Table.Head>
+						<Table.Head class="h-auto px-3 py-3.5 font-medium">
+							{i18n.t('backups.list.table.lastSnapshot')}
+						</Table.Head>
+						<Table.Head class="h-auto px-3 py-3.5 text-center font-medium">
+							{i18n.t('backups.list.table.enabled')}
+						</Table.Head>
+						<Table.Head class="h-auto py-3.5 pl-3 pr-6 text-right font-medium">
+							{i18n.t('backups.list.table.run')}
+						</Table.Head>
+					</Table.Row>
+				</Table.Header>
+				<Table.Body>
+					{#if filtered.length === 0}
+						<Table.Row class="hover:bg-transparent">
+							<Table.Cell colspan={6} class="px-6 py-10 text-center text-sm text-muted-foreground">
+								{i18n.t('backups.list.emptyFilter')}
+							</Table.Cell>
+						</Table.Row>
+					{/if}
+					{#each filtered as backup (backup.id)}
+						{@const status = effectiveStatus(backup)}
+						{@const gitops = isGitOpsManaged(backup.managed_by)}
+						{@const failed = status === 'failed'}
+						{@const snapshot = backup.last_snapshot}
+						{@const running = status === 'running'}
+						<Table.Row
+							class={cn(
+								'group cursor-pointer border-b border-border/70 transition-colors hover:bg-muted/40',
+								failed && 'border-l-[3px] border-l-rose-500',
+								isDimmed(backup) && 'opacity-65'
+							)}
+							onclick={() => openBackup(backup)}
+						>
+							<Table.Cell class={cn('py-4 pr-3', failed ? 'pl-5' : 'pl-6')}>
+								<div class="flex flex-wrap items-center gap-2">
+									<a
+										href={`/backups/${encodeURIComponent(backup.id)}`}
+										class="rounded-full font-medium group-hover:underline focus-visible:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+										onclick={(event) => event.stopPropagation()}
+									>
+										{backup.name}
+									</a>
+									<BackupStatusBadge {status} />
+									{#if gitops}
+										<GitOpsBadge />
+									{/if}
 								</div>
-							{:else}
-								<p class="mt-2 text-xs text-slate-500 dark:text-slate-400">No tags</p>
-							{/if}
-						</div>
-					</div>
-				</Card>
-			{/each}
+								<div class="mt-1 font-mono text-xs text-muted-foreground">
+									{backup.source_name} → {backup.repo_name}
+								</div>
+								{#if failed}
+									<div class="mt-1 text-[11px] text-rose-600 dark:text-rose-400">
+										{failureLine(backup)}
+									</div>
+								{/if}
+								{#if running}
+									<div class="mt-2 max-w-[220px]">
+										<div
+											class="mb-1 flex justify-between font-mono text-[11px] tabular-nums text-sky-600 dark:text-sky-400"
+										>
+											<span>{backup.run_progress ?? 0}%</span>
+											<span>{backup.run_speed ?? '—'}</span>
+										</div>
+										<Progress
+											value={backup.run_progress ?? 0}
+											class="h-1.5 bg-sky-100 [&_[data-slot=progress-indicator]]:bg-sky-500 dark:bg-sky-950"
+										/>
+									</div>
+								{/if}
+							</Table.Cell>
+
+							<Table.Cell class="whitespace-nowrap px-3 py-4">
+								<div class="font-mono text-xs font-medium">
+									{formatScheduleShort(backup.schedule, i18n.locale)}
+								</div>
+								<div class="mt-0.5 text-[11px] tabular-nums text-muted-foreground">
+									{retentionShortSummary(backup.retention, i18n.locale)}
+								</div>
+							</Table.Cell>
+
+							<Table.Cell class="whitespace-nowrap px-3 py-4">
+								{#if nextRunLabel(backup) === i18n.t('backups.list.nextRunEmpty')}
+									<span class="text-xs tabular-nums text-muted-foreground">
+										{i18n.t('backups.list.nextRunEmpty')}
+									</span>
+								{:else}
+									<Tooltip.Root>
+										<Tooltip.Trigger>
+											{#snippet child({ props })}
+												<span {...props} class="text-xs tabular-nums">
+													{nextRunLabel(backup)}
+												</span>
+											{/snippet}
+										</Tooltip.Trigger>
+										<Tooltip.Content class="whitespace-pre-line">
+											{nextRunTooltip(backup)}
+										</Tooltip.Content>
+									</Tooltip.Root>
+								{/if}
+							</Table.Cell>
+
+							<Table.Cell class="whitespace-nowrap px-3 py-4">
+								{#if snapshot}
+									<Tooltip.Root>
+										<Tooltip.Trigger>
+											{#snippet child({ props })}
+												<span
+													{...props}
+													class="text-xs tabular-nums text-muted-foreground"
+												>
+													{formatRelativeTime(snapshot.time, now, i18n.locale)} ·{' '}
+													<span class="font-mono">
+														{formatBytes(snapshot.size_bytes, i18n.locale)}
+													</span>
+												</span>
+											{/snippet}
+										</Tooltip.Trigger>
+										<Tooltip.Content class="whitespace-pre-line">
+											{snapshotTooltip(backup)}
+										</Tooltip.Content>
+									</Tooltip.Root>
+								{:else}
+									<span class="text-xs text-muted-foreground">
+										{i18n.t('backups.list.noSnapshot')}
+									</span>
+								{/if}
+							</Table.Cell>
+
+							<Table.Cell class="px-3 py-4 text-center" onclick={(event) => event.stopPropagation()}>
+								{#if gitops}
+									<Tooltip.Root>
+										<Tooltip.Trigger>
+											{#snippet child({ props })}
+												<span
+													{...props}
+													class="inline-flex items-center gap-1.5"
+													title={i18n.t('backups.list.gitopsLockedTip')}
+												>
+													<Switch
+														checked={backup.schedule?.enabled ?? false}
+														disabled={true}
+														aria-label={i18n.t('backups.list.table.enabled')}
+													/>
+													<LockIcon class="size-3 text-muted-foreground" aria-hidden="true" />
+												</span>
+											{/snippet}
+										</Tooltip.Trigger>
+										<Tooltip.Content>{i18n.t('backups.list.gitopsLockedTip')}</Tooltip.Content>
+									</Tooltip.Root>
+								{:else}
+									<Switch
+										checked={backup.schedule?.enabled ?? false}
+										disabled={mutatingId === backup.id}
+										aria-label={i18n.t('backups.list.table.enabled')}
+										onCheckedChange={(checked) => void toggleEnabled(backup, checked)}
+									/>
+								{/if}
+							</Table.Cell>
+
+							<Table.Cell
+								class="whitespace-nowrap py-4 pl-3 pr-6 text-right"
+								onclick={(event) => event.stopPropagation()}
+							>
+								{#if running}
+									<Button
+										type="button"
+										variant="outline"
+										size="icon-sm"
+										class="rounded-full border-rose-200 bg-rose-50 text-rose-600 hover:bg-rose-100 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-400"
+										title={i18n.t('backups.list.stopRun')}
+										aria-label={i18n.t('backups.list.stopRun')}
+										onclick={() => void stopBackup(backup)}
+									>
+										<SquareIcon class="size-3 fill-current" aria-hidden="true" />
+									</Button>
+								{:else}
+									<Button
+										type="button"
+										variant="outline"
+										size="icon-sm"
+										class="rounded-full bg-card"
+										title={i18n.t('backups.list.runNow')}
+										aria-label={i18n.t('backups.list.runNow')}
+										onclick={() => void startBackup(backup)}
+									>
+										<PlayIcon class="ml-0.5 size-3.5 fill-current" aria-hidden="true" />
+									</Button>
+								{/if}
+							</Table.Cell>
+						</Table.Row>
+					{/each}
+				</Table.Body>
+			</Table.Root>
 		</div>
 	{/if}
 </div>
 
-<BackupFormDialog
-	bind:open={formOpen}
-	mode={formMode}
-	backup={formTarget}
-	repositories={backupsState.repositories}
-	sources={backupsState.sources}
-	agents={backupsState.agents}
-	defaultTimezone={defaultTimezone}
-	saving={backupsState.mutating}
-	error={backupsState.error}
-	onSubmit={submitBackup}
-/>
-
-<EntityYamlDialog
-	bind:open={yamlDialogOpen}
-	mode={yamlDialogMode}
-	kind="backups"
-	entityId={yamlTarget?.id ?? null}
-	entityName={yamlTarget?.name ?? null}
-	onSaved={refreshAfterYaml}
-/>
-
-<DetachConfirmDialog
-	bind:open={detachOpen}
-	entityKind="backup"
-	entityName={detachTarget?.name ?? ''}
-	managedBy={detachTarget?.managed_by ?? ''}
-	busy={detachBusy}
-	error={detachError}
-	onConfirm={confirmDetach}
-/>
-
-<ConfirmDialog
-	bind:open={deleteOpen}
-	title="Delete backup"
-	description={deleteTarget ? `Delete ${deleteTarget.name}?` : 'Delete this backup?'}
-	message="The backup is removed from Drey. Existing snapshots and run history are kept."
-	confirmLabel="Delete backup"
-	busy={backupsState.mutating}
-	error={backupsState.error}
-	onConfirm={confirmDelete}
+<PauseAllConfirm
+	bind:open={pauseDialogOpen}
+	uiCount={uiManagedCount}
+	gitopsCount={gitopsCount}
+	{busy}
+	onConfirm={confirmPauseAll}
 />

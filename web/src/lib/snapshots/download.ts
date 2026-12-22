@@ -86,18 +86,17 @@ export async function downloadSnapshotFile(
 	token: string | null,
 	deps: DownloadDeps
 ): Promise<DownloadedFile> {
-	if (!token) {
-		throw new SnapshotDownloadError('Sign in again to download snapshot files.', 401);
-	}
-
 	const url = buildSnapshotFileUrl(target, deps.baseUrl);
+	const headers: Record<string, string> = {
+		Accept: target.archive ? 'application/zip' : 'application/octet-stream'
+	};
+	const trimmed = token?.trim();
+	if (trimmed) headers.Authorization = `Bearer ${trimmed}`;
 	let response: Response;
 	try {
 		response = await deps.fetch(url, {
-			headers: {
-				Authorization: `Bearer ${token}`,
-				Accept: target.archive ? 'application/zip' : 'application/octet-stream'
-			},
+			headers,
+			credentials: 'include',
 			cache: 'no-store'
 		});
 	} catch {

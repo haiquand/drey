@@ -192,7 +192,11 @@ func (r *Runner) Backup(ctx context.Context, repo Repository, opts BackupOptions
 	}
 
 	var parseErr error
-	scanner := bufio.NewScanner(stdout)
+	// Tee every stdout byte into rawStdout so the complete restic --json
+	// process output can be persisted without truncation, including lines that
+	// fail JSON parsing or are otherwise ignored by the streaming parser.
+	var rawStdout bytes.Buffer
+	scanner := bufio.NewScanner(io.TeeReader(stdout, &rawStdout))
 	scanner.Buffer(make([]byte, 64*1024), maxJSONLineBytes)
 	for scanner.Scan() {
 		line := bytes.TrimSpace(scanner.Bytes())
@@ -266,7 +270,14 @@ func (r *Runner) Backup(ctx context.Context, repo Repository, opts BackupOptions
 	status, code, runErr := classifyCommandOutput(ctx, OperationBackup, waitErr, diagnostics.String(), stderr.String(), repo.Password)
 	result.Status = status
 	result.ExitCode = code
-	result.Output = sanitize(strings.TrimSpace(stderr.String()), repo.Password)
+	rawProcess := rawStdout.String()
+	if stderr.Len() > 0 {
+		if rawProcess != "" && !strings.HasSuffix(rawProcess, "\n") {
+			rawProcess += "\n"
+		}
+		rawProcess += stderr.String()
+	}
+	result.Output = sanitize(rawProcess, repo.Password)
 	result.Warnings = append(result.Warnings, warningsFromStderr(stderr.String(), repo.Password)...)
 	if result.Status == StatusCompletedWithWarnings && len(result.Warnings) == 0 {
 		result.Warnings = append(result.Warnings, Warning{

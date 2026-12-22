@@ -57,6 +57,7 @@ type stateResponse struct {
 	DefaultTimezone      string                      `json:"default_timezone"`
 	OnlineAgents         int                         `json:"online_agents"`
 	PendingSyncCount     int                         `json:"pending_sync_count"`
+	BackupsPaused        bool                        `json:"backups_paused"`
 	Repositories         []repositoryResponse        `json:"repositories"`
 	Backups              []backupResponse            `json:"backups"`
 	RecentRuns           []runResponse               `json:"recent_runs"`
@@ -109,6 +110,10 @@ func (s *Server) getState(ctx context.Context, _ *struct{}) (*stateOutput, error
 		return nil, apiError(err)
 	}
 	pendingSyncCount, err := s.store.CountPendingGitSyncs(ctx)
+	if err != nil {
+		return nil, apiError(err)
+	}
+	backupsPaused, err := s.store.GetBackupsPaused(ctx)
 	if err != nil {
 		return nil, apiError(err)
 	}
@@ -181,6 +186,7 @@ func (s *Server) getState(ctx context.Context, _ *struct{}) (*stateOutput, error
 		DefaultTimezone:      resolveDefaultTimezone(),
 		OnlineAgents:         onlineAgents,
 		PendingSyncCount:     pendingSyncCount,
+		BackupsPaused:        backupsPaused,
 		Repositories:         repoOut,
 		Backups:              backupOut,
 		RecentRuns:           runOut,

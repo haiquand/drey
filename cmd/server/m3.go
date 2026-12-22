@@ -80,12 +80,12 @@ func newM3DependenciesWithGitOps(st *store.Store, runner *core.Runner, bus *core
 	)
 	state := &jobStateAdapter{st: st}
 	approvals := job.NewApprovalManager(job.ApprovalManagerConfig{Events: bus, State: &approvalStateAdapter{st: st}})
-	localStepRunner := &jobStepRunner{st: st, runner: runner, snapshotCache: snapshotCache}
+	localStepRunner := &jobStepRunner{st: st, runner: runner, snapshotCache: snapshotCache, logger: logger}
 	var stepRunner job.StepRunner = localStepRunner
 	if hub != nil {
 		stepRunner = &job.StepRouter{
 			Local:   localStepRunner,
-			Remote:  &remoteJobStepRunner{st: st, hub: hub, snapshotCache: snapshotCache},
+			Remote:  &remoteJobStepRunner{st: st, hub: hub, snapshotCache: snapshotCache, logger: logger},
 			Targets: &backupAgentResolver{st: st},
 		}
 	}
@@ -187,6 +187,14 @@ type remoteJobStepRunner struct {
 	st            *store.Store
 	hub           *agenthub.Hub
 	snapshotCache *core.SnapshotCache
+	logger        *slog.Logger
+}
+
+func (r *remoteJobStepRunner) log() *slog.Logger {
+	if r.logger != nil {
+		return r.logger
+	}
+	return slog.Default()
 }
 
 func (r *remoteJobStepRunner) RunStep(ctx context.Context, invocation job.StepInvocation) (job.StepResult, error) {
@@ -239,6 +247,13 @@ func (r *remoteJobStepRunner) RunStep(ctx context.Context, invocation job.StepIn
 		Excludes:  excludes,
 		Tags:      backup.Tags,
 	})
+	// Persist the sanitized Agent output through the same path as local job
+	// steps. Older agents omit Output, so fall back to the terminal error.
+	logContent := outcome.Output
+	if logContent == "" && outcome.ErrorMsg != "" {
+		logContent = outcome.ErrorMsg
+	}
+	persistJobRunLog(r.st, r.log(), legacyRun.ID, backup.ID, logContent)
 	output := map[string]any{"run_id": legacyRun.ID}
 	if outcome.SnapshotID != "" {
 		output["snapshot_id"] = outcome.SnapshotID
@@ -677,6 +692,76 @@ type jobStepRunner struct {
 	st            *store.Store
 	runner        *core.Runner
 	snapshotCache *core.SnapshotCache
+	logger        *slog.Logger
+}
+
+func (r *jobStepRunner) log() *slog.Logger {
+	if r.logger != nil {
+		return r.logger
+	}
+	return slog.Default()
+}
+
+func (r *jobStepRunner) persistRunLog(runID, backupID, content, password string) {
+	persistJobRunLog(r.st, r.log(), runID, backupID, content, password)
+}
+
+// persistJobRunLog stores a complete backup process log for a job step. It is
+// shared by the local and remote job runners so secret redaction, the timeout
+// bound and the >256KB warning never diverge. Content is never truncated.
+func persistJobRunLog(st *store.Store, logger *slog.Logger, runID, backupID, content string, secrets ...string) {
+	if content == "" {
+		return
+	}
+	for _, secret := range secrets {
+		if secret != "" {
+			content = strings.ReplaceAll(content, secret, "***")
+		}
+	}
+	if logger == nil {
+		logger = slog.Default()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if _, err := st.PutRunLog(ctx, runID, content); err != nil {
+		logger.Error("persist run log", "run_id", runID, "error", err)
+		return
+	}
+	if size := len([]byte(content)); size > store.RunLogSizeWarnThreshold {
+		logger.Warn("run log exceeds 256KB threshold",
+			"run_id", runID, "backup_id", backupID, "bytes", size)
+	}
+}
+
+// cleanupRunLogsAfterForget reconciles run_logs with the repository's live
+// snapshot set after a successful forget/prune.
+func (r *jobStepRunner) cleanupRunLogsAfterForget(ctx context.Context, repo *store.Repository, password []byte) {
+	if repo == nil || r.runner == nil {
+		return
+	}
+	result, err := r.runner.Snapshots(context.WithoutCancel(ctx), core.Repository{
+		Location: repo.Location, Password: string(password),
+	}, core.SnapshotsOptions{})
+	if err != nil {
+		r.log().Warn("cleanup run logs: list snapshots failed", "repo_id", repo.ID, "error", err)
+		return
+	}
+	live := make([]string, 0)
+	if result != nil {
+		for i := range result.Snapshots {
+			if id := result.Snapshots[i].ID; id != "" {
+				live = append(live, id)
+			}
+		}
+	}
+	deleted, err := r.st.CleanupRunLogsForRepo(context.WithoutCancel(ctx), repo.ID, live, store.DefaultNoSnapshotRunLogRetention)
+	if err != nil {
+		r.log().Warn("cleanup run logs failed", "repo_id", repo.ID, "error", err)
+		return
+	}
+	if deleted > 0 {
+		r.log().Info("cleaned up stale run logs", "repo_id", repo.ID, "deleted", deleted)
+	}
 }
 
 func (r *jobStepRunner) RunStep(ctx context.Context, invocation job.StepInvocation) (job.StepResult, error) {
@@ -760,6 +845,18 @@ func (r *jobStepRunner) RunStep(ctx context.Context, invocation job.StepInvocati
 				result.Status = core.StatusCompletedWithWarnings
 			}
 		}
+		logContent := ""
+		if result != nil {
+			logContent = result.Output
+		}
+		if logContent == "" && err != nil {
+			logContent = err.Error()
+		}
+		logBackupID := backupID
+		if backup != nil {
+			logBackupID = backup.ID
+		}
+		r.persistRunLog(legacyRun.ID, logBackupID, logContent, string(password))
 		r.finishLegacyRun(ctx, legacyRun.ID, repo.ID, true, result, err)
 		if err != nil {
 			return job.StepResult{Status: job.StepFailed, Error: err.Error(), Err: err,
@@ -792,6 +889,14 @@ func (r *jobStepRunner) RunStep(ctx context.Context, invocation job.StepInvocati
 			RunID:          legacyRun.ID,
 			ReadDataSubset: paramString(params, "read_data_subset"),
 		})
+		logContent := ""
+		if result != nil {
+			logContent = result.Output
+		}
+		if logContent == "" && err != nil {
+			logContent = err.Error()
+		}
+		r.persistRunLog(legacyRun.ID, "", logContent, string(password))
 		r.finishLegacyRun(ctx, legacyRun.ID, repo.ID, false, result, err)
 		if err != nil {
 			return job.StepResult{Status: job.StepFailed, Error: err.Error(), Err: err,
@@ -844,10 +949,25 @@ func (r *jobStepRunner) RunStep(ctx context.Context, invocation job.StepInvocati
 			opts.Tags = tags
 		}
 		result, err := r.runner.Forget(ctx, core.Repository{Location: repo.Location, Password: string(password)}, opts)
+		logContent := ""
+		if result != nil {
+			logContent = result.Output
+		}
+		if logContent == "" && err != nil {
+			logContent = err.Error()
+		}
+		logBackupID := ""
+		if backup != nil {
+			logBackupID = backup.ID
+		}
+		r.persistRunLog(legacyRun.ID, logBackupID, logContent, string(password))
 		r.finishLegacyRun(ctx, legacyRun.ID, repo.ID, true, result, err)
 		if err != nil {
 			return job.StepResult{Status: job.StepFailed, Error: err.Error(), Err: err,
 				Output: map[string]any{"run_id": legacyRun.ID}}, err
+		}
+		if !opts.DryRun {
+			r.cleanupRunLogsAfterForget(ctx, repo, password)
 		}
 		status := job.StepCompleted
 		if result.Status == core.StatusCompletedWithWarnings {

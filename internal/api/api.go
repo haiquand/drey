@@ -164,7 +164,7 @@ type Server struct {
 	version              string
 	specVersion          string
 	adminTokenHash       [32]byte
-	authEnabled          bool
+	tokenAuthConfigured  bool
 	logger               *slog.Logger
 	shutdownTimeout      time.Duration
 
@@ -234,7 +234,7 @@ func New(cfg Config) (*Server, error) {
 		version:              cfg.Version,
 		specVersion:          cfg.SpecVersion,
 		adminTokenHash:       adminHash,
-		authEnabled:          cfg.AdminToken != "",
+		tokenAuthConfigured:  cfg.AdminToken != "",
 		logger:               cfg.Logger,
 		shutdownTimeout:      cfg.ShutdownTimeout,
 		baseCtx:              baseCtx,
@@ -282,8 +282,9 @@ func (s *Server) buildRouter() http.Handler {
 	config := huma.DefaultConfig("Drey control plane API", s.specVersion)
 	config.OpenAPI.Info.Description = "Drey control plane. Repository passwords are always masked as *** and " +
 		"Agent tokens are only returned once, on creation. When DREY_ADMIN_TOKEN / DREY_ADMIN_TOKEN_FILE is " +
-		"configured, every /api/v1 request requires `Authorization: Bearer <token>` (including the SSE stream " +
-		"and this document)."
+		"configured or the owner account is initialized, every /api/v1 request requires an admin token or " +
+		"valid owner session (Authorization: Bearer or drey_session cookie), except the public auth endpoints " +
+		"and this document."
 	config.OpenAPIPath = apiPrefix + "/openapi"
 	config.DocsPath = "/docs"
 	config.SchemasPath = "" // schemas are inlined into the document
@@ -309,8 +310,8 @@ func (s *Server) buildRouter() http.Handler {
 		"bearerAuth": {
 			Type:         "http",
 			Scheme:       "bearer",
-			BearerFormat: "drey admin token",
-			Description:  "Required when DREY_ADMIN_TOKEN or DREY_ADMIN_TOKEN_FILE is configured.",
+			BearerFormat: "drey admin or owner session token",
+			Description:  "Admin token or owner session token; owner sessions are also accepted via the drey_session cookie.",
 		},
 	}
 	config.OpenAPI.Security = []map[string][]string{{"bearerAuth": {}}}
@@ -322,6 +323,9 @@ func (s *Server) buildRouter() http.Handler {
 	config.Transformers = append([]huma.Transformer{redactValidationValues}, config.Transformers...)
 
 	s.humaAPI = humachi.New(r, config)
+	s.registerAuthOperations(s.humaAPI)
+	s.registerRunLogOperations(s.humaAPI)
+	s.registerBackupPauseOperations(s.humaAPI)
 	s.registerOperations(s.humaAPI)
 	s.registerMaintenanceOperations(s.humaAPI)
 	s.registerM3Operations(s.humaAPI)

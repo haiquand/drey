@@ -3,6 +3,7 @@ import entityYamlDialogSource from '../src/lib/components/EntityYamlDialog.svelt
 import repositoriesPageSource from '../src/routes/repositories/+page.svelte?raw';
 import sourcesPageSource from '../src/routes/sources/+page.svelte?raw';
 import backupsPageSource from '../src/routes/backups/+page.svelte?raw';
+import backupEditorSource from '../src/lib/components/backups/BackupEditor.svelte?raw';
 import hooksPageSource from '../src/routes/hooks/+page.svelte?raw';
 import { createLatestRequestGuard } from '../src/lib/async/latest-request';
 import {
@@ -391,13 +392,8 @@ describe('dual-mode YAML UI source contracts', () => {
 		);
 	});
 
-	it('wires Import YAML and per-row View/Edit YAML actions into all four entity pages', () => {
-		for (const source of [
-			repositoriesPageSource,
-			sourcesPageSource,
-			backupsPageSource,
-			hooksPageSource
-		]) {
+	it('wires Import YAML and per-row View/Edit YAML actions into the non-backup entity pages', () => {
+		for (const source of [repositoriesPageSource, sourcesPageSource, hooksPageSource]) {
 			expect(source).toContain('EntityYamlDialog');
 			expect(source).toContain('Import YAML');
 			expect(source).toContain('View YAML');
@@ -405,8 +401,16 @@ describe('dual-mode YAML UI source contracts', () => {
 		}
 		expect(repositoriesPageSource).toContain('kind="repos"');
 		expect(sourcesPageSource).toContain('kind="sources"');
-		expect(backupsPageSource).toContain('kind="backups"');
 		expect(hooksPageSource).toContain('kind="hooks"');
+	});
+
+	it('keeps Backups V3 YAML read-only with a live preview and Copy YAML action', () => {
+		expect(backupsPageSource).not.toContain('EntityYamlDialog');
+		expect(backupEditorSource).toContain("backups.config.yaml.title");
+		expect(backupEditorSource).toContain('draftToCanonicalYaml');
+		expect(backupEditorSource).toContain('copyYaml');
+		expect(backupEditorSource).not.toContain('contenteditable');
+		expect(backupEditorSource).not.toContain('Textarea');
 	});
 });
 

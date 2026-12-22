@@ -523,6 +523,57 @@ func TestConnectionReplacementDoesNotEvictNewConnectionOrKillNewRun(t *testing.T
 	}
 }
 
+func TestRunBackupOutcomeCarriesSanitizedLogOutput(t *testing.T) {
+	env := newHubEnv(t)
+	conn := env.connectAgent(env.token)
+	defer conn.CloseNow()
+
+	run := env.createRun(env.agent.ID)
+	done := make(chan RunOutcome, 1)
+	go func() {
+		out, _ := env.hub.RunBackup(context.Background(), RunRequest{
+			RunID: run.ID, AgentID: env.agent.ID, RepoID: env.repo.ID,
+			Operation: "backup", Sources: []string{"/remote/data"},
+		})
+		done <- out
+	}()
+
+	dispatchFrame := env.read(conn, 3*time.Second)
+	if dispatchFrame.Type != agentproto.FrameRunDispatch {
+		t.Fatalf("dispatch frame type = %q", dispatchFrame.Type)
+	}
+	dispatch, err := agentproto.DecodePayload[agentproto.RunDispatchPayload](dispatchFrame)
+	if err != nil {
+		t.Fatalf("decode dispatch: %v", err)
+	}
+	if dispatch.RepoAuth == nil {
+		t.Fatal("dispatch missing ephemeral repo auth")
+	}
+	rawOutput := "restic backup started\npassword=super-secret-repo-password token=" + dispatch.RepoAuth.Token + "\nrestic backup finished\n"
+	env.write(conn, agentproto.FrameRunResult, agentproto.RunResultPayload{
+		RunID: run.ID, Status: "completed", ExitCode: 0, SnapshotID: "snap-log",
+		Output: rawOutput,
+	})
+
+	select {
+	case out := <-done:
+		if out.Status != store.RunStatusCompleted {
+			t.Fatalf("outcome status = %q, want completed", out.Status)
+		}
+		if !strings.Contains(out.Output, "restic backup started") || !strings.Contains(out.Output, "restic backup finished") {
+			t.Fatalf("outcome output lost content: %q", out.Output)
+		}
+		if strings.Contains(out.Output, "super-secret-repo-password") || strings.Contains(out.Output, dispatch.RepoAuth.Token) {
+			t.Fatalf("outcome output leaked secrets: %q", out.Output)
+		}
+		if !strings.Contains(out.Output, "***") {
+			t.Fatalf("outcome output missing redaction marker: %q", out.Output)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for remote run result")
+	}
+}
+
 func TestDisconnectCleanupInterruptsRunRevokesTokenAndReleasesLock(t *testing.T) {
 	env := newHubEnv(t)
 	conn := env.connectAgent(env.token)

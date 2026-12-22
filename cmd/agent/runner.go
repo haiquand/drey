@@ -315,13 +315,13 @@ func (s *session) handleDispatch(dispatch agentproto.RunDispatchPayload) {
 	if s.shuttingDown {
 		s.activeMu.Unlock()
 		cancel()
-		go s.sendRunResult(dispatch.RunID, "failed", -1, "", nil, "agent is shutting down", nil)
+		go s.sendRunResult(dispatch.RunID, "failed", -1, "", nil, "", "agent is shutting down", nil)
 		return
 	}
 	if _, exists := s.active[dispatch.RunID]; exists {
 		s.activeMu.Unlock()
 		cancel()
-		go s.sendRunResult(dispatch.RunID, "failed", -1, "", nil, "run id is already active", nil)
+		go s.sendRunResult(dispatch.RunID, "failed", -1, "", nil, "", "run id is already active", nil)
 		return
 	}
 	if len(s.active) == 0 {
@@ -401,7 +401,7 @@ func (s *session) sendRunEvent(runID string, ev core.Event, secrets []string) {
 	}
 }
 
-func (s *session) sendRunResult(runID, status string, exitCode int, snapshotID string, summary json.RawMessage, errMsg string, secrets []string) {
+func (s *session) sendRunResult(runID, status string, exitCode int, snapshotID string, summary json.RawMessage, output, errMsg string, secrets []string) {
 	allSecrets := append([]string{s.client.cfg.Token}, secrets...)
 	payload := agentproto.RunResultPayload{
 		RunID:      runID,
@@ -409,6 +409,7 @@ func (s *session) sendRunResult(runID, status string, exitCode int, snapshotID s
 		ExitCode:   exitCode,
 		SnapshotID: snapshotID,
 		Summary:    summary,
+		Output:     redactSecrets(output, allSecrets...),
 		Error:      redactSecrets(errMsg, allSecrets...),
 	}
 	frame, err := agentproto.NewFrame(agentproto.FrameRunResult, payload)
@@ -433,17 +434,17 @@ func (c *agentClient) executeRun(runCtx context.Context, s *session, dispatch ag
 	secrets := dispatchSecrets(c.cfg.Token, dispatch)
 
 	if err := dispatch.Validate(); err != nil {
-		s.sendRunResult(dispatch.RunID, "failed", -1, "", nil, err.Error(), secrets)
+		s.sendRunResult(dispatch.RunID, "failed", -1, "", nil, "", err.Error(), secrets)
 		return
 	}
 	if strings.TrimSpace(dispatch.Operation) != string(core.OperationBackup) {
 		msg := fmt.Sprintf("unsupported operation %q", dispatch.Operation)
-		s.sendRunResult(dispatch.RunID, "failed", -1, "", nil, msg, secrets)
+		s.sendRunResult(dispatch.RunID, "failed", -1, "", nil, "", msg, secrets)
 		return
 	}
 	location, err := resolveRepoLocation(c.cfg.ServerURL, dispatch.RepoURL, dispatch.RepoAuth)
 	if err != nil {
-		s.sendRunResult(dispatch.RunID, "failed", -1, "", nil, err.Error(), secrets)
+		s.sendRunResult(dispatch.RunID, "failed", -1, "", nil, "", err.Error(), secrets)
 		return
 	}
 
@@ -500,7 +501,14 @@ func (c *agentClient) executeRun(runCtx context.Context, s *session, dispatch ag
 	}
 
 	status, exitCode, snapshotID, summary, errMsg := classifyBackupOutcome(runCtx, outcome.result, outcome.err, handle.getReason())
-	s.sendRunResult(dispatch.RunID, status, exitCode, snapshotID, summary, errMsg, secrets)
+	output := ""
+	if outcome.result != nil {
+		output = outcome.result.Output
+	}
+	if output == "" && errMsg != "" {
+		output = errMsg
+	}
+	s.sendRunResult(dispatch.RunID, status, exitCode, snapshotID, summary, output, errMsg, secrets)
 }
 
 func classifyBackupOutcome(runCtx context.Context, result *core.BackupResult, runErr error, cancelReason string) (status string, exitCode int, snapshotID string, summary json.RawMessage, errMsg string) {

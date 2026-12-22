@@ -204,7 +204,7 @@ test.describe.serial('Drey golden paths', () => {
 		await attachLocation.fill(path.join(server.tempDir, 'missing-attach-path'));
 		await attachLocation.blur();
 		await expect(attachDialog.getByText(/path does not exist/i)).toBeVisible({ timeout: 10_000 });
-		await attachDialog.getByRole('button', { name: 'Close' }).click();
+		await attachDialog.getByRole('button', { name: 'Close' }).first().click();
 		await expect(attachDialog).toBeHidden();
 
 		const { data: reposAfterCreate } = await apiRequest<{ repositories: { id: string; name: string }[] }>(
@@ -271,58 +271,54 @@ test.describe.serial('Drey golden paths', () => {
 		await expect(sourceListItem).toContainText('1 path');
 		await expect(sourceListItem).toContainText(sourceDir);
 
-		// Path 2b: BackupFormDialog binds to the newly created Source.
+		// Path 2b: New Backup editor binds to the created Source and defaults.
 		await page.goto(`${server.baseURL}/backups`);
-		await page.getByRole('button', { name: 'Create backup' }).first().click();
-		const backupDialog = page.getByRole('dialog');
-		await expect(backupDialog).toBeVisible();
-		await expect(backupDialog.locator('#backup-repo')).toHaveValue(createdRepo.id);
-		await expect(backupDialog.locator('#backup-repo')).not.toContainText('Select a repository');
-		const sourceTrigger = backupDialog.locator('#backup-source');
-		await expect(sourceTrigger).toHaveText(sourceName);
+		await page.getByRole('link', { name: 'New backup' }).first().click();
+		await expect(page).toHaveURL(/\/backups\/new$/);
+		await expect(page.getByRole('heading', { name: 'New backup', level: 1 })).toBeVisible();
+		const sourceTrigger = page.locator('#backup-source');
+		await expect(sourceTrigger).toContainText(sourceName);
 		await expect(sourceTrigger).not.toContainText(createdSource.id);
-		await expect(backupDialog.getByText(`Bound source: ${sourceName}`, { exact: true })).toBeVisible();
-		await expect(backupDialog.getByText(sourceDir, { exact: true })).toBeVisible();
-		const cronFieldset = backupDialog.locator('fieldset').filter({ hasText: 'Cron schedule' });
-		await expect(cronFieldset.getByRole('checkbox')).toHaveCount(0);
-		const browserTimezone = await page.evaluate(
-			() => Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
-		);
-		const expectedTimezone =
-			state.default_timezone && state.default_timezone !== 'Local'
-				? state.default_timezone
-				: browserTimezone || 'UTC';
-		await expect(backupDialog.locator('#backup-schedule-timezone')).toHaveValue(expectedTimezone);
-		await backupDialog.locator('#backup-name').fill(backupName);
-		await backupDialog.locator('#backup-schedule-cron').fill('0 2 * * *');
-		await backupDialog.locator('#backup-schedule-timezone').fill('UTC');
+		await expect(page.locator('#backup-repo')).toContainText(repoName);
+		await expect(page.locator('#backup-repo')).not.toContainText(createdRepo.id);
+		await page.locator('#backup-name').fill(backupName);
+		await page.locator('#backup-cron').fill('0 2 * * *');
+		const yamlPreview = page.locator('[aria-readonly="true"]');
+		await expect(yamlPreview).toContainText(`name: ${backupName}`);
+		await expect(yamlPreview).toContainText(`source_name: ${sourceName}`);
+		await expect(yamlPreview).toContainText(`repo_name: ${repoName}`);
+		await expect(yamlPreview).toContainText('cron: "0 2 * * *"');
 
 		const createdBackup = page.waitForResponse(
 			(response) => response.request().method() === 'POST' && response.url().endsWith('/api/v1/backups')
 		);
-		await backupDialog.getByRole('button', { name: 'Create backup' }).click();
+		await page.getByRole('button', { name: 'Create backup', exact: true }).click();
 		const createdBackupResponse = await createdBackup;
 		expect(createdBackupResponse.status()).toBe(201);
 		const createdBackupPayload = (await createdBackupResponse.json()) as BackupResponse;
 		expect(createdBackupPayload.source_id).toBe(createdSource.id);
 		expect(createdBackupPayload.sources).toEqual([sourceDir]);
-		await expect(backupDialog).toBeHidden();
-		await expect(page.getByRole('heading', { name: backupName, level: 2 })).toBeVisible();
+		await expect(page).toHaveURL(/\/backups\/[^/]+$/);
+		await expect(page.getByRole('heading', { name: backupName, level: 1 })).toBeVisible();
 		await expect(page.getByText(`Source: ${sourceName}`, { exact: true })).toBeVisible();
-		await expect(page.getByText('0 2 * * * · UTC · skip')).toBeVisible();
+		await expect(page.getByText(`Repo: ${repoName}`, { exact: true })).toBeVisible();
+		await expect(page.getByText(/TZ:/)).toBeVisible();
 
 		const backupResponse = page.waitForResponse(
 			(response) => response.request().method() === 'POST' && response.url().includes('/api/v1/backups/') && response.url().endsWith('/backup')
 		);
-		await page.getByRole('button', { name: 'Run backup', exact: true }).first().click();
+		await page.getByRole('button', { name: 'Run now', exact: true }).first().click();
 		const backup = await backupResponse;
 		expect(backup.status()).toBe(202);
 		const queued = (await backup.json()) as RunResponse;
 		const completed = await waitForRun(server, queued.id);
 		expect(['completed', 'completed_with_warnings']).toContain(completed.status);
-		await expect(page).toHaveURL(/\/runs\?run=/);
-		await expect(page.getByText('Completed', { exact: true }).first()).toBeVisible({ timeout: 30_000 });
-		await expectTerminalRunView(page, 'Completed');
+		await expect(page).toHaveURL(/\/backups\/[^/]+$/);
+		await expect(page.getByText('Success', { exact: true }).first()).toBeVisible({ timeout: 30_000 });
+		await expect(page.getByRole('heading', { name: 'Last Backup Log', level: 2 })).toBeVisible();
+		await expect
+			.poll(async () => (await page.locator('div.max-h-80').innerText()).trim().length, { timeout: 30_000 })
+			.toBeGreaterThan(0);
 	});
 
 	test('Path 3: descending snapshots, latest badge, expandable tree, breadcrumb and zip download', async ({
@@ -560,7 +556,9 @@ steps:
 		await page.goto(`${server.baseURL}/backups`);
 		const missingCardSource = page.getByText(missingBackupName, { exact: true }).first();
 		await expect(missingCardSource).toBeVisible();
-		await expect(page.getByText(`Source: ${missingSourceName}`, { exact: true })).toBeVisible();
+		await expect(
+			page.getByText(`${missingSourceName} → ${repoName}`, { exact: true }).first()
+		).toBeVisible();
 
 		const { status: startStatus, data: queued } = await apiRequest<RunResponse>(
 			server,

@@ -1,13 +1,27 @@
 const TOKEN_KEY = 'drey.admin.token';
 
 export function getStoredToken(): string | null {
-	if (typeof localStorage === 'undefined') return null;
-	return localStorage.getItem(TOKEN_KEY);
+	try {
+		// Resolving `localStorage` itself can throw SecurityError in sandboxed or
+		// opaque-origin browsers, so keep the property access inside try/catch.
+		const storage = globalThis.localStorage;
+		if (!storage) return null;
+		return storage.getItem(TOKEN_KEY);
+	} catch {
+		// Storage access can throw SecurityError in restricted browsers; fall
+		// back to the HttpOnly cookie session.
+		return null;
+	}
 }
 
 export function setStoredToken(token: string): void {
-	if (typeof localStorage === 'undefined') return;
-	localStorage.setItem(TOKEN_KEY, token);
+	try {
+		const storage = globalThis.localStorage;
+		if (!storage) return;
+		storage.setItem(TOKEN_KEY, token);
+	} catch {
+		// Persisting is best-effort; in-memory/session auth still works.
+	}
 }
 
 /**
@@ -15,9 +29,10 @@ export function setStoredToken(token: string): void {
  * out must still clear the in-memory session.
  */
 export function clearStoredToken(): void {
-	if (typeof localStorage === 'undefined') return;
 	try {
-		localStorage.removeItem(TOKEN_KEY);
+		const storage = globalThis.localStorage;
+		if (!storage) return;
+		storage.removeItem(TOKEN_KEY);
 	} catch {
 		// Storage is blocked; the caller's in-memory state still wins.
 	}

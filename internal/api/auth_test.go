@@ -1,12 +1,15 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"io"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/haiquand/drey/internal/store"
 )
@@ -139,6 +142,52 @@ func TestAdminTokenProtectsSSE(t *testing.T) {
 	}
 	if body := authed.Body.String(); !strings.Contains(body, string("run.completed")) {
 		t.Fatalf("SSE body = %q, want the terminal event", body)
+	}
+}
+
+func TestResolveRequestAuthMapsOnlySessionErrorsTo401(t *testing.T) {
+	logs := &syncBuffer{}
+	env := newTestEnv(t, func(cfg *Config) {
+		cfg.AdminToken = testAdminToken
+		cfg.Logger = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	})
+
+	// An unknown session token is an ordinary unauthenticated request (401).
+	if rec := env.requestWithToken(http.MethodGet, "/api/v1/state", "drey_sess_unknown_token_value"); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unknown session status = %d, want 401: %s", rec.Code, rec.Body.String())
+	}
+
+	// An expired session token also maps to 401.
+	expiredToken := "drey_sess_expired_token_value"
+	if _, err := env.store.CreateOwnerSession(context.Background(), store.CreateOwnerSessionParams{
+		TokenHash: hashOwnerSessionToken(expiredToken),
+		ExpiresAt: time.Now().Add(-time.Hour),
+	}); err != nil {
+		t.Fatalf("CreateOwnerSession(expired) error = %v", err)
+	}
+	if rec := env.requestWithToken(http.MethodGet, "/api/v1/state", expiredToken); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expired session status = %d, want 401: %s", rec.Code, rec.Body.String())
+	}
+
+	// A non-session store error (simulated by an already-canceled request
+	// context) must surface as 500 and be logged rather than leaked or masked
+	// as a 401.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	transientToken := "drey_sess_transient_store_error_token"
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/state", nil).WithContext(ctx)
+	req.Header.Set("Authorization", "Bearer "+transientToken)
+	rec := httptest.NewRecorder()
+	env.server.Router().ServeHTTP(rec, req)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("store error status = %d, want 500: %s", rec.Code, rec.Body.String())
+	}
+	logged := logs.String()
+	if !strings.Contains(logged, "resolve authentication") {
+		t.Fatalf("store error was not logged: %s", logged)
+	}
+	if strings.Contains(logged, transientToken) || strings.Contains(rec.Body.String(), transientToken) {
+		t.Fatalf("store error response/log leaked session token: logs=%s body=%s", logged, rec.Body.String())
 	}
 }
 
