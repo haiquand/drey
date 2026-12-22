@@ -92,6 +92,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/audits": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Query the unified control-plane audit log */
+        get: operations["listAudits"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/backups": {
         parameters: {
             query?: never;
@@ -158,6 +175,23 @@ export interface paths {
         put?: never;
         /** Start an asynchronous backup run */
         post: operations["startBackup"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/backups/{backupID}/detach": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Detach a backup from GitOps management (managed_by=ui) */
+        post: operations["detachBackup"];
         delete?: never;
         options?: never;
         head?: never;
@@ -265,6 +299,23 @@ export interface paths {
         post?: never;
         /** Delete a hook */
         delete: operations["deleteHook"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/hooks/{id}/detach": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Detach a hook from GitOps management (managed_by=ui) */
+        post: operations["detachHook"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -461,6 +512,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/jobs/{id}/detach": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Detach a job from GitOps management (managed_by=ui) */
+        post: operations["detachJob"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/jobs/{id}/run": {
         parameters: {
             query?: never;
@@ -583,6 +651,23 @@ export interface paths {
         head?: never;
         /** Update a repository */
         patch: operations["updateRepository"];
+        trace?: never;
+    };
+    "/api/v1/repos/{repoID}/detach": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Detach a repository from GitOps management (managed_by=ui) */
+        post: operations["detachRepository"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/v1/repos/{repoID}/restore": {
@@ -793,6 +878,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/sources/{id}/detach": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Detach a source from GitOps management (managed_by=ui) */
+        post: operations["detachSource"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/sources/{id}/yaml": {
         parameters: {
             query?: never;
@@ -822,6 +924,111 @@ export interface paths {
         get: operations["getState"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/syncs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List GitOps sync sources */
+        get: operations["listGitSyncs"];
+        put?: never;
+        /** Create a GitOps sync (webhook secret is returned once) */
+        post: operations["createGitSync"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/syncs/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get one GitOps sync */
+        get: operations["getGitSync"];
+        put?: never;
+        post?: never;
+        /** Delete a GitOps sync and its workspace */
+        delete: operations["deleteGitSync"];
+        options?: never;
+        head?: never;
+        /** Update a GitOps sync (rename is rejected) */
+        patch: operations["updateGitSync"];
+        trace?: never;
+    };
+    "/api/v1/syncs/{id}/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Apply a previously planned GitOps convergence */
+        post: operations["applyGitSync"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/syncs/{id}/audits": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List audit records of one GitOps sync */
+        get: operations["listGitSyncAudits"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/syncs/{id}/plan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Pull the latest commit and compute a structured SyncPlan */
+        post: operations["planGitSync"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/syncs/{id}/rotate-webhook-secret": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Rotate a sync's webhook secret (new secret returned once) */
+        post: operations["rotateGitSyncWebhookSecret"];
         delete?: never;
         options?: never;
         head?: never;
@@ -938,6 +1145,41 @@ export interface components {
             updated_at: string;
             version: string;
         };
+        ApplyGitSyncRequest: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/ApplyGitSyncRequest.json
+             */
+            readonly $schema?: string;
+            confirm_deletes?: boolean;
+            confirm_repo_names?: string[] | null;
+            expected_commit_sha?: string;
+        };
+        ApplyResult: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/ApplyResult.json
+             */
+            readonly $schema?: string;
+            /** Format: int64 */
+            applied: number;
+            commit_sha: string;
+            /** Format: int64 */
+            created: number;
+            /** Format: int64 */
+            deleted: number;
+            /** Format: int64 */
+            errors: number;
+            has_changes: boolean;
+            plan: components["schemas"]["SyncPlan"];
+            /** Format: int64 */
+            skipped: number;
+            status: string;
+            /** Format: int64 */
+            updated: number;
+        };
         ApplyYAMLRequest: {
             /**
              * Format: uri
@@ -963,6 +1205,33 @@ export interface components {
             readonly $schema?: string;
             approved_by: string;
         };
+        AuditListResponse: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/AuditListResponse.json
+             */
+            readonly $schema?: string;
+            audits: components["schemas"]["AuditResponse"][] | null;
+        };
+        AuditResponse: {
+            action: string;
+            actor: string;
+            /** Format: date-time */
+            created_at: string;
+            detail: {
+                [key: string]: unknown;
+            };
+            /** Format: int64 */
+            duration_ms: number;
+            error_msg: string;
+            id: string;
+            resource_id: string;
+            resource_name: string;
+            resource_type: string;
+            status: string;
+            trigger: string;
+        };
         BackupListResponse: {
             /**
              * Format: uri
@@ -984,6 +1253,7 @@ export interface components {
             created_at: string;
             excludes: string[] | null;
             id: string;
+            managed_by: string;
             name: string;
             repo_id?: string;
             retention: {
@@ -1052,6 +1322,7 @@ export interface components {
             readonly $schema?: string;
             agent_id?: string;
             excludes?: string[] | null;
+            managed_by?: string;
             name: string;
             repo_id?: string;
             retention?: {
@@ -1061,6 +1332,25 @@ export interface components {
             source_id?: string;
             sources?: string[] | null;
             tags?: string[] | null;
+        };
+        CreateGitSyncRequest: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/CreateGitSyncRequest.json
+             */
+            readonly $schema?: string;
+            auth_secret?: string;
+            auth_type?: string;
+            auto_apply?: boolean;
+            auto_apply_deletes?: boolean;
+            branch?: string;
+            enabled?: boolean;
+            name: string;
+            /** Format: int64 */
+            poll_interval_sec?: number;
+            repo_url: string;
+            scan_paths?: string[] | null;
         };
         CreateHookRequest: {
             /**
@@ -1073,6 +1363,7 @@ export interface components {
                 [key: string]: unknown;
             };
             enabled?: boolean;
+            managed_by?: string;
             name: string;
             secret?: string;
             type: string;
@@ -1192,6 +1483,12 @@ export interface components {
              */
             type: string;
         };
+        FieldDiff: {
+            field: string;
+            new: unknown;
+            old: unknown;
+            secret?: boolean;
+        };
         FormatDeclarativeYAMLRequest: {
             /**
              * Format: uri
@@ -1228,6 +1525,48 @@ export interface components {
             entries: components["schemas"]["FsTreeEntry"][] | null;
             path: string;
             truncated: boolean;
+        };
+        GitSyncListResponse: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/GitSyncListResponse.json
+             */
+            readonly $schema?: string;
+            syncs: components["schemas"]["GitSyncResponse"][] | null;
+        };
+        GitSyncResponse: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/GitSyncResponse.json
+             */
+            readonly $schema?: string;
+            auth_type: string;
+            auto_apply: boolean;
+            auto_apply_deletes: boolean;
+            branch: string;
+            /** Format: date-time */
+            created_at: string;
+            enabled: boolean;
+            has_auth_secret: boolean;
+            has_webhook_secret: boolean;
+            id: string;
+            last_commit_sha: string;
+            last_error: string;
+            last_plan?: unknown;
+            last_status: string;
+            /** Format: date-time */
+            last_synced_at?: string;
+            name: string;
+            /** Format: int64 */
+            poll_interval_sec: number;
+            repo_url: string;
+            scan_paths: string[] | null;
+            /** Format: date-time */
+            updated_at: string;
+            webhook_secret?: string;
+            webhook_url: string;
         };
         GrantListResponse: {
             /**
@@ -1276,6 +1615,7 @@ export interface components {
             enabled: boolean;
             has_secret: boolean;
             id: string;
+            managed_by: string;
             name: string;
             type: string;
             /** Format: date-time */
@@ -1421,6 +1761,29 @@ export interface components {
              */
             readonly $schema?: string;
             yaml: string;
+        };
+        PlanCounts: {
+            /** Format: int64 */
+            conflict: number;
+            /** Format: int64 */
+            create: number;
+            /** Format: int64 */
+            delete: number;
+            /** Format: int64 */
+            unchanged: number;
+            /** Format: int64 */
+            update: number;
+            /** Format: int64 */
+            warning: number;
+        };
+        PlanItem: {
+            action: string;
+            entity_type: string;
+            fields: components["schemas"]["FieldDiff"][] | null;
+            name: string;
+            reason: string;
+            requires_repo_confirm: boolean;
+            resource_id: string;
         };
         PlanYAMLRequest: {
             /**
@@ -1657,6 +2020,8 @@ export interface components {
             default_timezone: string;
             /** Format: int64 */
             online_agents: number;
+            /** Format: int64 */
+            pending_sync_count: number;
             recent_issues: components["schemas"]["StateIssueResponse"][] | null;
             recent_runs: components["schemas"]["RunResponse"][] | null;
             repositories: components["schemas"]["RepositoryResponse"][] | null;
@@ -1666,6 +2031,25 @@ export interface components {
             snapshot_summaries: components["schemas"]["RepositorySnapshotSummary"][] | null;
             snapshots_available: boolean;
             version: components["schemas"]["VersionResponse"];
+        };
+        SyncPlan: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/SyncPlan.json
+             */
+            readonly $schema?: string;
+            commit_sha: string;
+            counts: components["schemas"]["PlanCounts"];
+            /** Format: date-time */
+            generated_at: string;
+            has_conflicts: boolean;
+            has_deletes: boolean;
+            has_repo_warnings: boolean;
+            items: components["schemas"]["PlanItem"][] | null;
+            managed_by: string;
+            sync_id: string;
+            sync_name: string;
         };
         TokenListResponse: {
             /**
@@ -1766,6 +2150,7 @@ export interface components {
             readonly $schema?: string;
             agent_id?: string;
             excludes?: string[];
+            managed_by?: string;
             name?: string;
             repo_id?: string;
             retention?: {
@@ -1775,6 +2160,25 @@ export interface components {
             source_id?: string;
             sources?: string[];
             tags?: string[];
+        };
+        UpdateGitSyncRequest: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/UpdateGitSyncRequest.json
+             */
+            readonly $schema?: string;
+            auth_secret?: string;
+            auth_type?: string;
+            auto_apply?: boolean;
+            auto_apply_deletes?: boolean;
+            branch?: string;
+            enabled?: boolean;
+            name?: string;
+            /** Format: int64 */
+            poll_interval_sec?: number;
+            repo_url?: string;
+            scan_paths?: string[];
         };
         UpdateHookRequest: {
             /**
@@ -1787,6 +2191,7 @@ export interface components {
                 [key: string]: unknown;
             };
             enabled?: boolean;
+            managed_by?: string;
             name?: string;
             secret?: string;
             type?: string;
@@ -2219,6 +2624,44 @@ export interface operations {
             };
         };
     };
+    listAudits: {
+        parameters: {
+            query?: {
+                /** @description Filter by resource type */
+                resource_type?: string;
+                /** @description Filter by resource id */
+                resource_id?: string;
+                /** @description Filter by action */
+                action?: string;
+                /** @description Maximum number of audit records (1-500, default 100) */
+                limit?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuditListResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     listBackups: {
         parameters: {
             query?: never;
@@ -2467,6 +2910,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RunResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    detachBackup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Backup id */
+                backupID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackupResponse"];
                 };
             };
             /** @description Error */
@@ -2796,6 +3271,38 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    detachHook: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Hook id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HookResponse"];
+                };
             };
             /** @description Error */
             default: {
@@ -3312,6 +3819,38 @@ export interface operations {
             };
         };
     };
+    detachJob: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Job id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     runJob: {
         parameters: {
             query?: never;
@@ -3685,6 +4224,38 @@ export interface operations {
                 "application/json": components["schemas"]["UpdateRepositoryRequest"];
             };
         };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RepositoryResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    detachRepository: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Repository id */
+                repoID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description OK */
             200: {
@@ -4242,6 +4813,38 @@ export interface operations {
             };
         };
     };
+    detachSource: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Source id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SourceResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     getSourceYAML: {
         parameters: {
             query?: never;
@@ -4326,6 +4929,301 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["StateResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    listGitSyncs: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GitSyncListResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    createGitSync: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateGitSyncRequest"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GitSyncResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    getGitSync: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Git sync id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GitSyncResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    deleteGitSync: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Git sync id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    updateGitSync: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Git sync id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateGitSyncRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GitSyncResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    applyGitSync: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Git sync id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ApplyGitSyncRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApplyResult"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    listGitSyncAudits: {
+        parameters: {
+            query?: {
+                /** @description Maximum number of audit records (1-500, default 100) */
+                limit?: string;
+            };
+            header?: never;
+            path: {
+                /** @description Git sync id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuditListResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    planGitSync: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Git sync id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SyncPlan"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    rotateGitSyncWebhookSecret: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Git sync id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GitSyncResponse"];
                 };
             };
             /** @description Error */

@@ -469,6 +469,7 @@ describe('remote backup payload mapping', () => {
 			name: 'remote',
 			repo_id: 'repo-1',
 			agent_id: 'agent-1',
+			managed_by: 'ui',
 			sources: ['/remote/a', '/remote/b'],
 			excludes: [],
 			tags: [],

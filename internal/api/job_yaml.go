@@ -158,8 +158,12 @@ func (s *Server) importJobYAML(ctx context.Context, in *importJobYAMLInput) (*jo
 }
 
 func (s *Server) updateJobYAML(ctx context.Context, in *updateJobYAMLInput) (*jobOutput, error) {
-	if _, err := s.store.GetJob(ctx, in.ID); err != nil {
+	current, err := s.store.GetJob(ctx, in.ID)
+	if err != nil {
 		return nil, apiError(err)
+	}
+	if err := rejectGitManaged("job", current.Name, current.ManagedBy); err != nil {
+		return nil, err
 	}
 	if strings.TrimSpace(in.Body.YAML) == "" {
 		return nil, huma.Error400BadRequest("yaml must not be empty")

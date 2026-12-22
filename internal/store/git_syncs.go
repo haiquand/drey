@@ -519,8 +519,13 @@ func scanGitSync(row scanner, id string) (*GitSync, secret.Ciphertext, secret.Ci
 	return &sync, secret.Ciphertext(authCiphertext), secret.Ciphertext(webhookCiphertext), nil
 }
 
+// textTimestampLayout is a fixed-width UTC nanosecond layout. SQLite orders
+// audit and git_sync timestamps as TEXT, so variable-width RFC3339Nano
+// timestamps would not sort chronologically (for example ".5Z" vs ".123Z").
+const textTimestampLayout = "2006-01-02T15:04:05.000000000Z"
+
 func formatTextTimestamp(t time.Time) string {
-	return t.UTC().Format(time.RFC3339Nano)
+	return t.UTC().Format(textTimestampLayout)
 }
 
 func parseTextTimestamp(kind, field, raw string) (time.Time, error) {

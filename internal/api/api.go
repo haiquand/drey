@@ -98,6 +98,15 @@ type Config struct {
 	Schedules ScheduleNotifier
 	// Hooks performs synchronous hook tests. Optional.
 	Hooks HookTester
+	// GitSyncs executes GitOps plans and applies triggered by HTTP or webhooks.
+	// Optional: when nil, plan/apply endpoints report that GitOps is unavailable.
+	GitSyncs GitSyncEngine
+	// SyncWorkspaceCleaner removes a deleted sync's Git working tree. Optional.
+	SyncWorkspaceCleaner SyncWorkspaceCleaner
+	// Syncs receives hot GitOps poller changes after sync create/update/delete.
+	Syncs SyncNotifier
+	// PublicURL is the optional public base URL used to render webhook URLs.
+	PublicURL string
 	// AgentHub manages remote Agent WebSocket connections and remote runs.
 	// Optional: when nil, backups run on the Server host.
 	AgentHub *agenthub.Hub
@@ -139,6 +148,12 @@ type Server struct {
 	jobs                 JobRuntime
 	schedules            ScheduleNotifier
 	hooks                HookTester
+	gitSyncs             GitSyncEngine
+	syncCleanup          SyncWorkspaceCleaner
+	syncs                SyncNotifier
+	publicURL            string
+	webhookDeliveries    *webhookDeliveryCache
+	webhookNow           func() time.Time
 	agents               *agenthub.Hub
 	snapshotCache        *core.SnapshotCache
 	snapshotLoads        *snapshotFlightGroup
@@ -203,6 +218,12 @@ func New(cfg Config) (*Server, error) {
 		jobs:                 cfg.Jobs,
 		schedules:            cfg.Schedules,
 		hooks:                cfg.Hooks,
+		gitSyncs:             cfg.GitSyncs,
+		syncCleanup:          cfg.SyncWorkspaceCleaner,
+		syncs:                cfg.Syncs,
+		publicURL:            strings.TrimRight(strings.TrimSpace(cfg.PublicURL), "/"),
+		webhookDeliveries:    newWebhookDeliveryCache(webhookDeliveryTTL, webhookDeliveryMaxSize),
+		webhookNow:           time.Now,
 		agents:               cfg.AgentHub,
 		snapshotCache:        cfg.SnapshotCache,
 		snapshotLoads:        newSnapshotFlightGroup(),
@@ -253,6 +274,10 @@ func (s *Server) buildRouter() http.Handler {
 	// Agent control-plane WebSocket is a plain chi handler outside the Huma JSON
 	// contract. It authenticates with its own drey_ag_ Bearer token inside the Hub.
 	r.Get(apiPrefix+"/agents/ws", s.handleAgentWS)
+	// Inbound Git webhooks are mounted independently from /api/v1 and therefore
+	// never use the admin bearer token. Each provider verifies its own signature
+	// in constant time inside handleWebhook.
+	r.Post("/hooks/{provider}/sync/{idOrName}", s.handleWebhook)
 
 	config := huma.DefaultConfig("Drey control plane API", s.specVersion)
 	config.OpenAPI.Info.Description = "Drey control plane. Repository passwords are always masked as *** and " +
@@ -304,6 +329,9 @@ func (s *Server) buildRouter() http.Handler {
 	s.registerSourceOperations(s.humaAPI)
 	s.registerFSOperations(s.humaAPI)
 	s.registerAgentsOperations(s.humaAPI)
+	s.registerSyncOperations(s.humaAPI)
+	s.registerAuditOperations(s.humaAPI)
+	s.registerDetachOperations(s.humaAPI)
 	return r
 }
 

@@ -258,6 +258,11 @@ func (s *Server) importRepositoryYAML(ctx context.Context, in *entityYAMLBodyInp
 	if err != nil {
 		return nil, apiError(err)
 	}
+	if existing != nil {
+		if err := rejectGitManaged("repository", existing.Name, existing.ManagedBy); err != nil {
+			return nil, err
+		}
+	}
 	if _, _, err := s.validateDeclarativeRepository(spec); err != nil {
 		return nil, err
 	}
@@ -276,6 +281,9 @@ func (s *Server) updateRepositoryYAML(ctx context.Context, in *entityYAMLIDInput
 	existing, err := s.store.GetRepository(ctx, in.ID)
 	if err != nil {
 		return nil, apiError(err)
+	}
+	if err := rejectGitManaged("repository", existing.Name, existing.ManagedBy); err != nil {
+		return nil, err
 	}
 	bundle, err := parseEntityYAML(ctx, s, declarative.EntityRepositories, in.Body.YAML)
 	if err != nil {
@@ -349,8 +357,12 @@ func (s *Server) importSourceYAML(ctx context.Context, in *entityYAMLBodyInput) 
 }
 
 func (s *Server) updateSourceYAML(ctx context.Context, in *entityYAMLIDInput) (*sourceOutput, error) {
-	if _, err := s.store.GetSource(ctx, in.ID); err != nil {
+	current, err := s.store.GetSource(ctx, in.ID)
+	if err != nil {
 		return nil, apiError(err)
+	}
+	if err := rejectGitManaged("source", current.Name, current.ManagedBy); err != nil {
+		return nil, err
 	}
 	bundle, err := parseEntityYAML(ctx, s, declarative.EntitySources, in.Body.YAML)
 	if err != nil {
@@ -471,8 +483,12 @@ func (s *Server) importBackupYAML(ctx context.Context, in *entityYAMLBodyInput) 
 }
 
 func (s *Server) updateBackupYAML(ctx context.Context, in *entityYAMLIDInput) (*backupOutput, error) {
-	if _, err := s.store.GetBackup(ctx, in.ID); err != nil {
+	current, err := s.store.GetBackup(ctx, in.ID)
+	if err != nil {
 		return nil, apiError(err)
+	}
+	if err := rejectGitManaged("backup", current.Name, current.ManagedBy); err != nil {
+		return nil, err
 	}
 	bundle, err := parseEntityYAML(ctx, s, declarative.EntityBackups, in.Body.YAML)
 	if err != nil {
@@ -694,8 +710,12 @@ func (s *Server) importHookYAML(ctx context.Context, in *entityYAMLBodyInput) (*
 }
 
 func (s *Server) updateHookYAML(ctx context.Context, in *entityYAMLIDInput) (*hookOutput, error) {
-	if _, err := s.store.GetHook(ctx, in.ID); err != nil {
+	current, err := s.store.GetHook(ctx, in.ID)
+	if err != nil {
 		return nil, apiError(err)
+	}
+	if err := rejectGitManaged("hook", current.Name, current.ManagedBy); err != nil {
+		return nil, err
 	}
 	bundle, err := parseEntityYAML(ctx, s, declarative.EntityHooks, in.Body.YAML)
 	if err != nil {
@@ -1000,7 +1020,16 @@ func (s *Server) materializeRepository(ctx context.Context, onboarding *reposito
 		}
 		s.invalidateRepo(created.Name)
 		s.invalidateSnapshots(created.ID)
+		s.recordAdminAudit(ctx, "repo.create", "repository", created.ID, created.Name, map[string]any{
+			"name":       created.Name,
+			"type":       string(created.Type),
+			"origin":     string(created.Origin),
+			"managed_by": created.ManagedBy,
+		})
 		return created, nil
+	}
+	if err := rejectGitManaged("repository", onboarding.existing.Name, onboarding.existing.ManagedBy); err != nil {
+		return nil, err
 	}
 	if onboarding.existing.Type != onboarding.repoType {
 		return nil, huma.Error400BadRequest("repository type cannot be changed")

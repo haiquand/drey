@@ -110,6 +110,9 @@ func (s *Server) updateJob(ctx context.Context, in *updateJobInput) (*jobOutput,
 	if err != nil {
 		return nil, apiError(err)
 	}
+	if err := rejectGitManaged("job", current.Name, current.ManagedBy); err != nil {
+		return nil, err
+	}
 	mode := current.Mode
 	if in.Body.Mode != nil {
 		mode = store.JobMode(strings.TrimSpace(*in.Body.Mode))
@@ -148,6 +151,13 @@ func (s *Server) updateJob(ctx context.Context, in *updateJobInput) (*jobOutput,
 }
 
 func (s *Server) deleteJob(ctx context.Context, in *jobIDInput) (*deleteOutput, error) {
+	current, err := s.store.GetJob(ctx, in.ID)
+	if err != nil {
+		return nil, apiError(err)
+	}
+	if err := rejectGitManaged("job", current.Name, current.ManagedBy); err != nil {
+		return nil, err
+	}
 	if err := s.store.DeleteJob(ctx, in.ID); err != nil {
 		return nil, apiError(err)
 	}

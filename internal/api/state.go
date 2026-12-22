@@ -56,6 +56,7 @@ type stateResponse struct {
 	AllowInitNonemptyDir bool                        `json:"allow_init_nonempty_dir"`
 	DefaultTimezone      string                      `json:"default_timezone"`
 	OnlineAgents         int                         `json:"online_agents"`
+	PendingSyncCount     int                         `json:"pending_sync_count"`
 	Repositories         []repositoryResponse        `json:"repositories"`
 	Backups              []backupResponse            `json:"backups"`
 	RecentRuns           []runResponse               `json:"recent_runs"`
@@ -104,6 +105,10 @@ func (s *Server) getState(ctx context.Context, _ *struct{}) (*stateOutput, error
 		return nil, apiError(err)
 	}
 	recentJobRuns, err := s.store.ListJobRuns(ctx, stateRecentRunsLimit)
+	if err != nil {
+		return nil, apiError(err)
+	}
+	pendingSyncCount, err := s.store.CountPendingGitSyncs(ctx)
 	if err != nil {
 		return nil, apiError(err)
 	}
@@ -175,6 +180,7 @@ func (s *Server) getState(ctx context.Context, _ *struct{}) (*stateOutput, error
 		AllowInitNonemptyDir: s.allowInitNonemptyDir,
 		DefaultTimezone:      resolveDefaultTimezone(),
 		OnlineAgents:         onlineAgents,
+		PendingSyncCount:     pendingSyncCount,
 		Repositories:         repoOut,
 		Backups:              backupOut,
 		RecentRuns:           runOut,
