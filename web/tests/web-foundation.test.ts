@@ -64,7 +64,8 @@ describe('Input component', () => {
 			filename: 'src/lib/components/Input.svelte',
 			generate: 'client'
 		});
-		expect(compiled.js.code).toContain('bind_value');
+		// Wrapping the shadcn Input still compiles to a two-way value getter/setter.
+		expect(compiled.js.code).toMatch(/get value\(\)[\s\S]*set value\(\$\$value\)/);
 	});
 });
 

@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
-import backupFormSource from '../src/routes/backups/BackupFormDialog.svelte?raw';
 import backupsPageSource from '../src/routes/backups/+page.svelte?raw';
-import scheduleFieldsSource from '../src/lib/components/ScheduleFields.svelte?raw';
+import backupDetailSource from '../src/routes/backups/[id]/+page.svelte?raw';
+import backupEditorSource from '../src/lib/components/backups/BackupEditor.svelte?raw';
+import newBackupPageSource from '../src/routes/backups/new/+page.svelte?raw';
+import configBackupPageSource from '../src/routes/backups/[id]/config/+page.svelte?raw';
 import {
 	boundSourcePaths,
 	buildBackupPayload,
@@ -274,65 +276,84 @@ describe('backup validation and payload mapping', () => {
 	});
 });
 
-describe('backup form UX source contracts', () => {
-	it('embeds cron fields and shows repository names only', () => {
-		expect(backupFormSource).toContain('ScheduleFields');
-		expect(backupFormSource).toContain('{repository.name}</option>');
-		expect(backupFormSource).not.toContain('{repository.name} · {repository.type}');
+describe('Backups V3 source contracts', () => {
+	it('renders the Backups list with the exact six columns and no banned controls', () => {
+		for (const label of [
+			'backups.list.table.backup',
+			'backups.list.table.schedule',
+			'backups.list.table.nextRun',
+			'backups.list.table.lastSnapshot',
+			'backups.list.table.enabled',
+			'backups.list.table.run'
+		]) {
+			expect(backupsPageSource).toContain(label);
+		}
+		expect(backupsPageSource).toContain('PauseAllConfirm');
+		expect(backupsPageSource).toContain('GitOpsBadge');
+		expect(backupsPageSource).toContain('BackupStatusBadge');
+		expect(backupsPageSource).toContain("href=\"/backups/new\"");
+		expect(backupsPageSource).not.toContain('Backup jobs');
+		expect(backupsPageSource).not.toContain('MoreHorizontal');
+		expect(backupsPageSource).not.toContain('SearchIcon');
+		expect(backupsPageSource).not.toContain('pagination');
+		expect(backupsPageSource).not.toContain('sheet');
 	});
 
-	it('requires selecting an existing Source and guides to /sources when none exist', () => {
-		expect(backupFormSource).toContain('sourceId');
-		expect(backupFormSource).toContain('sources');
-		expect(backupFormSource).toContain('No sources available');
-		expect(backupFormSource).toContain('href="/sources"');
-		expect(backupFormSource).toContain('sources.length === 0');
-		expect(backupFormSource).not.toContain('backup-sources');
-		expect(backupFormSource).not.toContain('One absolute path per line');
+	it('keeps row navigation while stopping switch and run propagation', () => {
+		expect(backupsPageSource).toContain('onclick={() => openBackup(backup)}');
+		expect(backupsPageSource).toContain('event.stopPropagation()');
+		expect(backupsPageSource).toContain('backups.list.failedAt');
+		expect(backupsPageSource).toContain('formatScheduleShort');
+		expect(backupsPageSource).toContain('retentionShortSummary');
+		expect(backupsPageSource).toContain('formatExactTooltip');
+		expect(backupsPageSource).toContain('href={`/backups/${encodeURIComponent(backup.id)}`}');
+		expect(backupsPageSource).not.toContain('tabindex={0}');
+		expect(backupsPageSource).toContain('resolveBackupDisplayStatus');
 	});
 
-	it('defaults to the first repository and removes the placeholder option', () => {
-		expect(backupFormSource).not.toContain('Select a repository');
-		expect(backupFormSource).toContain('selectedSource?.name');
-		expect(backupFormSource).not.toContain('<Select.Value');
-		expect(backupFormSource).toContain('repositories[0]?.id');
-		expect(backupFormSource).toContain('No repositories available');
-		expect(backupFormSource).toContain('repositories.length === 0 || sources.length === 0');
+	it('renders the detail page with breadcrumb, 3 latest-run cards, log stream and collapsed snapshots', () => {
+		expect(backupDetailSource).toContain('Breadcrumb.Root');
+		expect(backupDetailSource).toContain('backups.detail.card.lastRun');
+		expect(backupDetailSource).toContain('backups.detail.card.snapshotSize');
+		expect(backupDetailSource).toContain('backups.detail.card.nextScheduled');
+		expect(backupDetailSource).toContain('streamRunLog');
+		expect(backupDetailSource).toContain('getRunLog');
+		expect(backupDetailSource).toContain('backups.detail.log.copySuccess');
+		expect(backupDetailSource).toContain('backups.detail.snapshots.title');
+		expect(backupDetailSource).toContain('DeleteBackupConfirm');
+		expect(backupDetailSource).toContain('api.getState()');
+		expect(backupDetailSource).toContain('state.backups_paused');
+		expect(backupDetailSource).toContain('resolveBackupDisplayStatus');
+		expect(backupDetailSource).not.toContain('heartbeat');
+		expect(backupDetailSource).not.toContain('Sheet');
+		expect(backupDetailSource).not.toContain('{backup.id}');
+		expect(backupDetailSource).not.toContain('{backup.uuid}');
 	});
 
-	it('hides the schedule Enabled checkbox and marks required labels', () => {
-		expect(backupFormSource).toContain('defaultTimezone');
-		expect(backupFormSource).toContain('showEnabled={false}');
-		expect(backupFormSource).not.toContain('lockEnabled');
-		expect(backupFormSource).toContain('enabled: true');
-		expect(backupFormSource).toContain('text-rose-500');
-		expect(scheduleFieldsSource).toContain('showEnabled = true');
-		expect(scheduleFieldsSource).toContain('{#if showEnabled}');
-		expect(scheduleFieldsSource).toContain('Cron expression');
-		expect(scheduleFieldsSource).toContain('text-rose-500');
-		expect(scheduleFieldsSource).toContain('required={required}');
+	it('renders the 4K-safe editor with retention numeric guard, dirty guard and read-only YAML', () => {
+		expect(backupEditorSource).toContain('xl:grid-cols-[minmax(0,1fr)_390px]');
+		expect(backupEditorSource).toContain('gap-6 items-start');
+		expect(backupEditorSource).toContain('xl:sticky xl:top-6');
+		expect(backupEditorSource).toContain('beforeNavigate');
+		expect(backupEditorSource).toContain('draftToCanonicalYaml');
+		expect(backupEditorSource).toContain('DeleteBackupConfirm');
+		expect(backupEditorSource).toContain('parseCronPreview');
+		expect(backupEditorSource).toContain('Command.Root');
+		expect(backupEditorSource).toContain('overlapOptions');
+		expect(backupEditorSource).toContain('inputmode="numeric"');
+		expect(backupEditorSource).not.toContain('type="number"');
+		expect(backupEditorSource).toContain('copyYaml');
+		expect(backupEditorSource).toContain('backups.config.action.unsaved');
+		expect(backupEditorSource).toContain('backups.config.yaml.copySuccess');
+		expect(backupEditorSource).not.toContain('contenteditable');
+		expect(backupEditorSource).not.toContain('Textarea');
+		expect(backupEditorSource).not.toContain('Sheet');
 	});
 
-	it('guards async defaultTimezone/repository/source updates from resetting edits', () => {
-		expect(backupFormSource).toContain('lastLoadedKey');
-		expect(backupFormSource).toContain('untrack');
-		expect(backupFormSource).toContain('timezoneManuallyEdited');
-		expect(backupFormSource).toContain('onTimezoneInput');
-		expect(backupFormSource).toContain('const firstRepoId = repositories[0]?.id');
-		expect(backupFormSource).toContain("untrack(() => repoId) === ''");
-		expect(backupFormSource).toContain('schedule = { ...untrack(() => schedule), timezone: resolved }');
-		expect(backupFormSource).toContain('const firstSourceId = sources[0]?.id');
-		expect(backupFormSource).toContain("untrack(() => sourceId) === ''");
-	});
-
-	it('loads default_timezone from /api/v1/state and displays bound source names', () => {
-		expect(backupsPageSource).toContain('/api/v1/state');
-		expect(backupsPageSource).toContain('data.default_timezone');
-		expect(backupsPageSource).toContain('resolveDefaultTimezone');
-		expect(backupsPageSource).toContain('sourceName');
-		expect(backupsPageSource).toContain('boundSourcePaths');
-		expect(backupsPageSource).toContain('sources={backupsState.sources}');
-		expect(backupsPageSource).toContain('/sources');
+	it('mounts the editor for new and config routes', () => {
+		expect(newBackupPageSource).toContain('<BackupEditor mode="new"');
+		expect(configBackupPageSource).toContain('<BackupEditor mode="config"');
+		expect(configBackupPageSource).toContain('{#key backupId}');
 	});
 });
 

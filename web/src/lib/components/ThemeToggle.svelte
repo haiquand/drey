@@ -1,19 +1,30 @@
 <script lang="ts">
+	import SunIcon from '@lucide/svelte/icons/sun';
+	import MoonIcon from '@lucide/svelte/icons/moon';
+	import { Button } from '$lib/components/ui/button';
 	import { theme } from '$lib/theme.svelte';
-	import Button from './Button.svelte';
+	import { i18n } from '$lib/i18n/index.svelte';
+
+	let { compact = false }: { compact?: boolean } = $props();
 </script>
 
-<Button variant="ghost" size="sm" onclick={() => theme.toggle()} aria-label="Toggle color theme">
+<Button
+	type="button"
+	variant="outline"
+	size="sm"
+	class="gap-1.5 rounded-full bg-card px-3"
+	onclick={() => theme.toggle()}
+	aria-label={i18n.t('theme.toggle')}
+	title={theme.dark ? i18n.t('theme.useLight') : i18n.t('theme.useDark')}
+>
 	{#if theme.dark}
-		<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-			<circle cx="12" cy="12" r="4" />
-			<path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41" />
-		</svg>
-		<span class="sr-only">Use light theme</span>
+		<SunIcon class="size-3.5" aria-hidden="true" />
 	{:else}
-		<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-			<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79Z" />
-		</svg>
-		<span class="sr-only">Use dark theme</span>
+		<MoonIcon class="size-3.5" aria-hidden="true" />
+	{/if}
+	{#if !compact}
+		<span class="text-xs font-medium">
+			{theme.dark ? i18n.t('theme.light') : i18n.t('theme.dark')}
+		</span>
 	{/if}
 </Button>

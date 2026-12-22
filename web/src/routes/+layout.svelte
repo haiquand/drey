@@ -2,13 +2,19 @@
 	import '../app.css';
 	import { auth } from '$lib/auth.svelte';
 	import { theme } from '$lib/theme.svelte';
+	import { i18n } from '$lib/i18n/index.svelte';
 	import AppShell from '$lib/components/AppShell.svelte';
-	import LoginGate from '$lib/components/LoginGate.svelte';
+	import { Toaster } from '$lib/components/ui/sonner';
+	import { goto } from '$app/navigation';
+	import { page } from '$app/state';
 	import { onMount } from 'svelte';
 	import type { Snippet } from 'svelte';
 
 	let { children }: { children: Snippet } = $props();
 	let booting = $state(true);
+
+	const path = $derived(page.url.pathname);
+	const isAuthRoute = $derived(path === '/setup' || path === '/login');
 
 	onMount(async () => {
 		try {
@@ -21,14 +27,37 @@
 			booting = false;
 		}
 	});
+
+	$effect(() => {
+		if (booting) return;
+		if (isAuthRoute) {
+			if (auth.authenticated) {
+				void goto('/', { replaceState: true });
+			} else if (path === '/setup' && auth.initialized) {
+				void goto('/login', { replaceState: true });
+			} else if (path === '/login' && !auth.initialized) {
+				void goto('/setup', { replaceState: true });
+			}
+			return;
+		}
+		if (!auth.authenticated) {
+			void goto(auth.initialized ? '/login' : '/setup', { replaceState: true });
+		}
+	});
 </script>
 
 {#if booting}
-	<div class="flex min-h-screen items-center justify-center text-sm text-slate-500 dark:text-slate-400">
-		Loading Drey…
+	<div class="flex min-h-screen items-center justify-center text-sm text-muted-foreground">
+		{i18n.t('common.loading')}
 	</div>
-{:else if auth.token}
+{:else if isAuthRoute}
+	{@render children()}
+{:else if auth.authenticated}
 	<AppShell>{@render children()}</AppShell>
 {:else}
-	<LoginGate />
+	<div class="flex min-h-screen items-center justify-center text-sm text-muted-foreground">
+		{i18n.t('common.redirecting')}
+	</div>
 {/if}
+
+<Toaster position="top-center" />

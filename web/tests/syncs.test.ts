@@ -508,8 +508,9 @@ describe('sync list and mutation flow', () => {
 });
 
 describe('syncs UI source contracts', () => {
-	it('adds /syncs navigation and overview pending sync card', () => {
-		expect(appShellSource).toContain("href: '/syncs'");
+	it('keeps /syncs as a direct route while the shell nav stays at six items', () => {
+		expect(appShellSource).not.toContain("href: '/syncs'");
+		expect(syncPageSource.length).toBeGreaterThan(0);
 		expect(overviewPageSource).toContain('pendingSyncCount');
 		expect(overviewPageSource).toContain("href: '/syncs'");
 	});

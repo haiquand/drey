@@ -1,0 +1,611 @@
+<script lang="ts">
+	import { onMount } from 'svelte';
+	import { goto } from '$app/navigation';
+	import { page } from '$app/state';
+	import { toast } from 'svelte-sonner';
+	import PlayIcon from '@lucide/svelte/icons/play';
+	import SquareIcon from '@lucide/svelte/icons/square';
+	import SlidersHorizontalIcon from '@lucide/svelte/icons/sliders-horizontal';
+	import Trash2Icon from '@lucide/svelte/icons/trash-2';
+	import RotateCcwIcon from '@lucide/svelte/icons/rotate-ccw';
+	import CopyIcon from '@lucide/svelte/icons/copy';
+	import ArrowUpRightIcon from '@lucide/svelte/icons/arrow-up-right';
+	import ArrowRightIcon from '@lucide/svelte/icons/arrow-right';
+	import TriangleAlertIcon from '@lucide/svelte/icons/triangle-alert';
+	import * as Breadcrumb from '$lib/components/ui/breadcrumb';
+	import { Button } from '$lib/components/ui/button';
+	import * as Alert from '$lib/components/ui/alert';
+	import { i18n } from '$lib/i18n/index.svelte';
+	import { mockBackupsApi as api } from '$lib/mock/backups';
+	import { isGitOpsManaged, type BackupRecord, type BackupRunRecord } from '$lib/backups/v3/model';
+	import {
+		formatBytes,
+		formatDuration,
+		formatExactTooltip,
+		formatLocalShort,
+		formatNumber,
+		formatRelativeTime
+	} from '$lib/backups/v3/format';
+	import { formatScheduleShort } from '$lib/backups/v3/cron';
+	import { retentionShortSummary } from '$lib/backups/v3/form';
+	import { isPausedForSchedule, resolveBackupDisplayStatus } from '$lib/backups/v3/status';
+	import BackupStatusBadge from '$lib/components/backups/BackupStatusBadge.svelte';
+	import GitOpsBadge from '$lib/components/backups/GitOpsBadge.svelte';
+	import DeleteBackupConfirm from '$lib/components/backups/DeleteBackupConfirm.svelte';
+	import { cn } from '$lib/utils';
+
+	const backupId = $derived(page.params.id ?? '');
+
+	let loading = $state(true);
+	let error = $state<string | null>(null);
+	let backup = $state<BackupRecord | null>(null);
+	let backupsPaused = $state(false);
+	let now = $state(Date.now());
+	let runningAction = $state(false);
+	let deleteOpen = $state(false);
+	let deleteBusy = $state(false);
+	let deleteError = $state<string | null>(null);
+
+	let logLines = $state<string[]>([]);
+	let logRunId = $state('');
+	let logLive = $state(false);
+	let logLoading = $state(false);
+	let logAbort: AbortController | null = null;
+
+	function effectiveStatus(record: BackupRecord): BackupRecord['status'] {
+		return resolveBackupDisplayStatus(record, backupsPaused);
+	}
+
+	const displayStatus = $derived(backup ? effectiveStatus(backup) : 'idle');
+	const gitops = $derived(backup ? isGitOpsManaged(backup.managed_by) : false);
+	const latestRun = $derived(backup?.last_run ?? null);
+	const isRunning = $derived(displayStatus === 'running');
+	const isFailed = $derived(displayStatus === 'failed');
+	const pausedForSchedule = $derived(backup ? isPausedForSchedule(backup, backupsPaused) : false);
+	const failedRun = $derived(isFailed ? latestRun : null);
+
+	function stopLogStream(): void {
+		logAbort?.abort();
+		logAbort = null;
+	}
+
+	async function fallbackHistoricalLog(runId: string, signal: AbortSignal): Promise<void> {
+		try {
+			const response = await api.getRunLog(runId);
+			if (signal.aborted) return;
+			logLines = response.available
+				? response.content
+						.split('\n')
+						.map((line) => line.trimEnd())
+						.filter((line) => line.length > 0)
+				: [];
+		} catch {
+			if (!signal.aborted) logLines = [];
+		} finally {
+			if (!signal.aborted) logLoading = false;
+		}
+	}
+
+	function loadLog(record: BackupRecord | null): void {
+		const run = record?.last_run;
+		if (!run) {
+			stopLogStream();
+			logRunId = '';
+			logLines = [];
+			logLive = false;
+			logLoading = false;
+			return;
+		}
+		if (run.id === logRunId) return;
+		stopLogStream();
+		logRunId = run.id;
+		logLines = [];
+		logLoading = true;
+		const controller = new AbortController();
+		logAbort = controller;
+		if (run.status === 'running') {
+			logLive = true;
+			void api
+				.streamRunLog(run.id, {
+					signal: controller.signal,
+					onEvent: (event) => {
+						if (controller.signal.aborted) return;
+						if (event.type === 'log') {
+							logLines = [...logLines, event.line];
+						} else if (event.type === 'error') {
+							logLines = [...logLines, event.message];
+						} else if (event.type === 'done') {
+							logLive = false;
+							logLoading = false;
+							void refresh();
+						}
+					}
+				})
+				.then(() => {
+					if (controller.signal.aborted) return;
+					logLoading = false;
+					logLive = false;
+					void refresh();
+				})
+				.catch(async () => {
+					if (controller.signal.aborted) return;
+					logLive = false;
+					await fallbackHistoricalLog(run.id, controller.signal);
+				});
+		} else {
+			logLive = false;
+			void fallbackHistoricalLog(run.id, controller.signal);
+		}
+	}
+
+	async function refresh(): Promise<void> {
+		try {
+			const [record, state] = await Promise.all([api.getBackup(backupId), api.getState()]);
+			backup = record;
+			backupsPaused = state.backups_paused;
+			error = null;
+			loadLog(record);
+		} catch {
+			backup = null;
+			error = i18n.t('backups.detail.notFoundDescription');
+		} finally {
+			loading = false;
+		}
+	}
+
+	onMount(() => {
+		void refresh();
+		const unsubscribe = api.subscribe?.(() => {
+			void refresh();
+		});
+		const clock = setInterval(() => {
+			now = Date.now();
+		}, 30_000);
+		return () => {
+			unsubscribe?.();
+			clearInterval(clock);
+			stopLogStream();
+		};
+	});
+
+	async function runNow(): Promise<void> {
+		if (!backup) return;
+		runningAction = true;
+		try {
+			await api.startBackup(backup.id);
+			await refresh();
+			toast.success(i18n.t('backups.detail.runStarted'));
+		} catch {
+			toast.error(i18n.t('backups.detail.runFailed'));
+		} finally {
+			runningAction = false;
+		}
+	}
+
+	async function stopRun(): Promise<void> {
+		if (!backup) return;
+		runningAction = true;
+		try {
+			await api.stopBackup(backup.id);
+			await refresh();
+		} catch {
+			toast.error(i18n.t('backups.toast.actionFailed'));
+		} finally {
+			runningAction = false;
+		}
+	}
+
+	async function confirmDelete(): Promise<void> {
+		if (!backup) return;
+		deleteBusy = true;
+		deleteError = null;
+		try {
+			const name = backup.name;
+			await api.deleteBackup(backup.id);
+			deleteOpen = false;
+			toast.error(i18n.t('backups.toast.deleted', { name }));
+			await goto('/backups');
+		} catch (err) {
+			deleteError = err instanceof Error ? err.message : i18n.t('backups.toast.actionFailed');
+		} finally {
+			deleteBusy = false;
+		}
+	}
+
+	async function copyLog(): Promise<void> {
+		const text = logLines.join('\n');
+		try {
+			if (navigator.clipboard?.writeText) {
+				await navigator.clipboard.writeText(text);
+			} else {
+				const area = document.createElement('textarea');
+				area.value = text;
+				area.style.position = 'fixed';
+				area.style.opacity = '0';
+				document.body.appendChild(area);
+				area.select();
+				document.execCommand('copy');
+				area.remove();
+			}
+			toast.success(i18n.t('backups.detail.log.copySuccess'));
+		} catch {
+			toast.error(i18n.t('backups.detail.log.copyFailed'));
+		}
+	}
+
+	function logLineClass(line: string): string {
+		if (line.includes('[ERR ]')) return 'text-rose-400';
+		if (line.includes('[ADD ]')) return 'text-emerald-400';
+		if (line.includes('[DONE]')) return 'text-sky-300';
+		if (line.includes('[STOP]')) return 'text-amber-300';
+		return 'text-zinc-400';
+	}
+
+	function nextRunText(record: BackupRecord): string {
+		if (!record.schedule?.enabled) return i18n.t('backups.detail.card.notScheduled');
+		if (pausedForSchedule) return i18n.t('backups.list.status.paused');
+		const effective = effectiveStatus(record);
+		if (effective === 'paused') return i18n.t('backups.list.status.paused');
+		if (!record.schedule.next_run_at) return i18n.t('backups.list.nextRunEmpty');
+		return formatRelativeTime(record.schedule.next_run_at, now, i18n.locale);
+	}
+
+	function nextRunSub(record: BackupRecord): string {
+		if (!record.schedule?.enabled) return i18n.t('backups.manualOnly');
+		if (pausedForSchedule || effectiveStatus(record) === 'paused') {
+			return i18n.t('backups.list.status.paused');
+		}
+		return record.schedule.timezone || 'UTC';
+	}
+
+	function deltaText(run: BackupRunRecord | null): string {
+		const added = run?.summary?.data_added;
+		if (typeof added !== 'number') return '—';
+		return i18n.t('backups.detail.card.delta', {
+			size: formatBytes(added, i18n.locale)
+		});
+	}
+</script>
+
+{#if loading}
+	<div class="rounded-2xl border border-border bg-card p-10 text-center text-sm text-muted-foreground">
+		{i18n.t('common.loading')}
+	</div>
+{:else if !backup}
+	<div class="space-y-4">
+		<Alert.Root
+			variant="destructive"
+			class="rounded-2xl border-rose-200 bg-rose-50 text-rose-800 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-200"
+		>
+			<Alert.Title>{i18n.t('backups.detail.notFoundTitle')}</Alert.Title>
+			<Alert.Description>
+				{error ?? i18n.t('backups.detail.notFoundDescription')}
+			</Alert.Description>
+		</Alert.Root>
+		<Button href="/backups" variant="outline" class="rounded-full">
+			{i18n.t('backups.detail.backToList')}
+		</Button>
+	</div>
+{:else}
+	<div class="space-y-6">
+		<Breadcrumb.Root>
+			<Breadcrumb.List>
+				<Breadcrumb.Item>
+					<Breadcrumb.Link href="/backups" class="text-xs">
+						{i18n.t('backups.detail.breadcrumbBack')}
+					</Breadcrumb.Link>
+				</Breadcrumb.Item>
+				<Breadcrumb.Separator />
+				<Breadcrumb.Item>
+					<Breadcrumb.Page class="text-xs font-medium text-foreground">
+						{backup.name}
+					</Breadcrumb.Page>
+				</Breadcrumb.Item>
+			</Breadcrumb.List>
+		</Breadcrumb.Root>
+
+		<div class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+			<div>
+				<div class="flex flex-wrap items-center gap-2.5">
+					<h1 class="text-2xl font-semibold tracking-tight">{backup.name}</h1>
+					<BackupStatusBadge status={displayStatus} />
+					{#if gitops}
+						<GitOpsBadge label={i18n.t('backups.config.gitopsBadge')} />
+					{/if}
+				</div>
+				<div class="mt-1.5 font-mono text-xs text-muted-foreground">
+					{backup.source_name} → {backup.repo_name} ·{' '}
+					{formatScheduleShort(backup.schedule, i18n.locale)}
+				</div>
+			</div>
+			<div class="flex flex-wrap items-center gap-2">
+				{#if isRunning}
+					<Button
+						class="rounded-full"
+						disabled={runningAction}
+						onclick={() => void stopRun()}
+					>
+						<SquareIcon class="size-3.5 fill-current" aria-hidden="true" />
+						{i18n.t('backups.detail.stopRun')}
+					</Button>
+				{:else}
+					<Button class="rounded-full" disabled={runningAction} onclick={() => void runNow()}>
+						<PlayIcon class="size-3.5 fill-current" aria-hidden="true" />
+						{i18n.t('backups.detail.runNow')}
+					</Button>
+				{/if}
+				<Button
+					href={`/backups/${encodeURIComponent(backup.id)}/config`}
+					variant="outline"
+					class="rounded-full bg-card"
+				>
+					<SlidersHorizontalIcon class="size-3.5" aria-hidden="true" />
+					{i18n.t('backups.detail.config')}
+				</Button>
+				{#if !gitops}
+					<Button
+						variant="outline"
+						class="rounded-full border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-300"
+						onclick={() => {
+							deleteError = null;
+							deleteOpen = true;
+						}}
+					>
+						<Trash2Icon class="size-3.5" aria-hidden="true" />
+						{i18n.t('backups.detail.delete')}
+					</Button>
+				{/if}
+			</div>
+		</div>
+
+		{#if isFailed && failedRun}
+			<div
+				class="flex flex-col gap-4 rounded-2xl border border-l-[3px] border-rose-200 border-l-rose-500 bg-rose-50/90 px-5 py-4 dark:border-rose-900/60 dark:border-l-rose-500 dark:bg-rose-950/35 sm:flex-row sm:items-center sm:justify-between"
+			>
+				<div class="flex items-start gap-3 text-xs">
+					<TriangleAlertIcon
+						class="mt-0.5 size-4 shrink-0 text-rose-600 dark:text-rose-400"
+						aria-hidden="true"
+					/>
+					<div>
+						<p class="font-semibold text-rose-800 dark:text-rose-300">
+							{i18n.t('backups.detail.failureTitle')} ·{' '}
+							<span class="tabular-nums">
+								{formatLocalShort(
+									failedRun.finished_at ?? failedRun.started_at,
+									i18n.locale,
+									backup.schedule?.timezone
+								)}
+							</span>
+						</p>
+						<p class="mt-0.5 font-mono text-rose-700 dark:text-rose-400">
+							{failedRun.error ?? i18n.t('common.unknown')}
+						</p>
+					</div>
+				</div>
+				<Button
+					size="sm"
+					class="shrink-0 self-start rounded-full bg-rose-600 text-white hover:bg-rose-700 sm:self-auto"
+					disabled={runningAction}
+					onclick={() => void runNow()}
+				>
+					<RotateCcwIcon class="size-3.5" aria-hidden="true" />
+					{i18n.t('backups.detail.retryNow')}
+				</Button>
+			</div>
+		{/if}
+
+		<div class="grid grid-cols-1 gap-4 sm:grid-cols-3">
+			<div class="rounded-2xl border border-border bg-card p-5">
+				<p class="text-xs text-muted-foreground">{i18n.t('backups.detail.card.lastRun')}</p>
+				{#if latestRun}
+					<div class="mt-2 flex flex-wrap items-center gap-2">
+						<BackupStatusBadge status={displayStatus} />
+						<span class="text-xs tabular-nums text-muted-foreground">
+							{formatRelativeTime(latestRun.finished_at ?? latestRun.started_at, now, i18n.locale)}
+						</span>
+					</div>
+					<p class="mt-2 text-xs tabular-nums text-muted-foreground">
+						<span class="font-mono">
+							{formatDuration(latestRun.duration_ms, i18n.locale)}
+						</span>
+						· <span class="font-mono">{deltaText(latestRun)}</span>
+					</p>
+				{:else}
+					<p class="mt-2 text-sm text-muted-foreground">
+						{i18n.t('backups.detail.card.neverRun')}
+					</p>
+				{/if}
+			</div>
+
+			<div class="rounded-2xl border border-border bg-card p-5">
+				<p class="text-xs text-muted-foreground">{i18n.t('backups.detail.card.snapshotSize')}</p>
+				{#if backup.last_snapshot}
+					<p class="mt-2 font-mono text-xl font-semibold tabular-nums">
+						{formatBytes(backup.last_snapshot.size_bytes, i18n.locale)}
+					</p>
+					<p class="mt-1 text-xs tabular-nums text-muted-foreground">
+						{i18n.t('backups.detail.card.files', {
+							n: formatNumber(backup.last_snapshot.files, i18n.locale)
+						})}
+					</p>
+				{:else}
+					<p class="mt-2 text-sm text-muted-foreground">
+						{i18n.t('backups.detail.card.noSnapshot')}
+					</p>
+				{/if}
+			</div>
+
+			<div class="rounded-2xl border border-border bg-card p-5">
+				<p class="text-xs text-muted-foreground">
+					{i18n.t('backups.detail.card.nextScheduled')}
+				</p>
+				<p class="mt-2 text-xl font-semibold tabular-nums">{nextRunText(backup)}</p>
+				<p class="mt-1 truncate font-mono text-xs text-muted-foreground">
+					{nextRunSub(backup)}
+				</p>
+			</div>
+		</div>
+
+		<div
+			class="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border bg-card px-5 py-3.5"
+		>
+			<div class="flex flex-wrap items-center gap-2 font-mono text-xs">
+				<a
+					href="/sources"
+					class="inline-flex items-center gap-1 rounded-full border border-border bg-muted px-3 py-1 font-medium transition-colors hover:bg-muted/70"
+				>
+					{i18n.t('backups.detail.strip.source', { name: backup.source_name })}
+					<ArrowUpRightIcon class="size-3 text-muted-foreground" aria-hidden="true" />
+				</a>
+				<ArrowRightIcon class="size-3.5 text-muted-foreground" aria-hidden="true" />
+				<a
+					href="/repositories"
+					class="inline-flex items-center gap-1 rounded-full border border-border bg-muted px-3 py-1 font-medium transition-colors hover:bg-muted/70"
+				>
+					{i18n.t('backups.detail.strip.repo', { name: backup.repo_name })}
+					<ArrowUpRightIcon class="size-3 text-muted-foreground" aria-hidden="true" />
+				</a>
+			</div>
+			<div class="flex flex-wrap items-center gap-1.5 font-mono text-[11px]">
+				<span class="rounded-full border border-border bg-muted/50 px-2.5 py-1 text-muted-foreground">
+					{i18n.t('backups.detail.strip.timezone', {
+						timezone: backup.schedule?.timezone || 'UTC'
+					})}
+				</span>
+				<span class="rounded-full border border-border bg-muted/50 px-2.5 py-1 text-muted-foreground">
+					{i18n.t('backups.detail.strip.overlap', {
+						policy: backup.schedule?.overlap_policy ?? 'skip'
+					})}
+				</span>
+				<span class="rounded-full border border-border bg-muted/50 px-2.5 py-1 font-sans text-muted-foreground">
+					{retentionShortSummary(backup.retention, i18n.locale)}
+				</span>
+				{#each backup.tags as tag (tag)}
+					<span class="rounded-full border border-border bg-muted px-2.5 py-1 text-foreground">
+						#{tag}
+					</span>
+				{/each}
+			</div>
+		</div>
+
+		<div class="space-y-3 rounded-2xl border border-border bg-card p-5">
+			<div class="flex flex-wrap items-center justify-between gap-2">
+				<div class="flex items-center gap-2">
+					<h2 class="text-sm font-semibold">{i18n.t('backups.detail.log.title')}</h2>
+					{#if latestRun}
+						<span
+							class={cn(
+								'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium',
+								logLive
+									? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800/60 dark:bg-emerald-950/40 dark:text-emerald-300'
+									: 'border-border bg-muted/60 text-muted-foreground'
+							)}
+						>
+							<i
+								class={cn(
+									'inline-block size-1.5 rounded-full bg-current',
+									logLive && 'animate-pulse'
+								)}
+								aria-hidden="true"
+							></i>
+							{logLive
+								? i18n.t('backups.detail.log.live')
+								: i18n.t('backups.detail.log.historical')}
+						</span>
+					{/if}
+				</div>
+				<Button
+					variant="outline"
+					size="sm"
+					class="rounded-full bg-card"
+					disabled={!latestRun}
+					onclick={() => void copyLog()}
+				>
+					<CopyIcon class="size-3" aria-hidden="true" />
+					{i18n.t('backups.detail.log.copy')}
+				</Button>
+			</div>
+			<div
+				class="max-h-80 overflow-auto rounded-2xl border border-zinc-800 bg-zinc-950 p-4 font-mono text-[11px] leading-relaxed text-zinc-200"
+			>
+				{#if logLines.length > 0}
+					{#each logLines as line, index (index)}
+						<div class={cn('whitespace-pre', logLineClass(line))}>{line}</div>
+					{/each}
+				{:else}
+					<p class="text-zinc-500">
+						{logLoading ? i18n.t('common.loading') : i18n.t('backups.detail.log.empty')}
+					</p>
+				{/if}
+			</div>
+		</div>
+
+		<div class="overflow-hidden rounded-2xl border border-border bg-card">
+			<div class="flex items-center justify-between border-b border-border px-5 py-4">
+				<h2 class="text-sm font-semibold">{i18n.t('backups.detail.snapshots.title')}</h2>
+				<span class="text-xs tabular-nums text-muted-foreground">
+					{backup.snapshots.length}
+				</span>
+			</div>
+			{#if backup.snapshots.length === 0}
+				<div class="px-5 py-8 text-center text-sm text-muted-foreground">
+					{i18n.t('backups.detail.snapshots.empty')}
+				</div>
+			{:else}
+				<div class="divide-y divide-border/80">
+					{#each backup.snapshots as snapshot (snapshot.id)}
+						<div
+							class="flex flex-col gap-2 px-5 py-3.5 text-xs sm:flex-row sm:items-center sm:justify-between"
+						>
+							<div class="flex flex-wrap items-center gap-2.5">
+								<span class="font-mono font-medium">#{snapshot.short_id}</span>
+								<span
+									class="tabular-nums text-muted-foreground"
+									title={formatExactTooltip(snapshot.time, i18n.locale)}
+								>
+									{formatRelativeTime(snapshot.time, now, i18n.locale)}
+								</span>
+								{#each snapshot.tags as tag (tag)}
+									<span
+										class="rounded-full border border-border bg-muted px-2 py-0.5 font-mono text-[10px] text-muted-foreground"
+									>
+										{tag}
+									</span>
+								{/each}
+							</div>
+							<div class="flex flex-wrap items-center gap-3 tabular-nums">
+								<span class="text-muted-foreground">
+									{i18n.t('backups.detail.snapshots.files', {
+										n: formatNumber(snapshot.files, i18n.locale)
+									})}
+								</span>
+								<span class="font-mono font-medium">
+									{formatBytes(snapshot.size_bytes, i18n.locale)}
+								</span>
+								<span
+									class="rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 font-mono text-[11px] text-emerald-700 dark:border-emerald-800/60 dark:bg-emerald-950/40 dark:text-emerald-300"
+								>
+									{i18n.t('backups.detail.snapshots.added', { n: snapshot.added })}
+								</span>
+								<span
+									class="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 font-mono text-[11px] text-amber-700 dark:border-amber-800/60 dark:bg-amber-950/40 dark:text-amber-300"
+								>
+									{i18n.t('backups.detail.snapshots.modified', { n: snapshot.modified })}
+								</span>
+							</div>
+						</div>
+					{/each}
+				</div>
+			{/if}
+		</div>
+	</div>
+
+	<DeleteBackupConfirm
+		bind:open={deleteOpen}
+		name={backup.name}
+		busy={deleteBusy}
+		error={deleteError}
+		onConfirm={confirmDelete}
+	/>
+{/if}

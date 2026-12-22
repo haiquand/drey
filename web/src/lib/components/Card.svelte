@@ -1,5 +1,6 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
+	import { Card as UICard } from '$lib/components/ui/card';
 	import { cn } from '$lib/utils';
 
 	interface Props {
@@ -9,11 +10,6 @@
 	let { class: className = '', children }: Props = $props();
 </script>
 
-<div
-	class={cn(
-		'rounded-2xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900',
-		className
-	)}
->
+<UICard class={cn('gap-0 rounded-2xl', className)}>
 	{@render children?.()}
-</div>
+</UICard>
