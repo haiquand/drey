@@ -429,7 +429,9 @@ func TestDreySmoke(t *testing.T) {
 		firstRun = startBackup(t, server, backupRecord.ID)
 		requireTerminalEvent(t, server.streamRunEvents(t, firstRun.ID), firstRun.ID, "run.completed")
 
-		firstRun = getRun(t, server, firstRun.ID)
+		// The SSE terminal event can arrive before finishRun persists the
+		// terminal row, so poll until the run leaves the running state.
+		firstRun = waitForRunTerminal(t, server, firstRun.ID)
 		requireCompletedRun(t, firstRun)
 		if firstRun.SnapshotID == "" {
 			t.Fatal("first backup run has no snapshot id")
@@ -468,7 +470,8 @@ func TestDreySmoke(t *testing.T) {
 		secondRun = startBackup(t, server, backupRecord.ID)
 		requireTerminalEvent(t, server.streamRunEvents(t, secondRun.ID), secondRun.ID, "run.completed")
 
-		secondRun = getRun(t, server, secondRun.ID)
+		// Same SSE-before-persist race as the first backup: wait for the row.
+		secondRun = waitForRunTerminal(t, server, secondRun.ID)
 		requireCompletedRun(t, secondRun)
 		if secondRun.SnapshotID == "" {
 			t.Fatal("second backup run has no snapshot id")

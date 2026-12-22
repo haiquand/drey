@@ -564,7 +564,9 @@ hooks:
 
 		firstRun := startBackup(t, server, createdBackup.ID)
 		requireTerminalEvent(t, server.streamRunEvents(t, firstRun.ID), firstRun.ID, "run.completed")
-		finished := getRun(t, server, firstRun.ID)
+		// EventBus publishes the SSE terminal event slightly before finishRun
+		// persists the terminal row; poll instead of reading it immediately.
+		finished := waitForRunTerminal(t, server, firstRun.ID)
 		requireCompletedRun(t, finished)
 
 		resticEnv := resticPasswordEnv(t, repoSecret)
