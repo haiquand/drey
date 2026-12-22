@@ -15,7 +15,7 @@
 	import * as Tooltip from '$lib/components/ui/tooltip';
 	import * as Alert from '$lib/components/ui/alert';
 	import { i18n } from '$lib/i18n/index.svelte';
-	import { mockBackupsApi as api } from '$lib/mock/backups';
+	import { backupsV3Api as api } from '$lib/backups/v3/client';
 	import {
 		isGitOpsManaged,
 		type BackupDisplayStatus,

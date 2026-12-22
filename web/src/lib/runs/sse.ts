@@ -138,20 +138,17 @@ export interface StreamRunEventsOptions {
  */
 export async function streamRunEvents(options: StreamRunEventsOptions): Promise<void> {
 	const token = options.token?.trim();
-	if (!token) {
-		throw new RunStreamError('Sign in again to stream run events.');
-	}
 	const fetchImpl = options.fetchImpl ?? fetch;
 	const url = runEventsUrl(options.runID, options.baseUrl);
+	const headers: Record<string, string> = { Accept: 'text/event-stream' };
+	if (token) headers.Authorization = `Bearer ${token}`;
 
 	let response: Response;
 	try {
 		response = await fetchImpl(url, {
 			method: 'GET',
-			headers: {
-				Accept: 'text/event-stream',
-				Authorization: `Bearer ${token}`
-			},
+			headers,
+			credentials: 'include',
 			signal: options.signal
 		});
 	} catch (error) {

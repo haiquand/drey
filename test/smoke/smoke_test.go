@@ -59,6 +59,7 @@ type stateResponse struct {
 	Version            versionInfo    `json:"version"`
 	DefaultRepoDir     string         `json:"default_repo_dir"`
 	DefaultTimezone    string         `json:"default_timezone"`
+	BackupsPaused      bool           `json:"backups_paused"`
 	Repositories       []repository   `json:"repositories"`
 	Backups            []backup       `json:"backups"`
 	Counts             stateCounts    `json:"counts"`

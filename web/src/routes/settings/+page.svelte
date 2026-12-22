@@ -6,7 +6,7 @@
 	import LanguageToggle from '$lib/components/LanguageToggle.svelte';
 	import ThemeToggle from '$lib/components/ThemeToggle.svelte';
 	import { i18n } from '$lib/i18n/index.svelte';
-	import { mockBackupsApi as api } from '$lib/mock/backups';
+	import { backupsV3Api as api } from '$lib/backups/v3/client';
 
 	let version = $state('v0.0.1');
 	let loading = $state(true);

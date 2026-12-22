@@ -1,8 +1,8 @@
 /**
  * Frozen frontend view-model contract for Backups V3.
  *
- * Wave 1B uses the isolated mock implementation in `$lib/mock`; Wave 2 swaps
- * these adapters to the generated OpenAPI client without changing the pages.
+ * Pages consume the generated OpenAPI adapter in `./client`; the isolated mock
+ * remains only for unit tests.
  */
 
 export type OverlapPolicy = 'skip' | 'queue';

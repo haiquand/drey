@@ -9,7 +9,8 @@ export function setUnauthorizedHandler(handler: (() => void) | undefined): void 
 }
 
 export const api = createClient<paths>({
-	baseUrl: import.meta.env?.VITE_API_BASE_URL ?? ''
+	baseUrl: import.meta.env?.VITE_API_BASE_URL ?? '',
+	credentials: 'include'
 });
 
 api.use({
@@ -20,10 +21,15 @@ api.use({
 		}
 		return request;
 	},
-	onResponse({ response }) {
+	onResponse({ request, response }) {
 		if (response.status === 401) {
-			clearStoredToken();
-			unauthorizedHandler?.();
+			const url = response.url || request.url;
+			// A 401 from the login endpoint is an expected bad-credentials
+			// response, not an expired session.
+			if (!/\/api\/v1\/auth\/login(?:$|[?#])/.test(url)) {
+				clearStoredToken();
+				unauthorizedHandler?.();
+			}
 		}
 		return response;
 	}
