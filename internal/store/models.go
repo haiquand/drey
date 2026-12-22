@@ -247,6 +247,7 @@ type Backup struct {
 	RepoID    string
 	SourceID  string
 	AgentID   string
+	ManagedBy string
 	Sources   []string
 	Excludes  []string
 	Tags      []string
@@ -262,6 +263,7 @@ type CreateBackupParams struct {
 	RepoID    string
 	SourceID  string
 	AgentID   string
+	ManagedBy string
 	Sources   []string
 	Excludes  []string
 	Tags      []string
@@ -277,6 +279,7 @@ type UpdateBackupParams struct {
 	RepoID    *string
 	SourceID  *string
 	AgentID   *string
+	ManagedBy *string
 	Sources   *[]string
 	Excludes  *[]string
 	Tags      *[]string

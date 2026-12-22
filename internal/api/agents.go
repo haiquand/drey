@@ -218,6 +218,13 @@ func (s *Server) createAgent(ctx context.Context, in *createAgentInput) (*agentO
 	if err != nil {
 		return nil, apiError(err)
 	}
+	s.recordAdminAudit(ctx, "agent.create", "agent", agent.ID, agent.Name, map[string]any{
+		"name":         agent.Name,
+		"hostname":     agent.Hostname,
+		"os":           agent.OS,
+		"arch":         agent.Arch,
+		"token_prefix": agent.TokenPrefix,
+	})
 	response := s.toAgentResponse(agent)
 	response.Token = plaintext
 	return &agentOutput{Body: response}, nil
@@ -232,12 +239,19 @@ func (s *Server) getAgent(ctx context.Context, in *agentIDInput) (*agentOutput, 
 }
 
 func (s *Server) deleteAgent(ctx context.Context, in *agentIDInput) (*deleteOutput, error) {
+	agent, err := s.store.GetAgentByID(ctx, in.AgentID)
+	if err != nil {
+		return nil, apiError(err)
+	}
 	if err := s.store.DeleteAgent(ctx, in.AgentID); err != nil {
 		return nil, apiError(err)
 	}
 	if s.agents != nil {
 		s.agents.DisconnectAgent(in.AgentID, "agent deleted")
 	}
+	s.recordAdminAudit(ctx, "agent.delete", "agent", agent.ID, agent.Name, map[string]any{
+		"name": agent.Name,
+	})
 	return &deleteOutput{}, nil
 }
 
@@ -252,6 +266,9 @@ func (s *Server) revokeAgent(ctx context.Context, in *agentIDInput) (*agentOutpu
 	if err != nil {
 		return nil, apiError(err)
 	}
+	s.recordAdminAudit(ctx, "agent.revoke", "agent", agent.ID, agent.Name, map[string]any{
+		"name": agent.Name,
+	})
 	return &agentOutput{Body: s.toAgentResponse(agent)}, nil
 }
 
@@ -271,10 +288,12 @@ func (s *Server) listAgentGrants(ctx context.Context, in *agentIDInput) (*grantL
 }
 
 func (s *Server) upsertAgentGrant(ctx context.Context, in *upsertGrantInput) (*grantOutput, error) {
-	if _, err := s.store.GetAgentByID(ctx, in.AgentID); err != nil {
+	agent, err := s.store.GetAgentByID(ctx, in.AgentID)
+	if err != nil {
 		return nil, apiError(err)
 	}
-	if _, err := s.store.GetRepository(ctx, in.RepoID); err != nil {
+	repository, err := s.store.GetRepository(ctx, in.RepoID)
+	if err != nil {
 		return nil, apiError(err)
 	}
 	permission := store.GrantPermission(strings.TrimSpace(in.Body.Permission))
@@ -292,11 +311,20 @@ func (s *Server) upsertAgentGrant(ctx context.Context, in *upsertGrantInput) (*g
 	if err != nil {
 		return nil, apiError(err)
 	}
+	s.recordAdminAudit(ctx, "grant.upsert", "agent_grant", in.AgentID+":"+in.RepoID, repository.Name, map[string]any{
+		"grant_id":   grant.ID,
+		"agent_id":   in.AgentID,
+		"agent_name": agent.Name,
+		"repo_id":    in.RepoID,
+		"repo_name":  repository.Name,
+		"permission": string(permission),
+	})
 	return &grantOutput{Body: toGrantResponse(grant)}, nil
 }
 
 func (s *Server) deleteAgentGrant(ctx context.Context, in *grantIDInput) (*deleteOutput, error) {
-	if _, err := s.store.GetAgentByID(ctx, in.AgentID); err != nil {
+	agent, err := s.store.GetAgentByID(ctx, in.AgentID)
+	if err != nil {
 		return nil, apiError(err)
 	}
 	if err := s.store.DeleteGrant(ctx, in.AgentID, in.RepoID); err != nil {
@@ -305,6 +333,11 @@ func (s *Server) deleteAgentGrant(ctx context.Context, in *grantIDInput) (*delet
 		}
 		return nil, apiError(err)
 	}
+	s.recordAdminAudit(ctx, "grant.delete", "agent_grant", in.AgentID+":"+in.RepoID, in.RepoID, map[string]any{
+		"agent_id":   in.AgentID,
+		"agent_name": agent.Name,
+		"repo_id":    in.RepoID,
+	})
 	return &deleteOutput{}, nil
 }
 

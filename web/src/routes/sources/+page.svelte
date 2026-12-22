@@ -1,12 +1,20 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import CopyButton from '$lib/components/CopyButton.svelte';
+	import DetachConfirmDialog from '$lib/components/DetachConfirmDialog.svelte';
 	import EntityYamlDialog from '$lib/components/EntityYamlDialog.svelte';
+	import ManagedByBadge from '$lib/components/ManagedByBadge.svelte';
 	import * as Alert from '$lib/components/ui/alert';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
 	import * as Card from '$lib/components/ui/card';
 	import { createSourcesApi } from '$lib/sources/client';
+	import { createSyncsApi } from '$lib/syncs/client';
+	import {
+		describeError as describeSyncError,
+		gitManagedTitle,
+		isGitManaged
+	} from '$lib/syncs/flow';
 	import {
 		createSource,
 		createSourcesState,
@@ -23,6 +31,7 @@
 	import SourceFormDialog from './SourceFormDialog.svelte';
 
 	const client = createSourcesApi();
+	const syncClient = createSyncsApi();
 	const sourceState = $state<SourcesState>(createSourcesState());
 	const selected = $derived(selectedSource(sourceState));
 
@@ -34,6 +43,10 @@
 	let yamlDialogOpen = $state(false);
 	let yamlDialogMode = $state<'view' | 'edit' | 'import'>('import');
 	let yamlTarget = $state<Source | null>(null);
+	let detachOpen = $state(false);
+	let detachTarget = $state<Source | null>(null);
+	let detachBusy = $state(false);
+	let detachError = $state<string | null>(null);
 
 	onMount(() => {
 		void loadSources(sourceState, client);
@@ -103,6 +116,28 @@
 		sourceState.selectedId = id;
 		sourceState.error = null;
 		sourceState.deleteConflict = false;
+	}
+
+	function requestDetach(source: Source): void {
+		detachError = null;
+		detachTarget = source;
+		detachOpen = true;
+	}
+
+	async function confirmDetach(): Promise<void> {
+		if (!detachTarget) return;
+		detachBusy = true;
+		detachError = null;
+		try {
+			await syncClient.detachSource(detachTarget.id);
+			detachTarget = null;
+			detachOpen = false;
+			await loadSources(sourceState, client);
+		} catch (error) {
+			detachError = describeSyncError(error);
+		} finally {
+			detachBusy = false;
+		}
 	}
 </script>
 
@@ -174,8 +209,9 @@
 								<p class="mt-1 truncate text-xs text-slate-500 dark:text-slate-400">
 									{(source.paths ?? [])[0] ?? 'No paths configured'}
 								</p>
-								<p class="mt-1 truncate text-xs text-slate-500 dark:text-slate-400">
+								<p class="mt-1 flex flex-wrap items-center gap-1 text-xs text-slate-500 dark:text-slate-400">
 									managed by {source.managed_by}
+									<ManagedByBadge managedBy={source.managed_by} />
 								</p>
 							</button>
 							<div class="flex shrink-0 flex-col gap-1 p-2">
@@ -189,10 +225,23 @@
 								<Button
 									variant="outline"
 									size="sm"
+									disabled={isGitManaged(source.managed_by)}
+									title={isGitManaged(source.managed_by)
+										? gitManagedTitle(source.managed_by)
+										: 'Edit source YAML'}
 									onclick={() => openYamlDialog(source, 'edit')}
 								>
 									Edit YAML
 								</Button>
+								{#if isGitManaged(source.managed_by)}
+									<Button
+										variant="secondary"
+										size="sm"
+										onclick={() => requestDetach(source)}
+									>
+										Detach to UI
+									</Button>
+								{/if}
 							</div>
 						</li>
 					{/each}
@@ -213,8 +262,31 @@
 								</Card.Description>
 							</div>
 							<div class="flex flex-wrap gap-2">
-								<Button variant="outline" size="sm" onclick={() => openEdit(selected)}>Edit</Button>
-								<Button variant="destructive" size="sm" onclick={() => requestDelete(selected)}>
+								{#if isGitManaged(selected.managed_by)}
+									<Button variant="secondary" size="sm" onclick={() => requestDetach(selected)}>
+										Detach to UI
+									</Button>
+								{/if}
+								<Button
+									variant="outline"
+									size="sm"
+									disabled={isGitManaged(selected.managed_by)}
+									title={isGitManaged(selected.managed_by)
+										? gitManagedTitle(selected.managed_by)
+										: 'Edit source'}
+									onclick={() => openEdit(selected)}
+								>
+									Edit
+								</Button>
+								<Button
+									variant="destructive"
+									size="sm"
+									disabled={isGitManaged(selected.managed_by)}
+									title={isGitManaged(selected.managed_by)
+										? gitManagedTitle(selected.managed_by)
+										: 'Delete source'}
+									onclick={() => requestDelete(selected)}
+								>
 									Delete
 								</Button>
 							</div>
@@ -255,6 +327,7 @@
 						</div>
 						<div class="flex flex-wrap gap-2 text-xs text-slate-500 dark:text-slate-400">
 							<Badge variant="secondary">managed by {selected.managed_by}</Badge>
+							<ManagedByBadge managedBy={selected.managed_by} />
 							<span>Updated {selected.updated_at}</span>
 						</div>
 					</Card.Content>
@@ -288,6 +361,16 @@
 	entityId={yamlTarget?.id ?? null}
 	entityName={yamlTarget?.name ?? null}
 	onSaved={refreshAfterYaml}
+/>
+
+<DetachConfirmDialog
+	bind:open={detachOpen}
+	entityKind="source"
+	entityName={detachTarget?.name ?? ''}
+	managedBy={detachTarget?.managed_by ?? ''}
+	busy={detachBusy}
+	error={detachError}
+	onConfirm={confirmDetach}
 />
 
 <ConfirmDialog

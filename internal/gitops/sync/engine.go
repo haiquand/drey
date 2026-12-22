@@ -1,0 +1,217 @@
+package sync
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	stdsync "sync"
+	"time"
+
+	"github.com/haiquand/drey/internal/core"
+	"github.com/haiquand/drey/internal/gitops/git"
+	"github.com/haiquand/drey/internal/gitops/sops"
+	"github.com/haiquand/drey/internal/store"
+)
+
+// Puller fetches a sync's Git working tree. *git.Puller satisfies it; tests can
+// inject a local-directory implementation.
+type Puller interface {
+	Sync(ctx context.Context, req git.PullRequest) (git.PullResult, error)
+}
+
+// RepoInitFunc initializes a restic repository at repo.Location using the
+// transient plaintext repo.Password. Wave 3 wires this to core.Runner.Init.
+type RepoInitFunc func(ctx context.Context, repo core.Repository) error
+
+// RepoVerifyFunc verifies an existing restic repository password. Wave 3 wires
+// this to core.Runner.VerifyExisting.
+type RepoVerifyFunc func(ctx context.Context, repo core.Repository) error
+
+// RepoChangedFunc is invoked after a repository is created, updated or
+// detached so callers can invalidate snapshot caches. repoID is the deleted or
+// mutated repository's id; it remains valid after deletion when looking up the
+// repository by name would no longer work.
+type RepoChangedFunc func(ctx context.Context, repoName, repoID string)
+
+// ScheduleChangedFunc is invoked after backups or jobs change so callers can
+// reload the cron scheduler.
+type ScheduleChangedFunc func(ctx context.Context)
+
+// Engine computes plans and applies GitOps convergence for git_syncs.
+type Engine struct {
+	store *store.Store
+	now   func() time.Time
+
+	puller               Puller
+	dataDir              string
+	allowInitNonEmptyDir bool
+	sopsOptions          sops.Options
+	repoInitializer      RepoInitFunc
+	repoVerifier         RepoVerifyFunc
+	onRepoChanged        RepoChangedFunc
+	onScheduleChanged    ScheduleChangedFunc
+
+	locksMu stdsync.Mutex
+	locks   map[string]*stdsync.Mutex
+}
+
+// Option customises an Engine.
+type Option func(*Engine)
+
+// WithPuller sets the Git puller implementation.
+func WithPuller(puller Puller) Option {
+	return func(e *Engine) { e.puller = puller }
+}
+
+// WithDataDir configures a default *git.Puller rooted at dataDir when no
+// explicit puller is supplied.
+func WithDataDir(dataDir string) Option {
+	return func(e *Engine) { e.dataDir = dataDir }
+}
+
+// WithAllowInitNonEmptyDir controls whether non-empty non-restic repository
+// directories may be initialized after exact repository-name confirmation.
+func WithAllowInitNonEmptyDir(allow bool) Option {
+	return func(e *Engine) { e.allowInitNonEmptyDir = allow }
+}
+
+// WithSopsOptions configures sops execution and environment lookup.
+func WithSopsOptions(opts sops.Options) Option {
+	return func(e *Engine) { e.sopsOptions = opts }
+}
+
+// WithRepoInitializer configures restic init for newly initialized local or
+// REST repositories.
+func WithRepoInitializer(fn RepoInitFunc) Option {
+	return func(e *Engine) { e.repoInitializer = fn }
+}
+
+// WithRepoVerifier configures password verification for attached local restic
+// repositories.
+func WithRepoVerifier(fn RepoVerifyFunc) Option {
+	return func(e *Engine) { e.repoVerifier = fn }
+}
+
+// WithOnRepoChanged registers a repository mutation callback.
+func WithOnRepoChanged(fn RepoChangedFunc) Option {
+	return func(e *Engine) { e.onRepoChanged = fn }
+}
+
+// WithOnScheduleChanged registers a backup/job schedule mutation callback.
+func WithOnScheduleChanged(fn ScheduleChangedFunc) Option {
+	return func(e *Engine) { e.onScheduleChanged = fn }
+}
+
+// WithClock replaces the time source (useful for deterministic tests).
+func WithClock(now func() time.Time) Option {
+	return func(e *Engine) {
+		if now != nil {
+			e.now = now
+		}
+	}
+}
+
+// New creates a GitOps sync engine backed by st.
+func New(st *store.Store, opts ...Option) (*Engine, error) {
+	return NewEngine(st, opts...)
+}
+
+// NewEngine creates a GitOps sync engine backed by st.
+func NewEngine(st *store.Store, opts ...Option) (*Engine, error) {
+	if st == nil {
+		return nil, errors.New("gitops sync: store is required")
+	}
+	engine := &Engine{
+		store: st,
+		now:   time.Now,
+		locks: make(map[string]*stdsync.Mutex),
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(engine)
+		}
+	}
+	if engine.puller == nil && strings.TrimSpace(engine.dataDir) != "" {
+		engine.puller = git.NewPuller(engine.dataDir)
+	}
+	return engine, nil
+}
+
+func (e *Engine) lockFor(syncID string) *stdsync.Mutex {
+	e.locksMu.Lock()
+	defer e.locksMu.Unlock()
+	if e.locks == nil {
+		e.locks = make(map[string]*stdsync.Mutex)
+	}
+	lock := e.locks[syncID]
+	if lock == nil {
+		lock = &stdsync.Mutex{}
+		e.locks[syncID] = lock
+	}
+	return lock
+}
+
+func (e *Engine) timestamp() time.Time {
+	if e.now != nil {
+		return e.now().UTC()
+	}
+	return time.Now().UTC()
+}
+
+func (e *Engine) loadSync(ctx context.Context, syncID string) (*store.GitSync, error) {
+	id := strings.TrimSpace(syncID)
+	if id == "" {
+		return nil, fmt.Errorf("%w: sync id must not be empty", ErrValidation)
+	}
+	cfg, err := e.store.GetGitSyncByID(ctx, id)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, fmt.Errorf("gitops sync: sync %q: %w", id, store.ErrNotFound)
+		}
+		return nil, err
+	}
+	return cfg, nil
+}
+
+func (e *Engine) persistSyncState(ctx context.Context, cfg *store.GitSync, params store.UpdateGitSyncParams) error {
+	if _, err := e.store.UpdateGitSync(ctx, cfg.ID, params); err != nil {
+		return fmt.Errorf("gitops sync: persist sync state: %w", err)
+	}
+	return nil
+}
+
+func (e *Engine) recordAudit(ctx context.Context, cfg *store.GitSync, action, trigger, actor string, status store.AuditStatus, detail map[string]any, errorMsg string, durationMs int64) error {
+	if detail == nil {
+		detail = map[string]any{}
+	}
+	if durationMs < 0 {
+		durationMs = 0
+	}
+	if _, err := e.store.RecordAudit(ctx, store.RecordAuditParams{
+		Actor:        defaultActor(actor, cfg),
+		Action:       action,
+		ResourceType: "git_sync",
+		ResourceID:   cfg.ID,
+		ResourceName: cfg.Name,
+		Trigger:      trigger,
+		Status:       status,
+		Detail:       detail,
+		ErrorMsg:     strings.TrimSpace(errorMsg),
+		DurationMs:   durationMs,
+	}); err != nil {
+		return fmt.Errorf("gitops sync: record %s audit: %w", action, err)
+	}
+	return nil
+}
+
+func countDetail(counts PlanCounts) map[string]any {
+	return map[string]any{
+		"create":    counts.Create,
+		"update":    counts.Update,
+		"delete":    counts.Delete,
+		"conflict":  counts.Conflict,
+		"warning":   counts.Warning,
+		"unchanged": counts.Unchanged,
+	}
+}

@@ -252,6 +252,7 @@ type hookResponse struct {
 	Config    map[string]any `json:"config"`
 	HasSecret bool           `json:"has_secret"`
 	Enabled   bool           `json:"enabled"`
+	ManagedBy string         `json:"managed_by"`
 	CreatedAt time.Time      `json:"created_at"`
 	UpdatedAt time.Time      `json:"updated_at"`
 }
@@ -261,19 +262,21 @@ type hookListResponse struct {
 }
 
 type createHookRequest struct {
-	Name    string         `json:"name"`
-	Type    string         `json:"type"`
-	Config  map[string]any `json:"config"`
-	Secret  *string        `json:"secret,omitempty"`
-	Enabled *bool          `json:"enabled,omitempty"`
+	Name      string         `json:"name"`
+	Type      string         `json:"type"`
+	Config    map[string]any `json:"config"`
+	Secret    *string        `json:"secret,omitempty"`
+	Enabled   *bool          `json:"enabled,omitempty"`
+	ManagedBy string         `json:"managed_by,omitempty"`
 }
 
 type updateHookRequest struct {
-	Name    *string         `json:"name,omitempty"`
-	Type    *string         `json:"type,omitempty"`
-	Config  *map[string]any `json:"config,omitempty"`
-	Secret  *string         `json:"secret,omitempty"`
-	Enabled *bool           `json:"enabled,omitempty"`
+	Name      *string         `json:"name,omitempty"`
+	Type      *string         `json:"type,omitempty"`
+	Config    *map[string]any `json:"config,omitempty"`
+	Secret    *string         `json:"secret,omitempty"`
+	Enabled   *bool           `json:"enabled,omitempty"`
+	ManagedBy *string         `json:"managed_by,omitempty"`
 }
 
 type hookTestResponse struct {
@@ -284,7 +287,8 @@ type hookTestResponse struct {
 func toHookResponse(hook *store.Hook) hookResponse {
 	return hookResponse{
 		ID: hook.ID, Name: hook.Name, Type: string(hook.Type), Config: hook.Config,
-		HasSecret: hook.HasSecret, Enabled: hook.Enabled, CreatedAt: hook.CreatedAt, UpdatedAt: hook.UpdatedAt,
+		HasSecret: hook.HasSecret, Enabled: hook.Enabled, ManagedBy: hook.ManagedBy,
+		CreatedAt: hook.CreatedAt, UpdatedAt: hook.UpdatedAt,
 	}
 }
 

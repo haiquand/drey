@@ -267,14 +267,14 @@ func TestNewMuxMountsRESTAPIAndSPASeparately(t *testing.T) {
 	})
 	mux := newMux(apiHandler, restHandler, spaHandler)
 
-	for _, path := range []string{"/healthz", "/api/v1/version", "/openapi.json", "/docs", "/schemas/example"} {
+	for _, path := range []string{"/healthz", "/api/v1/version", "/openapi.json", "/docs", "/schemas/example", "/hooks/github/sync/demo"} {
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
 		if rec.Code != http.StatusOK || !strings.HasPrefix(rec.Body.String(), "api:") {
 			t.Fatalf("%s was not routed to the API: %d %q", path, rec.Code, rec.Body.String())
 		}
 	}
-	for _, path := range []string{"/", "/repositories", "/runs"} {
+	for _, path := range []string{"/", "/repositories", "/runs", "/hooks", "/hooks/"} {
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
 		if rec.Code != http.StatusOK || !strings.HasPrefix(rec.Body.String(), "spa:") {
@@ -282,12 +282,17 @@ func TestNewMuxMountsRESTAPIAndSPASeparately(t *testing.T) {
 		}
 	}
 	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/hooks/github/sync/test", nil))
+	if rec.Code != http.StatusOK || !strings.HasPrefix(rec.Body.String(), "api:") {
+		t.Fatalf("webhook POST was not routed to the API: %d %q", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/rest/prod/config", nil))
 	if rec.Code != http.StatusNoContent {
 		t.Fatalf("rest route status = %d, want 204", rec.Code)
 	}
-	if apiCalls != 5 || restCalls != 1 || spaCalls != 3 {
-		t.Fatalf("api/rest/spa calls = %d/%d/%d, want 5/1/3", apiCalls, restCalls, spaCalls)
+	if apiCalls != 7 || restCalls != 1 || spaCalls != 5 {
+		t.Fatalf("api/rest/spa calls = %d/%d/%d, want 7/1/5", apiCalls, restCalls, spaCalls)
 	}
 }
 
@@ -369,7 +374,7 @@ func TestNewHandlerServesControlPlaneAndREST(t *testing.T) {
 		t.Fatalf("unknown API route fell back to the SPA: %q", missingAPIBody)
 	}
 
-	for _, path := range []string{"/", "/repositories"} {
+	for _, path := range []string{"/", "/repositories", "/hooks", "/hooks/"} {
 		response, err := http.Get(server.URL + path)
 		if err != nil {
 			t.Fatalf("GET %s: %v", path, err)
@@ -379,6 +384,15 @@ func TestNewHandlerServesControlPlaneAndREST(t *testing.T) {
 		if response.StatusCode != http.StatusOK || !strings.Contains(string(body), "spa") {
 			t.Fatalf("GET %s = %d %q, want the SPA index", path, response.StatusCode, body)
 		}
+	}
+	webhookResp, err := http.Post(server.URL+"/hooks/github/sync/test", "application/json", strings.NewReader(`{}`))
+	if err != nil {
+		t.Fatalf("POST /hooks/github/sync/test: %v", err)
+	}
+	webhookBody, _ := io.ReadAll(webhookResp.Body)
+	webhookResp.Body.Close()
+	if webhookResp.StatusCode != http.StatusNotFound || strings.Contains(string(webhookBody), "spa") {
+		t.Fatalf("POST /hooks/github/sync/test = %d %q, want API 404 (not SPA)", webhookResp.StatusCode, webhookBody)
 	}
 	_ = runner
 }

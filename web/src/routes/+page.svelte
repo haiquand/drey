@@ -14,11 +14,17 @@
 	const api = createOverviewApi();
 	const overview = $state<OverviewState>(createOverviewState());
 	const cards = $derived([
-		{ label: 'Repositories', value: overview.stats.counts.repositories, href: '/repositories' },
-		{ label: 'Backups', value: overview.stats.counts.backups, href: '/backups' },
-		{ label: 'Runs', value: overview.stats.counts.runs, href: '/runs' },
-		{ label: 'Snapshots', value: overview.stats.counts.snapshots, href: '/snapshots' },
-		{ label: 'Online Agents', value: overview.stats.onlineAgents, href: '/agents' }
+		{ label: 'Repositories', value: overview.stats.counts.repositories, href: '/repositories', highlight: false },
+		{ label: 'Backups', value: overview.stats.counts.backups, href: '/backups', highlight: false },
+		{ label: 'Runs', value: overview.stats.counts.runs, href: '/runs', highlight: false },
+		{ label: 'Snapshots', value: overview.stats.counts.snapshots, href: '/snapshots', highlight: false },
+		{ label: 'Online Agents', value: overview.stats.onlineAgents, href: '/agents', highlight: false },
+		{
+			label: 'Pending Syncs',
+			value: overview.stats.pendingSyncCount,
+			href: '/syncs',
+			highlight: overview.stats.pendingSyncCount > 0
+		}
 	]);
 
 	const issueTimeFormatter = new Intl.DateTimeFormat(undefined, {
@@ -69,7 +75,11 @@
 					<p class="mt-2 text-3xl font-semibold">
 						{card.value === null ? '—' : card.value}
 					</p>
-					<Badge variant="muted" class="mt-4">{overview.loading ? 'Loading' : 'Live'}</Badge>
+					{#if card.highlight}
+						<Badge variant="warning" class="mt-4">Needs review</Badge>
+					{:else}
+						<Badge variant="muted" class="mt-4">{overview.loading ? 'Loading' : 'Live'}</Badge>
+					{/if}
 				</Card>
 			</a>
 		{/each}

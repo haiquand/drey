@@ -70,3 +70,38 @@ func TestJobStepRunnerFinishLegacyRunInvalidatesSnapshotCache(t *testing.T) {
 		})
 	}
 }
+
+func TestGitOpsRepoChangedHandlerInvalidatesSnapshotCacheAfterRepositoryDelete(t *testing.T) {
+	ctx := context.Background()
+	key, err := secret.NewKey([]byte("0123456789abcdef0123456789abcdef"))
+	if err != nil {
+		t.Fatalf("secret.NewKey() error = %v", err)
+	}
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "drey.db"), store.WithSecretKey(key))
+	if err != nil {
+		t.Fatalf("store.Open() error = %v", err)
+	}
+	defer st.Close()
+
+	repo, err := st.CreateRepository(ctx, store.CreateRepositoryParams{
+		Name: "gitops-delete-repo", Type: store.RepoTypeLocal, Location: "/srv/restic/gitops-delete",
+		Origin: store.RepoOriginAttach, Password: []byte("pw"),
+	})
+	if err != nil {
+		t.Fatalf("CreateRepository() error = %v", err)
+	}
+	cache := core.NewSnapshotCache(time.Minute, time.Now)
+	cache.Set(repo.ID, core.SnapshotCacheEntry{Count: 2})
+	if _, ok := cache.Get(repo.ID); !ok {
+		t.Fatal("snapshot cache fixture was not stored")
+	}
+	// Simulate GitOps apply deleting the repository row before callbacks flush.
+	if err := st.DeleteRepository(ctx, repo.ID); err != nil {
+		t.Fatalf("DeleteRepository() error = %v", err)
+	}
+	handler := gitOpsRepoChangedHandler(st, nil, cache)
+	handler(ctx, repo.Name, repo.ID)
+	if _, ok := cache.Get(repo.ID); ok {
+		t.Fatal("snapshot cache was not invalidated after repository deletion")
+	}
+}

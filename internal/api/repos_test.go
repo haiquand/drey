@@ -190,7 +190,7 @@ func TestCreateRepositoryAttach(t *testing.T) {
 		"type":       "local",
 		"location":   "/mnt/backup/existing",
 		"origin":     "attach",
-		"managed_by": "gitops",
+		"managed_by": "ui",
 		"password":   "existing-secret",
 	})
 	if rec.Code != http.StatusCreated {
@@ -209,7 +209,7 @@ func TestCreateRepositoryAttach(t *testing.T) {
 
 	var body repositoryResponse
 	decodeBody(t, rec, &body)
-	if body.Origin != "attach" || body.ManagedBy != "gitops" {
+	if body.Origin != "attach" || body.ManagedBy != "ui" {
 		t.Fatalf("response = %+v", body)
 	}
 }

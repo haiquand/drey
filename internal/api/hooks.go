@@ -104,6 +104,10 @@ func (s *Server) getHook(ctx context.Context, in *hookIDInput) (*hookOutput, err
 }
 
 func (s *Server) createHook(ctx context.Context, in *createHookInput) (*hookOutput, error) {
+	managedBy, err := validateUICreateManagedBy(in.Body.ManagedBy)
+	if err != nil {
+		return nil, err
+	}
 	name, err := requiredText("name", in.Body.Name)
 	if err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
@@ -131,6 +135,7 @@ func (s *Server) createHook(ctx context.Context, in *createHookInput) (*hookOutp
 	}
 	hook, err := s.store.CreateHook(ctx, store.CreateHookParams{
 		Name: name, Type: hookType, Config: in.Body.Config, Secret: secret, Enabled: enabled,
+		ManagedBy: managedBy,
 	})
 	if err != nil {
 		return nil, apiError(err)
@@ -139,11 +144,22 @@ func (s *Server) createHook(ctx context.Context, in *createHookInput) (*hookOutp
 }
 
 func (s *Server) updateHook(ctx context.Context, in *updateHookInput) (*hookOutput, error) {
-	if _, err := s.store.GetHook(ctx, in.ID); err != nil {
+	current, err := s.store.GetHook(ctx, in.ID)
+	if err != nil {
 		return nil, apiError(err)
+	}
+	if err := rejectGitManaged("hook", current.Name, current.ManagedBy); err != nil {
+		return nil, err
 	}
 	params := store.UpdateHookParams{
 		Name: trimmedPointer(in.Body.Name), Enabled: in.Body.Enabled,
+	}
+	if in.Body.ManagedBy != nil {
+		managedBy, err := validateUIUpdateManagedBy(*in.Body.ManagedBy)
+		if err != nil {
+			return nil, err
+		}
+		params.ManagedBy = &managedBy
 	}
 	if in.Body.Type != nil {
 		hookType := store.HookType(strings.TrimSpace(*in.Body.Type))
@@ -172,6 +188,13 @@ func (s *Server) updateHook(ctx context.Context, in *updateHookInput) (*hookOutp
 }
 
 func (s *Server) deleteHook(ctx context.Context, in *hookIDInput) (*deleteOutput, error) {
+	current, err := s.store.GetHook(ctx, in.ID)
+	if err != nil {
+		return nil, apiError(err)
+	}
+	if err := rejectGitManaged("hook", current.Name, current.ManagedBy); err != nil {
+		return nil, err
+	}
 	if err := s.store.DeleteHook(ctx, in.ID); err != nil {
 		return nil, apiError(err)
 	}

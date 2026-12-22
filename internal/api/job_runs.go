@@ -192,7 +192,8 @@ func (s *Server) rejectJobStep(ctx context.Context, in *rejectJobStepInput) (*jo
 }
 
 func (s *Server) resolveJobApproval(ctx context.Context, runID, stepID, actor, reason string, reject bool) (*jobStepRunOutput, error) {
-	if _, err := s.store.GetJobRun(ctx, runID); err != nil {
+	run, err := s.store.GetJobRun(ctx, runID)
+	if err != nil {
 		return nil, apiError(err)
 	}
 	if _, err := s.store.GetJobStepRunByStep(ctx, runID, stepID); err != nil {
@@ -201,7 +202,6 @@ func (s *Server) resolveJobApproval(ctx context.Context, runID, stepID, actor, r
 	if s.jobs == nil {
 		return nil, huma.Error501NotImplemented("job approvals are not configured")
 	}
-	var err error
 	if reject {
 		err = s.jobs.RejectJobStep(ctx, runID, stepID, actor, reason)
 	} else {
@@ -217,5 +217,27 @@ func (s *Server) resolveJobApproval(ctx context.Context, runID, stepID, actor, r
 	if err != nil {
 		return nil, apiError(err)
 	}
+	action := "job.approve"
+	detail := map[string]any{
+		"run_id":   runID,
+		"step_id":  stepID,
+		"actor":    actor,
+		"decision": "approved",
+	}
+	if reject {
+		action = "job.reject"
+		detail["decision"] = "rejected"
+		detail["reason"] = reason
+	}
+	s.recordAudit(ctx, store.RecordAuditParams{
+		Actor:        actor,
+		Action:       action,
+		ResourceType: "job_run",
+		ResourceID:   runID,
+		ResourceName: run.ID,
+		Trigger:      store.AuditTriggerManual,
+		Status:       store.AuditStatusSucceeded,
+		Detail:       detail,
+	})
 	return &jobStepRunOutput{Body: toJobStepRunResponse(step)}, nil
 }

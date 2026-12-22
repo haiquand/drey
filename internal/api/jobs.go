@@ -82,6 +82,10 @@ func (s *Server) getJob(ctx context.Context, in *jobIDInput) (*jobOutput, error)
 }
 
 func (s *Server) createJob(ctx context.Context, in *createJobInput) (*jobOutput, error) {
+	managedBy, err := validateUICreateManagedBy(in.Body.ManagedBy)
+	if err != nil {
+		return nil, err
+	}
 	name, err := requiredText("name", in.Body.Name)
 	if err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
@@ -96,7 +100,7 @@ func (s *Server) createJob(ctx context.Context, in *createJobInput) (*jobOutput,
 	}
 	created, err := s.store.CreateJob(ctx, store.CreateJobParams{
 		Name: name, Mode: mode, Definition: in.Body.Definition, Hooks: in.Body.Hooks,
-		Schedule: schedule, ManagedBy: in.Body.ManagedBy,
+		Schedule: schedule, ManagedBy: managedBy,
 	})
 	if err != nil {
 		return nil, apiError(err)
@@ -109,6 +113,9 @@ func (s *Server) updateJob(ctx context.Context, in *updateJobInput) (*jobOutput,
 	current, err := s.store.GetJob(ctx, in.ID)
 	if err != nil {
 		return nil, apiError(err)
+	}
+	if err := rejectGitManaged("job", current.Name, current.ManagedBy); err != nil {
+		return nil, err
 	}
 	mode := current.Mode
 	if in.Body.Mode != nil {
@@ -124,7 +131,14 @@ func (s *Server) updateJob(ctx context.Context, in *updateJobInput) (*jobOutput,
 		}
 	}
 	params := store.UpdateJobParams{
-		Name: trimmedPointer(in.Body.Name), Hooks: in.Body.Hooks, ManagedBy: trimmedPointer(in.Body.ManagedBy),
+		Name: trimmedPointer(in.Body.Name), Hooks: in.Body.Hooks,
+	}
+	if in.Body.ManagedBy != nil {
+		managedBy, err := validateUIUpdateManagedBy(*in.Body.ManagedBy)
+		if err != nil {
+			return nil, err
+		}
+		params.ManagedBy = &managedBy
 	}
 	if in.Body.Mode != nil {
 		params.Mode = &mode
@@ -148,6 +162,13 @@ func (s *Server) updateJob(ctx context.Context, in *updateJobInput) (*jobOutput,
 }
 
 func (s *Server) deleteJob(ctx context.Context, in *jobIDInput) (*deleteOutput, error) {
+	current, err := s.store.GetJob(ctx, in.ID)
+	if err != nil {
+		return nil, apiError(err)
+	}
+	if err := rejectGitManaged("job", current.Name, current.ManagedBy); err != nil {
+		return nil, err
+	}
 	if err := s.store.DeleteJob(ctx, in.ID); err != nil {
 		return nil, apiError(err)
 	}

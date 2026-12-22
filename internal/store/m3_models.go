@@ -357,6 +357,7 @@ type Hook struct {
 	Name      string
 	Type      HookType
 	Config    map[string]any
+	ManagedBy string
 	HasSecret bool
 	Enabled   bool
 	CreatedAt time.Time
@@ -365,19 +366,21 @@ type Hook struct {
 
 // CreateHookParams describes a new hook. Secret is plaintext and may be empty.
 type CreateHookParams struct {
-	Name    string
-	Type    HookType
-	Config  map[string]any
-	Secret  []byte
-	Enabled bool
+	Name      string
+	Type      HookType
+	Config    map[string]any
+	Secret    []byte
+	Enabled   bool
+	ManagedBy string
 }
 
 // UpdateHookParams applies the non-nil fields. A non-nil Secret replaces the
 // sealed secret; an empty non-nil Secret removes it.
 type UpdateHookParams struct {
-	Name    *string
-	Type    *HookType
-	Config  *map[string]any
-	Secret  []byte
-	Enabled *bool
+	Name      *string
+	Type      *HookType
+	Config    *map[string]any
+	Secret    []byte
+	Enabled   *bool
+	ManagedBy *string
 }
