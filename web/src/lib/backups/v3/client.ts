@@ -241,6 +241,15 @@ interface MappingContext {
 	repoBackupCounts: Map<string, number>;
 }
 
+function countBackupsByRepo(backups: RealBackup[]): Map<string, number> {
+	const counts = new Map<string, number>();
+	for (const backup of backups) {
+		const repoId = backup.repo_id ?? '';
+		counts.set(repoId, (counts.get(repoId) ?? 0) + 1);
+	}
+	return counts;
+}
+
 function baseStatus(
 	backup: RealBackup,
 	lastRun: BackupRunRecord | undefined,
@@ -366,6 +375,10 @@ async function loadBackupRecord(id: string): Promise<BackupRecord> {
 		backup.repo_id ? loadRepoSnapshots(backup.repo_id, state) : Promise.resolve([])
 	]);
 	const repoId = backup.repo_id ?? '';
+	const stateBackups = state?.backups ?? [];
+	const backupsForCounts = stateBackups.some((entry) => entry.id === backup.id)
+		? stateBackups
+		: [backup, ...stateBackups];
 	const ctx: MappingContext = {
 		defaultTimezone: state?.default_timezone || 'UTC',
 		sources: new Map(
@@ -377,7 +390,7 @@ async function loadBackupRecord(id: string): Promise<BackupRecord> {
 		agents: new Map(agents.map((agent) => [agent.id, agent.name])),
 		runsByBackup: new Map([[backup.id, runs]]),
 		snapshotsByRepo: new Map([[repoId, snapshots]]),
-		repoBackupCounts: new Map([[repoId, 1]])
+		repoBackupCounts: countBackupsByRepo(backupsForCounts)
 	};
 	return mapBackup(backup, ctx);
 }
@@ -403,11 +416,7 @@ async function buildState(): Promise<BackupStateResponse> {
 	const agentsMap = new Map<string, string>(agents.map((agent) => [agent.id, agent.name]));
 	const runsByBackup = new Map<string, RealRun[]>(runsEntries);
 	const snapshotsByRepo = new Map<string, RealSnapshot[]>(snapshotEntries);
-	const repoBackupCounts = new Map<string, number>();
-	for (const backup of backups) {
-		const repoId = backup.repo_id ?? '';
-		repoBackupCounts.set(repoId, (repoBackupCounts.get(repoId) ?? 0) + 1);
-	}
+	const repoBackupCounts = countBackupsByRepo(backups);
 
 	const ctx: MappingContext = {
 		defaultTimezone: state.default_timezone || 'UTC',

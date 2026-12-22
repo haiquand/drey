@@ -363,7 +363,7 @@
 			const name = loadedBackup.name;
 			await api.deleteBackup(loadedBackup.id);
 			deleteOpen = false;
-			toast.error(i18n.t('backups.config.delete.success', { name }));
+			toast.success(i18n.t('backups.config.delete.success', { name }));
 			allowLeave = true;
 			await goto('/backups');
 		} catch (error) {

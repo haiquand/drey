@@ -197,6 +197,59 @@ describe('Backups V3 real OpenAPI adapter', () => {
 		expect(gitops.status).toBe('paused');
 	});
 
+	it('does not attribute sibling repo snapshots to a never-run backup in a shared repository', async () => {
+		const target = {
+			...BASE_BACKUP,
+			id: 'b2',
+			name: 'never-run-sibling',
+			managed_by: 'git:config-sync',
+			sources: ['/data/sibling'],
+			tags: ['sibling'],
+			schedule: { enabled: false, cron_expr: '', timezone: 'UTC', overlap_policy: 'skip' }
+		};
+		installFetch({
+			'GET /api/v1/backups/b2': target,
+			'GET /api/v1/state': {
+				version: { component: 'drey-server', version: 'v9.9.9' },
+				default_timezone: 'Asia/Shanghai',
+				backups_paused: false,
+				backups: [BASE_BACKUP, target],
+				repositories: [{ id: 'r1', name: 'restic-rest-server' }],
+				recent_runs: [],
+				snapshot_summaries: []
+			},
+			'GET /api/v1/sources': {
+				sources: [{ id: 's1', name: 'Core', paths: ['/data/home'], excludes: [], managed_by: 'ui' }]
+			},
+			'GET /api/v1/agents': { agents: [] },
+			'GET /api/v1/runs?backup_id=b2': { runs: [] },
+			'GET /api/v1/repos/r1/snapshots': {
+				snapshots: [
+					{
+						id: 'snap-b1',
+						short_id: 'snapb1',
+						time: '2026-12-22T10:00:42Z',
+						paths: ['/data/home'],
+						tags: ['daily'],
+						is_latest: true,
+						summary: {
+							total_files_processed: 10,
+							total_bytes_processed: 4096,
+							files_new: 3,
+							files_changed: 2
+						}
+					}
+				]
+			}
+		});
+		const { api } = await loadClient();
+		const backup = await api.getBackup('b2');
+
+		expect(backup.runs).toEqual([]);
+		expect(backup.snapshots).toEqual([]);
+		expect(backup.last_snapshot).toBeUndefined();
+	});
+
 	it('keeps getBackup successful when auxiliary endpoints fail', async () => {
 		const problem = (detail: string) =>
 			json({ title: 'Internal Server Error', detail, status: 500 }, 500, 'application/problem+json');
