@@ -1,41 +1,86 @@
 import { describe, expect, it, vi } from 'vitest';
 import appShellSource from '../src/lib/components/AppShell.svelte?raw';
 import overviewPageSource from '../src/routes/+page.svelte?raw';
-import syncFormSource from '../src/routes/gitops/SyncFormDialog.svelte?raw';
-import syncPlanSource from '../src/routes/gitops/SyncPlanDialog.svelte?raw';
-import syncWebhookSecretSource from '../src/routes/gitops/SyncWebhookSecretDialog.svelte?raw';
-import syncPageSource from '../src/routes/gitops/+page.svelte?raw';
 import syncRedirectSource from '../src/routes/syncs/+page.ts?raw';
+import syncListSource from '../src/routes/gitops/+page.svelte?raw';
+import syncDetailSource from '../src/routes/gitops/[id]/+page.svelte?raw';
+import syncNewPageSource from '../src/routes/gitops/new/+page.svelte?raw';
+import syncConfigPageSource from '../src/routes/gitops/[id]/config/+page.svelte?raw';
+import syncFormSource from '../src/routes/gitops/SyncForm.svelte?raw';
+import applyDialogSource from '../src/routes/gitops/ApplyConfirmDialog.svelte?raw';
+import aggregatedYamlDialogSource from '../src/routes/gitops/AggregatedYamlDialog.svelte?raw';
+import webhookSecretDialogSource from '../src/routes/gitops/WebhookSecretDialog.svelte?raw';
+import webhooksCardSource from '../src/routes/gitops/WebhooksCard.svelte?raw';
+import deleteDialogSource from '../src/routes/gitops/DeleteSyncDialog.svelte?raw';
+import commitPillSource from '../src/routes/gitops/CommitShaPill.svelte?raw';
+import planDiffItemSource from '../src/routes/gitops/PlanDiffItem.svelte?raw';
+import managedResourcesSource from '../src/routes/gitops/ManagedResourcesCard.svelte?raw';
+import auditHistorySource from '../src/routes/gitops/SyncAuditHistory.svelte?raw';
+import clientSource from '../src/lib/syncs/client.ts?raw';
+import sourcesPageSource from '../src/routes/sources/+page.svelte?raw';
+import sourceDetailSource from '../src/routes/sources/[id]/+page.svelte?raw';
+import repositoriesPageSource from '../src/routes/repositories/+page.svelte?raw';
+import repositoryDetailSource from '../src/routes/repositories/[id]/+page.svelte?raw';
+import hooksPageSource from '../src/routes/hooks/+page.svelte?raw';
+import jobsPageSource from '../src/routes/jobs/+page.svelte?raw';
+import jobDetailSource from '../src/routes/jobs/[id]/+page.svelte?raw';
 import {
 	applySync,
+	auditCommitSha,
+	auditCountsSummary,
+	auditStatusKey,
 	auditStatusMeta,
 	buildApplyRequest,
 	canApplyPlan,
+	cloneSyncForm,
+	commitPillState,
 	createSync,
 	createSyncsState,
-	deleteSync,
+	deleteSyncOutcome,
+	emptySyncForm,
+	errorStatus,
 	evaluateApplyConfirmation,
 	fieldDiffSummary,
 	formatDiffValue,
+	gitManagedTitle,
 	gitSyncOwnerName,
 	groupPlanItems,
 	isGitManaged,
+	isSopsError,
+	isSyncFormDirty,
 	loadPlatformAudits,
 	loadSyncAudits,
 	loadSyncs,
+	parseScanPaths,
+	patchSync,
+	planActionItems,
+	planDeleteItems,
+	planHasActionableDiff,
+	planItemConflictOwner,
+	planItemKey,
+	planItemLocation,
 	planSync,
 	requiredRepoConfirmNames,
 	rotateWebhookSecret,
 	sanitizeSync,
 	shortCommitSha,
+	sortedPlanItems,
+	syncNameConflict,
 	syncStatusBadge,
+	syncStatusKey,
 	syncStatusMeta,
+	syncToForm,
 	toCreateGitSyncRequest,
 	toUpdateGitSyncRequest,
 	validatePollIntervalSec,
+	validateSyncBranch,
+	validateSyncForm,
+	validateSyncRepoUrl,
 	type AuditLog,
 	type FieldDiff,
+	type GitProviderSummary,
 	type GitSync,
+	type ManagedEntity,
 	type PlanItem,
 	type SyncFormValues,
 	type SyncPlan,
@@ -71,7 +116,7 @@ function sync(overrides: Partial<GitSync> = {}): GitSync {
 		enabled: true,
 		sops_enabled: false,
 		last_commit_sha: 'abcdef1234567890',
-		remote_head_sha: '',
+		remote_head_sha: 'abcdef1234567890',
 		last_status: 'idle',
 		last_error: '',
 		webhook_url: '/hooks/generic/sync/prod-gitops',
@@ -125,7 +170,7 @@ function audit(overrides: Partial<AuditLog> = {}): AuditLog {
 		resource_name: 'prod-gitops',
 		trigger: 'manual',
 		status: 'pending_approval',
-		detail: { commit_sha: 'abcdef1', counts: { create: 1 } },
+		detail: { commit_sha: 'abcdef1234567890', counts: { create: 1 } },
 		error_msg: '',
 		duration_ms: 42,
 		created_at: CREATED_AT,
@@ -135,22 +180,31 @@ function audit(overrides: Partial<AuditLog> = {}): AuditLog {
 
 function form(overrides: Partial<SyncFormValues> = {}): SyncFormValues {
 	return {
+		...emptySyncForm(),
 		name: 'prod-gitops',
 		repoUrl: 'https://github.com/org/infra.git',
-		branch: 'main',
-		scanPaths: '.',
-		authType: 'none',
-		authSecret: '',
-		pollIntervalSec: '0',
-		autoApply: false,
-		autoApplyDeletes: false,
-		enabled: true,
 		...overrides
 	};
 }
 
 function createFakeApi(initial: GitSync[] = []): SyncsApi {
-	const api: SyncsApi = {
+	const providers: GitProviderSummary[] = [
+		{
+			id: 'provider-1',
+			name: 'github-home',
+			provider_type: 'github',
+			base_url: 'https://github.com',
+			auth_type: 'token',
+			has_auth_secret: true,
+			used_by_count: 1,
+			created_at: CREATED_AT,
+			updated_at: CREATED_AT
+		}
+	];
+	const managed: ManagedEntity[] = [
+		{ id: 'repo-1', name: 'managed-repo', managed_by: 'git:prod-gitops' }
+	];
+	return {
 		listSyncs: vi.fn(async () => initial.map((entry) => ({ ...entry }))),
 		getSync: vi.fn(async (id) => sync({ id })),
 		createSync: vi.fn(async (input) =>
@@ -163,7 +217,12 @@ function createFakeApi(initial: GitSync[] = []): SyncsApi {
 			})
 		),
 		updateSync: vi.fn(async (id, input) =>
-			sync({ id, repo_url: input.repo_url ?? 'https://github.com/org/infra.git' })
+			sync({
+				id,
+				repo_url: input.repo_url ?? 'https://github.com/org/infra.git',
+				webhook_enabled: input.webhook_enabled ?? true,
+				sops_enabled: input.sops_enabled ?? false
+			})
 		),
 		deleteSync: vi.fn(async () => undefined),
 		planSync: vi.fn(async () => plan()),
@@ -184,14 +243,12 @@ function createFakeApi(initial: GitSync[] = []): SyncsApi {
 		),
 		listSyncAudits: vi.fn(async () => [audit()]),
 		listAudits: vi.fn(async () => [audit({ id: 'audit-all', resource_type: 'repository' })]),
-		detachRepository: vi.fn(async () => undefined),
-		detachSource: vi.fn(async () => undefined),
-		detachBackup: vi.fn(async () => undefined),
-		detachHook: vi.fn(async () => undefined),
-		detachJob: vi.fn(async () => undefined),
-		detachEntity: vi.fn(async () => undefined)
+		listGitProviders: vi.fn(async () => providers),
+		getSopsKeyStatus: vi.fn(async () => ({ configured: true, source: 'stored' })),
+		listRepositories: vi.fn(async () => managed),
+		listSources: vi.fn(async () => [{ id: 'source-1', name: 'managed-source', managed_by: 'git:prod-gitops' }]),
+		listBackups: vi.fn(async () => [{ id: 'backup-1', name: 'managed-backup', managed_by: 'git:prod-gitops' }])
 	};
-	return api;
 }
 
 describe('git managed_by helpers', () => {
@@ -204,6 +261,8 @@ describe('git managed_by helpers', () => {
 		expect(gitSyncOwnerName('git:prod-gitops')).toBe('prod-gitops');
 		expect(gitSyncOwnerName('  git:prod  ')).toBe('prod');
 		expect(gitSyncOwnerName('ui')).toBe('');
+		expect(gitManagedTitle('git:prod-gitops')).toContain('Edit in Git or delete the sync');
+		expect(gitManagedTitle('git:prod-gitops')).not.toMatch(/detach/i);
 	});
 });
 
@@ -222,6 +281,8 @@ describe('sync status badges', () => {
 			disabled: true
 		});
 		expect(auditStatusMeta('noop')).toMatchObject({ label: 'No changes', tone: 'muted' });
+		expect(syncStatusKey('pending_approval')).toBe('gitops.status.pendingApproval');
+		expect(auditStatusKey('succeeded')).toBe('gitops.status.succeeded');
 	});
 });
 
@@ -240,34 +301,99 @@ describe('poll_interval_sec validation', () => {
 	});
 });
 
-describe('diff grouping and field masking', () => {
-	it('groups plan items into create/update/delete/conflict/warning', () => {
-		const grouped = groupPlanItems([
+describe('diff grouping, M5 #6 redaction and M5 #7/#8 helpers', () => {
+	it('groups and sorts plan items conflict → warning → delete → update → create', () => {
+		const items = [
 			item({ name: 'a', action: 'create' }),
 			item({ name: 'b', action: 'update' }),
 			item({ name: 'c', action: 'delete' }),
 			item({ name: 'd', action: 'conflict' }),
 			item({ name: 'e', action: 'warning' }),
 			item({ name: 'ignored', action: 'unchanged' })
-		]);
+		];
+		const grouped = groupPlanItems(items);
 		expect(grouped.create.map((entry) => entry.name)).toEqual(['a']);
 		expect(grouped.update.map((entry) => entry.name)).toEqual(['b']);
 		expect(grouped.delete.map((entry) => entry.name)).toEqual(['c']);
 		expect(grouped.conflict.map((entry) => entry.name)).toEqual(['d']);
 		expect(grouped.warning.map((entry) => entry.name)).toEqual(['e']);
+		expect(sortedPlanItems(items).map((entry) => entry.name)).toEqual(['d', 'e', 'c', 'b', 'a']);
+		expect(planActionItems(plan({ items }))).toHaveLength(5);
+		expect(planHasActionableDiff(plan({ items }))).toBe(true);
+		expect(planHasActionableDiff(plan({ items: [item({ action: 'unchanged' })] }))).toBe(false);
 	});
 
 	it('never renders plaintext secret field values', () => {
 		expect(formatDiffValue('plaintext', true)).toBe('***');
-		expect(fieldDiffSummary(field({ field: 'password', old: 'old-secret', new: 'new-secret', secret: true }))).toBe(
-			'password: *** → ***'
-		);
+		expect(
+			fieldDiffSummary(field({ field: 'password', old: 'old-secret', new: 'new-secret', secret: true }))
+		).toBe('password: *** → ***');
 		expect(fieldDiffSummary(field({ field: 'auth_token', old: 'old', new: 'new' }))).toBe(
 			'auth_token: *** → ***'
 		);
 		expect(fieldDiffSummary(field({ field: 'branch', old: 'main', new: 'dev' }))).toBe(
 			'branch: main → dev'
 		);
+	});
+
+	it('uses 7-char short SHAs and exposes file:line / conflict owner helpers', () => {
+		expect(shortCommitSha('abcdef1234567890')).toBe('abcdef1');
+		expect(shortCommitSha('abc')).toBe('abc');
+		expect(shortCommitSha('')).toBe('—');
+		const conflict = item({
+			action: 'conflict',
+			name: 'ui-repo',
+			entity_type: 'repositories',
+			reason: 'managed_by is "ui", expected "git:prod" at bundle.yaml:4',
+			file: 'bundle.yaml',
+			line: 4,
+			location: 'bundle.yaml:4',
+			fields: [
+				{ field: 'managed_by', old: 'ui', new: 'git:prod' },
+				{ field: 'location', old: '/old', new: '/new' }
+			]
+		});
+		expect(planItemLocation(conflict)).toBe('bundle.yaml:4');
+		expect(planItemLocation(item({ file: 'bundle.yaml' }))).toBe('bundle.yaml');
+		expect(planItemLocation(item({ location: 'other.yaml:9' }))).toBe('other.yaml:9');
+		expect(planItemConflictOwner(conflict)).toBe('ui');
+		expect(planItemConflictOwner(item({ action: 'create' }))).toBe('');
+		expect(planItemKey(conflict)).toBe('repositories:ui-repo:');
+	});
+
+	it('detects SOPS failure messages for the Credentials link', () => {
+		expect(isSopsError('sops: failed to decrypt value: no age key')).toBe(true);
+		expect(isSopsError('SOPS_AGE_KEY missing')).toBe(true);
+		expect(isSopsError('git pull failed')).toBe(false);
+		expect(isSopsError('')).toBe(false);
+	});
+
+	it('computes all four commit pill states with short SHA inputs', () => {
+		const base = sync({ last_status: 'succeeded' });
+		expect(commitPillState(sync({ applying: true, applying_commit_sha: '11111112222' }))).toEqual({
+			kind: 'applying',
+			appliedSha: base.last_commit_sha,
+			applyingSha: '11111112222'
+		});
+		expect(
+			commitPillState(sync({ last_status: 'succeeded', remote_head_sha: 'fedcba9876543210' }))
+		).toMatchObject({ kind: 'outside_head', remoteHeadSha: 'fedcba9876543210' });
+		expect(
+			commitPillState(
+				sync({ last_commit_sha: '111111111111' }),
+				plan({ commit_sha: '222222222222' })
+			)
+		).toMatchObject({ kind: 'planned', appliedSha: '111111111111', plannedSha: '222222222222' });
+		expect(commitPillState(base, plan({ commit_sha: 'abcdef1234567890' }))).toMatchObject({
+			kind: 'applied'
+		});
+	});
+
+	it('extracts audit commit and counts safely', () => {
+		expect(auditCommitSha(audit())).toBe('abcdef1234567890');
+		expect(shortCommitSha(auditCommitSha(audit()))).toBe('abcdef1');
+		expect(auditCountsSummary(audit())).toBe('Create 1');
+		expect(auditCommitSha(audit({ detail: { counts: { create: 1 } } }))).toBe('');
 	});
 });
 
@@ -284,8 +410,12 @@ describe('apply confirmation gating', () => {
 		expect(canApplyPlan(conflicted, { confirmDeletes: true })).toBe(false);
 	});
 
-	it('requires confirmDeletes when the plan has deletes', () => {
-		const deletePlan = plan({ has_deletes: true });
+	it('requires confirmDeletes when the plan has deletes and exposes delete items', () => {
+		const deletePlan = plan({
+			has_deletes: true,
+			items: [item({ action: 'delete', name: 'old-repo' })]
+		});
+		expect(planDeleteItems(deletePlan).map((entry) => entry.name)).toEqual(['old-repo']);
 		expect(canApplyPlan(deletePlan)).toBe(false);
 		expect(canApplyPlan(deletePlan, { confirmDeletes: false })).toBe(false);
 		expect(canApplyPlan(deletePlan, { confirmDeletes: true })).toBe(true);
@@ -351,15 +481,18 @@ describe('apply confirmation gating', () => {
 	});
 });
 
-describe('sync form mapping', () => {
-	it('defaults scan paths, validates token auth and keeps blank PAT on edit', () => {
+describe('sync form mapping and validation', () => {
+	it('defaults scan paths, validates token auth, providers and keeps blank PAT on edit', () => {
 		const create = toCreateGitSyncRequest(
 			form({
 				name: '  prod  ',
 				scanPaths: 'configs, bundles\n.',
 				authType: 'token',
 				authSecret: 'pat-secret',
-				pollIntervalSec: '60'
+				providerId: '',
+				pollIntervalSec: '60',
+				sopsEnabled: true,
+				webhookEnabled: false
 			})
 		);
 		expect(create).toMatchObject({
@@ -367,16 +500,79 @@ describe('sync form mapping', () => {
 			scan_paths: ['configs', 'bundles', '.'],
 			auth_type: 'token',
 			auth_secret: 'pat-secret',
-			poll_interval_sec: 60
+			poll_interval_sec: 60,
+			sops_enabled: true,
+			webhook_enabled: false
 		});
 		expect(() => toCreateGitSyncRequest(form({ authType: 'token', authSecret: '' }))).toThrow();
+
+		const bound = toCreateGitSyncRequest(
+			form({ authType: 'token', authSecret: '', providerId: 'provider-1' })
+		);
+		expect(bound.provider_id).toBe('provider-1');
+		expect(bound).not.toHaveProperty('auth_secret');
+
 		const update = toUpdateGitSyncRequest(
 			form({ name: 'prod-renamed', authType: 'token', authSecret: '', pollIntervalSec: '0' })
 		);
 		expect(update).not.toHaveProperty('name');
 		expect(update).not.toHaveProperty('auth_secret');
+		expect(update.provider_id).toBe('');
 		expect(update.poll_interval_sec).toBe(0);
+		expect(update.webhook_enabled).toBe(true);
 		expect(() => toUpdateGitSyncRequest(form({ pollIntervalSec: '30' }))).toThrow();
+	});
+
+	it('validates repo URLs consistently with backend schemes and local paths', () => {
+		expect(validateSyncRepoUrl('https://github.com/org/repo.git')).toBeNull();
+		expect(validateSyncRepoUrl('ssh://git@github.com/org/repo.git')).toBeNull();
+		expect(validateSyncRepoUrl('git://host/repo')).toBeNull();
+		expect(validateSyncRepoUrl('/srv/git/infra')).toBeNull();
+		expect(validateSyncRepoUrl('file:///srv/git/infra')).toBeNull();
+		expect(validateSyncRepoUrl('')).toContain('required');
+		expect(validateSyncRepoUrl('https://user:pass@github.com/org/repo')).toContain('credentials');
+		expect(validateSyncRepoUrl('ftp://host/repo')).toContain('scheme');
+		expect(validateSyncRepoUrl('ext::sh -c evil')).toContain('remote-helper');
+		expect(validateSyncRepoUrl('-uhttps://host/repo')).toContain('start');
+		expect(validateSyncBranch('feature/test-1')).toBeNull();
+		expect(validateSyncBranch('bad branch')).toContain('whitespace');
+		expect(validateSyncBranch('bad..branch')).toContain('ref name');
+	});
+
+	it('parses comma/newline/space scan paths and checks duplicate names', () => {
+		expect(parseScanPaths('configs, bundles\n. shared/')).toEqual([
+			'configs',
+			'bundles',
+			'.',
+			'shared/'
+		]);
+		expect(parseScanPaths('   ')).toEqual(['.']);
+		expect(syncNameConflict('Prod-Gitops', [sync()], null)).toBe(true);
+		expect(syncNameConflict('Prod-Gitops', [sync()], 'sync-1')).toBe(false);
+		expect(
+			validateSyncForm(form({ name: 'Prod-Gitops' }), 'create', { existingSyncs: [sync()] })
+		).toMatchObject({ ok: false, code: 'nameDuplicate' });
+		expect(
+			validateSyncForm(form({ authType: 'token', authSecret: '' }), 'edit', {
+				existingSyncs: [sync()],
+				selfId: 'sync-1',
+				hasExistingSecret: false
+			})
+		).toMatchObject({ ok: false, code: 'tokenRequired' });
+	});
+
+	it('tracks dirty form values including new automation fields', () => {
+		const initial = emptySyncForm();
+		const next = cloneSyncForm(initial);
+		expect(isSyncFormDirty(next, initial)).toBe(false);
+		next.sopsEnabled = true;
+		expect(isSyncFormDirty(next, initial)).toBe(true);
+		expect(syncToForm(sync({ provider_id: 'p1', sops_enabled: true, webhook_enabled: false }))).toMatchObject({
+			providerId: 'p1',
+			sopsEnabled: true,
+			webhookEnabled: false,
+			authSecret: ''
+		});
 	});
 });
 
@@ -505,55 +701,188 @@ describe('sync list and mutation flow', () => {
 		const deleteAudit = deferred<AuditLog[]>();
 		api.listSyncAudits = vi.fn(() => deleteAudit.promise);
 		const staleAfterDelete = loadSyncAudits(state, api, 'sync-1');
-		expect(await deleteSync(state, api, 'sync-1')).toBe(true);
+		expect(await deleteSyncOutcome(state, api, 'sync-1')).toMatchObject({ ok: true, conflict: false });
 		deleteAudit.resolve([audit({ id: 'stale-after-delete' })]);
 		await staleAfterDelete;
 		expect(state.audits).toEqual([]);
 	});
+
+	it('patches webhook settings and surfaces 409 delete conflicts safely', async () => {
+		const api = createFakeApi([sync()]);
+		const state = createSyncsState();
+		await loadSyncs(state, api);
+
+		const patched = await patchSync(state, api, 'sync-1', { webhook_enabled: false });
+		expect(patched?.webhook_enabled).toBe(false);
+		expect(api.updateSync).toHaveBeenCalledWith('sync-1', { webhook_enabled: false });
+
+		const conflictError = Object.assign(new Error('sync is referenced by an external backup'), {
+			status: 409
+		});
+		api.deleteSync = vi.fn(async () => {
+			throw conflictError;
+		});
+		const outcome = await deleteSyncOutcome(state, api, 'sync-1');
+		expect(errorStatus(conflictError)).toBe(409);
+		expect(outcome).toMatchObject({
+			ok: false,
+			conflict: true,
+			status: 409,
+			error: 'sync is referenced by an external backup'
+		});
+		expect(state.syncs).toHaveLength(1);
+	});
 });
 
-describe('syncs UI source contracts', () => {
+describe('GitOps UI source contracts', () => {
 	it('routes GitOps at /gitops with a /syncs redirect while the shell nav uses four groups', () => {
 		expect(appShellSource).not.toContain("href: '/syncs'");
 		expect(appShellSource).toContain("href: '/gitops'");
 		expect(appShellSource).not.toContain("href: '/hooks'");
-		expect(syncPageSource.length).toBeGreaterThan(0);
 		expect(syncRedirectSource).toContain('redirect(307');
 		expect(syncRedirectSource).toContain('/gitops${url.search}${url.hash}');
 		expect(overviewPageSource).toContain('pendingSyncCount');
 		expect(overviewPageSource).toContain("href: '/gitops'");
+		expect(syncNewPageSource).toContain('<SyncForm mode="new"');
+		expect(syncConfigPageSource).toContain('<SyncForm mode="config"');
 	});
 
-	it('keeps the sync form safe for numeric input and routes secrets through one dialog', () => {
+	it('removes Detach UI and retired sync client methods everywhere', () => {
+		expect(clientSource).not.toMatch(/detach/i);
+		for (const source of [
+			syncListSource,
+			syncDetailSource,
+			syncFormSource,
+			applyDialogSource,
+			webhookSecretDialogSource,
+			webhooksCardSource,
+			deleteDialogSource,
+			sourcesPageSource,
+			sourceDetailSource,
+			repositoriesPageSource,
+			repositoryDetailSource,
+			hooksPageSource,
+			jobsPageSource,
+			jobDetailSource
+		]) {
+			expect(source).not.toMatch(/DetachConfirmDialog|detachRepository|detachSource|detachBackup|detachHook|detachJob|detachOpen/);
+		}
+		expect(sourceDetailSource).not.toContain('sources.detail.detach');
+		expect(repositoryDetailSource).not.toContain('repositories.detail.detach');
+		expect(sourcesPageSource).not.toContain('Detach to UI');
+		expect(repositoriesPageSource).not.toContain('Detach to UI');
+		expect(hooksPageSource).not.toContain('Detach to UI');
+		expect(jobsPageSource).not.toContain('Detach to UI');
+		expect(jobDetailSource).not.toContain('Detach to UI');
+	});
+
+	it('renders a flat GitOps list with header row, commit/status pills and no platform audit tab', () => {
+		expect(syncListSource).toContain("i18n.t('gitops.list.title')");
+		expect(syncListSource).toContain("i18n.t('gitops.list.newSync')");
+		expect(syncListSource).toContain('href="/gitops/new"');
+		expect(syncListSource).toContain('SyncStatusPill');
+		expect(syncListSource).toContain('CommitShaPill');
+		expect(syncListSource).toContain('planSync');
+		expect(syncListSource).toContain('gitops.list.columns.appliedCommit');
+		expect(syncListSource).toContain('gitops.list.columns.autoApply');
+		expect(syncListSource).toContain('gitops.list.columns.lastUpdated');
+		expect(syncListSource).toContain('#e11d48');
+		expect(syncListSource).toContain('#d97706');
+		expect(syncListSource).not.toContain('Audit Log');
+		expect(syncListSource).not.toContain('loadPlatformAudits');
+		expect(syncListSource).not.toContain('{sync.id}');
+		expect(commitPillSource).toContain('applying');
+		expect(commitPillSource).toContain('outside_head');
+		expect(commitPillSource).toContain('planned');
+		expect(commitPillSource).toContain('shortCommitSha');
+		expect(commitPillSource).toContain('Loader2Icon');
+	});
+
+	it('renders Mode A detail with applying lock polling, managed resources, plan diff and audit history', () => {
+		expect(syncDetailSource).toContain('Breadcrumb');
+		expect(syncDetailSource).toContain("i18n.t('gitops.detail.applyingTitle'");
+		expect(syncDetailSource).toContain('setInterval');
+		expect(syncDetailSource).toContain('queued_webhooks');
+		expect(syncDetailSource).toContain('ManagedResourcesCard');
+		expect(syncDetailSource).toContain('PlanDiffItem');
+		expect(syncDetailSource).toContain('ApplyConfirmDialog');
+		expect(syncDetailSource).toContain('WebhooksCard');
+		expect(syncDetailSource).toContain('SyncAuditHistory');
+		expect(syncDetailSource).toContain('AggregatedYamlDialog');
+		expect(syncDetailSource).toContain('DeleteSyncDialog');
+		expect(syncDetailSource).toContain('isSopsError');
+		expect(syncDetailSource).toContain('settings?tab=credentials');
+		expect(managedResourcesSource).toContain('gitops.detail.managedTitle');
+		expect(syncDetailSource).toContain('gitops.detail.planTitle');
+		expect(syncDetailSource).not.toContain('{sync.id}');
+		expect(planDiffItemSource).toContain('planItemLocation');
+		expect(planDiffItemSource).toContain('planItemConflictOwner');
+		expect(planDiffItemSource).toContain('sanitizeFieldDiff');
+		expect(planDiffItemSource).toContain('formatDiffValue');
+		expect(planDiffItemSource).toContain('data-location-pill');
+		expect(planDiffItemSource).toContain('gitops.detail.fields.db');
+		expect(planDiffItemSource).toContain('gitops.detail.fields.git');
+		expect(managedResourcesSource).toContain('gitops.detail.groupRepositories');
+		expect(managedResourcesSource).toContain('gitops.detail.groupSources');
+		expect(managedResourcesSource).toContain('gitops.detail.groupBackups');
+		expect(auditHistorySource).toContain('/activity?tab=audits');
+		expect(auditHistorySource).toContain('auditCountsSummary');
+		expect(auditHistorySource).toContain('shortCommitSha');
+	});
+
+	it('requires delete checkboxes, exact repo confirmation and expected commit in apply dialog', () => {
+		expect(applyDialogSource).toContain('planDeleteItems');
+		expect(applyDialogSource).toContain('Checkbox');
+		expect(applyDialogSource).toContain('requiredRepoConfirmNames');
+		expect(applyDialogSource).toContain('buildApplyRequest');
+		expect(applyDialogSource).toContain('evaluateApplyConfirmation');
+		expect(applyDialogSource).toContain('untrack');
+		expect(applyDialogSource).toContain('gitops.apply.deleteRequired');
+		expect(applyDialogSource).toContain('gitops.apply.repoMismatch');
+		expect(applyDialogSource).toContain('plan?.commit_sha');
+		expect(applyDialogSource).toContain('shortCommitSha');
+		expect(aggregatedYamlDialogSource).toContain('CodeBlock');
+		expect(aggregatedYamlDialogSource).toContain('yaml');
+	});
+
+	it('implements the one-time webhook secret and collapsible webhooks card', () => {
+		expect(webhookSecretDialogSource).toContain('CodeBlock');
+		expect(webhookSecretDialogSource).toContain('gitops.secret.oneTime');
+		expect(webhookSecretDialogSource).toContain('info.webhookSecret');
+		expect(webhooksCardSource).toContain('Switch');
+		expect(webhooksCardSource).toContain('onToggle');
+		expect(webhooksCardSource).toContain('onRotate');
+		expect(webhooksCardSource).toContain('rotateConfirmTitle');
+		expect(webhooksCardSource).toContain('secretInfo = null');
+		expect(webhooksCardSource).toContain('hideSecret');
+		expect(webhooksCardSource).toContain('copyTextToClipboard');
+	});
+
+	it('requires exact sync name deletion and displays persistent 409 conflict details', () => {
+		expect(deleteDialogSource).toContain('confirmText === syncName');
+		expect(deleteDialogSource).toContain('conflict');
+		expect(deleteDialogSource).toContain('gitops.delete.conflictTitle');
+		expect(deleteDialogSource).toContain('gitops.delete.diskWarning');
+		expect(deleteDialogSource).toContain('untrack');
+		expect(deleteDialogSource).toContain('managed.repositories');
+		expect(syncDetailSource).toContain('deleteCurrent');
+		expect(syncDetailSource).toContain('errorStatus');
+	});
+
+	it('implements a 4K-safe sync form with immutable edit name, provider binding, SOPS hint and unsaved guard', () => {
+		expect(syncFormSource).toContain('beforeNavigate');
 		expect(syncFormSource).toContain('inputmode="numeric"');
 		expect(syncFormSource).not.toContain('type="number"');
-		expect(syncFormSource).toContain('disabled={mode === \'edit\'}');
-		expect(syncFormSource).not.toContain('createdSecret');
-		expect(syncFormSource).not.toContain('CodeBlock');
-		expect(syncFormSource).toContain('untrack');
-		expect(syncWebhookSecretSource).toContain('CodeBlock');
-		expect(syncWebhookSecretSource).toContain('shown once');
-		expect(syncWebhookSecretSource).toContain("mode = 'rotated'");
-		expect(syncWebhookSecretSource).toContain("mode === 'created'");
-		expect(syncWebhookSecretSource).toContain('shown = null');
-		expect(syncWebhookSecretSource).toContain('untrack');
-		expect(syncPageSource).toContain("openWebhookSecretDialog('created'");
-		expect(syncPageSource).toContain("openWebhookSecretDialog('rotated'");
-		expect(syncPageSource).toContain('<SyncWebhookSecretDialog');
-	});
-
-	it('requires delete and repository confirmations in the plan dialog', () => {
-		expect(syncPlanSource).toContain(
-			'I understand delete items will be removed; repositories are detached without deleting'
-		);
-		expect(syncPlanSource).toContain('Conflicts block apply');
-		expect(syncPlanSource).toContain('requiredNames');
-		expect(syncPlanSource).toContain('buildApplyRequest');
-		expect(syncPlanSource).toContain('untrack');
-	});
-
-	it('formats short commit SHAs for monospace table cells', () => {
-		expect(shortCommitSha('abcdef1234567890')).toBe('abcdef12');
-		expect(shortCommitSha('')).toBe('—');
+		expect(syncFormSource).toContain('disabled={mode === \'config\'}');
+		expect(syncFormSource).toContain('gitops.form.fields.nameImmutable');
+		expect(syncFormSource).toContain('listGitProviders');
+		expect(syncFormSource).toContain('providerId');
+		expect(syncFormSource).toContain('getSopsKeyStatus');
+		expect(syncFormSource).toContain('settings?tab=credentials');
+		expect(syncFormSource).toContain('backdrop-blur');
+		expect(syncFormSource).toContain('WebhookSecretDialog');
+		expect(syncFormSource).toContain('type={showPat ? \'text\' : \'password\'}');
+		expect(syncFormSource).not.toContain('localStorage');
+		expect(syncFormSource).not.toContain('console.log');
 	});
 });

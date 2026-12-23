@@ -4,15 +4,9 @@
 	import Badge from '$lib/components/Badge.svelte';
 	import Button from '$lib/components/Button.svelte';
 	import Card from '$lib/components/Card.svelte';
-	import DetachConfirmDialog from '$lib/components/DetachConfirmDialog.svelte';
 	import ManagedByBadge from '$lib/components/ManagedByBadge.svelte';
 	import { createJobsApi } from '$lib/jobs/client';
-	import { createSyncsApi } from '$lib/syncs/client';
-	import {
-		describeError as describeSyncError,
-		gitManagedTitle,
-		isGitManaged
-	} from '$lib/syncs/flow';
+	import { gitManagedTitle, isGitManaged } from '$lib/syncs/flow';
 	import {
 		createJobRunPoller,
 		createJobRunState,
@@ -39,7 +33,6 @@
 	import JobYamlDialog from './JobYamlDialog.svelte';
 
 	const api = createJobsApi();
-	const syncClient = createSyncsApi();
 	const jobsState = $state<JobsState>(createJobsState());
 	const runsState = $state<JobRunState>(createJobRunState());
 
@@ -48,10 +41,6 @@
 	let yamlTarget = $state<Job | null>(null);
 	let deleteOpen = $state(false);
 	let deleteTarget = $state<Job | null>(null);
-	let detachOpen = $state(false);
-	let detachTarget = $state<Job | null>(null);
-	let detachBusy = $state(false);
-	let detachError = $state<string | null>(null);
 	let poller: JobRunPoller | null = null;
 	let destroyed = false;
 
@@ -134,28 +123,6 @@
 		if (deleted) {
 			deleteTarget = null;
 			deleteOpen = false;
-		}
-	}
-
-	function requestDetach(job: Job): void {
-		detachError = null;
-		detachTarget = job;
-		detachOpen = true;
-	}
-
-	async function confirmDetach(): Promise<void> {
-		if (!detachTarget) return;
-		detachBusy = true;
-		detachError = null;
-		try {
-			await syncClient.detachJob(detachTarget.id);
-			detachTarget = null;
-			detachOpen = false;
-			await loadJobs(jobsState, api);
-		} catch (error) {
-			detachError = describeSyncError(error);
-		} finally {
-			detachBusy = false;
 		}
 	}
 
@@ -266,11 +233,6 @@
 										>
 											Edit
 										</Button>
-										{#if isGitManaged(job.managed_by)}
-											<Button variant="secondary" size="sm" onclick={() => requestDetach(job)}>
-												Detach to UI
-											</Button>
-										{/if}
 										<a
 											class="inline-flex h-8 items-center rounded-lg border border-slate-300 px-3 text-xs font-medium hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
 											href={`/jobs/${encodeURIComponent(job.id)}`}
@@ -368,16 +330,6 @@
 	error={jobsState.error}
 	onSave={submitYaml}
 	onFormat={validateYaml}
-/>
-
-<DetachConfirmDialog
-	bind:open={detachOpen}
-	entityKind="job"
-	entityName={detachTarget?.name ?? ''}
-	managedBy={detachTarget?.managed_by ?? ''}
-	busy={detachBusy}
-	error={detachError}
-	onConfirm={confirmDetach}
 />
 
 <ConfirmDialog

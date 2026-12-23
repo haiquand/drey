@@ -623,7 +623,9 @@ describe('Repositories UI source contracts', () => {
 		expect(repositoriesPageSource).not.toContain('aria-label="Import YAML"');
 		expect(repositoriesPageSource).not.toContain('title="View YAML"');
 		expect(repositoriesPageSource).not.toContain('aria-label={`View YAML');
-		expect(repositoriesPageSource).toContain('DetachConfirmDialog');
+		expect(repositoriesPageSource).not.toContain('DetachConfirmDialog');
+		expect(repositoriesPageSource).not.toContain('repositories.list.detach');
+		expect(repositoriesPageSource).toContain('gitManagedTitle');
 		expect(repositoriesPageSource).not.toContain('checkRepository');
 		expect(repositoriesPageSource).not.toContain('listTokens');
 		expect(repositoriesPageSource).not.toContain('listGrants');

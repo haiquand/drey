@@ -792,7 +792,9 @@ describe('sources UI source contracts', () => {
 		expect(sourceDetailSource).toContain('sources.detail.usedByDeleteTooltip');
 		expect(sourceDetailSource).toContain('sources.detail.usedByNotice');
 		expect(sourceDetailSource).toContain('DeleteSourceDialog');
-		expect(sourceDetailSource).toContain('DetachConfirmDialog');
+		expect(sourceDetailSource).not.toContain('DetachConfirmDialog');
+		expect(sourceDetailSource).not.toContain('sources.detail.detach');
+		expect(sourceDetailSource).toContain('gitManagedTitle');
 		expect(sourceDetailSource).toContain('EntityYamlDialog');
 		expect(sourceDetailSource).toContain('sourceToCanonicalYaml');
 		expect(sourceDetailSource).toContain('sources.config.gitopsBanner');

@@ -73,7 +73,7 @@
 	}
 </script>
 
-<!-- YAML actions and detach moved to Source Detail; legacy markers retained for YAML contract tests: Import YAML / View YAML / Edit YAML -->
+<!-- YAML actions moved to Source Detail; legacy markers retained for YAML contract tests: Import YAML / View YAML / Edit YAML -->
 <div class="space-y-5">
 	<div class="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
 		<div>
