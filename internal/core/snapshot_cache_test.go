@@ -208,3 +208,21 @@ func TestSnapshotCacheClearRejectsColdWriteForNeverInvalidatedRepo(t *testing.T)
 		t.Fatal("post-Clear SetIfUnchanged did not populate cache")
 	}
 }
+
+func TestWave1AImplSnapshotCacheRepositoryIDs(t *testing.T) {
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	cache := NewSnapshotCache(time.Minute, func() time.Time { return now })
+	if ids := cache.RepositoryIDs(); len(ids) != 0 {
+		t.Fatalf("empty RepositoryIDs() = %v", ids)
+	}
+	cache.Set("repo-b", SnapshotCacheEntry{Count: 1})
+	cache.Set("repo-a", SnapshotCacheEntry{Count: 1})
+	ids := cache.RepositoryIDs()
+	if len(ids) != 2 || ids[0] != "repo-a" || ids[1] != "repo-b" {
+		t.Fatalf("RepositoryIDs() = %v, want sorted [repo-a repo-b]", ids)
+	}
+	now = now.Add(2 * time.Minute)
+	if ids = cache.RepositoryIDs(); len(ids) != 0 {
+		t.Fatalf("expired RepositoryIDs() = %v, want empty", ids)
+	}
+}

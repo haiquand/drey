@@ -152,27 +152,28 @@ func newM3DependenciesWithGitOpsSecurityAndProxies(st *store.Store, runner *core
 		syncCleaner = puller
 	}
 	apiServer, err := api.New(api.Config{
-		Store:                st,
-		Restic:               runner,
-		Events:               bus,
-		InvalidateRepository: restHandler.InvalidateRepository,
-		Jobs:                 runtime,
-		Schedules:            sched,
-		Hooks:                dispatcher,
-		GitSyncs:             syncEngine,
-		SyncWorkspaceCleaner: syncCleaner,
-		Syncs:                syncPoller,
-		PublicURL:            publicURL,
-		AgentHub:             hub,
-		SnapshotCache:        snapshotCache,
-		RepoDir:              repoDir,
-		DataDir:              dataDir,
-		AllowInitNonemptyDir: allowInitNonemptyDir,
-		BrowseRoots:          browseRoots,
-		Version:              versionString(),
-		SetupToken:           setupToken,
-		TrustedProxies:       trustedProxies,
-		Logger:               logger,
+		Store:                   st,
+		Restic:                  runner,
+		Events:                  bus,
+		InvalidateRepository:    restHandler.InvalidateRepository,
+		Jobs:                    runtime,
+		Schedules:               sched,
+		Hooks:                   dispatcher,
+		GitSyncs:                syncEngine,
+		SyncWorkspaceCleaner:    syncCleaner,
+		Syncs:                   syncPoller,
+		PublicURL:               publicURL,
+		AgentHub:                hub,
+		SnapshotCache:           snapshotCache,
+		RepoDir:                 repoDir,
+		DataDir:                 dataDir,
+		AllowInitNonemptyDir:    allowInitNonemptyDir,
+		BrowseRoots:             browseRoots,
+		Version:                 versionString(),
+		SetupToken:              setupToken,
+		TrustedProxies:          trustedProxies,
+		Logger:                  logger,
+		SnapshotRefreshInterval: api.DefaultSnapshotRefreshInterval,
 	})
 	if err != nil {
 		_ = dispatcher.Close()
@@ -837,8 +838,17 @@ func (r *jobStepRunner) log() *slog.Logger {
 	return slog.Default()
 }
 
-func (r *jobStepRunner) persistRunLog(runID, backupID, content, password string) {
-	persistJobRunLog(r.st, r.log(), runID, backupID, content, password)
+func sanitizeJobSecrets(text string, secrets ...[]byte) string {
+	for _, secret := range secrets {
+		if len(secret) > 0 {
+			text = strings.ReplaceAll(text, string(secret), "***")
+		}
+	}
+	return text
+}
+
+func (r *jobStepRunner) persistRunLog(runID, backupID, content string, secrets ...string) {
+	persistJobRunLog(r.st, r.log(), runID, backupID, content, secrets...)
 }
 
 // persistJobRunLog stores a complete backup process log for a job step. It is
@@ -874,11 +884,15 @@ func (r *jobStepRunner) cleanupRunLogsAfterForget(ctx context.Context, repo *sto
 	if repo == nil || r.runner == nil {
 		return
 	}
-	result, err := r.runner.Snapshots(context.WithoutCancel(ctx), core.Repository{
-		Location: repo.Location, Password: string(password),
-	}, core.SnapshotsOptions{})
+	target, restSecret, err := api.BuildResticRepository(r.st, repo, password)
 	if err != nil {
-		r.log().Warn("cleanup run logs: list snapshots failed", "repo_id", repo.ID, "error", err)
+		r.log().Warn("cleanup run logs: build repository target failed", "repo_id", repo.ID, "error", err)
+		return
+	}
+	result, err := r.runner.Snapshots(context.WithoutCancel(ctx), target, core.SnapshotsOptions{})
+	if err != nil {
+		r.log().Warn("cleanup run logs: list snapshots failed", "repo_id", repo.ID,
+			"error", sanitizeJobSecrets(err.Error(), password, restSecret))
 		return
 	}
 	if result == nil || result.Status == core.StatusFailed || result.Status == core.StatusCompletedWithWarnings || result.ExitCode != 0 {
@@ -929,6 +943,10 @@ func (r *jobStepRunner) RunStep(ctx context.Context, invocation job.StepInvocati
 		if err != nil {
 			return job.StepResult{Status: job.StepFailed, Error: err.Error()}, err
 		}
+		target, restSecret, err := api.BuildResticRepository(r.st, repo, password)
+		if err != nil {
+			return job.StepResult{Status: job.StepFailed, Error: "repository REST credentials are unavailable", Err: err}, err
+		}
 		opts := core.BackupOptions{}
 		if backup != nil {
 			opts.Paths = backup.Sources
@@ -967,12 +985,15 @@ func (r *jobStepRunner) RunStep(ctx context.Context, invocation job.StepInvocati
 				RunID: legacyRun.ID, Operation: core.OperationBackup,
 				Status: core.StatusFailed, ExitCode: -1, Warnings: missingWarnings,
 			}}
-			r.finishLegacyRun(ctx, legacyRun.ID, repo.ID, true, failed, err)
-			return job.StepResult{Status: job.StepFailed, Error: err.Error(), Err: err,
+			r.finishLegacyRun(ctx, legacyRun.ID, repo.ID, true, failed, err, password, restSecret)
+			return job.StepResult{Status: job.StepFailed, Error: sanitizeJobSecrets(err.Error(), password, restSecret), Err: err,
 				Output: map[string]any{"run_id": legacyRun.ID}}, err
 		}
 		opts.Paths = pathStatus.Existing
-		result, err := r.runner.Backup(ctx, core.Repository{Location: repo.Location, Password: string(password)}, opts)
+		result, err := r.runner.Backup(ctx, target, opts)
+		if err != nil {
+			err = errors.New(sanitizeJobSecrets(err.Error(), password, restSecret))
+		}
 		if len(missingWarnings) > 0 {
 			if result == nil {
 				result = &core.BackupResult{CommandResult: core.CommandResult{
@@ -996,10 +1017,10 @@ func (r *jobStepRunner) RunStep(ctx context.Context, invocation job.StepInvocati
 		if backup != nil {
 			logBackupID = backup.ID
 		}
-		r.persistRunLog(legacyRun.ID, logBackupID, logContent, string(password))
-		r.finishLegacyRun(ctx, legacyRun.ID, repo.ID, true, result, err)
+		r.persistRunLog(legacyRun.ID, logBackupID, logContent, string(password), string(restSecret))
+		r.finishLegacyRun(ctx, legacyRun.ID, repo.ID, true, result, err, password, restSecret)
 		if err != nil {
-			return job.StepResult{Status: job.StepFailed, Error: err.Error(), Err: err,
+			return job.StepResult{Status: job.StepFailed, Error: sanitizeJobSecrets(err.Error(), password, restSecret), Err: err,
 				Output: map[string]any{"run_id": legacyRun.ID}}, err
 		}
 		status := job.StepCompleted
@@ -1019,16 +1040,23 @@ func (r *jobStepRunner) RunStep(ctx context.Context, invocation job.StepInvocati
 		if err != nil {
 			return job.StepResult{Status: job.StepFailed, Error: err.Error()}, err
 		}
+		target, restSecret, err := api.BuildResticRepository(r.st, repo, password)
+		if err != nil {
+			return job.StepResult{Status: job.StepFailed, Error: "repository REST credentials are unavailable", Err: err}, err
+		}
 		legacyRun, err := r.st.CreateRun(ctx, store.CreateRunParams{
 			RepoID: repo.ID, Operation: string(core.OperationCheck),
 		})
 		if err != nil {
 			return job.StepResult{Status: job.StepFailed, Error: err.Error(), Err: err}, err
 		}
-		result, err := r.runner.Check(ctx, core.Repository{Location: repo.Location, Password: string(password)}, core.CheckOptions{
+		result, err := r.runner.Check(ctx, target, core.CheckOptions{
 			RunID:          legacyRun.ID,
 			ReadDataSubset: paramString(params, "read_data_subset"),
 		})
+		if err != nil {
+			err = errors.New(sanitizeJobSecrets(err.Error(), password, restSecret))
+		}
 		logContent := ""
 		if result != nil {
 			logContent = result.Output
@@ -1036,10 +1064,10 @@ func (r *jobStepRunner) RunStep(ctx context.Context, invocation job.StepInvocati
 		if logContent == "" && err != nil {
 			logContent = err.Error()
 		}
-		r.persistRunLog(legacyRun.ID, "", logContent, string(password))
-		r.finishLegacyRun(ctx, legacyRun.ID, repo.ID, false, result, err)
+		r.persistRunLog(legacyRun.ID, "", logContent, string(password), string(restSecret))
+		r.finishLegacyRun(ctx, legacyRun.ID, repo.ID, false, result, err, password, restSecret)
 		if err != nil {
-			return job.StepResult{Status: job.StepFailed, Error: err.Error(), Err: err,
+			return job.StepResult{Status: job.StepFailed, Error: sanitizeJobSecrets(err.Error(), password, restSecret), Err: err,
 				Output: map[string]any{"run_id": legacyRun.ID}}, err
 		}
 		return job.StepResult{Status: job.StepCompleted, Output: map[string]any{"run_id": legacyRun.ID}}, nil
@@ -1096,6 +1124,10 @@ func (r *jobStepRunner) RunStep(ctx context.Context, invocation job.StepInvocati
 		if err != nil {
 			return job.StepResult{Status: job.StepFailed, Error: err.Error(), Err: err}, err
 		}
+		target, restSecret, err := api.BuildResticRepository(r.st, repo, password)
+		if err != nil {
+			return job.StepResult{Status: job.StepFailed, Error: "repository REST credentials are unavailable", Err: err}, err
+		}
 		var legacyBackupID *string
 		if backup != nil {
 			legacyBackupID = &backup.ID
@@ -1121,7 +1153,10 @@ func (r *jobStepRunner) RunStep(ctx context.Context, invocation job.StepInvocati
 		if tags := paramStrings(params, "tags"); len(tags) > 0 {
 			opts.Tags = tags
 		}
-		result, err := r.runner.Forget(ctx, core.Repository{Location: repo.Location, Password: string(password)}, opts)
+		result, err := r.runner.Forget(ctx, target, opts)
+		if err != nil {
+			err = errors.New(sanitizeJobSecrets(err.Error(), password, restSecret))
+		}
 		logContent := ""
 		if result != nil {
 			logContent = result.Output
@@ -1133,10 +1168,10 @@ func (r *jobStepRunner) RunStep(ctx context.Context, invocation job.StepInvocati
 		if backup != nil {
 			logBackupID = backup.ID
 		}
-		r.persistRunLog(legacyRun.ID, logBackupID, logContent, string(password))
-		r.finishLegacyRun(ctx, legacyRun.ID, repo.ID, true, result, err)
+		r.persistRunLog(legacyRun.ID, logBackupID, logContent, string(password), string(restSecret))
+		r.finishLegacyRun(ctx, legacyRun.ID, repo.ID, true, result, err, password, restSecret)
 		if err != nil {
-			return job.StepResult{Status: job.StepFailed, Error: err.Error(), Err: err,
+			return job.StepResult{Status: job.StepFailed, Error: sanitizeJobSecrets(err.Error(), password, restSecret), Err: err,
 				Output: map[string]any{"run_id": legacyRun.ID}}, err
 		}
 		if !opts.DryRun {
@@ -1152,7 +1187,7 @@ func (r *jobStepRunner) RunStep(ctx context.Context, invocation job.StepInvocati
 	}
 }
 
-func (r *jobStepRunner) finishLegacyRun(ctx context.Context, runID, repoID string, invalidateSnapshots bool, result any, runErr error) {
+func (r *jobStepRunner) finishLegacyRun(ctx context.Context, runID, repoID string, invalidateSnapshots bool, result any, runErr error, secrets ...[]byte) {
 	params := store.FinishRunParams{Status: store.RunStatusFailed}
 	completedStatus := store.RunStatusCompleted
 	switch typed := result.(type) {
@@ -1175,7 +1210,7 @@ func (r *jobStepRunner) finishLegacyRun(ctx context.Context, runID, repoID strin
 			}
 			if len(summary) > 0 {
 				if encoded, err := json.Marshal(summary); err == nil {
-					params.Summary = encoded
+					params.Summary = json.RawMessage(sanitizeJobSecrets(string(encoded), secrets...))
 				}
 			}
 			if typed.Status == core.StatusCompletedWithWarnings {
@@ -1205,7 +1240,7 @@ func (r *jobStepRunner) finishLegacyRun(ctx context.Context, runID, repoID strin
 			params.Status = store.RunStatusCanceled
 			params.ErrorMsg = "run canceled"
 		} else {
-			params.ErrorMsg = runErr.Error()
+			params.ErrorMsg = sanitizeJobSecrets(runErr.Error(), secrets...)
 		}
 	} else {
 		params.Status = completedStatus

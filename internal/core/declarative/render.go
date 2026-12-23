@@ -219,6 +219,7 @@ func formatSingleEntity(kind string, entity any) ([]byte, error) {
 		if prepared.Repositories[0].Password != "" {
 			addMapKey(root, "password", stringNode(prepared.Repositories[0].Password))
 		}
+		appendRepositoryRestFields(root, prepared.Repositories[0])
 	case EntitySources:
 		addMapKey(root, "name", stringNode(prepared.Sources[0].Name))
 		addMapKey(root, "paths", blockStringListNode(prepared.Sources[0].Paths))
@@ -319,6 +320,7 @@ func encodeBundle(bundle *Bundle) ([]byte, error) {
 			if spec.Password != "" {
 				addMapKey(node, "password", stringNode(spec.Password))
 			}
+			appendRepositoryRestFields(node, spec)
 			seq.Content = append(seq.Content, node)
 		}
 		addMapKey(root, "repositories", seq)
@@ -366,6 +368,18 @@ func encodeBundle(bundle *Bundle) ([]byte, error) {
 		addMapKey(root, "jobs", seq)
 	}
 	return encodeNode(root)
+}
+
+func appendRepositoryRestFields(node *yaml.Node, spec RepositorySpec) {
+	if spec.RestAuthEnabled {
+		addMapKey(node, "rest_auth_enabled", boolNode(true))
+	}
+	if spec.RestUsername != "" {
+		addMapKey(node, "rest_username", stringNode(spec.RestUsername))
+	}
+	if spec.RestPassword != "" {
+		addMapKey(node, "rest_password", stringNode(spec.RestPassword))
+	}
 }
 
 func appendBackupFields(node *yaml.Node, spec BackupSpec) {

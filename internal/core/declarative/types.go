@@ -54,11 +54,14 @@ func (l SourceLocation) IsZero() bool { return l.File == "" && l.Line == 0 }
 // Password is optional on update/export paths; when present it may be plaintext
 // or a reserved secret URI (validated through SecretValueResolver).
 type RepositorySpec struct {
-	Name           string         `yaml:"name" json:"name"`
-	Type           string         `yaml:"type" json:"type"`
-	Location       string         `yaml:"location" json:"location"`
-	Password       string         `yaml:"password,omitempty" json:"password,omitempty"`
-	SourceLocation SourceLocation `yaml:"-" json:"-"`
+	Name            string         `yaml:"name" json:"name"`
+	Type            string         `yaml:"type" json:"type"`
+	Location        string         `yaml:"location" json:"location"`
+	Password        string         `yaml:"password,omitempty" json:"password,omitempty"`
+	RestAuthEnabled bool           `yaml:"rest_auth_enabled,omitempty" json:"rest_auth_enabled,omitempty"`
+	RestUsername    string         `yaml:"rest_username,omitempty" json:"rest_username,omitempty"`
+	RestPassword    string         `yaml:"rest_password,omitempty" json:"rest_password,omitempty"`
+	SourceLocation  SourceLocation `yaml:"-" json:"-"`
 }
 
 // SourceSpec is the declarative representation of reusable backup source paths

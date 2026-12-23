@@ -508,7 +508,8 @@ func (p *docParser) sequenceItems(node *yaml.Node, context string) ([]*yaml.Node
 }
 
 func (p *docParser) parseRepository(item *yaml.Node, context string) (RepositorySpec, error) {
-	fields, _, err := p.mapping(item, context, "name", "type", "location", "password")
+	fields, _, err := p.mapping(item, context, "name", "type", "location", "password",
+		"rest_auth_enabled", "rest_username", "rest_password")
 	if err != nil {
 		return RepositorySpec{}, err
 	}
@@ -552,6 +553,27 @@ func (p *docParser) parseRepository(item *yaml.Node, context string) (Repository
 			return spec, err
 		}
 		spec.Password = password
+	}
+	if node, ok := fields["rest_auth_enabled"]; ok {
+		enabled, err := p.nodeBool(node, context+".rest_auth_enabled")
+		if err != nil {
+			return spec, err
+		}
+		spec.RestAuthEnabled = enabled
+	}
+	if node, ok := fields["rest_username"]; ok {
+		username, err := p.nodeString(node, context+".rest_username")
+		if err != nil {
+			return spec, err
+		}
+		spec.RestUsername = username
+	}
+	if node, ok := fields["rest_password"]; ok {
+		password, err := p.nodeString(node, context+".rest_password")
+		if err != nil {
+			return spec, err
+		}
+		spec.RestPassword = password
 	}
 	return spec, nil
 }

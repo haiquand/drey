@@ -99,8 +99,8 @@ func TestMigrationV11BackfillsBackupsAndGitProviders(t *testing.T) {
 		t.Fatalf("Open() after v10 error = %v", err)
 	}
 	defer s.Close()
-	if version, err := s.SchemaVersion(ctx); err != nil || version != 11 {
-		t.Fatalf("SchemaVersion() = %d, %v, want 11", version, err)
+	if version, err := s.SchemaVersion(ctx); err != nil || version != len(migrations) {
+		t.Fatalf("SchemaVersion() = %d, %v, want %d", version, err, len(migrations))
 	}
 	legacyStep, err := s.GetJobStepRun(ctx, "jobstep-v10")
 	if err != nil {

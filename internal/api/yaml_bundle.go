@@ -519,9 +519,8 @@ func (s *Server) applyDeclarativeYAML(ctx context.Context, in *applyYAMLInput) (
 	for _, planned := range plannedRepos {
 		onboarding := planned.onboarding
 		if onboarding.action == "init" {
-			resticRepo := core.Repository{Location: onboarding.location, Password: onboarding.password}
-			if _, err := s.restic.Init(ctx, resticRepo, core.InitOptions{}); err != nil {
-				return nil, apiResticError(err, []byte(onboarding.password))
+			if _, err := s.restic.Init(ctx, onboarding.resticTarget(), core.InitOptions{}); err != nil {
+				return nil, apiResticError(err, []byte(onboarding.password), []byte(onboarding.restAuth.password))
 			}
 		}
 		if _, err := s.materializeRepository(ctx, onboarding); err != nil {

@@ -331,7 +331,6 @@ func TestUpdateRepositoryInvalidatesOldAndNewNames(t *testing.T) {
 
 	rec := env.request(http.MethodPatch, "/api/v1/repos/"+repository.ID, map[string]any{
 		"name":     "new-name",
-		"location": "/srv/restic/new",
 		"password": "new-password",
 	})
 	if rec.Code != http.StatusOK {
@@ -339,7 +338,7 @@ func TestUpdateRepositoryInvalidatesOldAndNewNames(t *testing.T) {
 	}
 	var body repositoryResponse
 	decodeBody(t, rec, &body)
-	if body.Name != "new-name" || body.Location != "/srv/restic/new" || body.Password != maskedPassword {
+	if body.Name != "new-name" || body.Location != "/srv/restic/old" || body.Password != maskedPassword {
 		t.Fatalf("response = %+v", body)
 	}
 	if strings.Contains(rec.Body.String(), "new-password") || strings.Contains(rec.Body.String(), oldPassword) {
@@ -391,6 +390,19 @@ func TestDeleteRepositoryInvalidatesCache(t *testing.T) {
 	repository := env.createRepositoryViaStore("doomed", "/srv/restic/doomed", "password")
 	backup := env.createBackupViaStore("doomed-backup", repository)
 
+	conflict := env.request(http.MethodDelete, "/api/v1/repos/"+repository.ID, nil)
+	if conflict.Code != http.StatusConflict {
+		t.Fatalf("referenced delete status = %d, want 409: %s", conflict.Code, conflict.Body.String())
+	}
+	if !strings.Contains(conflict.Body.String(), "doomed-backup") {
+		t.Fatalf("referenced delete body lacks backup names: %s", conflict.Body.String())
+	}
+	if len(env.invalidated) != 0 {
+		t.Fatalf("referenced delete invalidated %v, want none", env.invalidated)
+	}
+	if rec := env.request(http.MethodDelete, "/api/v1/backups/"+backup.ID, nil); rec.Code != http.StatusNoContent {
+		t.Fatalf("delete backup status = %d: %s", rec.Code, rec.Body.String())
+	}
 	rec := env.request(http.MethodDelete, "/api/v1/repos/"+repository.ID, nil)
 	if rec.Code != http.StatusNoContent {
 		t.Fatalf("status = %d, want 204", rec.Code)
@@ -402,7 +414,7 @@ func TestDeleteRepositoryInvalidatesCache(t *testing.T) {
 		t.Fatal("repository still exists after delete")
 	}
 	if _, err := env.store.GetBackup(t.Context(), backup.ID); err == nil {
-		t.Fatal("backup still exists after repository delete (cascade failed)")
+		t.Fatal("backup still exists after repository delete")
 	}
 	if got := env.request(http.MethodDelete, "/api/v1/repos/"+repository.ID, nil).Code; got != http.StatusNotFound {
 		t.Fatalf("second delete status = %d, want 404", got)

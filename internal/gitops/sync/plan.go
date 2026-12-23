@@ -782,6 +782,43 @@ func (b *planBuilder) repositoryUpdateFields(spec declarative.RepositorySpec, ex
 			fields = append(fields, FieldDiff{Field: "password", Old: "***", New: "***", Secret: true})
 		}
 	}
+	repoType := store.RepoType(spec.Type)
+	if repoType == store.RepoTypeREST {
+		auth, err := resolveRepositoryRestAuth(b.ctx, b.engine.store, b.secretSource, b.redactor, spec, repoType, existing)
+		if err != nil {
+			return nil, err
+		}
+		existingEnabled := strings.TrimSpace(existing.RestUsername) != "" && !existing.RestPassword.Empty()
+		if existingEnabled != auth.Enabled {
+			fields = append(fields, FieldDiff{Field: "rest_auth_enabled", Old: existingEnabled, New: auth.Enabled})
+		}
+		if auth.Enabled {
+			if existing.RestUsername != auth.Username {
+				fields = append(fields, FieldDiff{Field: "rest_username", Old: existing.RestUsername, New: auth.Username})
+			}
+			if auth.PasswordProvided {
+				changed := existing.RestPassword.Empty()
+				if !changed {
+					existingRestPassword, err := b.engine.store.DecryptRepositoryRestPassword(existing)
+					if err != nil {
+						return nil, fmt.Errorf("gitops sync: decrypt repository %q REST password: %w", existing.Name, err)
+					}
+					b.redactor.add(string(existingRestPassword))
+					changed = string(existingRestPassword) != auth.Password
+				}
+				if changed {
+					fields = append(fields, FieldDiff{Field: "rest_password", Old: "***", New: "***", Secret: true})
+				}
+			}
+		} else {
+			if strings.TrimSpace(existing.RestUsername) != "" {
+				fields = append(fields, FieldDiff{Field: "rest_username", Old: existing.RestUsername, New: ""})
+			}
+			if !existing.RestPassword.Empty() {
+				fields = append(fields, FieldDiff{Field: "rest_password", Old: "***", New: "", Secret: true})
+			}
+		}
+	}
 	return fields, nil
 }
 

@@ -207,6 +207,10 @@ func (r *applyRunner) applyRepository(ctx context.Context, spec declarative.Repo
 	}
 	repoType := store.RepoType(spec.Type)
 	location := spec.Location
+	restAuth, err := resolveRepositoryRestAuth(ctx, r.engine.store, r.computed.resolver, r.redactor, spec, repoType, existing)
+	if err != nil {
+		return err
+	}
 
 	password := ""
 	if spec.Password != "" {
@@ -229,6 +233,9 @@ func (r *applyRunner) applyRepository(ctx context.Context, spec declarative.Repo
 		return fmt.Errorf("%w: repository %q password is required for a new repository", ErrValidation, spec.Name)
 	}
 	r.redactor.add(password)
+	if restAuth.Enabled {
+		r.redactor.add(restAuth.Password)
+	}
 
 	onboardingAction := "init"
 	if repoType == store.RepoTypeLocal {
@@ -257,7 +264,7 @@ func (r *applyRunner) applyRepository(ctx context.Context, spec declarative.Repo
 		}
 	}
 
-	repoArg := core.Repository{Location: location, Password: password}
+	repoArg := core.Repository{Location: location, Password: password, Env: restAuth.env()}
 	if onboardingAction == "init" {
 		if r.engine.repoInitializer != nil {
 			if err := r.engine.repoInitializer(ctx, repoArg); err != nil {
@@ -278,14 +285,19 @@ func (r *applyRunner) applyRepository(ctx context.Context, spec declarative.Repo
 		if onboardingAction == "attach" {
 			origin = store.RepoOriginAttach
 		}
-		created, err := r.engine.store.CreateRepository(ctx, store.CreateRepositoryParams{
+		createParams := store.CreateRepositoryParams{
 			Name:      spec.Name,
 			Type:      repoType,
 			Location:  location,
 			ManagedBy: own,
 			Origin:    origin,
 			Password:  []byte(password),
-		})
+		}
+		if restAuth.Enabled {
+			createParams.RestUsername = restAuth.Username
+			createParams.RestPassword = []byte(restAuth.Password)
+		}
+		created, err := r.engine.store.CreateRepository(ctx, createParams)
 		if err != nil {
 			return err
 		}
@@ -300,6 +312,19 @@ func (r *applyRunner) applyRepository(ctx context.Context, spec declarative.Repo
 		}
 		if spec.Password != "" {
 			params.Password = []byte(password)
+		}
+		if repoType == store.RepoTypeREST {
+			if restAuth.Enabled {
+				username := restAuth.Username
+				params.RestUsername = &username
+				if restAuth.PasswordProvided {
+					params.RestPassword = []byte(restAuth.Password)
+				}
+			} else {
+				empty := ""
+				params.RestUsername = &empty
+				params.ClearRestPassword = true
+			}
 		}
 		updated, err := r.engine.store.UpdateRepository(ctx, existing.ID, params)
 		if err != nil {

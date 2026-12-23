@@ -111,6 +111,58 @@
         ],
         "type": "object"
       },
+      "AllSnapshotsResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/AllSnapshotsResponse.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/CrossRepoSnapshotItem"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "limit": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "offline_repos": {
+            "items": {
+              "$ref": "#/components/schemas/OfflineRepoResponse"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "page": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "total": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total",
+          "page",
+          "limit",
+          "offline_repos"
+        ],
+        "type": "object"
+      },
       "ApplyGitSyncRequest": {
         "additionalProperties": false,
         "properties": {
@@ -725,6 +777,25 @@
         },
         "type": "object"
       },
+      "CheckRepositoryRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/CheckRepositoryRequest.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "subset": {
+            "description": "Restricted read-data subset percentage (1-100%, default 10%)",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "CreateAgentRequest": {
         "additionalProperties": false,
         "properties": {
@@ -1045,6 +1116,15 @@
           "password": {
             "type": "string"
           },
+          "rest_auth_enabled": {
+            "type": "boolean"
+          },
+          "rest_password": {
+            "type": "string"
+          },
+          "rest_username": {
+            "type": "string"
+          },
           "type": {
             "type": "string"
           }
@@ -1110,6 +1190,7 @@
             "type": "string"
           },
           "append_only": {
+            "description": "Ignored for backward compatibility; repository tokens are always append-only",
             "type": "boolean"
           },
           "name": {
@@ -1118,6 +1199,94 @@
         },
         "required": [
           "name"
+        ],
+        "type": "object"
+      },
+      "CrossRepoSnapshotItem": {
+        "additionalProperties": false,
+        "properties": {
+          "added": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "backup_id": {
+            "type": "string"
+          },
+          "backup_name": {
+            "type": "string"
+          },
+          "deleted": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "files": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "modified": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "origin": {
+            "type": "string"
+          },
+          "repo_id": {
+            "type": "string"
+          },
+          "repo_name": {
+            "type": "string"
+          },
+          "retention_summary": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "short_id": {
+            "type": "string"
+          },
+          "size_bytes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "source_name": {
+            "type": "string"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "time": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "short_id",
+          "repo_id",
+          "repo_name",
+          "backup_id",
+          "backup_name",
+          "source_name",
+          "retention_summary",
+          "run_id",
+          "origin",
+          "tags",
+          "time",
+          "files",
+          "size_bytes",
+          "added",
+          "modified",
+          "deleted"
         ],
         "type": "object"
       },
@@ -1315,6 +1484,10 @@
           },
           "path": {
             "type": "string"
+          },
+          "size": {
+            "format": "int64",
+            "type": "integer"
           }
         },
         "required": [
@@ -2245,6 +2418,26 @@
         ],
         "type": "object"
       },
+      "OfflineRepoResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "error": {
+            "type": "string"
+          },
+          "repo_id": {
+            "type": "string"
+          },
+          "repo_name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "repo_id",
+          "repo_name",
+          "error"
+        ],
+        "type": "object"
+      },
       "OwnerAPITokenListResponse": {
         "additionalProperties": false,
         "properties": {
@@ -2546,6 +2739,16 @@
           "id": {
             "type": "string"
           },
+          "last_checked_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "last_error": {
+            "type": "string"
+          },
+          "last_status": {
+            "type": "string"
+          },
           "location": {
             "type": "string"
           },
@@ -2561,12 +2764,26 @@
           "password": {
             "type": "string"
           },
+          "rest_auth_enabled": {
+            "type": "boolean"
+          },
+          "rest_username": {
+            "type": "string"
+          },
+          "snapshot_count": {
+            "format": "int64",
+            "type": "integer"
+          },
           "type": {
             "type": "string"
           },
           "updated_at": {
             "format": "date-time",
             "type": "string"
+          },
+          "used_bytes": {
+            "format": "int64",
+            "type": "integer"
           }
         },
         "required": [
@@ -3042,6 +3259,15 @@
           "managed_by": {
             "type": "string"
           },
+          "missing_paths": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "name": {
             "type": "string"
           },
@@ -3404,6 +3630,10 @@
             "type": "string"
           },
           "id": {
+            "type": "string"
+          },
+          "last_used_at": {
+            "format": "date-time",
             "type": "string"
           },
           "masked": {
@@ -3826,6 +4056,15 @@
             "type": "string"
           },
           "password": {
+            "type": "string"
+          },
+          "rest_auth_enabled": {
+            "type": "boolean"
+          },
+          "rest_password": {
+            "type": "string"
+          },
+          "rest_username": {
             "type": "string"
           }
         },
@@ -7323,6 +7562,59 @@
         ]
       }
     },
+    "/api/v1/repos/{repoID}/check": {
+      "post": {
+        "operationId": "checkRepository",
+        "parameters": [
+          {
+            "description": "Repository id",
+            "in": "path",
+            "name": "repoID",
+            "required": true,
+            "schema": {
+              "description": "Repository id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CheckRepositoryRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Quick-check repository integrity (restic check --read-data-subset=10%)",
+        "tags": [
+          "repositories",
+          "maintenance"
+        ]
+      }
+    },
     "/api/v1/repos/{repoID}/detach": {
       "post": {
         "operationId": "detachRepository",
@@ -7568,6 +7860,7 @@
         ]
       },
       "post": {
+        "description": "Repository tokens are always append-only. The optional append_only request field is accepted for backward compatibility and ignored.",
         "operationId": "createRepoToken",
         "parameters": [
           {
@@ -7613,7 +7906,7 @@
             "description": "Error"
           }
         },
-        "summary": "Create an Agent token (plaintext returned once)",
+        "summary": "Create an append-only Agent token (drey_rp_, plaintext returned once)",
         "tags": [
           "tokens"
         ]
@@ -8028,6 +8321,79 @@
         "summary": "Send a test delivery through configured notification hooks",
         "tags": [
           "settings"
+        ]
+      }
+    },
+    "/api/v1/snapshots": {
+      "get": {
+        "operationId": "listAllSnapshots",
+        "parameters": [
+          {
+            "description": "Filter by repository id",
+            "explode": false,
+            "in": "query",
+            "name": "repo_id",
+            "schema": {
+              "description": "Filter by repository id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Filter by linked backup id",
+            "explode": false,
+            "in": "query",
+            "name": "backup_id",
+            "schema": {
+              "description": "Filter by linked backup id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Page number (default 1, minimum 1)",
+            "explode": false,
+            "in": "query",
+            "name": "page",
+            "schema": {
+              "description": "Page number (default 1, minimum 1)",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Page size (default 20, 1-100)",
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "description": "Page size (default 20, 1-100)",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AllSnapshotsResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List snapshots across repositories (with linked backup/run metadata)",
+        "tags": [
+          "snapshots"
         ]
       }
     },

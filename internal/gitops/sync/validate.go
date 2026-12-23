@@ -472,6 +472,9 @@ func (e *Engine) validateBundle(ctx context.Context, cfg *store.GitSync, bundle 
 				return fmt.Errorf("%w: repository %q password must not be empty", ErrValidation, spec.Name)
 			}
 		}
+		if _, err := resolveRepositoryRestAuth(ctx, e.store, resolver, nil, *spec, repoType, existing); err != nil {
+			return err
+		}
 	}
 
 	for i := range bundle.Sources {

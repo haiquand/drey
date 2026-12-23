@@ -56,6 +56,10 @@ func (stubRestic) Backup(context.Context, core.Repository, core.BackupOptions) (
 	return &core.BackupResult{}, nil
 }
 
+func (stubRestic) Check(context.Context, core.Repository, core.CheckOptions) (*core.CheckResult, error) {
+	return &core.CheckResult{}, nil
+}
+
 func (stubRestic) KeyPasswd(context.Context, core.Repository, core.KeyPasswdOptions) (*core.KeyPasswdResult, error) {
 	return &core.KeyPasswdResult{}, nil
 }

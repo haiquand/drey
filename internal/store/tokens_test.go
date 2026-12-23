@@ -8,6 +8,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestTokenCreateAndVerify(t *testing.T) {
@@ -19,11 +20,11 @@ func TestTokenCreateAndVerify(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateRepoToken() error = %v", err)
 	}
-	if !strings.HasPrefix(plaintext, tokenScheme) {
-		t.Fatalf("plaintext token %q does not start with %q", plaintext, tokenScheme)
+	if !strings.HasPrefix(plaintext, RepoTokenScheme) {
+		t.Fatalf("plaintext token %q does not start with %q", plaintext, RepoTokenScheme)
 	}
-	if len(plaintext) != len(tokenScheme)+43 { // 32 random bytes in raw URL base64
-		t.Fatalf("plaintext token length = %d, want %d", len(plaintext), len(tokenScheme)+43)
+	if len(plaintext) != len(RepoTokenScheme)+43 { // 32 random bytes in raw URL base64
+		t.Fatalf("plaintext token length = %d, want %d", len(plaintext), len(RepoTokenScheme)+43)
 	}
 	sum := sha256.Sum256([]byte(plaintext))
 	wantHash := hex.EncodeToString(sum[:])
@@ -164,8 +165,9 @@ func TestTokenListMasksSecrets(t *testing.T) {
 		t.Fatalf("serialized tokens should include the masked prefix: %q", rendered)
 	}
 	for _, token := range tokens {
-		if !strings.HasPrefix(token.Masked(), token.TokenPrefix) || !strings.HasSuffix(token.Masked(), "…") {
-			t.Fatalf("Masked() = %q, want prefix %q plus ellipsis", token.Masked(), token.TokenPrefix)
+		wantMasked := RepoTokenScheme + "••••" + token.TokenPrefix[len(RepoTokenScheme):]
+		if token.Masked() != wantMasked {
+			t.Fatalf("Masked() = %q, want %q", token.Masked(), wantMasked)
 		}
 		if token.TokenHash == "" {
 			t.Fatal("TokenHash must be populated for internal use")
@@ -268,5 +270,146 @@ func TestTokenCascadeOnRepositoryDelete(t *testing.T) {
 	}
 	if tokens, err := s.ListRepoTokens(ctx, repository.ID); err != nil || len(tokens) != 0 {
 		t.Fatalf("ListRepoTokens() = %d, %v, want 0, nil", len(tokens), err)
+	}
+}
+
+func TestWave1AImplRepoTouchLastUsedThrottle(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	repository := createTestRepo(t, s, "token-touch")
+	token, _, err := s.CreateRepoToken(ctx, repository.ID, "agent", true)
+	if err != nil {
+		t.Fatalf("CreateRepoToken() error = %v", err)
+	}
+	if token.LastUsedAt != nil {
+		t.Fatalf("new token LastUsedAt = %v, want nil", token.LastUsedAt)
+	}
+	first := time.Date(2026, 8, 1, 10, 0, 0, 0, time.UTC)
+	if err := s.TouchRepoTokenLastUsed(ctx, token.ID, first); err != nil {
+		t.Fatalf("TouchRepoTokenLastUsed(first) error = %v", err)
+	}
+	got, err := s.GetRepoToken(ctx, token.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.LastUsedAt == nil || !got.LastUsedAt.Equal(first) {
+		t.Fatalf("LastUsedAt after first touch = %v, want %v", got.LastUsedAt, first)
+	}
+
+	// Within 60s the SQL guard refuses the write.
+	second := first.Add(30 * time.Second)
+	if err := s.TouchRepoTokenLastUsed(ctx, token.ID, second); err != nil {
+		t.Fatalf("TouchRepoTokenLastUsed(within throttle) error = %v", err)
+	}
+	got, err = s.GetRepoToken(ctx, token.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.LastUsedAt == nil || !got.LastUsedAt.Equal(first) {
+		t.Fatalf("LastUsedAt within throttle = %v, want unchanged %v", got.LastUsedAt, first)
+	}
+
+	// After 60s the timestamp is refreshed.
+	third := first.Add(61 * time.Second)
+	if err := s.TouchRepoTokenLastUsed(ctx, token.ID, third); err != nil {
+		t.Fatalf("TouchRepoTokenLastUsed(after throttle) error = %v", err)
+	}
+	got, err = s.GetRepoToken(ctx, token.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.LastUsedAt == nil || !got.LastUsedAt.Equal(third) {
+		t.Fatalf("LastUsedAt after throttle = %v, want %v", got.LastUsedAt, third)
+	}
+
+	if err := s.TouchRepoTokenLastUsed(ctx, "missing", first); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("TouchRepoTokenLastUsed(missing) error = %v, want ErrNotFound", err)
+	}
+	if err := s.TouchRepoTokenLastUsed(ctx, " ", first); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("TouchRepoTokenLastUsed(empty) error = %v, want ErrInvalid", err)
+	}
+}
+
+func TestWave1AImplRepoTokenMaskedLegacyAndNewScheme(t *testing.T) {
+	tests := []struct {
+		prefix string
+		want   string
+	}{
+		{prefix: "", want: "…"},
+		{prefix: "drey_rp_abcd", want: "drey_rp_••••abcd"},
+		{prefix: "drey_legacy1", want: "drey_legacy1…"},
+	}
+	for _, tc := range tests {
+		if got := (RepoToken{TokenPrefix: tc.prefix}).Masked(); got != tc.want {
+			t.Fatalf("Masked(%q) = %q, want %q", tc.prefix, got, tc.want)
+		}
+	}
+}
+
+func TestWave1AImplSourceDeleteConflictListsBackupNames(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	repository := createTestRepo(t, s, "source-named")
+	source, err := s.CreateSource(ctx, CreateSourceParams{Name: "named-source", Paths: []string{"/data"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"zeta", "alpha"} {
+		if _, err := s.CreateBackup(ctx, CreateBackupParams{
+			Name: name, RepoID: repository.ID, SourceID: source.ID,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	err = s.DeleteSource(ctx, source.ID)
+	if !errors.Is(err, ErrConflict) {
+		t.Fatalf("DeleteSource() error = %v, want ErrConflict", err)
+	}
+	if !strings.Contains(err.Error(), "named-source") || !strings.Contains(err.Error(), "alpha, zeta") {
+		t.Fatalf("DeleteSource() error = %v, want source and sorted backup names", err)
+	}
+}
+
+func TestWave1AImplListSnapshotRunsFiltersAndOrders(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	repo := createTestRepo(t, s, "snapshot-runs")
+	firstAt := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
+	secondAt := firstAt.Add(time.Hour)
+	finish := func(runID, snapshotID string) {
+		if _, err := s.FinishRun(ctx, runID, FinishRunParams{Status: RunStatusCompleted, SnapshotID: snapshotID}); err != nil {
+			t.Fatalf("FinishRun(%s) error = %v", runID, err)
+		}
+	}
+	oldRun, err := s.CreateRun(ctx, CreateRunParams{RepoID: repo.ID, Operation: "backup", StartedAt: firstAt})
+	if err != nil {
+		t.Fatal(err)
+	}
+	finish(oldRun.ID, "snap-old")
+	newRun, err := s.CreateRun(ctx, CreateRunParams{RepoID: repo.ID, Operation: "backup", StartedAt: secondAt})
+	if err != nil {
+		t.Fatal(err)
+	}
+	finish(newRun.ID, "snap-new")
+	noSnap, err := s.CreateRun(ctx, CreateRunParams{RepoID: repo.ID, Operation: "backup", StartedAt: secondAt})
+	if err != nil {
+		t.Fatal(err)
+	}
+	finish(noSnap.ID, "")
+	nonBackup, err := s.CreateRun(ctx, CreateRunParams{RepoID: repo.ID, Operation: "check", StartedAt: secondAt})
+	if err != nil {
+		t.Fatal(err)
+	}
+	finish(nonBackup.ID, "snap-check")
+
+	runs, err := s.ListSnapshotRuns(ctx)
+	if err != nil {
+		t.Fatalf("ListSnapshotRuns() error = %v", err)
+	}
+	if len(runs) != 2 {
+		t.Fatalf("ListSnapshotRuns() len = %d, want 2: %+v", len(runs), runs)
+	}
+	if runs[0].ID != newRun.ID || runs[1].ID != oldRun.ID {
+		t.Fatalf("ListSnapshotRuns() order = %q, %q, want newest first", runs[0].ID, runs[1].ID)
 	}
 }

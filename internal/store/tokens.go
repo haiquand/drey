@@ -11,9 +11,15 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 )
 
-const repoTokenColumns = `id, repo_id, name, token_prefix, token_fingerprint, token_hash, append_only, created_at, revoked_at`
+const (
+	repoTokenColumns = `id, repo_id, name, token_prefix, token_fingerprint, token_hash, append_only, created_at, revoked_at, last_used_at`
+	// repoTokenTouchWindow throttles last_used_at writes for repository tokens
+	// so a busy Agent does not write SQLite on every restart request.
+	repoTokenTouchWindow = time.Minute
+)
 
 // Token-related errors.
 var (
@@ -38,7 +44,7 @@ func (s *Store) CreateRepoToken(ctx context.Context, repoID, name string, append
 	if err != nil {
 		return nil, "", err
 	}
-	generated, err := generateToken()
+	generated, err := generateRepoToken()
 	if err != nil {
 		return nil, "", err
 	}
@@ -47,7 +53,7 @@ func (s *Store) CreateRepoToken(ctx context.Context, repoID, name string, append
 		return nil, "", err
 	}
 	if _, err := s.db.ExecContext(ctx, `INSERT INTO repo_tokens (`+repoTokenColumns+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)`,
 		id, repoID, name, generated.prefix, generated.fingerprint, generated.hash, appendOnly, s.nowMillis(),
 	); err != nil {
 		return nil, "", fmt.Errorf("store: create token %q: %w", name, classifyError(err))
@@ -120,7 +126,7 @@ func (s *Store) VerifyRepoToken(ctx context.Context, plaintext string) (*RepoTok
 // and append_only flag. The previous plaintext stops working immediately.
 // Rotating a revoked token returns ErrTokenRevoked.
 func (s *Store) RotateRepoToken(ctx context.Context, id string) (*RepoToken, string, error) {
-	generated, err := generateToken()
+	generated, err := generateRepoToken()
 	if err != nil {
 		return nil, "", err
 	}
@@ -151,6 +157,38 @@ func (s *Store) RotateRepoToken(ctx context.Context, id string) (*RepoToken, str
 		return nil, "", err
 	}
 	return rotated, generated.plaintext, nil
+}
+
+// TouchRepoTokenLastUsed updates last_used_at, throttled to one write per
+// minute per token. The first successful use always writes the timestamp and
+// the SQL guard makes concurrent touches cheap. Revoked tokens are still
+// touched if they are presented directly, but authentication rejects them
+// before calling this method.
+func (s *Store) TouchRepoTokenLastUsed(ctx context.Context, id string, now time.Time) error {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return fmt.Errorf("%w: repository token id must not be empty", ErrInvalid)
+	}
+	if now.IsZero() {
+		now = s.now()
+	}
+	cutoff := formatTextTimestamp(now.Add(-repoTokenTouchWindow))
+	result, err := s.db.ExecContext(ctx, `UPDATE repo_tokens SET last_used_at = ?
+		WHERE id = ? AND (last_used_at IS NULL OR last_used_at <= ?)`,
+		formatTextTimestamp(now), id, cutoff)
+	if err != nil {
+		return fmt.Errorf("store: touch repository token %q: %w", id, classifyError(err))
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("store: touch repository token %q: %w", id, err)
+	}
+	if affected == 0 {
+		if _, err := s.GetRepoToken(ctx, id); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // RevokeRepoToken marks a token as revoked. Revoking an already revoked token
@@ -184,6 +222,10 @@ func generateToken() (generatedToken, error) {
 	return generatePrefixedToken(tokenScheme)
 }
 
+func generateRepoToken() (generatedToken, error) {
+	return generatePrefixedToken(RepoTokenScheme)
+}
+
 func generatePrefixedToken(scheme string) (generatedToken, error) {
 	random := make([]byte, tokenRandomBytes)
 	if _, err := rand.Read(random); err != nil {
@@ -206,9 +248,10 @@ func scanRepoToken(row scanner, id string) (*RepoToken, error) {
 		appendOnly int
 		createdAt  int64
 		revokedAt  sql.NullInt64
+		lastUsedAt sql.NullString
 	)
 	if err := row.Scan(&token.ID, &token.RepoID, &token.Name, &token.TokenPrefix,
-		&token.TokenFingerprint, &token.TokenHash, &appendOnly, &createdAt, &revokedAt); err != nil {
+		&token.TokenFingerprint, &token.TokenHash, &appendOnly, &createdAt, &revokedAt, &lastUsedAt); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			if id == "" {
 				return nil, ErrNotFound
@@ -222,6 +265,13 @@ func scanRepoToken(row scanner, id string) (*RepoToken, error) {
 	if revokedAt.Valid {
 		revoked := toTime(revokedAt.Int64)
 		token.RevokedAt = &revoked
+	}
+	if lastUsedAt.Valid && strings.TrimSpace(lastUsedAt.String) != "" {
+		parsed, err := parseTextTimestamp("repository token", "last_used_at", lastUsedAt.String)
+		if err != nil {
+			return nil, err
+		}
+		token.LastUsedAt = &parsed
 	}
 	return &token, nil
 }

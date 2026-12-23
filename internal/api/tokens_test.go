@@ -22,8 +22,8 @@ func TestCreateTokenReturnsPlaintextOnce(t *testing.T) {
 	}
 	var created tokenResponse
 	decodeBody(t, rec, &created)
-	if !strings.HasPrefix(created.Token, "drey_") || len(created.Token) != 48 {
-		t.Fatalf("plaintext token = %q, want a 48 character drey_ token", created.Token)
+	if !strings.HasPrefix(created.Token, "drey_rp_") || len(created.Token) != 51 {
+		t.Fatalf("plaintext token = %q, want a 51 character drey_rp_ token", created.Token)
 	}
 	if !created.AppendOnly || created.Name != "agent" || created.RepoID != repository.ID {
 		t.Fatalf("token response = %+v", created)

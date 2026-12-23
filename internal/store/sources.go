@@ -169,13 +169,21 @@ func (s *Store) UpdateSource(ctx context.Context, id string, params UpdateSource
 // DeleteSource removes a source that is not referenced by any backup. A
 // referenced source returns ErrConflict and is never implicitly unbound.
 func (s *Store) DeleteSource(ctx context.Context, id string) error {
-	var refs int
-	if err := s.db.QueryRowContext(ctx,
-		`SELECT count(*) FROM backups WHERE source_id = ?`, id).Scan(&refs); err != nil {
-		return fmt.Errorf("store: check source references %q: %w", id, err)
+	var name string
+	if err := s.db.QueryRowContext(ctx, `SELECT name FROM sources WHERE id = ?`, id).Scan(&name); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("store: source %q: %w", id, ErrNotFound)
+		}
+		return fmt.Errorf("store: load source %q: %w", id, classifyError(err))
 	}
-	if refs > 0 {
-		return fmt.Errorf("%w: source %q is referenced by %d backup(s)", ErrConflict, id, refs)
+	names, err := s.referencingBackupNames(ctx,
+		`SELECT name FROM backups WHERE source_id = ? ORDER BY name`, id)
+	if err != nil {
+		return fmt.Errorf("store: check source %q backups: %w", id, err)
+	}
+	if len(names) > 0 {
+		return fmt.Errorf("%w: source %q is referenced by backups: %s",
+			ErrConflict, name, strings.Join(names, ", "))
 	}
 	result, err := s.db.ExecContext(ctx, `DELETE FROM sources WHERE id = ?`, id)
 	if err != nil {
