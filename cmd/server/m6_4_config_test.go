@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestLoadConfigMaxConcurrentBackupsEnv(t *testing.T) {
@@ -32,5 +33,33 @@ func TestProbeResticVersionFallsBackSafely(t *testing.T) {
 	}
 	if got := probeResticVersion(context.Background(), ""); got != "unknown" {
 		t.Fatalf("probeResticVersion(empty) = %q, want unknown", got)
+	}
+}
+
+func TestSchedulerTestTickRequiresDreyTestModeGuard(t *testing.T) {
+	cfg, err := loadConfig(nil, envMap(map[string]string{
+		"DREY_SCHEDULER_TEST_TICK_INTERVAL": "1ms",
+	}))
+	if err != nil {
+		t.Fatalf("loadConfig(stray tick env) error = %v", err)
+	}
+	if cfg.schedulerTestTick != 0 {
+		t.Fatalf("stray tick env without DREY_TEST_MODE was honored: %v", cfg.schedulerTestTick)
+	}
+	cfg, err = loadConfig(nil, envMap(map[string]string{
+		"DREY_TEST_MODE":                    "1",
+		"DREY_SCHEDULER_TEST_TICK_INTERVAL": "200ms",
+	}))
+	if err != nil {
+		t.Fatalf("loadConfig(guarded tick env) error = %v", err)
+	}
+	if cfg.schedulerTestTick != 200*time.Millisecond {
+		t.Fatalf("guarded schedulerTestTick = %v, want 200ms", cfg.schedulerTestTick)
+	}
+	if _, err := loadConfig(nil, envMap(map[string]string{
+		"DREY_TEST_MODE":                    "1",
+		"DREY_SCHEDULER_TEST_TICK_INTERVAL": "not-a-duration",
+	})); err == nil {
+		t.Fatal("loadConfig accepted invalid guarded tick interval")
 	}
 }

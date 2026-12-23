@@ -620,14 +620,14 @@ func (s *Server) applyDeclarativeYAML(ctx context.Context, in *applyYAMLInput) (
 		if spec.On != nil {
 			explicitOverlap = spec.On.Overlap
 		}
-		if err := s.applyDefaultOverlapPolicy(ctx, backupSchedule, explicitOverlap); err != nil {
-			return nil, err
-		}
 		existing, err := s.store.GetBackupByName(ctx, spec.Name)
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			return nil, apiError(err)
 		}
 		if errors.Is(err, store.ErrNotFound) {
+			if err := s.applyDefaultOverlapPolicy(ctx, backupSchedule, explicitOverlap); err != nil {
+				return nil, err
+			}
 			if _, err := s.store.CreateBackup(ctx, store.CreateBackupParams{
 				Name: spec.Name, RepoID: params.repoID, SourceID: params.sourceID,
 				AgentID: params.agentID, Sources: params.sources, Excludes: params.excludes, Tags: spec.Tags,
@@ -637,6 +637,9 @@ func (s *Server) applyDeclarativeYAML(ctx context.Context, in *applyYAMLInput) (
 			}
 			record(string(declarative.EntityBackups), spec.Name, false)
 			continue
+		}
+		if err := s.applyDefaultOverlapPolicyOnUpdate(ctx, backupSchedule, explicitOverlap, &existing.Schedule); err != nil {
+			return nil, err
 		}
 		name := spec.Name
 		tags := append([]string{}, spec.Tags...)

@@ -486,6 +486,9 @@ func (s *Server) Close() {
 	for _, cancel := range cancels {
 		cancel()
 	}
+	if closer, ok := s.gitSyncs.(interface{ Close() error }); ok {
+		_ = closer.Close()
+	}
 	if s.notificationHooks != nil {
 		_ = s.notificationHooks.Close()
 	}

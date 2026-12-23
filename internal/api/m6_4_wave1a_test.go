@@ -527,6 +527,7 @@ type fakeApplyAwareEngine struct {
 	applying       bool
 	commit         string
 	queued         int
+	queueCalls     int
 	planCalls      int
 	applyErr       error
 	lastPlanCommit string
@@ -562,6 +563,14 @@ func (f *fakeApplyAwareEngine) TryQueueWebhook(string) (bool, int) {
 	}
 	f.queued++
 	return true, f.queued
+}
+
+func (f *fakeApplyAwareEngine) QueueWebhook(string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.queued++
+	f.queueCalls++
+	return f.queued
 }
 
 func (f *fakeApplyAwareEngine) QueuedWebhookCount(string) int {
@@ -733,5 +742,189 @@ func TestJobFailureNotificationPayloadAndNotificationTestFailure(t *testing.T) {
 	decodeBody(t, get, &settings)
 	if settings.LastTestAt == nil || settings.LastTestOK == nil || *settings.LastTestOK {
 		t.Fatalf("last_test state after failure = %+v", settings)
+	}
+}
+
+func TestDeleteGitSyncCascadeReloadsScheduleAndSyncNotifiers(t *testing.T) {
+	schedules := &fakeScheduleNotifier{}
+	syncs := &fakeSyncNotifier{}
+	env := newTestEnv(t, func(cfg *Config) {
+		cfg.Schedules = schedules
+		cfg.Syncs = syncs
+	})
+	ctx := context.Background()
+	create := func(name string) gitSyncResponse {
+		t.Helper()
+		rec := env.request(http.MethodPost, "/api/v1/syncs", map[string]any{
+			"name": name, "repo_url": "https://example.com/" + name + ".git",
+		})
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("create sync %s status = %d: %s", name, rec.Code, rec.Body.String())
+		}
+		var body gitSyncResponse
+		decodeBody(t, rec, &body)
+		return body
+	}
+
+	// Successful cascade delete reloads both scheduler and sync poller.
+	okSync := create("reload-ok")
+	ownedRepo, err := env.store.CreateRepository(ctx, store.CreateRepositoryParams{
+		Name: "reload-owned-repo", Type: store.RepoTypeLocal, Location: "/srv/reload-owned",
+		Origin: store.RepoOriginInit, Password: []byte("pw"), ManagedBy: "git:" + okSync.Name,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.store.CreateBackup(ctx, store.CreateBackupParams{
+		Name: "reload-owned-backup", RepoID: ownedRepo.ID, Sources: []string{"/data"},
+		ManagedBy: "git:" + okSync.Name,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.store.CreateJob(ctx, store.CreateJobParams{
+		Name: "reload-owned-job", Mode: store.JobModeGraph,
+		Definition: map[string]any{"steps": []any{map[string]any{"id": "p", "action": "plan"}}},
+		ManagedBy:  "git:" + okSync.Name,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	syncBefore, scheduleBefore := syncs.count(), schedules.count()
+	del := env.request(http.MethodDelete, "/api/v1/syncs/"+okSync.ID, nil)
+	if del.Code != http.StatusNoContent {
+		t.Fatalf("cascade delete status = %d: %s", del.Code, del.Body.String())
+	}
+	if syncs.count() != syncBefore+1 {
+		t.Fatalf("sync reload count = %d, want %d", syncs.count(), syncBefore+1)
+	}
+	if schedules.count() != scheduleBefore+1 {
+		t.Fatalf("schedule reload count = %d, want %d", schedules.count(), scheduleBefore+1)
+	}
+
+	// Blocked delete (external reference) must not reload either notifier.
+	blockedSync := create("reload-blocked")
+	blockedRepo, err := env.store.CreateRepository(ctx, store.CreateRepositoryParams{
+		Name: "reload-blocked-repo", Type: store.RepoTypeLocal, Location: "/srv/reload-blocked",
+		Origin: store.RepoOriginInit, Password: []byte("pw"), ManagedBy: "git:" + blockedSync.Name,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.store.CreateBackup(ctx, store.CreateBackupParams{
+		Name: "reload-external-backup", RepoID: blockedRepo.ID, Sources: []string{"/data"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	syncBefore, scheduleBefore = syncs.count(), schedules.count()
+	blocked := env.request(http.MethodDelete, "/api/v1/syncs/"+blockedSync.ID, nil)
+	if blocked.Code != http.StatusConflict {
+		t.Fatalf("blocked delete status = %d, want 409: %s", blocked.Code, blocked.Body.String())
+	}
+	if syncs.count() != syncBefore || schedules.count() != scheduleBefore {
+		t.Fatalf("blocked delete reloaded notifiers: sync %d->%d schedules %d->%d",
+			syncBefore, syncs.count(), scheduleBefore, schedules.count())
+	}
+}
+
+func TestWebhookApplyRaceConvertsToQueued202Not409(t *testing.T) {
+	engine := &fakeApplyAwareEngine{commit: "abcdef1234567890", applyErr: gitopssync.ErrApplyInProgress}
+	env := newTestEnv(t, func(cfg *Config) { cfg.GitSyncs = engine })
+	create := env.request(http.MethodPost, "/api/v1/syncs", map[string]any{
+		"name": "race-sync", "repo_url": "https://example.com/race.git", "auto_apply": true,
+	})
+	if create.Code != http.StatusCreated {
+		t.Fatalf("create sync status = %d: %s", create.Code, create.Body.String())
+	}
+	var created gitSyncResponse
+	decodeBody(t, create, &created)
+	req := httptest.NewRequest(http.MethodPost, "/hooks/generic/sync/"+created.Name, strings.NewReader(`{}`))
+	req.Header.Set("Authorization", "Bearer "+created.WebhookSecret)
+	rec := httptest.NewRecorder()
+	env.server.Router().ServeHTTP(rec, req)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("webhook apply race status = %d, want 202 queued: %s", rec.Code, rec.Body.String())
+	}
+	var response webhookResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	if response.Status != "queued" || !response.Queued || response.SyncID != created.ID {
+		t.Fatalf("webhook apply race response = %+v", response)
+	}
+	engine.mu.Lock()
+	queueCalls := engine.queueCalls
+	engine.mu.Unlock()
+	if queueCalls != 1 {
+		t.Fatalf("QueueWebhook calls = %d, want 1", queueCalls)
+	}
+}
+
+func TestSystemSettingsInvalidSecondFieldDoesNotPartiallyPersist(t *testing.T) {
+	env := newTestEnv(t)
+	rec := env.request(http.MethodPut, "/api/v1/settings/system", map[string]any{
+		"max_concurrent_backups": 8,
+		"default_overlap":        "invalid",
+	})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid combined system settings status = %d: %s", rec.Code, rec.Body.String())
+	}
+	get := env.request(http.MethodGet, "/api/v1/settings/system", nil)
+	var body systemSettingsResponse
+	decodeBody(t, get, &body)
+	if body.MaxConcurrentBackups != 4 || body.DefaultOverlap != "skip" {
+		t.Fatalf("settings partially persisted after invalid update: %+v", body)
+	}
+	if got := env.server.BackupLimiter().Limit(); got != 4 {
+		t.Fatalf("backup limiter changed after invalid update: %d, want 4", got)
+	}
+	storedMax, err := env.store.GetMaxConcurrentBackups(context.Background())
+	if err != nil || storedMax != 4 {
+		t.Fatalf("stored max_concurrent_backups = %d, %v, want 4", storedMax, err)
+	}
+}
+
+func TestBackupSchedulePatchPreservesExistingOverlapPolicy(t *testing.T) {
+	env := newTestEnv(t)
+	put := env.request(http.MethodPut, "/api/v1/settings/system", map[string]any{"default_overlap": "queue"})
+	if put.Code != http.StatusOK {
+		t.Fatalf("set default overlap status = %d: %s", put.Code, put.Body.String())
+	}
+	repo := env.createRepositoryViaStore("overlap-patch-repo", "/srv/restic/overlap-patch", "pw")
+	create := env.request(http.MethodPost, "/api/v1/backups", map[string]any{
+		"name": "overlap-patch-backup", "repo_id": repo.ID, "sources": []string{"/data"},
+		"schedule": map[string]any{
+			"enabled": true, "cron_expr": "0 2 * * *", "timezone": "UTC", "overlap_policy": "skip",
+		},
+	})
+	if create.Code != http.StatusCreated {
+		t.Fatalf("create backup status = %d: %s", create.Code, create.Body.String())
+	}
+	var created backupResponse
+	decodeBody(t, create, &created)
+	patch := env.request(http.MethodPatch, "/api/v1/backups/"+created.ID, map[string]any{
+		"schedule": map[string]any{"cron_expr": "0 3 * * *"},
+	})
+	if patch.Code != http.StatusOK {
+		t.Fatalf("patch backup schedule status = %d: %s", patch.Code, patch.Body.String())
+	}
+	var patched backupResponse
+	decodeBody(t, patch, &patched)
+	if patched.Schedule == nil || patched.Schedule.CronExpr != "0 3 * * *" ||
+		patched.Schedule.OverlapPolicy != "skip" {
+		t.Fatalf("patched schedule = %+v, want cron updated and existing skip preserved", patched.Schedule)
+	}
+	// A newly created backup with omitted overlap still inherits the global default.
+	nextCreate := env.request(http.MethodPost, "/api/v1/backups", map[string]any{
+		"name": "overlap-default-new", "repo_id": repo.ID, "sources": []string{"/data"},
+		"schedule": map[string]any{
+			"enabled": true, "cron_expr": "0 4 * * *", "timezone": "UTC",
+		},
+	})
+	if nextCreate.Code != http.StatusCreated {
+		t.Fatalf("create second backup status = %d: %s", nextCreate.Code, nextCreate.Body.String())
+	}
+	var next backupResponse
+	decodeBody(t, nextCreate, &next)
+	if next.Schedule == nil || next.Schedule.OverlapPolicy != "queue" {
+		t.Fatalf("new backup schedule = %+v, want default queue", next.Schedule)
 	}
 }

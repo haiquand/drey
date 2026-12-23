@@ -184,6 +184,22 @@ func scrubAnyValue(value any, red *redactor) any {
 	case map[string]any:
 		out := make(map[string]any, len(typed))
 		for key, item := range typed {
+			if key == "http" {
+				if httpMap, ok := item.(map[string]any); ok {
+					httpCopy := make(map[string]any, len(httpMap))
+					for hk, hv := range httpMap {
+						if hk == "url" {
+							if rawURL, ok := hv.(string); ok {
+								httpCopy[hk] = sanitizeAggregatedURL(rawURL)
+								continue
+							}
+						}
+						httpCopy[hk] = scrubAnyValue(hv, red)
+					}
+					out[key] = httpCopy
+					continue
+				}
+			}
 			out[key] = scrubAnyValue(item, red)
 		}
 		return out

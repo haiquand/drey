@@ -105,6 +105,12 @@ func (s *Server) getSystemSettings(ctx context.Context, _ *struct{}) (*systemSet
 
 func (s *Server) updateSystemSettings(ctx context.Context, in *updateSystemSettingsInput) (*systemSettingsOutput, error) {
 	changed := make([]string, 0, 2)
+	var (
+		setMax     *int
+		setOverlap *store.ScheduleOverlapPolicy
+	)
+	// Validate both optional fields (including the env lock) before writing or
+	// updating the runtime limiter.
 	if in.Body.MaxConcurrentBackups != nil {
 		value := *in.Body.MaxConcurrentBackups
 		if value < store.MinMaxConcurrentBackups || value > store.MaxMaxConcurrentBackups {
@@ -120,12 +126,7 @@ func (s *Server) updateSystemSettings(ctx context.Context, in *updateSystemSetti
 				return nil, apiError(err)
 			}
 			if current != value {
-				if err := s.store.SetMaxConcurrentBackups(ctx, value); err != nil {
-					return nil, apiError(err)
-				}
-				if s.backupLimiter != nil {
-					s.backupLimiter.SetLimit(value)
-				}
+				setMax = &value
 				changed = append(changed, "max_concurrent_backups")
 			}
 		}
@@ -141,10 +142,16 @@ func (s *Server) updateSystemSettings(ctx context.Context, in *updateSystemSetti
 			return nil, apiError(err)
 		}
 		if current != policy {
-			if err := s.store.SetDefaultOverlapPolicy(ctx, policy); err != nil {
-				return nil, apiError(err)
-			}
+			setOverlap = &policy
 			changed = append(changed, "default_overlap")
+		}
+	}
+	if setMax != nil || setOverlap != nil {
+		if err := s.store.SetSystemSettings(ctx, setMax, setOverlap); err != nil {
+			return nil, apiError(err)
+		}
+		if setMax != nil && s.backupLimiter != nil {
+			s.backupLimiter.SetLimit(*setMax)
 		}
 	}
 	if len(changed) > 0 {

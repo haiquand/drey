@@ -89,6 +89,7 @@ type config struct {
 	hookAllowedHosts     hooks.AllowedHosts
 	hookAllowedHostWarn  string
 	maxConcurrentEnv     *int
+	schedulerTestTick    time.Duration
 }
 
 func loadConfig(args []string, getenv func(string) string) (config, error) {
@@ -139,6 +140,18 @@ func loadConfig(args []string, getenv func(string) string) (config, error) {
 		return config{}, err
 	}
 	cfg.maxConcurrentEnv = maxConcurrentEnv
+	// Test-only scheduler acceleration is only honored when both the explicit
+	// DREY_TEST_MODE=1 guard and a valid tick interval are present. A stray
+	// tick env var alone has no effect in production.
+	if strings.TrimSpace(getenv("DREY_TEST_MODE")) == "1" {
+		if raw := strings.TrimSpace(getenv("DREY_SCHEDULER_TEST_TICK_INTERVAL")); raw != "" {
+			parsed, parseErr := time.ParseDuration(raw)
+			if parseErr != nil || parsed <= 0 {
+				return config{}, fmt.Errorf("DREY_SCHEDULER_TEST_TICK_INTERVAL must be a positive duration, got %q", raw)
+			}
+			cfg.schedulerTestTick = parsed
+		}
+	}
 	if raw := strings.TrimSpace(getenv(hooks.EnvAllowedHosts)); raw != "" {
 		mode, ok := hooks.ParseAllowedHosts(raw)
 		cfg.hookAllowedHosts = mode
@@ -488,7 +501,7 @@ func runServer(ctx context.Context, args []string, getenv func(string) string, o
 		return err
 	}
 	defer hub.Close()
-	deps, err := newM3DependenciesWithRuntimeConfig(st, runner, bus, restHandler, setupToken, cfg.repoDir, cfg.allowInitNonemptyDir, logger, hub, snapshotCache, cfg.dataDir, cfg.publicURL, cfg.hookAllowedHosts, cfg.trustedProxies, resticVersion, cfg.maxConcurrentEnv, cfg.browseRoots...)
+	deps, err := newM3DependenciesWithRuntimeConfig(st, runner, bus, restHandler, setupToken, cfg.repoDir, cfg.allowInitNonemptyDir, logger, hub, snapshotCache, cfg.dataDir, cfg.publicURL, cfg.hookAllowedHosts, cfg.trustedProxies, resticVersion, cfg.maxConcurrentEnv, cfg.schedulerTestTick, cfg.browseRoots...)
 	if err != nil {
 		return err
 	}

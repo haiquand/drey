@@ -312,10 +312,12 @@ func TestM61SetupTokenAndOwnerAPITokenSmoke(t *testing.T) {
 	}
 	created.decode(t, &token)
 	if token.ID == "" || token.Name != "smoke-automation" || token.Prefix == "" || token.Fingerprint == "" {
-		t.Fatalf("created API token = %+v", token)
+		t.Fatalf("created API token metadata incomplete: id_set=%v name_ok=%v prefix_set=%v fingerprint_set=%v token_len=%d",
+			token.ID != "", token.Name == "smoke-automation", token.Prefix != "", token.Fingerprint != "", len(token.Token))
 	}
 	if !strings.HasPrefix(token.Token, "drey_pat_") {
-		t.Fatalf("API token plaintext = %q, want drey_pat_ prefix", token.Token)
+		t.Fatalf("API token plaintext prefix mismatch: has_drey_pat_prefix=%v token_len=%d",
+			strings.HasPrefix(token.Token, "drey_pat_"), len(token.Token))
 	}
 
 	list := m61Request(t, server, http.MethodGet, "/api/v1/auth/tokens", nil, map[string]string{
@@ -395,7 +397,7 @@ func TestM61GlobalPauseSchedulerEffectSmoke(t *testing.T) {
 	// Test-only acceleration hook: scheduled cron Next() advances by 200ms so
 	// this black-box smoke completes in seconds instead of waiting on real
 	// minute boundaries.
-	server := startDreyServerWithEnv(t, resticBin, "DREY_SCHEDULER_TEST_TICK_INTERVAL=200ms")
+	server := startDreyServerWithEnv(t, resticBin, "DREY_TEST_MODE=1", "DREY_SCHEDULER_TEST_TICK_INTERVAL=200ms")
 
 	// Real UI-managed repository, source and backups.
 	uiRepoRes := server.api(t, http.MethodPost, "/api/v1/repos", map[string]any{

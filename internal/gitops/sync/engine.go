@@ -56,6 +56,12 @@ type Engine struct {
 	locks   map[string]*stdsync.Mutex
 
 	applies applyCoordinator
+
+	lifecycleMu     stdsync.Mutex
+	lifecycleCtx    context.Context
+	lifecycleCancel context.CancelFunc
+	lifecycleClosed bool
+	refreshWG       stdsync.WaitGroup
 }
 
 // Option customises an Engine.
@@ -137,6 +143,7 @@ func NewEngine(st *store.Store, opts ...Option) (*Engine, error) {
 	if engine.puller == nil && strings.TrimSpace(engine.dataDir) != "" {
 		engine.puller = git.NewPuller(engine.dataDir)
 	}
+	engine.lifecycleCtx, engine.lifecycleCancel = context.WithCancel(context.Background())
 	return engine, nil
 }
 

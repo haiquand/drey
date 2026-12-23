@@ -632,6 +632,20 @@ func (s *Server) applyDefaultOverlapPolicy(ctx context.Context, schedule *store.
 	return nil
 }
 
+func (s *Server) applyDefaultOverlapPolicyOnUpdate(ctx context.Context, schedule *store.Schedule, explicit string, existing *store.Schedule) error {
+	if schedule == nil || !schedule.Active() {
+		return nil
+	}
+	if strings.TrimSpace(explicit) != "" {
+		return nil
+	}
+	if existing != nil && existing.Active() && strings.TrimSpace(string(existing.OverlapPolicy)) != "" {
+		schedule.OverlapPolicy = existing.OverlapPolicy
+		return nil
+	}
+	return s.applyDefaultOverlapPolicy(ctx, schedule, "")
+}
+
 func (s *Server) createBackup(ctx context.Context, in *createBackupInput) (*backupOutput, error) {
 	managedBy, err := validateUICreateManagedBy(in.Body.ManagedBy)
 	if err != nil {
@@ -782,7 +796,7 @@ func (s *Server) updateBackup(ctx context.Context, in *updateBackupInput) (*back
 		if err != nil {
 			return nil, huma.Error400BadRequest(err.Error())
 		}
-		if err := s.applyDefaultOverlapPolicy(ctx, schedule, in.Body.Schedule.OverlapPolicy); err != nil {
+		if err := s.applyDefaultOverlapPolicyOnUpdate(ctx, schedule, in.Body.Schedule.OverlapPolicy, &current.Schedule); err != nil {
 			return nil, err
 		}
 		params.Schedule = schedule

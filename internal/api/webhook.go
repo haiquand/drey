@@ -30,6 +30,10 @@ const (
 	maxDeliveryIDBytes     = 256
 )
 
+type gitSyncWebhookQueue interface {
+	QueueWebhook(syncID string) int
+}
+
 type webhookResponse struct {
 	Status       string                  `json:"status"`
 	SyncID       string                  `json:"sync_id"`
@@ -240,6 +244,25 @@ func writeWebhookUnauthorized(w http.ResponseWriter) {
 	writeError(w, http.StatusUnauthorized, "unauthorized", "webhook authentication failed")
 }
 
+func (s *Server) writeQueuedWebhook(w http.ResponseWriter, cfg *store.GitSync) {
+	writeJSON(w, http.StatusAccepted, webhookResponse{
+		Status:   "queued",
+		SyncID:   cfg.ID,
+		SyncName: cfg.Name,
+		Queued:   true,
+	})
+}
+
+func (s *Server) queueWebhookRefresh(syncID string) {
+	if queuer, ok := s.gitSyncs.(gitSyncWebhookQueue); ok && queuer != nil {
+		queuer.QueueWebhook(syncID)
+		return
+	}
+	if state, ok := s.gitSyncs.(gitSyncApplyState); ok && state != nil {
+		_, _ = state.TryQueueWebhook(syncID)
+	}
+}
+
 // handleWebhook implements POST /hooks/{provider}/sync/{idOrName}. It is
 // mounted outside /api/v1 and never consults the admin bearer token. Any
 // authentication failure returns 401 before touching plans, applies or the
@@ -349,12 +372,7 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 	if state, ok := s.gitSyncs.(gitSyncApplyState); ok && state != nil {
 		if queued, _ := state.TryQueueWebhook(cfg.ID); queued {
-			writeJSON(w, http.StatusAccepted, webhookResponse{
-				Status:   "queued",
-				SyncID:   cfg.ID,
-				SyncName: cfg.Name,
-				Queued:   true,
-			})
+			s.writeQueuedWebhook(w, cfg)
 			return
 		}
 	}
@@ -366,6 +384,11 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 		Actor:   actor,
 	})
 	if err != nil {
+		if errors.Is(err, gitopssync.ErrApplyInProgress) {
+			s.queueWebhookRefresh(cfg.ID)
+			s.writeQueuedWebhook(w, cfg)
+			return
+		}
 		writeAPIError(w, apiGitSyncError(err))
 		return
 	}
@@ -384,6 +407,11 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 			AutoApply: true,
 		})
 		if applyErr != nil {
+			if errors.Is(applyErr, gitopssync.ErrApplyInProgress) {
+				s.queueWebhookRefresh(cfg.ID)
+				s.writeQueuedWebhook(w, cfg)
+				return
+			}
 			writeAPIError(w, apiGitSyncError(applyErr))
 			return
 		}

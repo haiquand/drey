@@ -1,6 +1,7 @@
 package sync
 
 import (
+	"net/url"
 	"strings"
 
 	"github.com/haiquand/drey/internal/core/declarative"
@@ -74,6 +75,18 @@ func maskBundleSecrets(bundle *declarative.Bundle) *declarative.Bundle {
 	return out
 }
 
+func sanitizeAggregatedURL(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+		return ""
+	}
+	return parsed.Scheme + "://" + parsed.Host
+}
+
 func maskHookHTTPSpec(http declarative.HookHTTPSpec) declarative.HookHTTPSpec {
 	if http.Headers != nil {
 		headers := make(map[string]string, len(http.Headers))
@@ -84,6 +97,9 @@ func maskHookHTTPSpec(http declarative.HookHTTPSpec) declarative.HookHTTPSpec {
 	}
 	if http.BodyTemplate != "" {
 		http.BodyTemplate = maskedSecretPlaceholder
+	}
+	if http.URL != "" {
+		http.URL = sanitizeAggregatedURL(http.URL)
 	}
 	if http.Secret != "" {
 		http.Secret = maskedSecretPlaceholder
@@ -153,6 +169,9 @@ func maskHookHTTP(http job.HookHTTP) job.HookHTTP {
 	if http.BodyTemplate != "" {
 		http.BodyTemplate = maskedSecretPlaceholder
 	}
+	if http.URL != "" {
+		http.URL = sanitizeAggregatedURL(http.URL)
+	}
 	if http.Secret != "" {
 		http.Secret = maskedInlineSecretPlaceholder
 	}
@@ -168,6 +187,11 @@ func maskJobWithMap(in map[string]any) map[string]any {
 				httpCopy := make(map[string]any, len(typed))
 				for k, v := range typed {
 					switch k {
+					case "url":
+						if text, ok := v.(string); ok && text != "" {
+							httpCopy[k] = sanitizeAggregatedURL(text)
+							continue
+						}
 					case "secret":
 						if text, ok := v.(string); ok && text != "" {
 							httpCopy[k] = maskedInlineSecretPlaceholder

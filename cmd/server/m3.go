@@ -83,10 +83,10 @@ func newM3DependenciesWithGitOpsSecurity(st *store.Store, runner *core.Runner, b
 }
 
 func newM3DependenciesWithGitOpsSecurityAndProxies(st *store.Store, runner *core.Runner, bus *core.EventBus, restHandler interface{ InvalidateRepository(string) }, setupToken, repoDir string, allowInitNonemptyDir bool, logger *slog.Logger, hub *agenthub.Hub, snapshotCache *core.SnapshotCache, dataDir, publicURL string, hookAllowedHosts hooks.AllowedHosts, trustedProxies []netip.Prefix, browseRoots ...string) (*m3Dependencies, error) {
-	return newM3DependenciesWithRuntimeConfig(st, runner, bus, restHandler, setupToken, repoDir, allowInitNonemptyDir, logger, hub, snapshotCache, dataDir, publicURL, hookAllowedHosts, trustedProxies, "", nil, browseRoots...)
+	return newM3DependenciesWithRuntimeConfig(st, runner, bus, restHandler, setupToken, repoDir, allowInitNonemptyDir, logger, hub, snapshotCache, dataDir, publicURL, hookAllowedHosts, trustedProxies, "", nil, 0, browseRoots...)
 }
 
-func newM3DependenciesWithRuntimeConfig(st *store.Store, runner *core.Runner, bus *core.EventBus, restHandler interface{ InvalidateRepository(string) }, setupToken, repoDir string, allowInitNonemptyDir bool, logger *slog.Logger, hub *agenthub.Hub, snapshotCache *core.SnapshotCache, dataDir, publicURL string, hookAllowedHosts hooks.AllowedHosts, trustedProxies []netip.Prefix, resticVersion string, maxConcurrentEnv *int, browseRoots ...string) (*m3Dependencies, error) {
+func newM3DependenciesWithRuntimeConfig(st *store.Store, runner *core.Runner, bus *core.EventBus, restHandler interface{ InvalidateRepository(string) }, setupToken, repoDir string, allowInitNonemptyDir bool, logger *slog.Logger, hub *agenthub.Hub, snapshotCache *core.SnapshotCache, dataDir, publicURL string, hookAllowedHosts hooks.AllowedHosts, trustedProxies []netip.Prefix, resticVersion string, maxConcurrentEnv *int, schedulerTestTick time.Duration, browseRoots ...string) (*m3Dependencies, error) {
 	if snapshotCache == nil {
 		snapshotCache = core.NewSnapshotCache(core.DefaultSnapshotCacheTTL, time.Now)
 	}
@@ -116,7 +116,11 @@ func newM3DependenciesWithRuntimeConfig(st *store.Store, runner *core.Runner, bu
 		Hooks:     &jobHookAdapter{st: st, dispatcher: dispatcher, logger: logger, failureSink: hookFailureSink},
 	})
 	runtime := newJobRuntime(st, engine, approvals)
-	sched, err := scheduler.New(st, runtime, scheduler.WithLogger(logger))
+	schedOpts := []scheduler.Option{scheduler.WithLogger(logger)}
+	if schedulerTestTick > 0 {
+		schedOpts = append(schedOpts, scheduler.WithTestTickInterval(schedulerTestTick))
+	}
+	sched, err := scheduler.New(st, runtime, schedOpts...)
 	if err != nil {
 		_ = dispatcher.Close()
 		return nil, err

@@ -723,6 +723,7 @@ func (s *Server) deleteGitSync(ctx context.Context, in *gitSyncIDInput) (*delete
 	s.recordAdminAudit(ctx, "sync.delete", "git_sync", current.ID, current.Name, map[string]any{
 		"name": current.Name,
 	})
+	s.notifyScheduleReload(ctx)
 	s.notifySyncReload(ctx)
 	return &deleteOutput{}, nil
 }

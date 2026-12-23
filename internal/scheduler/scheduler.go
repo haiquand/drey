@@ -15,7 +15,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -44,12 +43,6 @@ const (
 	// maxPendingQueuedPerSchedule is the queue_policy slot count. One pending
 	// activation per target keeps a slow run from building an avalanche.
 	maxPendingQueuedPerSchedule = 1
-
-	// envSchedulerTestTickInterval is a test-only acceleration hook. When set
-	// to a duration (for example 1s) registered cron schedules use that as
-	// their Next() interval so black-box tests do not wait for real wall-clock
-	// minute boundaries. Production defaults are unchanged when unset.
-	envSchedulerTestTickInterval = "DREY_SCHEDULER_TEST_TICK_INTERVAL"
 )
 
 // Store is the narrow persistence port the scheduler needs. *store.Store
@@ -99,6 +92,18 @@ func WithClock(now func() time.Time) Option {
 	return func(s *Scheduler) {
 		if now != nil {
 			s.now = now
+		}
+	}
+}
+
+// WithTestTickInterval is a test-only option that makes every registered cron
+// schedule advance by interval on Next() instead of evaluating the real
+// crontab gap. Production callers must not pass it; cmd/server wires it only
+// under the explicit DREY_TEST_MODE=1 guard for black-box smoke tests.
+func WithTestTickInterval(interval time.Duration) Option {
+	return func(s *Scheduler) {
+		if interval > 0 {
+			s.testTickInterval = interval
 		}
 	}
 }
@@ -209,20 +214,13 @@ func New(st Store, trigger Trigger, opts ...Option) (*Scheduler, error) {
 	if trigger == nil {
 		return nil, errors.New("scheduler: trigger is required")
 	}
-	testTick := time.Duration(0)
-	if raw := strings.TrimSpace(os.Getenv(envSchedulerTestTickInterval)); raw != "" {
-		if parsed, parseErr := time.ParseDuration(raw); parseErr == nil && parsed > 0 {
-			testTick = parsed
-		}
-	}
 	s := &Scheduler{
-		store:            st,
-		trigger:          trigger,
-		logger:           slog.New(slog.NewTextHandler(discardWriter{}, nil)),
-		now:              time.Now,
-		queuePoll:        defaultQueuePollInterval,
-		testTickInterval: testTick,
-		entries:          make(map[string]*entry),
+		store:     st,
+		trigger:   trigger,
+		logger:    slog.New(slog.NewTextHandler(discardWriter{}, nil)),
+		now:       time.Now,
+		queuePoll: defaultQueuePollInterval,
+		entries:   make(map[string]*entry),
 	}
 	for _, opt := range opts {
 		if opt != nil {

@@ -136,6 +136,11 @@ type ApplyRequest struct {
 	Trigger           string
 	Actor             string
 	AutoApply         bool
+
+	// clearQueuedOnStart is set by the coalesced queued-webhook worker so
+	// webhooks coalesced before this apply begins are not mistaken for
+	// webhooks arriving while the apply is converging.
+	clearQueuedOnStart bool
 }
 
 // ApplyResult summarizes an Apply call.

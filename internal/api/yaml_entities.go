@@ -535,7 +535,7 @@ func (s *Server) updateBackupYAML(ctx context.Context, in *entityYAMLIDInput) (*
 	if spec.On != nil {
 		explicitOverlap = spec.On.Overlap
 	}
-	if err := s.applyDefaultOverlapPolicy(ctx, schedule, explicitOverlap); err != nil {
+	if err := s.applyDefaultOverlapPolicyOnUpdate(ctx, schedule, explicitOverlap, &current.Schedule); err != nil {
 		return nil, err
 	}
 	updated, err := s.store.UpdateBackup(ctx, in.ID, store.UpdateBackupParams{

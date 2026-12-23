@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/haiquand/drey/internal/core"
+	"github.com/haiquand/drey/internal/gitops/git"
 	"github.com/haiquand/drey/internal/gitops/sops"
 	"github.com/haiquand/drey/internal/store"
 )
@@ -32,7 +34,7 @@ func TestPlanDescriptionAndAggregatedYAMLStaySecretFree(t *testing.T) {
 	}
 	if !strings.Contains(plan.AggregatedYAML, "description: Production stack overview") ||
 		!strings.Contains(plan.AggregatedYAML, params.repoLocation) ||
-		!strings.Contains(plan.AggregatedYAML, params.hookURL) ||
+		!strings.Contains(plan.AggregatedYAML, "https://hooks.example.com") ||
 		!strings.Contains(plan.AggregatedYAML, "***") {
 		t.Fatalf("aggregated_yaml missing readable metadata or mask:\n%s", plan.AggregatedYAML)
 	}
@@ -189,5 +191,295 @@ func TestApplyLockRejectsConcurrentApplyAndQueuesWebhooks(t *testing.T) {
 			t.Fatal("queued webhook follow-up plan did not run")
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func TestAggregatedYAMLAndLastPlanSanitizeInlineHTTPURLs(t *testing.T) {
+	env := newSyncEnv(t)
+	const (
+		hookToken = "inline-hook-path-token-2026"
+		stepToken = "inline-step-path-token-2026"
+	)
+	bundle := fmt.Sprintf(`version: 1
+jobs:
+  - name: inline-url-job
+    hooks:
+      on_success:
+        - name: inline-alert
+          http:
+            url: "https://hooks.example.com/secret-path/%s?key=%s"
+            method: POST
+            body_template: '{"ok":true}'
+    steps:
+      - id: notify
+        http:
+          url: "https://hooks.example.com/secret-step/%s?key=%s"
+          method: PUT
+          body_template: "done"
+`, hookToken, hookToken, stepToken, stepToken)
+	env.gitRepo.commit(t, map[string]string{"bundle.yaml": bundle})
+	cfg := env.createSync("prod", nil)
+	engine := env.newEngine()
+	plan, err := engine.Plan(env.ctx, cfg.ID)
+	if err != nil {
+		t.Fatalf("Plan() error = %v", err)
+	}
+	rawPlan, _ := json.Marshal(plan)
+	stored, err := env.st.GetGitSyncByID(env.ctx, cfg.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	haystack := plan.AggregatedYAML + "\n" + string(rawPlan) + "\n" + string(stored.LastPlan)
+	for _, forbidden := range []string{hookToken, stepToken, "/secret-path/", "/secret-step/", "?key="} {
+		if strings.Contains(haystack, forbidden) {
+			t.Fatalf("plan/aggregated YAML/last_plan leaked inline URL content %q:\n%s", forbidden, haystack)
+		}
+	}
+	if !strings.Contains(plan.AggregatedYAML, "https://hooks.example.com") ||
+		!strings.Contains(plan.AggregatedYAML, "inline-alert") ||
+		!strings.Contains(plan.AggregatedYAML, "method: PUT") {
+		t.Fatalf("aggregated_yaml lost readable non-secret fields:\n%s", plan.AggregatedYAML)
+	}
+}
+
+type scriptedBlockingPuller struct {
+	base      Puller
+	mu        sync.Mutex
+	calls     int
+	blockCall int
+	entered   chan struct{}
+	release   chan struct{}
+}
+
+func (p *scriptedBlockingPuller) Sync(ctx context.Context, req git.PullRequest) (git.PullResult, error) {
+	p.mu.Lock()
+	p.calls++
+	call := p.calls
+	p.mu.Unlock()
+	if p.blockCall > 0 && call == p.blockCall {
+		close(p.entered)
+		select {
+		case <-p.release:
+		case <-ctx.Done():
+			return git.PullResult{}, ctx.Err()
+		}
+	}
+	return p.base.Sync(ctx, req)
+}
+
+func TestPlanDoesNotMarkApplyingOrQueueWebhooks(t *testing.T) {
+	env := newSyncEnv(t)
+	params := defaultFullBundle(t)
+	env.gitRepo.commit(t, map[string]string{"bundle.yaml": renderFullBundle(params)})
+	cfg := env.createSync("prod", nil)
+	puller := &scriptedBlockingPuller{
+		base:      git.NewPuller(env.dataDir),
+		blockCall: 1,
+		entered:   make(chan struct{}),
+		release:   make(chan struct{}),
+	}
+	engine := env.newEngine(WithPuller(puller))
+	t.Cleanup(func() { _ = engine.Close() })
+	done := make(chan error, 1)
+	go func() {
+		_, err := engine.PlanWithRequest(env.ctx, PlanRequest{SyncID: cfg.ID, Trigger: store.AuditTriggerManual, Actor: "admin"})
+		done <- err
+	}()
+	select {
+	case <-puller.entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("plan did not reach puller")
+	}
+	if applying, commit := engine.Applying(cfg.ID); applying || commit != "" {
+		t.Fatalf("Applying() during plan = %v %q, want false/empty", applying, commit)
+	}
+	if queued, _ := engine.TryQueueWebhook(cfg.ID); queued {
+		t.Fatal("TryQueueWebhook returned true during regular plan (no apply)")
+	}
+	close(puller.release)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("PlanWithRequest() error = %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("plan did not finish")
+	}
+}
+
+func TestQueuedRefreshCoalescesRacingWebhookAndConcurrentPlan(t *testing.T) {
+	env := newSyncEnv(t)
+	params := defaultFullBundle(t)
+	env.gitRepo.commit(t, map[string]string{"bundle.yaml": renderFullBundle(params)})
+	cfg := env.createSync("prod", func(p *store.CreateGitSyncParams) { p.AutoApply = true })
+	enteredInit := make(chan struct{})
+	releaseInit := make(chan struct{})
+	var initOnce sync.Once
+	puller := &scriptedBlockingPuller{
+		base:      git.NewPuller(env.dataDir),
+		blockCall: 2, // initial Apply pull is 1; queued refresh Plan pull is 2
+		entered:   make(chan struct{}),
+		release:   make(chan struct{}),
+	}
+	engine := env.newEngine(
+		WithPuller(puller),
+		WithRepoInitializer(func(ctx context.Context, repo core.Repository) error {
+			initOnce.Do(func() { close(enteredInit) })
+			select {
+			case <-releaseInit:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}),
+	)
+	t.Cleanup(func() { _ = engine.Close() })
+	applyDone := make(chan error, 1)
+	go func() {
+		_, err := engine.Apply(env.ctx, ApplyRequest{SyncID: cfg.ID, Trigger: store.AuditTriggerManual})
+		applyDone <- err
+	}()
+	select {
+	case <-enteredInit:
+	case <-time.After(3 * time.Second):
+		t.Fatal("initial apply did not reach initializer")
+	}
+	if queued, count := engine.TryQueueWebhook(cfg.ID); !queued || count != 1 {
+		t.Fatalf("TryQueueWebhook() while applying = %v %d, want true 1", queued, count)
+	}
+	close(releaseInit)
+	select {
+	case err := <-applyDone:
+		if err != nil {
+			t.Fatalf("initial Apply() error = %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("initial apply did not finish")
+	}
+	select {
+	case <-puller.entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("queued webhook refresh plan did not reach puller")
+	}
+	// A racing webhook while the handoff refresh is running is accepted as
+	// queued and coalesced into this same refresh (no 202/409 race).
+	if queued, count := engine.TryQueueWebhook(cfg.ID); !queued || count != 1 {
+		t.Fatalf("racing webhook TryQueueWebhook() = %v %d, want true 1", queued, count)
+	}
+	// A concurrent regular plan must not drop the queued refresh.
+	normalPlanDone := make(chan error, 1)
+	go func() {
+		_, err := engine.PlanWithRequest(env.ctx, PlanRequest{SyncID: cfg.ID, Trigger: store.AuditTriggerManual, Actor: "admin"})
+		normalPlanDone <- err
+	}()
+	close(puller.release)
+	select {
+	case err := <-normalPlanDone:
+		if err != nil {
+			t.Fatalf("concurrent PlanWithRequest() error = %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("concurrent regular plan did not finish")
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	var webhookPlans, webhookApplies int
+	for {
+		audits, err := env.st.ListAudits(env.ctx, store.AuditFilter{Limit: 200})
+		if err != nil {
+			t.Fatal(err)
+		}
+		webhookPlans, webhookApplies = 0, 0
+		for _, audit := range audits {
+			if audit.ResourceID != cfg.ID || audit.Trigger != store.AuditTriggerWebhook || audit.Actor != "webhook:queued" {
+				continue
+			}
+			switch audit.Action {
+			case "sync.plan":
+				webhookPlans++
+			case "sync.apply":
+				webhookApplies++
+			}
+		}
+		if webhookPlans >= 1 && webhookApplies >= 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("queued refresh did not complete: plans=%d applies=%d", webhookPlans, webhookApplies)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if webhookPlans != 1 {
+		t.Fatalf("queued webhook plans = %d, want exactly 1", webhookPlans)
+	}
+	if webhookApplies != 1 {
+		t.Fatalf("queued webhook auto-applies = %d, want exactly 1", webhookApplies)
+	}
+}
+
+func TestQueuedRefreshWorkerStopsOnEngineClose(t *testing.T) {
+	env := newSyncEnv(t)
+	params := defaultFullBundle(t)
+	env.gitRepo.commit(t, map[string]string{"bundle.yaml": renderFullBundle(params)})
+	cfg := env.createSync("prod", nil)
+	enteredInit := make(chan struct{})
+	releaseInit := make(chan struct{})
+	var initOnce sync.Once
+	puller := &scriptedBlockingPuller{
+		base:      git.NewPuller(env.dataDir),
+		blockCall: 2,
+		entered:   make(chan struct{}),
+		release:   make(chan struct{}),
+	}
+	engine := env.newEngine(
+		WithPuller(puller),
+		WithRepoInitializer(func(ctx context.Context, repo core.Repository) error {
+			initOnce.Do(func() { close(enteredInit) })
+			select {
+			case <-releaseInit:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}),
+	)
+	applyDone := make(chan error, 1)
+	go func() {
+		_, err := engine.Apply(env.ctx, ApplyRequest{SyncID: cfg.ID, Trigger: store.AuditTriggerManual})
+		applyDone <- err
+	}()
+	select {
+	case <-enteredInit:
+	case <-time.After(3 * time.Second):
+		t.Fatal("apply did not reach initializer")
+	}
+	if queued, _ := engine.TryQueueWebhook(cfg.ID); !queued {
+		t.Fatal("webhook was not queued during apply")
+	}
+	close(releaseInit)
+	select {
+	case err := <-applyDone:
+		if err != nil {
+			t.Fatalf("Apply() error = %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("apply did not finish")
+	}
+	select {
+	case <-puller.entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("queued refresh worker did not start")
+	}
+	closed := make(chan struct{})
+	go func() {
+		_ = engine.Close()
+		close(closed)
+	}()
+	select {
+	case <-closed:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Engine.Close() did not cancel the blocked queued refresh worker")
+	}
+	if applying, _ := engine.Applying(cfg.ID); applying {
+		t.Fatal("applying remained true after Close")
 	}
 }

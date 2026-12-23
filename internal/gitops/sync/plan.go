@@ -56,14 +56,6 @@ func (e *Engine) PlanWithRequest(ctx context.Context, req PlanRequest) (*SyncPla
 	if err != nil {
 		return nil, err
 	}
-	if err := e.beginApply(id); err != nil {
-		return nil, err
-	}
-	defer func() {
-		if queued := e.endApply(id); queued > 0 {
-			e.scheduleQueuedWebhookRefresh(id)
-		}
-	}()
 	lock := e.lockFor(id)
 	lock.Lock()
 	defer lock.Unlock()
@@ -73,11 +65,7 @@ func (e *Engine) PlanWithRequest(ctx context.Context, req PlanRequest) (*SyncPla
 	if err != nil {
 		return nil, err
 	}
-	e.setApplyingCommit(id, cfg.LastCommitSHA)
 	computed, red, planErr := e.computePlan(ctx, cfg)
-	if computed != nil && computed.plan != nil {
-		e.setApplyingCommit(id, computed.plan.CommitSHA)
-	}
 	now := e.timestamp()
 	duration := now.Sub(start).Milliseconds()
 	if planErr != nil {
@@ -129,14 +117,10 @@ func (e *Engine) Apply(ctx context.Context, req ApplyRequest) (*ApplyResult, err
 	if err != nil {
 		return nil, err
 	}
-	if err := e.beginApply(id); err != nil {
+	if err := e.beginApply(id, req.clearQueuedOnStart); err != nil {
 		return nil, err
 	}
-	defer func() {
-		if queued := e.endApply(id); queued > 0 {
-			e.scheduleQueuedWebhookRefresh(id)
-		}
-	}()
+	defer e.endApply(id)
 	lock := e.lockFor(id)
 	lock.Lock()
 	defer lock.Unlock()

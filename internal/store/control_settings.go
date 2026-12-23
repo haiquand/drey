@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"strconv"
@@ -70,4 +71,39 @@ func (s *Store) SetDefaultOverlapPolicy(ctx context.Context, policy ScheduleOver
 	}
 	_, err := s.SetAppSetting(ctx, SettingDefaultOverlap, string(policy))
 	return err
+}
+
+// SetSystemSettings validates and persists the optional system settings in one
+// transaction so a mixed update cannot partially persist.
+func (s *Store) SetSystemSettings(ctx context.Context, maxConcurrentBackups *int, overlap *ScheduleOverlapPolicy) error {
+	if maxConcurrentBackups != nil && (*maxConcurrentBackups < MinMaxConcurrentBackups || *maxConcurrentBackups > MaxMaxConcurrentBackups) {
+		return fmt.Errorf("%w: max_concurrent_backups must be between %d and %d",
+			ErrInvalid, MinMaxConcurrentBackups, MaxMaxConcurrentBackups)
+	}
+	if overlap != nil && !overlap.valid() {
+		return fmt.Errorf("%w: default_overlap must be skip or queue", ErrInvalid)
+	}
+	if maxConcurrentBackups == nil && overlap == nil {
+		return nil
+	}
+	now := formatTextTimestamp(s.now())
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		if maxConcurrentBackups != nil {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO app_settings (key, value, updated_at)
+				VALUES (?, ?, ?)
+				ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+				SettingMaxConcurrentBackups, strconv.Itoa(*maxConcurrentBackups), now); err != nil {
+				return fmt.Errorf("store: save max_concurrent_backups: %w", classifyError(err))
+			}
+		}
+		if overlap != nil {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO app_settings (key, value, updated_at)
+				VALUES (?, ?, ?)
+				ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+				SettingDefaultOverlap, string(*overlap), now); err != nil {
+				return fmt.Errorf("store: save default_overlap: %w", classifyError(err))
+			}
+		}
+		return nil
+	})
 }
