@@ -12,11 +12,54 @@ export {
 	type TreeSelectionState
 } from '$lib/components/file-tree';
 
-export type Source = components['schemas']['SourceResponse'];
-export type FsTreeEntry = components['schemas']['FsTreeEntry'];
-export type FsTreeResponse = components['schemas']['FsTreeResponse'];
+import {
+	canonicalTreePath,
+	type TreeSelectionOptions
+} from '$lib/components/file-tree';
+
+type SchemaSource = components['schemas']['SourceResponse'];
+
+export interface Source extends Omit<SchemaSource, 'paths' | 'excludes'> {
+	paths: string[];
+	excludes: string[];
+	missing_paths?: string[];
+}
+
+export interface FsTreeEntry {
+	name: string;
+	path: string;
+	is_dir: boolean;
+	has_children: boolean;
+	/** Only present for regular files (contract §2.2). */
+	size?: number;
+}
+
+export interface FsTreeResponse {
+	path: string;
+	entries: FsTreeEntry[];
+	truncated: boolean;
+}
+
 export type CreateSourceRequest = components['schemas']['CreateSourceRequest'];
 export type UpdateSourceRequest = components['schemas']['UpdateSourceRequest'];
+
+export interface SourceBackupRef {
+	id: string;
+	name: string;
+	status?: string;
+	source_id: string;
+	repo_name?: string;
+}
+
+export interface SourcesApi {
+	listSources(): Promise<Source[]>;
+	getSource(id: string): Promise<Source>;
+	createSource(input: CreateSourceRequest): Promise<Source>;
+	updateSource(id: string, input: UpdateSourceRequest): Promise<Source>;
+	deleteSource(id: string): Promise<void>;
+	browseTree(path?: string, includeFiles?: boolean): Promise<FsTreeResponse>;
+	listBackups(): Promise<SourceBackupRef[]>;
+}
 
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
 
@@ -55,14 +98,6 @@ export interface BuildSourcePayloadOptions {
 	requireManagedBy?: boolean;
 }
 
-export interface SourcesApi {
-	listSources(): Promise<Source[]>;
-	createSource(input: CreateSourceRequest): Promise<Source>;
-	updateSource(id: string, input: UpdateSourceRequest): Promise<Source>;
-	deleteSource(id: string): Promise<void>;
-	browseTree(path?: string, includeFiles?: boolean): Promise<FsTreeResponse>;
-}
-
 export interface SourcesState {
 	loading: boolean;
 	error: string | null;
@@ -70,6 +105,12 @@ export interface SourcesState {
 	selectedId: string | null;
 	mutating: boolean;
 	deleteConflict: boolean;
+}
+
+export interface SourceDraft {
+	name: string;
+	paths: string[];
+	excludes: string[];
 }
 
 export function createSourcesState(): SourcesState {
@@ -107,12 +148,55 @@ export function sourceToForm(source: Source): SourceFormValues {
 	};
 }
 
+export function emptySourceDraft(): SourceDraft {
+	return { name: '', paths: [], excludes: [] };
+}
+
+export function sourceToDraft(source: Pick<Source, 'name' | 'paths' | 'excludes'>): SourceDraft {
+	return {
+		name: source.name,
+		paths: [...(source.paths ?? [])],
+		excludes: [...(source.excludes ?? [])]
+	};
+}
+
+export function cloneSourceDraft(draft: SourceDraft): SourceDraft {
+	return {
+		name: draft.name,
+		paths: [...draft.paths],
+		excludes: [...draft.excludes]
+	};
+}
+
+export function isSourceDraftDirty(draft: SourceDraft, initial: SourceDraft): boolean {
+	if (draft.name !== initial.name) return true;
+	if (draft.paths.length !== initial.paths.length) return true;
+	if (draft.paths.some((path, index) => path !== initial.paths[index])) return true;
+	if (draft.excludes.length !== initial.excludes.length) return true;
+	return draft.excludes.some((pattern, index) => pattern !== initial.excludes[index]);
+}
+
 /** Splits newline/comma separated textarea input into trimmed entries. */
 export function parseSourceList(raw: string): string[] {
 	return raw
 		.split(/[\n,]+/)
 		.map((entry) => entry.trim())
 		.filter((entry) => entry.length > 0);
+}
+
+export function parseExcludeLines(raw: string): string[] {
+	return raw
+		.split(/\r?\n/)
+		.map((entry) => entry.trim())
+		.filter((entry) => entry.length > 0);
+}
+
+export function excludesToText(excludes: readonly string[]): string {
+	return excludes.join('\n');
+}
+
+export function addPresetExclude(excludes: readonly string[], preset: string): string[] {
+	return excludes.includes(preset) ? excludes.filter((entry) => entry !== preset) : [...excludes, preset];
 }
 
 function hasParentSegment(value: string): boolean {
@@ -192,6 +276,147 @@ export function toUpdateSourceRequest(form: SourceFormValues): UpdateSourceReque
 	return validation.payload;
 }
 
+export function sourceDraftToPayload(draft: SourceDraft): SourcePayload {
+	const payload: SourcePayload = {
+		name: draft.name.trim(),
+		paths: [...draft.paths],
+		excludes: [...draft.excludes]
+	};
+	return payload;
+}
+
+export type SourceNameCode = 'required' | 'duplicate' | null;
+
+export function validateSourceName(
+	name: string,
+	sources: readonly Pick<Source, 'id' | 'name'>[],
+	selfId?: string | null
+): SourceNameCode {
+	const trimmed = name.trim();
+	if (!trimmed) return 'required';
+	const duplicate = sources.some(
+		(source) => source.id !== selfId && source.name.trim().toLowerCase() === trimmed.toLowerCase()
+	);
+	return duplicate ? 'duplicate' : null;
+}
+
+export interface SourceDraftValidation {
+	nameCode: SourceNameCode;
+	pathsError: string | null;
+	excludesError: string | null;
+	valid: boolean;
+	hint: 'nameRequired' | 'nameDuplicate' | 'needPath' | 'ready';
+}
+
+export function validateSourceDraft(
+	draft: SourceDraft,
+	sources: readonly Pick<Source, 'id' | 'name'>[],
+	selfId?: string | null
+): SourceDraftValidation {
+	const nameCode = validateSourceName(draft.name, sources, selfId);
+	const pathResult = normalizeSourcePaths(draft.paths);
+	let pathsError = pathResult.error ?? null;
+	const excludesError =
+		draft.excludes.find((pattern) => {
+			const trimmed = pattern.trim();
+			if (!trimmed) return false;
+			return CONTROL_CHARS.test(trimmed) || hasParentSegment(trimmed);
+		}) ?? null;
+	let excludesErrorMessage: string | null = null;
+	if (excludesError) {
+		excludesErrorMessage = CONTROL_CHARS.test(excludesError)
+			? 'Exclude patterns must not contain control characters.'
+			: `Exclude pattern must not contain "..": ${excludesError}`;
+	}
+	let hint: SourceDraftValidation['hint'] = 'ready';
+	if (nameCode === 'required') hint = 'nameRequired';
+	else if (nameCode === 'duplicate') hint = 'nameDuplicate';
+	else if (pathsError) hint = 'needPath';
+	const valid = nameCode === null && !pathsError && !excludesErrorMessage;
+	if (!valid && !pathsError && !excludesErrorMessage) pathsError = null;
+	return {
+		nameCode,
+		pathsError,
+		excludesError: excludesErrorMessage,
+		valid,
+		hint
+	};
+}
+
+function formatYamlPattern(pattern: string): string {
+	if (/^[*?#[\]{}!:,&|>'"%@`]|^\./.test(pattern) || pattern.includes(', ')) {
+		return `'${pattern.replace(/'/g, "''")}'`;
+	}
+	return pattern;
+}
+
+function formatYamlPlain(value: string): string {
+	const trimmed = value.trim();
+	if (!trimmed) return "''";
+	if (/^[A-Za-z0-9_./-]+$/.test(trimmed) && !trimmed.startsWith('.')) return trimmed;
+	return `'${trimmed.replace(/'/g, "''")}'`;
+}
+
+/** Client-side canonical Sources YAML preview (read-only, never editable). */
+export function sourceToCanonicalYaml(source: Pick<Source, 'name' | 'paths' | 'excludes'>): string {
+	const name = source.name.trim() || 'untitled-source';
+	const lines = ['version: 1', 'sources:', `  - name: ${formatYamlPlain(name)}`];
+	const paths = (source.paths ?? []).map((path) => path.trim()).filter(Boolean);
+	if (paths.length === 0) {
+		lines.push('    paths: []');
+	} else {
+		lines.push('    paths:');
+		for (const path of paths) lines.push(`      - ${formatYamlPlain(path)}`);
+	}
+	const excludes = (source.excludes ?? []).map((item) => item.trim()).filter(Boolean);
+	if (excludes.length > 0) {
+		lines.push('    excludes:');
+		for (const pattern of excludes) lines.push(`      - ${formatYamlPattern(pattern)}`);
+	}
+	return `${lines.join('\n')}\n`;
+}
+
+/** Extracts backup names from a 409 conflict detail/message emitted by the API. */
+export function parseConflictBackupNames(message: string): string[] {
+	const trimmed = message.trim();
+	if (!trimmed) return [];
+	const bracket = /\[([^\]]+)\]/.exec(trimmed);
+	const source = bracket ? bracket[1] : trimmed.includes(':') ? trimmed.slice(trimmed.indexOf(':') + 1) : '';
+	return source
+		.split(/[,;]+/)
+		.map((entry) => entry.trim().replace(/^["']|["']$/g, ''))
+		.filter((entry) => entry.length > 0 && !/^\d+$/.test(entry));
+}
+
+export function isPathMissing(path: string, missingPaths: readonly string[] | undefined): boolean {
+	if (!missingPaths || missingPaths.length === 0) return false;
+	const canonical = canonicalTreePath(path);
+	return missingPaths.some((missing) => canonicalTreePath(missing) === canonical);
+}
+
+/** Ancestor chains that must be expanded to locate a path in the lazy tree. */
+export function treeAncestorPaths(path: string): string[] {
+	const canonical = canonicalTreePath(path);
+	if (!canonical || canonical === '/') return [];
+	const absolute = canonical.startsWith('/');
+	const segments = canonical.split('/').filter(Boolean);
+	const ancestors: string[] = [];
+	let current = '';
+	for (let index = 0; index < segments.length - 1; index += 1) {
+		current = current ? `${current}/${segments[index]}` : absolute ? `/${segments[index]}` : segments[index];
+		ancestors.push(current);
+	}
+	return ancestors;
+}
+
+export function treeParentPath(path: string): string | null {
+	const canonical = canonicalTreePath(path);
+	if (!canonical || canonical === '/' || canonical === '.') return null;
+	const index = canonical.lastIndexOf('/');
+	if (index <= 0) return '/';
+	return canonical.slice(0, index);
+}
+
 export function sortSources(sources: Source[]): Source[] {
 	return [...sources].sort((left, right) => left.name.localeCompare(right.name));
 }
@@ -210,7 +435,8 @@ export function expandTreeEntry(entry: FsTreeEntry): FsTreeEntry {
 		name: entry.name,
 		path: entry.path,
 		is_dir: entry.is_dir,
-		has_children: entry.has_children
+		has_children: entry.has_children,
+		...(typeof entry.size === 'number' ? { size: entry.size } : {})
 	};
 }
 
@@ -222,6 +448,22 @@ export function isConflictError(error: unknown): boolean {
 	}
 	const message = describeError(error);
 	return /\b409\b|conflict|referenced by/i.test(message);
+}
+
+/** Whether a selected path should be offered for locate/expand in the picker. */
+export function canLocatePath(path: string, missingPaths: readonly string[] = []): boolean {
+	if (isPathMissing(path, missingPaths)) return false;
+	return path.startsWith('/');
+}
+
+export function treeSelectionOptions(
+	browseRootPath: string,
+	truncatedPaths: ReadonlySet<string>
+): TreeSelectionOptions {
+	return {
+		nonCollapsiblePaths: [browseRootPath],
+		incompletePaths: [...truncatedPaths]
+	};
 }
 
 export async function loadSources(state: SourcesState, api: SourcesApi): Promise<void> {

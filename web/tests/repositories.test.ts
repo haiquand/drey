@@ -1,30 +1,55 @@
 import { describe, expect, it, vi } from 'vitest';
-import repositoryFormSource from '../src/routes/repositories/RepositoryFormDialog.svelte?raw';
-import appShellSource from '../src/lib/components/AppShell.svelte?raw';
+import repositoriesPageSource from '../src/routes/repositories/+page.svelte?raw';
+import repositoryDetailSource from '../src/routes/repositories/[id]/+page.svelte?raw';
+import repositoryEditorSource from '../src/routes/repositories/RepositoryEditor.svelte?raw';
+import repositoryTokensSource from '../src/routes/repositories/RepositoryTokensCard.svelte?raw';
+import deleteRepositoryDialogSource from '../src/routes/repositories/DeleteRepositoryDialog.svelte?raw';
+import revokeTokenDialogSource from '../src/routes/repositories/RevokeTokenDialog.svelte?raw';
 import {
+	MASKED_PASSWORD,
+	activeTokens,
+	cascadeGrantNames,
+	cascadeTokenNames,
 	createRepositoriesState,
 	createRepository,
 	createToken,
 	defaultInitLocation,
 	deleteRepository,
+	deriveDeleteCascade,
 	generateStrongPassword,
+	isPathValidForOrigin,
+	isRepositoryDraftDirty,
 	loadRepositories,
+	locationHasEmbeddedCredentials,
+	normalizeRepository,
+	repositoryLastStatusLabelKey,
+	repositoryToCanonicalYaml,
+	repositoryToDraft,
+	resticCliSnippet,
 	revokeToken,
-	selectedRepository,
+	sanitizeRepository,
+	sanitizeToken,
 	selectRepository,
+	selectedRepository,
 	suggestRepositoryNameFromPath,
 	toCreateRepositoryRequest,
+	toUpdateRepositoryRequest,
+	tokenMasked,
 	updateRepository,
+	validateRepositoryDraft,
+	validateRepositoryName,
+	type AgentGrantRef,
 	type RepoToken,
 	type Repository,
-	type RepositoryApi,
-	type RepositoryFormValues
+	type RepositoryDraft,
+	type ValidateRepositoryPathResponse
 } from '../src/lib/repositories/flow';
+import { createRepositoriesApi } from '../src/lib/repositories/client';
 
 const CREATED_AT = '2026-01-02T03:04:05Z';
 
 function repository(overrides: Partial<Repository> = {}): Repository {
-	return {
+	return normalizeRepository({
 		id: 'repo-1',
 		name: 'prod',
 		type: 'local',
@@ -35,7 +60,7 @@ function repository(overrides: Partial<Repository> = {}): Repository {
 		created_at: CREATED_AT,
 		updated_at: CREATED_AT,
 		...overrides
-	};
+	});
 }
 
 function token(overrides: Partial<RepoToken> = {}): RepoToken {
@@ -43,378 +68,573 @@ function token(overrides: Partial<RepoToken> = {}): RepoToken {
 		id: 'token-1',
 		repo_id: 'repo-1',
 		name: 'nightly-agent',
-		prefix: 'drey_abc',
-		fingerprint: 'abc123',
-		masked: 'drey_abc…***',
-		append_only: false,
+		prefix: 'drey_rp_',
+		fingerprint: 'fp-1',
+		masked: 'drey_rp_••••abcd',
+		append_only: true,
 		created_at: CREATED_AT,
+		last_used_at: null,
 		...overrides
 	};
 }
 
-function form(overrides: Partial<RepositoryFormValues> = {}): RepositoryFormValues {
+function draft(overrides: Partial<RepositoryDraft> = {}): RepositoryDraft {
 	return {
 		name: 'prod',
 		type: 'local',
-		location: '/srv/restic/prod',
 		origin: 'init',
-		password: 'repository-secret',
-		managedBy: '',
+		location: '/srv/restic/prod',
+		customPath: false,
+		password: 'repo-secret-value',
+		confirmPassword: 'repo-secret-value',
+		restAuthEnabled: false,
+		restUsername: '',
+		restPassword: '',
+		managedBy: 'ui',
 		...overrides
 	};
 }
 
-function createFakeApi(
-	repositories: Repository[] = [],
-	tokens: RepoToken[] = []
-): RepositoryApi {
-	let counter = repositories.length;
-	const api: RepositoryApi = {
-		listRepositories: vi.fn(async () => repositories.map((item) => ({ ...item }))),
-		createRepository: vi.fn(async (input) =>
-			repository({
-				id: `created-${++counter}`,
-				name: input.name,
-				type: input.type,
-				location: input.location,
-				origin: input.origin,
-				managed_by: input.managed_by ?? 'ui'
-			})
-		),
-		updateRepository: vi.fn(async (id, input) =>
-			repository({
-				id,
-				name: input.name ?? 'prod',
-				location: input.location ?? '/srv/restic/prod',
-				managed_by: input.managed_by ?? 'ui'
-			})
-		),
-		deleteRepository: vi.fn(async () => undefined),
-		listTokens: vi.fn(async () => tokens.map((item) => ({ ...item }))),
-		createToken: vi.fn(async (repoId, input) => {
-			const created = token({
-				id: `token-created-${++counter}`,
-				repo_id: repoId,
-				name: input.name,
-				append_only: Boolean(input.append_only),
-				token: `plaintext-token-${counter}`
-			});
-			return { token: created, plaintext: created.token ?? '' };
-		}),
-		revokeToken: vi.fn(async () => undefined),
-		validatePath: vi.fn(async (input) => ({
-			path: input.path ?? input.location ?? '',
-			type: 'local',
-			origin: input.origin,
-			state: 'restic_repository',
-			exists: true,
-			is_directory: true,
-			is_empty: false,
-			is_restic_repository: true,
-			valid: input.origin !== 'init',
-			valid_for_init: false,
-			valid_for_attach: true,
-			suggested_name: 'existing',
-			message: 'existing restic repository'
-		}))
+function pathResult(
+	overrides: Partial<ValidateRepositoryPathResponse> = {}
+): ValidateRepositoryPathResponse {
+	return {
+		path: '/srv/restic/new',
+		type: 'local',
+		origin: 'init',
+		state: 'missing',
+		exists: false,
+		is_directory: false,
+		is_empty: false,
+		is_restic_repository: false,
+		valid: true,
+		valid_for_init: true,
+		valid_for_attach: false,
+		suggested_name: 'new',
+		message: 'path does not exist and is safe for init',
+		warning: '',
+		...overrides
 	};
-	return api;
 }
 
-class MemoryStorage {
-	private values = new Map<string, string>();
-	get length(): number {
-		return this.values.size;
-	}
-	getItem(key: string): string | null {
-		return this.values.get(key) ?? null;
-	}
-	setItem(key: string, value: string): void {
-		this.values.set(key, value);
-	}
-	removeItem(key: string): void {
-		this.values.delete(key);
-	}
-	clear(): void {
-		this.values.clear();
-	}
-	keys(): string[] {
-		return [...this.values.keys()];
-	}
-}
-
-function installStorage(name: 'localStorage' | 'sessionStorage'): MemoryStorage {
-	const storage = new MemoryStorage();
-	Object.defineProperty(globalThis, name, { value: storage, configurable: true });
-	return storage;
-}
-
-describe('repository UX source contracts', () => {
-	it('widens the modal and locks init path styling behind the custom-path toggle', () => {
-		expect(repositoryFormSource).toContain('maxWidth="max-w-2xl"');
-		expect(repositoryFormSource).toContain('defaultInitLocation');
-		expect(repositoryFormSource).toContain('Custom path');
-		expect(repositoryFormSource).toContain(
-			'bg-slate-100 dark:bg-slate-800/60 text-slate-500 cursor-not-allowed select-none'
+describe('repository contract normalization and presentation', () => {
+	it('fills missing optional fields with defaults and always masks password', () => {
+		const normalized = normalizeRepository(repository({ password: 'super-secret' }));
+		expect(normalized).toMatchObject({
+			rest_auth_enabled: false,
+			rest_username: '',
+			used_bytes: 0,
+			snapshot_count: 0,
+			last_status: 'never_checked',
+			last_error: '',
+			last_checked_at: null
+		});
+		expect(sanitizeRepository(normalized).password).toBe(MASKED_PASSWORD);
+		expect(JSON.stringify(sanitizeRepository(repository({ password: 'leaked' })))).not.toContain(
+			'leaked'
 		);
-		expect(repositoryFormSource).toContain('disabled={lockedInitPath}');
-		expect(repositoryFormSource).toContain('onValidatePath');
 	});
 
-	it('auto-validates attach paths with debounce, blur, cleanup and sequence guard', () => {
-		expect(repositoryFormSource).not.toContain('Validate path');
-		expect(repositoryFormSource).toContain('VALIDATION_DEBOUNCE_MS = 400');
-		expect(repositoryFormSource).toContain('setTimeout');
-		expect(repositoryFormSource).toContain('clearTimeout');
-		expect(repositoryFormSource).toContain('onDestroy');
-		expect(repositoryFormSource).toContain('oninput={handleLocationInput}');
-		expect(repositoryFormSource).toContain('onblur={handleLocationBlur}');
-		expect(repositoryFormSource).toContain('validationRequestSeq');
-		expect(repositoryFormSource).toContain('suggested_name');
-		expect(repositoryFormSource).toContain('!name.trim()');
+	it('normalizes tokens with append_only true, last_used_at fallback and no plaintext', () => {
+		const raw = { ...token(), token: 'plaintext-should-strip' } as RepoToken;
+		const safe = sanitizeToken(raw);
+		expect(safe.append_only).toBe(true);
+		expect(safe.last_used_at).toBeNull();
+		expect('token' in safe).toBe(false);
+		expect(tokenMasked(safe)).toBe('drey_rp_••••abcd');
+		expect(activeTokens([token(), token({ id: 'revoked', revoked_at: CREATED_AT })]).map((t) => t.id)).toEqual([
+			'token-1'
+		]);
 	});
 
-	it('resets pending path validation when Type or Origin changes', () => {
-		expect(repositoryFormSource).toContain('function resetPathValidation');
-		expect(repositoryFormSource).toContain('onchange={handleTypeChange}');
-		expect(repositoryFormSource).toContain('onchange={handleOriginChange}');
-		expect(repositoryFormSource).toContain('clearValidationTimer();\n\t\tinvalidatePendingValidation();');
-		expect(repositoryFormSource).toContain('validation = null');
-		expect(repositoryFormSource).toContain('validationError = null');
-		expect(repositoryFormSource).toContain('validating = false');
-	});
-
-	it('marks required fields with a red asterisk', () => {
-		expect(repositoryFormSource).toContain('text-rose-500');
-		expect(repositoryFormSource).toContain('aria-hidden="true">*</span>');
-	});
-
-	it('offers password visibility and strong generation without type=number', () => {
-		expect(repositoryFormSource).toContain('Generate strong password');
-		expect(repositoryFormSource).toContain('showPassword');
-		expect(repositoryFormSource).toContain("showPassword ? 'text' : 'password'");
-		expect(repositoryFormSource).not.toContain('type="number"');
-	});
-
-	it('removes standalone schedules from navigation', () => {
-		expect(appShellSource).not.toContain('/schedules');
-	});
-});
-
-describe('repository init path and password helpers', () => {
-	it('builds the locked default init path and suggested attach name', () => {
-		expect(defaultInitLocation('/var/lib/drey/restic-repos/', ' prod ')).toBe(
+	it('builds init paths, suggestions and embedded credential detection', () => {
+		expect(defaultInitLocation('/var/lib/drey/restic-repos/', 'prod')).toBe(
 			'/var/lib/drey/restic-repos/prod'
 		);
 		expect(defaultInitLocation('', 'prod')).toBe('');
 		expect(suggestRepositoryNameFromPath('/mnt/backup/existing/')).toBe('existing');
-		expect(suggestRepositoryNameFromPath('C:\\backups\\prod')).toBe('prod');
+		expect(locationHasEmbeddedCredentials('rest:https://user:pass@host/repo')).toBe(true);
+		expect(locationHasEmbeddedCredentials('rest:https://host/repo')).toBe(false);
 	});
 
-	it('generates a strong password without persisting it', () => {
+	it('generates 20-character strong passwords with mixed character classes', () => {
 		const first = generateStrongPassword();
 		const second = generateStrongPassword();
-		expect(first.length).toBeGreaterThanOrEqual(16);
+		expect(first).toHaveLength(20);
+		expect(second).toHaveLength(20);
 		expect(first).not.toBe(second);
-		expect(first).toMatch(/[A-Za-z0-9]/);
+		expect(first).toMatch(/[A-Z]/);
+		expect(first).toMatch(/[a-z]/);
+		expect(first).toMatch(/[0-9]/);
+		expect(first).toMatch(/[!@#$%^&*\-_+=]/);
+		expect(generateStrongPassword(12)).toHaveLength(12);
+	});
+
+	it('maps request payloads for Local and REST repositories', () => {
+		const local = toCreateRepositoryRequest(draft({ name: '  local  ', managedBy: 'ui' }));
+		expect(local).toEqual({
+			name: 'local',
+			type: 'local',
+			location: '/srv/restic/prod',
+			origin: 'init',
+			password: 'repo-secret-value',
+			managed_by: 'ui'
+		});
+		expect('rest_auth_enabled' in local).toBe(false);
+
+		const rest = toCreateRepositoryRequest(
+			draft({
+				type: 'rest',
+				location: 'rest:https://backup.example/rest/prod/',
+				restAuthEnabled: true,
+				restUsername: ' drey-sync ',
+				restPassword: 'auth-secret'
+			})
+		);
+		expect(rest).toMatchObject({
+			type: 'rest',
+			rest_auth_enabled: true,
+			rest_username: 'drey-sync',
+			rest_password: 'auth-secret'
+		});
+	});
+
+	it('omits local location on PATCH and omits blank passwords to keep existing secrets', () => {
+		const localUpdate = toUpdateRepositoryRequest(
+			draft({
+				name: 'prod-renamed',
+				location: '/srv/restic/changed',
+				password: '',
+				confirmPassword: '',
+				restAuthEnabled: true,
+				restPassword: 'should-not-send'
+			})
+		);
+		expect(localUpdate).toEqual({ name: 'prod-renamed', managed_by: 'ui' });
+		expect('location' in localUpdate).toBe(false);
+		expect('password' in localUpdate).toBe(false);
+
+		const restUpdate = toUpdateRepositoryRequest(
+			draft({
+				type: 'rest',
+				name: 'rest-prod',
+				location: 'rest:https://backup.example/rest/prod/',
+				password: '',
+				confirmPassword: '',
+				restAuthEnabled: true,
+				restUsername: 'drey-sync',
+				restPassword: ''
+			})
+		);
+		expect(restUpdate).toMatchObject({
+			name: 'rest-prod',
+			location: 'rest:https://backup.example/rest/prod/',
+			rest_auth_enabled: true,
+			rest_username: 'drey-sync'
+		});
+		expect('rest_password' in restUpdate).toBe(false);
+		expect('password' in restUpdate).toBe(false);
+	});
+
+	it('generates read-only canonical YAML with masked password placeholders', () => {
+		const yaml = repositoryToCanonicalYaml(
+			draft({
+				name: 'rest-prod',
+				type: 'rest',
+				location: 'rest:https://backup.example/rest/prod/',
+				restAuthEnabled: true,
+				restUsername: 'drey-sync',
+				restPassword: 'secret-auth',
+				password: 'secret-repo',
+				confirmPassword: 'secret-repo'
+			})
+		);
+		expect(yaml).toContain('version: 1');
+		expect(yaml).toContain('name: rest-prod');
+		expect(yaml).toContain('type: rest');
+		expect(yaml).toContain('username: drey-sync');
+		expect(yaml).toContain('password: "REPLACE_WITH_PASSWORD"');
+		expect(yaml).not.toContain('secret-auth');
+		expect(yaml).not.toContain('secret-repo');
+	});
+
+	it('builds the restic CLI snippet with all required environment variables', () => {
+		const snippet = resticCliSnippet('local-vault', 'drey_rp_fulltoken', 'https://drey.example');
+		expect(snippet).toContain('RESTIC_REPOSITORY="rest:https://drey.example/rest/local-vault/"');
+		expect(snippet).toContain('RESTIC_REST_USERNAME="drey"');
+		expect(snippet).toContain('RESTIC_REST_PASSWORD="drey_rp_fulltoken"');
+		expect(snippet).toContain('RESTIC_PASSWORD="<your-repo-password>"');
+	});
+
+	it('derives delete cascade from active tokens and repository grants only', () => {
+		const cascade = deriveDeleteCascade(
+			[
+				token({ id: 't1', repo_id: 'repo-1', name: 'laptop' }),
+				token({ id: 't2', repo_id: 'repo-1', name: 'old', revoked_at: CREATED_AT }),
+				token({ id: 't3', repo_id: 'repo-2', name: 'other-repo' })
+			],
+			[
+				{ id: 'g1', agent_id: 'a1', agent_name: 'edge-agent', repo_id: 'repo-1', permission: 'append_only' },
+				{ id: 'g2', agent_id: 'a2', agent_name: 'other-agent', repo_id: 'repo-2', permission: 'full' }
+			],
+			'repo-1'
+		);
+		expect(cascade.tokens.map((t) => t.id)).toEqual(['t1']);
+		expect(cascade.grants.map((g) => g.id)).toEqual(['g1']);
+		expect(cascadeTokenNames(cascade)).toEqual(['laptop']);
+		expect(cascadeGrantNames(cascade)).toEqual(['edge-agent']);
+		expect(deriveDeleteCascade([], []).tokens).toEqual([]);
+	});
+
+	it('detects draft dirtiness and status labels', () => {
+		const initial = draft();
+		expect(isRepositoryDraftDirty(initial, draft())).toBe(false);
+		expect(isRepositoryDraftDirty({ ...initial, name: 'changed' }, initial)).toBe(true);
+		expect(isRepositoryDraftDirty({ ...initial, restPassword: 'x' }, initial)).toBe(true);
+		expect(repositoryLastStatusLabelKey('healthy')).toBe('repositories.status.healthy');
+		expect(repositoryLastStatusLabelKey('unreachable')).toBe('repositories.status.unreachable');
+		expect(repositoryLastStatusLabelKey('never_checked')).toBe('repositories.status.neverChecked');
 	});
 });
 
-describe('repository request mapping', () => {
-	it('trims fields and keeps init/attach distinct', () => {
-		expect(toCreateRepositoryRequest(form({ name: '  prod  ', location: ' /srv/prod ', origin: 'init' }))).toEqual({
+describe('repository draft validation', () => {
+	const repos = [{ id: 'other', name: 'local-vault' }];
+
+	it('validates names, locations and embedded credentials', () => {
+		expect(validateRepositoryName('', repos)).toBe('required');
+		expect(validateRepositoryName('LOCAL-VAULT', repos)).toBe('duplicate');
+		expect(validateRepositoryName('local-vault', repos, 'other')).toBeNull();
+		expect(
+			validateRepositoryDraft(draft({ name: '', location: '' }), { mode: 'new', repositories: repos }).hint
+		).toBe('nameRequired');
+		expect(
+			validateRepositoryDraft(draft({ name: 'local-vault' }), { mode: 'new', repositories: repos }).hint
+		).toBe('nameDuplicate');
+		expect(
+			validateRepositoryDraft(draft({ location: '' }), { mode: 'new', repositories: repos }).hint
+		).toBe('locationRequired');
+		expect(
+			validateRepositoryDraft(
+				draft({ type: 'rest', location: 'rest:https://user:pass@host/repo' }),
+				{ mode: 'new', repositories: repos }
+			).hint
+		).toBe('locationCredentials');
+	});
+
+	it('validates REST auth, password confirmation and path preflight gates', () => {
+		expect(
+			validateRepositoryDraft(
+				draft({ type: 'rest', location: 'rest:https://host/repo', restAuthEnabled: true }),
+				{ mode: 'new', repositories: repos }
+			).hint
+		).toBe('authIncomplete');
+		expect(
+			validateRepositoryDraft(
+				draft({ password: '', confirmPassword: '' }),
+				{ mode: 'new', repositories: repos }
+			).hint
+		).toBe('passwordRequired');
+		expect(
+			validateRepositoryDraft(
+				draft({ confirmPassword: 'different' }),
+				{ mode: 'new', repositories: repos }
+			).hint
+		).toBe('passwordMismatch');
+		expect(
+			validateRepositoryDraft(draft(), {
+				mode: 'new',
+				repositories: repos,
+				path: { loading: true, error: false, result: null }
+			}).hint
+		).toBe('validating');
+		expect(
+			validateRepositoryDraft(draft(), {
+				mode: 'new',
+				repositories: repos,
+				path: { loading: false, error: true, result: null }
+			}).hint
+		).toBe('pathInvalid');
+		expect(
+			validateRepositoryDraft(draft({ origin: 'attach' }), {
+				mode: 'new',
+				repositories: repos,
+				path: { loading: false, error: false, result: pathResult({ valid_for_attach: false }) }
+			}).hint
+		).toBe('pathInvalid');
+		expect(
+			validateRepositoryDraft(draft(), {
+				mode: 'new',
+				repositories: repos,
+				path: { loading: false, error: false, result: pathResult() }
+			})
+		).toMatchObject({ valid: true, hint: 'ready' });
+		expect(isPathValidForOrigin(pathResult(), 'init')).toBe(true);
+		expect(isPathValidForOrigin(pathResult(), 'attach')).toBe(false);
+		expect(isPathValidForOrigin(null, 'attach')).toBe(true);
+		expect(
+			validateRepositoryDraft(
+				draft({
+					name: 'local-vault',
+					type: 'rest',
+					location: 'rest:https://host/repo',
+					restAuthEnabled: true,
+					restUsername: 'drey-sync',
+					restPassword: 'auth',
+					password: '',
+					confirmPassword: ''
+				}),
+				{ mode: 'config', repositories: repos, selfId: 'other' }
+			).valid
+		).toBe(true);
+	});
+
+	it('converts records to editable drafts', () => {
+		const record = repository({ rest_auth_enabled: true, rest_username: 'sync' });
+		const form = repositoryToDraft(record);
+		expect(form).toMatchObject({
 			name: 'prod',
 			type: 'local',
-			location: '/srv/prod',
+			location: '/srv/restic/prod',
+			customPath: true,
+			password: '',
+			confirmPassword: '',
+			restAuthEnabled: true,
+			restUsername: 'sync',
+			restPassword: ''
+		});
+	});
+});
+
+describe('Mock Repositories client', () => {
+	it('lists repositories instantly with defaults and never plaintext passwords', async () => {
+		const api = createRepositoriesApi();
+		const list = await api.listRepositories();
+		expect(list.map((repo) => repo.name)).toContain('local-vault');
+		expect(list.every((repo) => repo.password === '***')).toBe(true);
+		const rest = list.find((repo) => repo.name === 'rest-server-prod');
+		expect(rest?.type).toBe('rest');
+		expect(rest?.rest_auth_enabled).toBe(true);
+		expect(rest?.rest_username).toBe('drey-sync');
+		expect(await api.getDefaultRepoDir()).toBe('/var/lib/drey/restic-repos');
+	});
+
+	it('creates, validates, updates and enforces local location lock and 409 delete conflicts', async () => {
+		const api = createRepositoriesApi();
+		const missing = await api.validatePath({ path: '/srv/empty-restic', origin: 'init', type: 'local' });
+		expect(missing.state).toBe('restic_repository');
+		expect(missing.valid_for_attach).toBe(true);
+		const created = await api.createRepository({
+			name: 'new-rest',
+			type: 'rest',
+			location: 'rest:https://backup.example/rest/new/',
 			origin: 'init',
-			password: 'repository-secret'
+			password: 'secret',
+			rest_auth_enabled: true,
+			rest_username: 'sync',
+			rest_password: 'auth-secret'
 		});
+		expect(created.name).toBe('new-rest');
+		expect(created.password).toBe('***');
+		expect(created.last_status).toBe('never_checked');
+		expect(created.rest_auth_enabled).toBe(true);
 
-		expect(
-			toCreateRepositoryRequest(
-				form({
-					name: 'adopted',
-					location: ' /mnt/backup ',
-					origin: 'attach',
-					managedBy: ' gitops '
-				})
-			)
-		).toEqual({
-			name: 'adopted',
-			type: 'local',
-			location: '/mnt/backup',
-			origin: 'attach',
-			password: 'repository-secret',
-			managed_by: 'gitops'
-		});
+		const updated = await api.updateRepository(created.id, { name: 'new-rest-2' });
+		expect(updated.name).toBe('new-rest-2');
+
+		const local = (await api.listRepositories()).find((repo) => repo.name === 'local-vault')!;
+		await expect(
+			api.updateRepository(local.id, { location: '/srv/other-path' })
+		).rejects.toMatchObject({ status: 400 });
+
+		await expect(api.deleteRepository(local.id)).rejects.toMatchObject({ status: 409 });
+		const scratch = (await api.listRepositories()).find((repo) => repo.name === 'scratch-local-repo')!;
+		await expect(api.deleteRepository(scratch.id)).resolves.toBeUndefined();
 	});
-});
 
-describe('repository list and details', () => {
-	it('masks passwords and loads the first repository and its tokens', async () => {
-		const api = createFakeApi([repository({ password: 'super-secret' })], [token()]);
+	it('manages append-only tokens with drey_rp_••••xxxx masks and one-time plaintext', async () => {
+		const api = createRepositoriesApi();
+		const before = await api.listTokens('repo-local-vault');
+		expect(before.every((item) => item.append_only)).toBe(true);
+		expect(before[0].masked).toMatch(/^drey_rp_••••[A-Za-z0-9]{4}$/);
+		expect(before.every((item) => !('token' in item))).toBe(true);
+
+		const created = await api.createToken('repo-local-vault', { name: '  laptop  ' });
+		expect(created.token.name).toBe('laptop');
+		expect(created.token.append_only).toBe(true);
+		expect(created.token.masked).toMatch(/^drey_rp_••••[A-Za-z0-9]{4}$/);
+		expect(created.plaintext).toMatch(/^drey_rp_/);
+		expect('token' in created.token).toBe(false);
+
+		await api.revokeToken('repo-local-vault', created.token.id);
+		const after = await api.listTokens('repo-local-vault');
+		const revoked = after.find((item) => item.id === created.token.id);
+		expect(revoked?.revoked_at).toBeTruthy();
+		expect(activeTokens(after).some((item) => item.id === created.token.id)).toBe(false);
+	});
+
+	it('checks integrity, unlocks and appends maintenance logs', async () => {
+		const api = createRepositoriesApi();
+		const before = await api.getMaintenanceLog('repo-local-vault');
+		expect(before.available).toBe(true);
+		expect(before.content).toContain('restic unlock');
+
+		const run = await api.checkRepository('repo-local-vault');
+		expect(run.status).toBe('completed');
+		expect(run.exit_code).toBe(0);
+		const repo = await api.getRepository('repo-local-vault');
+		expect(repo.last_status).toBe('healthy');
+		expect(repo.last_checked_at).toBeTruthy();
+		const afterCheck = await api.getMaintenanceLog('repo-local-vault');
+		expect(afterCheck.content).toContain('restic check --read-data-subset=10%');
+
+		const unlock = await api.unlockRepository('repo-local-vault');
+		expect(unlock.exit_code).toBe(0);
+		const afterUnlock = await api.getMaintenanceLog('repo-local-vault');
+		expect(afterUnlock.content).toContain('Stale locks removed');
+		const grants = await api.listGrants('repo-local-vault');
+		expect(grants.some((grant) => grant.agent_name === 'edge-agent')).toBe(true);
+	});
+
+	it('updates repository reactive state without storing secrets', async () => {
+		const api = createRepositoriesApi();
 		const state = createRepositoriesState();
-
 		await loadRepositories(state, api);
-
 		expect(state.loading).toBe(false);
-		expect(state.repositories).toHaveLength(1);
 		expect(state.repositories[0].password).toBe('***');
-		expect(state.selectedId).toBe('repo-1');
-		expect(selectedRepository(state)?.name).toBe('prod');
-		expect(state.tokens).toHaveLength(1);
-		expect(api.listTokens).toHaveBeenCalledWith('repo-1');
-		expect(JSON.stringify(state)).not.toContain('super-secret');
-	});
-
-	it('switches the selected repository and refreshes tokens', async () => {
-		const api = createFakeApi(
-			[repository(), repository({ id: 'repo-2', name: 'archive', origin: 'attach' })],
-			[token()]
-		);
-		const state = createRepositoriesState();
-		await loadRepositories(state, api);
-
-		await selectRepository(state, api, 'repo-2');
-
-		expect(state.selectedId).toBe('repo-2');
-		expect(selectedRepository(state)?.origin).toBe('attach');
-		expect(api.listTokens).toHaveBeenLastCalledWith('repo-2');
-	});
-});
-
-describe('repository create, edit and delete', () => {
-	it('creates a repository with origin=init and never keeps the password', async () => {
-		const api = createFakeApi();
-		const state = createRepositoriesState();
+		expect(selectedRepository(state)).toBeTruthy();
 
 		const created = await createRepository(
 			state,
 			api,
-			form({ name: ' prod ', location: ' /srv/restic/prod ', origin: 'init', password: 'init-secret' })
+			draft({ name: 'state-created', location: '/srv/new-repo' })
 		);
+		expect(created?.name).toBe('state-created');
+		expect(state.selectedId).toBe(created?.id);
+		expect(JSON.stringify(state)).not.toContain('repo-secret-value');
 
-		expect(api.createRepository).toHaveBeenCalledWith({
-			name: 'prod',
-			type: 'local',
-			location: '/srv/restic/prod',
-			origin: 'init',
-			password: 'init-secret'
-		});
-		expect(created?.id).toBe('created-1');
-		expect(state.repositories[0].password).toBe('***');
-		expect(state.selectedId).toBe('created-1');
-		expect(JSON.stringify(state)).not.toContain('init-secret');
-	});
+		const updated = await updateRepository(state, api, draft({ name: 'state-renamed' }), created!.id);
+		expect(updated?.name).toBe('state-renamed');
 
-	it('creates a repository with origin=attach', async () => {
-		const api = createFakeApi();
-		const state = createRepositoriesState();
+		const before = state.tokens.length;
+		const tokenCreated = await createToken(state, api, { name: 'state-token' });
+		expect(tokenCreated?.plaintext).toMatch(/^drey_rp_/);
+		expect(state.tokens).toHaveLength(before + 1);
+		expect(JSON.stringify(state)).not.toContain(tokenCreated?.plaintext ?? 'never');
+		const revoked = await revokeToken(state, api, tokenCreated!.token.id);
+		expect(revoked).toBe(true);
+		expect(state.tokens.find((item) => item.id === tokenCreated!.token.id)?.revoked_at).toBeTruthy();
 
-		await createRepository(
-			state,
-			api,
-			form({
-				name: 'adopted',
-				location: '/mnt/backup/existing',
-				origin: 'attach',
-				password: 'existing-secret',
-				managedBy: 'gitops'
-			})
-		);
-
-		expect(api.createRepository).toHaveBeenCalledWith({
-			name: 'adopted',
-			type: 'local',
-			location: '/mnt/backup/existing',
-			origin: 'attach',
-			password: 'existing-secret',
-			managed_by: 'gitops'
-		});
-	});
-
-	it('edits metadata without sending a blank password', async () => {
-		const api = createFakeApi([repository()]);
-		const state = createRepositoriesState();
-		await loadRepositories(state, api);
-
-		await updateRepository(
-			state,
-			api,
-			form({ name: 'prod-renamed', location: '/srv/restic/new', managedBy: 'ui', password: '' })
-		);
-
-		expect(api.updateRepository).toHaveBeenCalledWith('repo-1', {
-			name: 'prod-renamed',
-			location: '/srv/restic/new',
-			managed_by: 'ui'
-		});
-		expect(state.repositories[0].name).toBe('prod-renamed');
-		expect(state.repositories[0].password).toBe('***');
-	});
-
-	it('deletes a repository and selects the next one', async () => {
-		const api = createFakeApi([
-			repository(),
-			repository({ id: 'repo-2', name: 'archive', origin: 'attach' })
-		]);
-		const state = createRepositoriesState();
-		await loadRepositories(state, api);
-
-		await deleteRepository(state, api, 'repo-1');
-
-		expect(api.deleteRepository).toHaveBeenCalledWith('repo-1');
-		expect(state.repositories.map((item) => item.id)).toEqual(['repo-2']);
-		expect(state.selectedId).toBe('repo-2');
-		expect(api.listTokens).toHaveBeenLastCalledWith('repo-2');
+		await selectRepository(state, api, 'repo-rest-prod');
+		expect(state.selectedId).toBe('repo-rest-prod');
+		await deleteRepository(state, api, created!.id);
+		expect(state.repositories.some((item) => item.id === created!.id)).toBe(false);
 	});
 });
 
-describe('Agent token lifecycle', () => {
-	it('creates a token, returns plaintext once and keeps it out of state', async () => {
-		const api = createFakeApi([repository()], [token()]);
-		const state = createRepositoriesState();
-		await loadRepositories(state, api);
-
-		const created = await createToken(state, api, { name: '  agent-two  ', appendOnly: true });
-
-		expect(api.createToken).toHaveBeenCalledWith('repo-1', {
-			name: 'agent-two',
-			append_only: true
-		});
-		expect(created?.plaintext).toMatch(/^plaintext-token-/);
-		expect(state.tokens[0].name).toBe('agent-two');
-		expect(state.tokens[0].append_only).toBe(true);
-		expect('token' in state.tokens[0]).toBe(false);
-		expect(state.tokens[0].masked).toBe('drey_abc…***');
-		expect(JSON.stringify(state)).not.toContain(created?.plaintext ?? 'never');
+describe('Repositories UI source contracts', () => {
+	it('renders a zero-probe 4-column list with unreachable accent and YAML affordances', () => {
+		expect(repositoriesPageSource).toContain('createRepositoriesApi');
+		expect(repositoriesPageSource).toContain('repositories.list.colRepository');
+		expect(repositoriesPageSource).toContain('repositories.list.colBackend');
+		expect(repositoriesPageSource).toContain('repositories.list.colUsed');
+		expect(repositoriesPageSource).toContain('repositories.list.colLastStatus');
+		expect(repositoriesPageSource).toContain('inset 3px 0 0 #e11d48');
+		expect(repositoriesPageSource).toContain('repositories.list.cachedTooltip');
+		expect(repositoriesPageSource).toContain('EntityYamlDialog');
+		expect(repositoriesPageSource).toContain('kind="repos"');
+		expect(repositoriesPageSource).toContain('Import YAML');
+		expect(repositoriesPageSource).toContain('View YAML');
+		expect(repositoriesPageSource).toContain('Edit YAML');
+		expect(repositoriesPageSource).toContain('DetachConfirmDialog');
+		expect(repositoriesPageSource).not.toContain('checkRepository');
+		expect(repositoriesPageSource).not.toContain('listTokens');
+		expect(repositoriesPageSource).not.toContain('listGrants');
+		expect(repositoriesPageSource).not.toContain('{repo.id}');
 	});
 
-	it('revokes a token and marks it revoked without exposing a secret', async () => {
-		const api = createFakeApi([repository()], [token()]);
-		const state = createRepositoriesState();
-		await loadRepositories(state, api);
-
-		await revokeToken(state, api, 'token-1');
-
-		expect(api.revokeToken).toHaveBeenCalledWith('repo-1', 'token-1');
-		expect(state.tokens[0].revoked_at).toBeTruthy();
-		expect('token' in state.tokens[0]).toBe(false);
+	it('implements the detail header layout A, unreachable banner, logs and inline tokens', () => {
+		expect(repositoryDetailSource).toContain('repositories.detail.check');
+		expect(repositoryDetailSource).toContain('checkRepository(repository.id');
+		expect(repositoryDetailSource).toContain('repositories.detail.checkTooltip');
+		expect(repositoryDetailSource).toContain('unlockOpen');
+		expect(repositoryDetailSource).toContain('unlockRepository');
+		expect(repositoryDetailSource).toContain('repositories.detail.unreachableBannerTitle');
+		expect(repositoryDetailSource).toContain('sanitizeMessage');
+		expect(repositoryDetailSource).toContain('repositories.detail.maintenanceTitle');
+		expect(repositoryDetailSource).toContain('getMaintenanceLog');
+		expect(repositoryDetailSource).toContain('copyLog');
+		expect(repositoryDetailSource).toContain('RepositoryTokensCard');
+		expect(repositoryDetailSource).toContain('isLocal');
+		expect(repositoryDetailSource).toContain('DeleteRepositoryDialog');
+		expect(repositoryDetailSource).toContain('repositories.detail.passwordConfigured');
+		expect(repositoryDetailSource).not.toContain('{repository.id}');
 	});
 
-	it('never persists repository passwords or plaintext tokens in browser storage', async () => {
-		const localStorage = installStorage('localStorage');
-		const sessionStorage = installStorage('sessionStorage');
-		const api = createFakeApi([repository({ password: 'storage-secret' })], [token()]);
-		const state = createRepositoriesState();
-		await loadRepositories(state, api);
-		const created = await createToken(state, api, { name: 'agent', appendOnly: false });
-		await revokeToken(state, api, 'token-1');
+	it('implements inline local Access Tokens with fixed append-only, reveal snippet and last-token warning', () => {
+		expect(repositoryTokensSource).toContain('activeTokens');
+		expect(repositoryTokensSource).toContain('append-only');
+		expect(repositoryTokensSource).toContain('repositories.tokens.restActive');
+		expect(repositoryTokensSource).toContain('repositories.tokens.restClosed');
+		expect(repositoryTokensSource).toContain('last_used_at');
+		expect(repositoryTokensSource).toContain('repositories.tokens.never');
+		expect(repositoryTokensSource).toContain('resticCliSnippet');
+		expect(repositoryTokensSource).toContain('repositories.tokens.reveal.warning');
+		expect(repositoryTokensSource).toContain('repositories.tokens.reveal.snippetTitle');
+		expect(repositoryTokensSource).toContain('createToken(repository.id, { name })');
+		expect(repositoryTokensSource).not.toContain('appendOnly');
+		expect(repositoryTokensSource).not.toContain('append_only: false');
+		expect(repositoryTokensSource).toContain('RevokeTokenDialog');
+		expect(repositoryTokensSource).toContain('lastActiveRevoke');
+		expect(repositoryTokensSource).toContain('repositories.tokens.gitopsNote');
+	});
 
-		expect(created?.plaintext).toBeTruthy();
-		expect(localStorage.length).toBe(0);
-		expect(sessionStorage.length).toBe(0);
-		expect(localStorage.keys()).toEqual([]);
-		expect(sessionStorage.keys()).toEqual([]);
+	it('implements the GitHub-style delete dialog with dynamic amber cascade warning', () => {
+		expect(deleteRepositoryDialogSource).toContain('tokens');
+		expect(deleteRepositoryDialogSource).toContain('grants');
+		expect(deleteRepositoryDialogSource).toContain('cascadeTokenNames');
+		expect(deleteRepositoryDialogSource).toContain('cascadeGrantNames');
+		expect(deleteRepositoryDialogSource).toContain('repositories.delete.cascadeTitle');
+		expect(deleteRepositoryDialogSource).toContain('repositories.delete.cascadeTokens');
+		expect(deleteRepositoryDialogSource).toContain('repositories.delete.cascadeGrants');
+		expect(deleteRepositoryDialogSource).toContain('typed === repositoryName');
+		expect(deleteRepositoryDialogSource).toContain('border-amber-300');
+		expect(deleteRepositoryDialogSource).toContain('repositories.delete.linkedBackups');
+	});
+
+	it('warns before revoking the last active token', () => {
+		expect(revokeTokenDialogSource).toContain('isLastActive');
+		expect(revokeTokenDialogSource).toContain('repositories.revoke.lastWarning');
+		expect(revokeTokenDialogSource).toContain('AlertDialog.Root');
+	});
+
+	it('implements New/Config split layout, locked Local location and REST Basic Auth', () => {
+		expect(repositoryEditorSource).toContain('createRepositoriesApi');
+		expect(repositoryEditorSource).toContain('xl:grid-cols-[minmax(0,1fr)_390px]');
+		expect(repositoryEditorSource).toContain('Select.Item value="local"');
+		expect(repositoryEditorSource).toContain('Select.Item value="rest"');
+		expect(repositoryEditorSource).not.toContain('rclone');
+		expect(repositoryEditorSource).toContain('defaultInitLocation');
+		expect(repositoryEditorSource).toContain('customPath');
+		expect(repositoryEditorSource).toContain('api.validatePath');
+		expect(repositoryEditorSource).toContain('suggested_name');
+		expect(repositoryEditorSource).toContain('nameTouched');
+		expect(repositoryEditorSource).toContain('generateStrongPassword(20)');
+		expect(repositoryEditorSource).toContain('repositories.config.generatePassword');
+		expect(repositoryEditorSource).toContain('copyPassword');
+		expect(repositoryEditorSource).toContain('showRepoPwd');
+		expect(repositoryEditorSource).toContain('restAuthEnabled');
+		expect(repositoryEditorSource).toContain('restUsername');
+		expect(repositoryEditorSource).toContain('restPassword');
+		expect(repositoryEditorSource).toContain('repositories.config.hintLocalLocked');
+		expect(repositoryEditorSource).toContain('locationDisabled');
+		expect(repositoryEditorSource).toContain('repositoryToCanonicalYaml');
+		expect(repositoryEditorSource).toContain('repositories.config.yaml.maskNotice');
+		expect(repositoryEditorSource).toContain('beforeNavigate');
+		expect(repositoryEditorSource).toContain('leaveDialogOpen');
+		expect(repositoryEditorSource).toContain('repositories.config.unsaved.title');
+		expect(repositoryEditorSource).toContain('repositories.config.gitopsBanner');
+		expect(repositoryEditorSource).toContain('DeleteRepositoryDialog');
+		expect(repositoryEditorSource).not.toContain('type="number"');
+		expect(repositoryEditorSource).not.toContain('Sheet');
 	});
 });
