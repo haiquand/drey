@@ -530,14 +530,14 @@ export function repositoryToCanonicalYaml(
 		'repositories:',
 		`  - name: ${formatYamlScalar(name)}`,
 		`    type: ${draft.type}`,
-		`    location: ${formatYamlScalar(location)}`
+		`    location: ${formatYamlScalar(location)}`,
+		'    password: "REPLACE_WITH_PASSWORD"'
 	];
 	if (draft.type === 'rest' && draft.restAuthEnabled) {
-		lines.push('    auth:');
-		lines.push(`      username: ${formatYamlScalar(draft.restUsername.trim() || 'drey-sync')}`);
-		lines.push('      password: "REPLACE_WITH_PASSWORD"');
+		lines.push('    rest_auth_enabled: true');
+		lines.push(`    rest_username: ${formatYamlScalar(draft.restUsername.trim() || 'drey-sync')}`);
+		lines.push('    rest_password: "REPLACE_WITH_PASSWORD"');
 	}
-	lines.push('    password: "REPLACE_WITH_PASSWORD"');
 	return `${lines.join('\n')}\n`;
 }
 

@@ -434,12 +434,26 @@ export function sourceToCanonicalYaml(source: Pick<Source, 'name' | 'paths' | 'e
 export function parseConflictBackupNames(message: string): string[] {
 	const trimmed = message.trim();
 	if (!trimmed) return [];
-	const bracket = /\[([^\]]+)\]/.exec(trimmed);
-	const source = bracket ? bracket[1] : trimmed.includes(':') ? trimmed.slice(trimmed.indexOf(':') + 1) : '';
-	return source
-		.split(/[,;]+/)
-		.map((entry) => entry.trim().replace(/^["']|["']$/g, ''))
-		.filter((entry) => entry.length > 0 && !/^\d+$/.test(entry));
+	const marker = 'referenced by backups:';
+	const markerIndex = trimmed.toLowerCase().lastIndexOf(marker);
+	let source = '';
+	if (markerIndex >= 0) {
+		source = trimmed.slice(markerIndex + marker.length);
+	} else {
+		const bracket = /\[([^\]]+)\]/.exec(trimmed);
+		source = bracket
+			? bracket[1]
+			: trimmed.includes(':')
+				? trimmed.slice(trimmed.lastIndexOf(':') + 1)
+				: '';
+	}
+	const names: string[] = [];
+	for (const raw of source.split(/[,;]+/)) {
+		const entry = raw.trim().replace(/^["']|["']$/g, '').trim();
+		if (!entry || /^\d+$/.test(entry) || names.includes(entry)) continue;
+		names.push(entry);
+	}
+	return names;
 }
 
 export function isPathMissing(path: string, missingPaths: readonly string[] | undefined): boolean {
