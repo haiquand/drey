@@ -31,8 +31,11 @@ func TestOwnerAPITokenCreateVerifyListAndRevoke(t *testing.T) {
 	if token.TokenHash != wantHash {
 		t.Fatalf("TokenHash = %q, want %q", token.TokenHash, wantHash)
 	}
-	if token.TokenPrefix != plaintext[:tokenPrefixLen] {
-		t.Fatalf("TokenPrefix = %q, want %q", token.TokenPrefix, plaintext[:tokenPrefixLen])
+	if token.TokenPrefix != plaintext[:ownerAPITokenPrefixLen] {
+		t.Fatalf("TokenPrefix = %q, want %q", token.TokenPrefix, plaintext[:ownerAPITokenPrefixLen])
+	}
+	if token.Masked() != OwnerAPITokenScheme+"••••"+plaintext[len(OwnerAPITokenScheme):len(OwnerAPITokenScheme)+4] {
+		t.Fatalf("Masked() = %q", token.Masked())
 	}
 	if token.TokenFingerprint != wantHash[:tokenFingerprintLen] {
 		t.Fatalf("TokenFingerprint = %q, want %q", token.TokenFingerprint, wantHash[:tokenFingerprintLen])

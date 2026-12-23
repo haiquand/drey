@@ -10,7 +10,7 @@ import (
 )
 
 const (
-	jobRunColumns = `id, job_id, schedule_id, trigger, status, error_msg, warnings_json, started_at, finished_at`
+	jobRunColumns = `id, job_id, schedule_id, trigger, status, error_msg, warnings_json, started_at, finished_at, run_number`
 
 	jobRunInterruptedMessage  = "job run interrupted: server restarted before the run finished"
 	jobStepInterruptedMessage = "job step interrupted: server restarted before the step finished"
@@ -54,11 +54,30 @@ func (s *Store) CreateJobRun(ctx context.Context, params CreateJobRunParams) (*J
 	if err != nil {
 		return nil, err
 	}
-	if _, err := s.db.ExecContext(ctx, `INSERT INTO job_runs (`+jobRunColumns+`)
-		VALUES (?, ?, ?, ?, ?, '', '[]', ?, ?)`,
-		id, jobID, scheduleID, string(trigger), string(status), toMillis(startedAt), finishedAt,
-	); err != nil {
-		return nil, fmt.Errorf("store: create job run: %w", classifyError(err))
+	if err := s.inTx(ctx, func(tx *sql.Tx) error {
+		// Allocate the next per-job run number inside the same immediate
+		// transaction as the INSERT so concurrent creates never collide.
+		var runNumber int
+		var query string
+		args := []any{}
+		if jobID == nil {
+			query = `SELECT COALESCE(MAX(run_number), 0) + 1 FROM job_runs WHERE job_id IS NULL`
+		} else {
+			query = `SELECT COALESCE(MAX(run_number), 0) + 1 FROM job_runs WHERE job_id = ?`
+			args = append(args, jobID)
+		}
+		if err := tx.QueryRowContext(ctx, query, args...).Scan(&runNumber); err != nil {
+			return fmt.Errorf("store: allocate job run number: %w", classifyError(err))
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO job_runs (`+jobRunColumns+`)
+			VALUES (?, ?, ?, ?, ?, '', '[]', ?, ?, ?)`,
+			id, jobID, scheduleID, string(trigger), string(status), toMillis(startedAt), finishedAt, runNumber,
+		); err != nil {
+			return fmt.Errorf("store: create job run: %w", classifyError(err))
+		}
+		return nil
+	}); err != nil {
+		return nil, err
 	}
 	return s.GetJobRun(ctx, id)
 }
@@ -354,7 +373,7 @@ func scanJobRun(row scanner, id string) (*JobRun, error) {
 		finishedAt        sql.NullInt64
 	)
 	if err := row.Scan(&run.ID, &jobID, &scheduleID, &trigger, &status, &run.ErrorMsg,
-		&warningsJSON, &startedAt, &finishedAt); err != nil {
+		&warningsJSON, &startedAt, &finishedAt, &run.RunNumber); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			if id == "" {
 				return nil, ErrNotFound

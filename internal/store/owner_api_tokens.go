@@ -21,7 +21,11 @@ const OwnerAPITokenScheme = "drey_pat_"
 const ownerAPITokenTouchWindow = time.Minute
 
 const ownerAPITokenColumns = `id, name, token_prefix, token_fingerprint, token_hash,
-	last_used_at, revoked_at, created_at`
+	last_used_at, revoked_at, expires_at, created_at`
+
+// ownerAPITokenPrefixLen keeps the scheme plus 4 random characters so the
+// masked display can show a stable suffixed tail.
+const ownerAPITokenPrefixLen = len(OwnerAPITokenScheme) + 4
 
 // OwnerAPIToken is a personal access token for the owner account. Only the
 // SHA-256 hash is stored; the plaintext is returned once on creation.
@@ -33,6 +37,7 @@ type OwnerAPIToken struct {
 	TokenHash        string `json:"-"`
 	LastUsedAt       *time.Time
 	RevokedAt        *time.Time
+	ExpiresAt        *time.Time
 	CreatedAt        time.Time
 }
 
@@ -40,9 +45,17 @@ type OwnerAPIToken struct {
 func (t OwnerAPIToken) Revoked() bool { return t.RevokedAt != nil }
 
 // Masked returns the display form of the token, safe for lists and logs.
+// New PATs render as drey_pat_••••xxxx (last four random characters); legacy
+// shorter prefixes keep the previous <prefix>… form.
 func (t OwnerAPIToken) Masked() string {
 	if t.TokenPrefix == "" {
 		return "…"
+	}
+	if strings.HasPrefix(t.TokenPrefix, OwnerAPITokenScheme) {
+		randomPart := strings.TrimPrefix(t.TokenPrefix, OwnerAPITokenScheme)
+		if len(randomPart) >= 4 {
+			return OwnerAPITokenScheme + "••••" + randomPart[len(randomPart)-4:]
+		}
 	}
 	return t.TokenPrefix + "…"
 }
@@ -51,11 +64,18 @@ func (t OwnerAPIToken) Masked() string {
 // 12-character prefix and 16-character fingerprint are stored; the plaintext is
 // returned exactly once and cannot be recovered.
 func (s *Store) CreateOwnerAPIToken(ctx context.Context, name string) (*OwnerAPIToken, string, error) {
+	return s.CreateOwnerAPITokenWithExpiry(ctx, name, nil)
+}
+
+// CreateOwnerAPITokenWithExpiry mints a personal access token that expires at
+// expiresAt (nil means never expires). Only the SHA-256 hash, prefix and
+// fingerprint are stored; the plaintext is returned exactly once.
+func (s *Store) CreateOwnerAPITokenWithExpiry(ctx context.Context, name string, expiresAt *time.Time) (*OwnerAPIToken, string, error) {
 	name, err := validateName("API token", name)
 	if err != nil {
 		return nil, "", err
 	}
-	generated, err := generatePrefixedToken(OwnerAPITokenScheme)
+	generated, err := generatePrefixedTokenWithPrefixLen(OwnerAPITokenScheme, ownerAPITokenPrefixLen)
 	if err != nil {
 		return nil, "", err
 	}
@@ -64,9 +84,13 @@ func (s *Store) CreateOwnerAPIToken(ctx context.Context, name string) (*OwnerAPI
 		return nil, "", err
 	}
 	now := formatTextTimestamp(s.now())
+	var expiresValue any
+	if expiresAt != nil {
+		expiresValue = formatTextTimestamp(*expiresAt)
+	}
 	if _, err := s.db.ExecContext(ctx, `INSERT INTO owner_api_tokens (`+ownerAPITokenColumns+`)
-		VALUES (?, ?, ?, ?, ?, NULL, NULL, ?)`,
-		id, name, generated.prefix, generated.fingerprint, generated.hash, now,
+		VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, ?)`,
+		id, name, generated.prefix, generated.fingerprint, generated.hash, expiresValue, now,
 	); err != nil {
 		return nil, "", fmt.Errorf("store: create API token %q: %w", name, classifyError(err))
 	}
@@ -141,6 +165,9 @@ func (s *Store) VerifyOwnerAPIToken(ctx context.Context, plaintext string) (*Own
 	if token.Revoked() {
 		return nil, fmt.Errorf("store: API token %q: %w", token.ID, ErrTokenRevoked)
 	}
+	if token.ExpiresAt != nil && !token.ExpiresAt.After(s.now()) {
+		return nil, fmt.Errorf("store: API token %q: %w", token.ID, ErrTokenExpired)
+	}
 	owner, err := s.GetOwnerAccount(ctx)
 	if err != nil && !errors.Is(err, ErrNotFound) {
 		return nil, fmt.Errorf("store: verify API token owner: %w", err)
@@ -208,10 +235,11 @@ func scanOwnerAPIToken(row scanner, id string) (*OwnerAPIToken, error) {
 	var (
 		token                 OwnerAPIToken
 		lastUsedAt, revokedAt sql.NullString
+		expiresAt             sql.NullString
 		createdAt             string
 	)
 	if err := row.Scan(&token.ID, &token.Name, &token.TokenPrefix,
-		&token.TokenFingerprint, &token.TokenHash, &lastUsedAt, &revokedAt, &createdAt); err != nil {
+		&token.TokenFingerprint, &token.TokenHash, &lastUsedAt, &revokedAt, &expiresAt, &createdAt); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			if id == "" {
 				return nil, fmt.Errorf("store: API token: %w", ErrNotFound)
@@ -233,6 +261,13 @@ func scanOwnerAPIToken(row scanner, id string) (*OwnerAPIToken, error) {
 			return nil, err
 		}
 		token.RevokedAt = &parsed
+	}
+	if expiresAt.Valid && strings.TrimSpace(expiresAt.String) != "" {
+		parsed, err := parseTextTimestamp("API token", "expires_at", expiresAt.String)
+		if err != nil {
+			return nil, err
+		}
+		token.ExpiresAt = &parsed
 	}
 	parsedCreatedAt, err := parseTextTimestamp("API token", "created_at", createdAt)
 	if err != nil {

@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -43,6 +44,12 @@ const (
 	// maxPendingQueuedPerSchedule is the queue_policy slot count. One pending
 	// activation per target keeps a slow run from building an avalanche.
 	maxPendingQueuedPerSchedule = 1
+
+	// envSchedulerTestTickInterval is a test-only acceleration hook. When set
+	// to a duration (for example 1s) registered cron schedules use that as
+	// their Next() interval so black-box tests do not wait for real wall-clock
+	// minute boundaries. Production defaults are unchanged when unset.
+	envSchedulerTestTickInterval = "DREY_SCHEDULER_TEST_TICK_INTERVAL"
 )
 
 // Store is the narrow persistence port the scheduler needs. *store.Store
@@ -172,12 +179,13 @@ type entry struct {
 // Scheduler registers enabled embedded schedules with a cron engine and fires
 // them.
 type Scheduler struct {
-	store      Store
-	trigger    Trigger
-	logger     *slog.Logger
-	now        func() time.Time
-	queuePoll  time.Duration
-	pausedFlag atomic.Bool
+	store            Store
+	trigger          Trigger
+	logger           *slog.Logger
+	now              func() time.Time
+	queuePoll        time.Duration
+	testTickInterval time.Duration
+	pausedFlag       atomic.Bool
 
 	mu      sync.Mutex
 	started bool
@@ -201,13 +209,20 @@ func New(st Store, trigger Trigger, opts ...Option) (*Scheduler, error) {
 	if trigger == nil {
 		return nil, errors.New("scheduler: trigger is required")
 	}
+	testTick := time.Duration(0)
+	if raw := strings.TrimSpace(os.Getenv(envSchedulerTestTickInterval)); raw != "" {
+		if parsed, parseErr := time.ParseDuration(raw); parseErr == nil && parsed > 0 {
+			testTick = parsed
+		}
+	}
 	s := &Scheduler{
-		store:     st,
-		trigger:   trigger,
-		logger:    slog.New(slog.NewTextHandler(discardWriter{}, nil)),
-		now:       time.Now,
-		queuePoll: defaultQueuePollInterval,
-		entries:   make(map[string]*entry),
+		store:            st,
+		trigger:          trigger,
+		logger:           slog.New(slog.NewTextHandler(discardWriter{}, nil)),
+		now:              time.Now,
+		queuePoll:        defaultQueuePollInterval,
+		testTickInterval: testTick,
+		entries:          make(map[string]*entry),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -265,7 +280,7 @@ func (s *Scheduler) Start(ctx context.Context) error {
 			continue
 		}
 		s.addEntryLocked(normalized, spec, loc)
-		nextRuns[normalized.key()] = locatedSchedule{base: spec, loc: loc}.Next(now)
+		nextRuns[normalized.key()] = locatedSchedule{base: spec, loc: loc, testTick: s.testTickInterval}.Next(now)
 		prepared[normalized.key()] = normalized
 	}
 	engine := s.cron
@@ -366,7 +381,7 @@ func (s *Scheduler) Reload(ctx context.Context) error {
 		}
 		key := normalized.key()
 		desired[key] = struct{}{}
-		nextRuns[key] = locatedSchedule{base: spec, loc: loc}.Next(now)
+		nextRuns[key] = locatedSchedule{base: spec, loc: loc, testTick: s.testTickInterval}.Next(now)
 		prepared[key] = normalized
 
 		existing := s.entries[key]
@@ -441,7 +456,7 @@ func (s *Scheduler) loadTargets(ctx context.Context) ([]target, error) {
 func (s *Scheduler) addEntryLocked(t target, spec cron.Schedule, loc *time.Location) *entry {
 	e := &entry{target: t, spec: spec, loc: loc}
 	e.cronID = s.cron.Schedule(
-		locatedSchedule{base: spec, loc: loc},
+		locatedSchedule{base: spec, loc: loc, testTick: s.testTickInterval},
 		cron.FuncJob(func() { s.fire(e) }),
 	)
 	s.entries[t.key()] = e
@@ -621,7 +636,7 @@ func (s *Scheduler) launch(e *entry, ctx context.Context) {
 	s.mu.Unlock()
 
 	now := s.now()
-	next := locatedSchedule{base: e.spec, loc: e.loc}.Next(now)
+	next := locatedSchedule{base: e.spec, loc: e.loc, testTick: s.testTickInterval}.Next(now)
 	if err := s.triggerTarget(ctx, target); err != nil {
 		s.logger.Error("scheduler: trigger failed",
 			"kind", target.kind.String(), "id", target.id(), "name", target.name(), "error", err)
@@ -726,12 +741,18 @@ func (s *Scheduler) activeRun(ctx context.Context, target target) (string, bool,
 // This is equivalent to running the job on a cron.Cron configured with
 // cron.WithLocation(loc), but lets one engine host schedules in many zones.
 type locatedSchedule struct {
-	base cron.Schedule
-	loc  *time.Location
+	base     cron.Schedule
+	loc      *time.Location
+	testTick time.Duration
 }
 
-// Next implements cron.Schedule.
+// Next implements cron.Schedule. When the test-only tick interval is
+// configured, schedules advance by that interval instead of the real crontab
+// gap; otherwise the expression is evaluated in the schedule's timezone.
 func (l locatedSchedule) Next(t time.Time) time.Time {
+	if l.testTick > 0 {
+		return t.Add(l.testTick)
+	}
 	return l.base.Next(t.In(l.loc))
 }
 

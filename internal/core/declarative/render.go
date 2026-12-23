@@ -38,6 +38,20 @@ func FormatBundleYAML(input any) ([]byte, error) {
 	return encodeBundle(prepared)
 }
 
+// RenderBundleYAML canonically renders an already-parsed/normalized Bundle
+// without re-resolving secret references. Callers that render masked copies use
+// this to avoid needing the original secret resolver.
+func RenderBundleYAML(bundle *Bundle) ([]byte, error) {
+	prepared, err := prepareBundle(bundle)
+	if err != nil {
+		return nil, err
+	}
+	if prepared.Version == 0 {
+		prepared.Version = BundleYAMLSchemaVersion
+	}
+	return encodeBundle(prepared)
+}
+
 // FormatBundleYAMLString is the string-returning convenience wrapper.
 func FormatBundleYAMLString(input any) (string, error) {
 	out, err := FormatBundleYAML(input)
@@ -310,6 +324,9 @@ func asJobSpec(entity any) (JobSpec, error) {
 func encodeBundle(bundle *Bundle) ([]byte, error) {
 	root := newMappingNode()
 	addMapKey(root, "version", intNode(bundle.Version))
+	if bundle.Description != "" {
+		addMapKey(root, "description", stringNode(bundle.Description))
+	}
 	if len(bundle.Repositories) > 0 {
 		seq := sequenceNode()
 		for _, spec := range bundle.Repositories {
