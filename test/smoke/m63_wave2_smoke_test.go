@@ -22,14 +22,16 @@ import (
 // The types below mirror the M6.3 public API contract locally so the smoke
 // suite remains a black-box test that never imports internal packages.
 type m63Repository struct {
-	ID            string     `json:"id"`
-	Name          string     `json:"name"`
-	Type          string     `json:"type"`
-	Location      string     `json:"location"`
-	Password      string     `json:"password"`
-	LastStatus    string     `json:"last_status"`
-	LastError     string     `json:"last_error"`
-	LastCheckedAt *time.Time `json:"last_checked_at"`
+	ID              string     `json:"id"`
+	Name            string     `json:"name"`
+	Type            string     `json:"type"`
+	Location        string     `json:"location"`
+	Password        string     `json:"password"`
+	RestAuthEnabled bool       `json:"rest_auth_enabled,omitempty"`
+	RestUsername    string     `json:"rest_username,omitempty"`
+	LastStatus      string     `json:"last_status"`
+	LastError       string     `json:"last_error"`
+	LastCheckedAt   *time.Time `json:"last_checked_at"`
 }
 
 type m63Token struct {
@@ -114,7 +116,8 @@ func m63CreateLocalRepo(t *testing.T, server *serverProcess, name, location, pas
 	res.decode(t, &repo)
 	requireID(t, "repository", repo.ID)
 	if repo.Name != name || repo.Type != "local" || repo.Location != location {
-		t.Fatalf("created repository = %+v, want name %q type local location %q", repo, name, location)
+		t.Fatalf("created repository = id=%q name=%q type=%q location=%q, want name %q type local location %q",
+			repo.ID, repo.Name, repo.Type, repo.Location, name, location)
 	}
 	return repo
 }
@@ -181,6 +184,8 @@ func m63ResticBackupExternal(t *testing.T, server *serverProcess, repoName, pass
 	out, err := runResticCLI(t, server.resticBin, m63RESTRepoURL(server, repoName),
 		m63RESTEnv(t, password, token), args...)
 	if err != nil {
+		out = strings.ReplaceAll(out, token, "***")
+		out = strings.ReplaceAll(out, password, "***")
 		t.Fatalf("external restic backup through /rest/ failed: %v\n%s", err, out)
 	}
 }
@@ -264,6 +269,56 @@ func m63RequireNoSecret(t *testing.T, res *httpResult, secret, what string) {
 	}
 }
 
+func m63RequireNoSecrets(t *testing.T, res *httpResult, context string, secrets ...string) {
+	t.Helper()
+	for i, secret := range secrets {
+		if secret != "" && bytes.Contains(res.Body, []byte(secret)) {
+			t.Fatalf("%s %s response leaked secret #%d in %s", res.Method, res.Path, i+1, context)
+		}
+	}
+}
+
+// m63RequireStatusNoBody checks a response status without ever printing the
+// response body, for endpoints whose payload may carry one-time secrets.
+func m63RequireStatusNoBody(t *testing.T, res *httpResult, want int) {
+	t.Helper()
+	if res.Status != want {
+		t.Fatalf("%s %s status = %d, want %d", res.Method, res.Path, res.Status, want)
+	}
+}
+
+func m63TokenSummary(tok m63Token) string {
+	return fmt.Sprintf("{id=%s repo_id=%s name=%s prefix=%s masked=%s append_only=%v fingerprint_set=%v token_len=%d last_used_set=%v}",
+		tok.ID, tok.RepoID, tok.Name, tok.Prefix, tok.Masked, tok.AppendOnly,
+		tok.Fingerprint != "", len(tok.Token), tok.LastUsedAt != nil)
+}
+
+func m63TokenListSummary(tokens []m63Token) string {
+	parts := make([]string, 0, len(tokens))
+	for _, tok := range tokens {
+		parts = append(parts, m63TokenSummary(tok))
+	}
+	return "[" + strings.Join(parts, ", ") + "]"
+}
+
+func m63DecodeTokenResponse(t *testing.T, res *httpResult) m63Token {
+	t.Helper()
+	var tok m63Token
+	if err := json.Unmarshal(res.Body, &tok); err != nil {
+		t.Fatalf("%s %s token response is not valid JSON: %v", res.Method, res.Path, err)
+	}
+	return tok
+}
+
+func m63DecodeTokenList(t *testing.T, res *httpResult) m63TokenList {
+	t.Helper()
+	var list m63TokenList
+	if err := json.Unmarshal(res.Body, &list); err != nil {
+		t.Fatalf("%s %s token list response is not valid JSON: %v", res.Method, res.Path, err)
+	}
+	return list
+}
+
 func m63ErrorDetail(t *testing.T, res *httpResult) string {
 	t.Helper()
 	var body struct {
@@ -295,38 +350,36 @@ func TestM63RESTAppendOnlyAndSnapshotCacheInvalidationSmoke(t *testing.T) {
 		"name":        "m63-external-cli",
 		"append_only": false,
 	})
-	requireStatus(t, tokenRes, http.StatusCreated)
+	m63RequireStatusNoBody(t, tokenRes, http.StatusCreated)
 	m63RequireNoSecret(t, tokenRes, repoPassword, "repository password")
-	var createdToken m63Token
-	tokenRes.decode(t, &createdToken)
+	createdToken := m63DecodeTokenResponse(t, tokenRes)
 	requireID(t, "repo token", createdToken.ID)
 	if !strings.HasPrefix(createdToken.Token, "drey_rp_") {
-		t.Fatalf("created token plaintext = %q, want drey_rp_ prefix", createdToken.Token)
+		t.Fatalf("created token has invalid scheme: %s", m63TokenSummary(createdToken))
 	}
 	if !createdToken.AppendOnly {
 		t.Fatal("created token append_only = false, want true even when request supplies false")
 	}
 	randomPart := strings.TrimPrefix(createdToken.Token, "drey_rp_")
 	if len(randomPart) < 4 {
-		t.Fatalf("created token = %q is too short for masked format", createdToken.Token)
+		t.Fatalf("created token is too short for masked format: %s", m63TokenSummary(createdToken))
 	}
 	wantMasked := "drey_rp_••••" + randomPart[:4]
 	if createdToken.Masked != wantMasked {
 		t.Fatalf("created token masked = %q, want %q", createdToken.Masked, wantMasked)
 	}
 	if createdToken.Prefix == "" || createdToken.Fingerprint == "" {
-		t.Fatalf("created token metadata incomplete: %+v", createdToken)
+		t.Fatalf("created token metadata incomplete: %s", m63TokenSummary(createdToken))
 	}
 
 	listTokens := server.api(t, http.MethodGet, "/api/v1/repos/"+url.PathEscape(repo.ID)+"/tokens", nil)
-	requireStatus(t, listTokens, http.StatusOK)
+	m63RequireStatusNoBody(t, listTokens, http.StatusOK)
 	if bytes.Contains(listTokens.Body, []byte(createdToken.Token)) {
 		t.Fatal("token list leaked the plaintext repository token")
 	}
-	var tokens m63TokenList
-	listTokens.decode(t, &tokens)
+	tokens := m63DecodeTokenList(t, listTokens)
 	if len(tokens.Tokens) != 1 || tokens.Tokens[0].Token != "" || tokens.Tokens[0].Masked != wantMasked || !tokens.Tokens[0].AppendOnly {
-		t.Fatalf("listed tokens = %+v, want one masked append-only token without plaintext", tokens.Tokens)
+		t.Fatalf("listed tokens = %s, want one masked append-only token without plaintext", m63TokenListSummary(tokens.Tokens))
 	}
 
 	// Prime both snapshot-list paths (they share the per-repository cache).
@@ -412,12 +465,11 @@ func TestM63RESTAppendOnlyAndSnapshotCacheInvalidationSmoke(t *testing.T) {
 	var usedToken m63Token
 	for {
 		poll := server.api(t, http.MethodGet, "/api/v1/repos/"+url.PathEscape(repo.ID)+"/tokens", nil)
-		requireStatus(t, poll, http.StatusOK)
+		m63RequireStatusNoBody(t, poll, http.StatusOK)
 		if bytes.Contains(poll.Body, []byte(createdToken.Token)) {
 			t.Fatal("token list leaked plaintext token while polling last_used_at")
 		}
-		var polled m63TokenList
-		poll.decode(t, &polled)
+		polled := m63DecodeTokenList(t, poll)
 		for _, tok := range polled.Tokens {
 			if tok.ID == createdToken.ID {
 				usedToken = tok
@@ -468,9 +520,8 @@ func TestM63CrossRepoSnapshotsAndOfflineIsolationSmoke(t *testing.T) {
 	tokenBRes := server.api(t, http.MethodPost, "/api/v1/repos/"+url.PathEscape(repoB.ID)+"/tokens", map[string]any{
 		"name": "m63-agg-external",
 	})
-	requireStatus(t, tokenBRes, http.StatusCreated)
-	var tokenB m63Token
-	tokenBRes.decode(t, &tokenB)
+	m63RequireStatusNoBody(t, tokenBRes, http.StatusCreated)
+	tokenB := m63DecodeTokenResponse(t, tokenBRes)
 	sourceDirB := filepath.Join(t.TempDir(), "source-b")
 	writeFile(t, filepath.Join(sourceDirB, "external.txt"), "external aggregate payload\n")
 	m63ResticBackupExternal(t, server, repoB.Name, passwordB, tokenB.Token, sourceDirB, "m63-external-tag")
@@ -631,7 +682,8 @@ func TestM63RepositoryCheckSmoke(t *testing.T) {
 		requireID(t, "check run", checked.ID)
 		requireCompletedRun(t, checked)
 		if checked.Operation != "check" || checked.RepoID != repo.ID {
-			t.Fatalf("check run = %+v, want operation check for repo %s", checked, repo.ID)
+			t.Fatalf("check run = id=%q operation=%q repo_id=%q status=%q, want operation check for repo %s",
+				checked.ID, checked.Operation, checked.RepoID, checked.Status, repo.ID)
 		}
 		checkRunIDs = append(checkRunIDs, checked.ID)
 	}
@@ -665,7 +717,8 @@ func TestM63RepositoryCheckSmoke(t *testing.T) {
 	var checkedRepo m63Repository
 	repoRes.decode(t, &checkedRepo)
 	if checkedRepo.LastStatus != "healthy" || checkedRepo.LastError != "" || checkedRepo.LastCheckedAt == nil {
-		t.Fatalf("repository after healthy check = %+v", checkedRepo)
+		t.Fatalf("repository after healthy check = last_status=%q last_error_empty=%v last_checked_at_set=%v password_mask=%q",
+			checkedRepo.LastStatus, checkedRepo.LastError == "", checkedRepo.LastCheckedAt != nil, checkedRepo.Password)
 	}
 
 	for _, subset := range []string{"abc", "0%", "101%"} {
@@ -695,9 +748,14 @@ func TestM63RepositoryCheckSmoke(t *testing.T) {
 	failRes.decode(t, &failedRun)
 	if failedRun.Status != "failed" || failedRun.Error == "" ||
 		strings.Contains(failedRun.Error, offlinePassword) {
-		t.Fatalf("failed check run = %+v, want failed with sanitized error", failedRun)
+		t.Fatalf("failed check run = id=%q status=%q error_nonempty=%v error_leaked_password=%v, want failed with sanitized error",
+			failedRun.ID, failedRun.Status, failedRun.Error != "",
+			strings.Contains(failedRun.Error, offlinePassword))
 	}
-	if failedRun.ExitCode != nil && *failedRun.ExitCode == 0 {
+	if failedRun.ExitCode == nil {
+		t.Fatal("failed check run exit code = nil, want non-nil non-zero for a restic failure")
+	}
+	if *failedRun.ExitCode == 0 {
 		t.Fatalf("failed check run exit code = %d, want non-zero", *failedRun.ExitCode)
 	}
 	offlineRepoRes := server.api(t, http.MethodGet, "/api/v1/repos/"+url.PathEscape(offlineRepo.ID), nil)
@@ -706,7 +764,9 @@ func TestM63RepositoryCheckSmoke(t *testing.T) {
 	offlineRepoRes.decode(t, &failedRepo)
 	if failedRepo.LastStatus != "unreachable" || strings.TrimSpace(failedRepo.LastError) == "" ||
 		strings.Contains(failedRepo.LastError, offlinePassword) || failedRepo.LastCheckedAt == nil {
-		t.Fatalf("repository after failed check = %+v, want unreachable with sanitized last_error", failedRepo)
+		t.Fatalf("repository after failed check = last_status=%q last_error_nonempty=%v last_error_leaked_password=%v last_checked_at_set=%v, want unreachable with sanitized last_error",
+			failedRepo.LastStatus, strings.TrimSpace(failedRepo.LastError) != "",
+			strings.Contains(failedRepo.LastError, offlinePassword), failedRepo.LastCheckedAt != nil)
 	}
 	failLogRes := server.api(t, http.MethodGet, "/api/v1/runs/"+url.PathEscape(failedRun.ID)+"/log", nil)
 	requireStatus(t, failLogRes, http.StatusOK)
@@ -962,33 +1022,32 @@ func TestM63SecurityRegressionSmoke(t *testing.T) {
 	tokenRes := api(http.MethodPost, "/api/v1/repos/"+url.PathEscape(repo.ID)+"/tokens", map[string]any{
 		"name": "m63-security-token",
 	})
-	requireStatus(t, tokenRes, http.StatusCreated)
-	var createdToken m63Token
-	tokenRes.decode(t, &createdToken)
+	m63RequireStatusNoBody(t, tokenRes, http.StatusCreated)
+	createdToken := m63DecodeTokenResponse(t, tokenRes)
 	requireID(t, "repo token", createdToken.ID)
 	if !strings.HasPrefix(createdToken.Token, "drey_rp_") {
-		t.Fatalf("token plaintext = %q, want drey_rp_ prefix", createdToken.Token)
+		t.Fatalf("created token has invalid scheme: %s", m63TokenSummary(createdToken))
 	}
 	randomPart := strings.TrimPrefix(createdToken.Token, "drey_rp_")
 	if len(randomPart) < 4 {
-		t.Fatalf("token plaintext = %q is too short", createdToken.Token)
+		t.Fatalf("created token is too short: %s", m63TokenSummary(createdToken))
 	}
 	wantMasked := "drey_rp_••••" + randomPart[:4]
 	if createdToken.Masked != wantMasked || !createdToken.AppendOnly {
-		t.Fatalf("created token = %+v, want masked %q append_only true", createdToken, wantMasked)
+		t.Fatalf("created token = %s, want masked %q append_only true", m63TokenSummary(createdToken), wantMasked)
 	}
 
 	// Every non-creation response after this point must also avoid the token.
-	listTokens := api(http.MethodGet, "/api/v1/repos/"+url.PathEscape(repo.ID)+"/tokens", nil)
-	requireStatus(t, listTokens, http.StatusOK)
+	listTokens := server.api(t, http.MethodGet, "/api/v1/repos/"+url.PathEscape(repo.ID)+"/tokens", nil)
+	m63RequireNoSecret(t, listTokens, repoPassword, "repository password")
+	m63RequireStatusNoBody(t, listTokens, http.StatusOK)
 	if bytes.Contains(listTokens.Body, []byte(createdToken.Token)) {
 		t.Fatal("token list leaked plaintext repository token")
 	}
-	var listBody m63TokenList
-	listTokens.decode(t, &listBody)
+	listBody := m63DecodeTokenList(t, listTokens)
 	if len(listBody.Tokens) != 1 || listBody.Tokens[0].Token != "" ||
 		listBody.Tokens[0].Masked != wantMasked || !listBody.Tokens[0].AppendOnly {
-		t.Fatalf("token list = %+v, want one masked append-only token without plaintext", listBody.Tokens)
+		t.Fatalf("token list = %s, want one masked append-only token without plaintext", m63TokenListSummary(listBody.Tokens))
 	}
 
 	// Use the token for a real external REST backup, then wait for the
@@ -1000,13 +1059,13 @@ func TestM63SecurityRegressionSmoke(t *testing.T) {
 	deadline = time.Now().Add(asyncTimeout)
 	var usedToken m63Token
 	for {
-		poll := api(http.MethodGet, "/api/v1/repos/"+url.PathEscape(repo.ID)+"/tokens", nil)
-		requireStatus(t, poll, http.StatusOK)
+		poll := server.api(t, http.MethodGet, "/api/v1/repos/"+url.PathEscape(repo.ID)+"/tokens", nil)
+		m63RequireNoSecret(t, poll, repoPassword, "repository password")
+		m63RequireStatusNoBody(t, poll, http.StatusOK)
 		if bytes.Contains(poll.Body, []byte(createdToken.Token)) {
 			t.Fatal("token list leaked plaintext token while polling last_used_at")
 		}
-		var polled m63TokenList
-		poll.decode(t, &polled)
+		polled := m63DecodeTokenList(t, poll)
 		for _, tok := range polled.Tokens {
 			if tok.ID == createdToken.ID {
 				usedToken = tok
@@ -1062,5 +1121,171 @@ func TestM63SecurityRegressionSmoke(t *testing.T) {
 	}
 	if strings.Contains(logs, createdToken.Token) {
 		t.Fatal("server logs leaked repository token")
+	}
+}
+
+func TestM63RESTRepositoryBasicAuthSmoke(t *testing.T) {
+	resticBin := requireRestic(t)
+	server := startDreyServer(t, resticBin)
+	const repoPassword = "m63-rest-auth-repository-password-2026"
+
+	// Repository A is the locally hosted repository whose /rest/<name>/ endpoint
+	// Drey itself exposes.
+	repoDirA := filepath.Join(t.TempDir(), "m63-rest-auth-local")
+	repoA := m63CreateLocalRepo(t, server, "m63-rest-auth-local", repoDirA, repoPassword)
+
+	// Persistent RepoToken for A provides the REST Basic Auth password.
+	tokenRes := server.api(t, http.MethodPost, "/api/v1/repos/"+url.PathEscape(repoA.ID)+"/tokens", map[string]any{
+		"name": "m63-rest-auth-agent",
+	})
+	m63RequireStatusNoBody(t, tokenRes, http.StatusCreated)
+	m63RequireNoSecret(t, tokenRes, repoPassword, "repository password")
+	createdToken := m63DecodeTokenResponse(t, tokenRes)
+	requireID(t, "repo token", createdToken.ID)
+	if !strings.HasPrefix(createdToken.Token, "drey_rp_") {
+		t.Fatalf("created token has invalid scheme: %s", m63TokenSummary(createdToken))
+	}
+	if createdToken.Token == "" {
+		t.Fatalf("created token response did not include one-time plaintext: %s", m63TokenSummary(createdToken))
+	}
+	restPassword := createdToken.Token
+
+	// Repository B is a real type:"rest" repository attached to A through Drey's
+	// own /rest/ backend with REST Basic Auth enabled.
+	restLocation := m63RESTRepoURL(server, repoA.Name)
+	createRes := server.api(t, http.MethodPost, "/api/v1/repos", map[string]any{
+		"name":              "m63-rest-auth-attached",
+		"type":              "rest",
+		"location":          restLocation,
+		"origin":            "attach",
+		"password":          repoPassword,
+		"rest_auth_enabled": true,
+		"rest_username":     "drey",
+		"rest_password":     restPassword,
+	})
+	m63RequireStatusNoBody(t, createRes, http.StatusCreated)
+	m63RequireNoSecrets(t, createRes, "attached REST repository creation response", repoPassword, restPassword)
+	if bytes.Contains(createRes.Body, []byte("rest_password")) {
+		t.Fatal("attached REST repository creation response exposed rest_password field")
+	}
+	var repoB m63Repository
+	if err := json.Unmarshal(createRes.Body, &repoB); err != nil {
+		t.Fatalf("decode attached REST repository response: %v", err)
+	}
+	requireID(t, "attached repository", repoB.ID)
+	if repoB.Name != "m63-rest-auth-attached" || repoB.Type != "rest" ||
+		repoB.Location != restLocation || !repoB.RestAuthEnabled ||
+		repoB.RestUsername != "drey" || repoB.Password != "***" {
+		t.Fatalf("attached REST repository create response = name=%q type=%q location=%q rest_auth_enabled=%v rest_username=%q password_mask=%q",
+			repoB.Name, repoB.Type, repoB.Location, repoB.RestAuthEnabled, repoB.RestUsername, repoB.Password)
+	}
+
+	getRes := server.api(t, http.MethodGet, "/api/v1/repos/"+url.PathEscape(repoB.ID), nil)
+	m63RequireStatusNoBody(t, getRes, http.StatusOK)
+	m63RequireNoSecrets(t, getRes, "attached REST repository detail response", repoPassword, restPassword)
+	if bytes.Contains(getRes.Body, []byte("rest_password")) {
+		t.Fatal("attached REST repository detail response exposed rest_password field")
+	}
+	var fetchedRepoB m63Repository
+	if err := json.Unmarshal(getRes.Body, &fetchedRepoB); err != nil {
+		t.Fatalf("decode attached REST repository detail: %v", err)
+	}
+	if fetchedRepoB.Type != "rest" || fetchedRepoB.Location != restLocation ||
+		!fetchedRepoB.RestAuthEnabled || fetchedRepoB.RestUsername != "drey" ||
+		fetchedRepoB.Password != "***" {
+		t.Fatalf("attached REST repository detail = type=%q location=%q rest_auth_enabled=%v rest_username=%q password_mask=%q",
+			fetchedRepoB.Type, fetchedRepoB.Location, fetchedRepoB.RestAuthEnabled, fetchedRepoB.RestUsername, fetchedRepoB.Password)
+	}
+
+	yamlRes := server.api(t, http.MethodGet, "/api/v1/repos/"+url.PathEscape(repoB.ID)+"/yaml", nil)
+	m63RequireStatusNoBody(t, yamlRes, http.StatusOK)
+	m63RequireNoSecrets(t, yamlRes, "attached REST repository YAML export", repoPassword, restPassword)
+	if bytes.Contains(yamlRes.Body, []byte("rest_password")) || bytes.Contains(yamlRes.Body, []byte("password:")) {
+		t.Fatal("attached REST repository YAML export exposed password material")
+	}
+	var yamlBody struct {
+		YAML string `json:"yaml"`
+	}
+	if err := json.Unmarshal(yamlRes.Body, &yamlBody); err != nil {
+		t.Fatalf("decode attached REST repository YAML response: %v", err)
+	}
+	if !strings.Contains(yamlBody.YAML, "rest_auth_enabled: true") ||
+		!strings.Contains(yamlBody.YAML, "rest_username: drey") {
+		t.Fatalf("attached REST repository YAML missing REST auth metadata:\n%s", yamlBody.YAML)
+	}
+	if strings.Contains(yamlBody.YAML, "rest_password") ||
+		strings.Contains(yamlBody.YAML, "password:") {
+		t.Fatal("attached REST repository YAML contains password fields")
+	}
+
+	// A real restic check against repository B must authenticate through the
+	// injected RESTIC_REST_USERNAME / RESTIC_REST_PASSWORD environment.
+	checkRes := server.api(t, http.MethodPost, "/api/v1/repos/"+url.PathEscape(repoB.ID)+"/check", nil)
+	m63RequireStatusNoBody(t, checkRes, http.StatusOK)
+	m63RequireNoSecrets(t, checkRes, "attached REST repository check response", repoPassword, restPassword)
+	var checkRun run
+	if err := json.Unmarshal(checkRes.Body, &checkRun); err != nil {
+		t.Fatalf("decode attached REST repository check response: %v", err)
+	}
+	requireID(t, "REST check run", checkRun.ID)
+	requireCompletedRun(t, checkRun)
+	if checkRun.Operation != "check" || checkRun.RepoID != repoB.ID {
+		t.Fatalf("REST check run = id=%q operation=%q repo_id=%q status=%q, want check for repo %s",
+			checkRun.ID, checkRun.Operation, checkRun.RepoID, checkRun.Status, repoB.ID)
+	}
+
+	checkLogRes := server.api(t, http.MethodGet, "/api/v1/runs/"+url.PathEscape(checkRun.ID)+"/log", nil)
+	m63RequireStatusNoBody(t, checkLogRes, http.StatusOK)
+	m63RequireNoSecrets(t, checkLogRes, "attached REST repository check log", repoPassword, restPassword)
+	var checkLog m63RunLog
+	if err := json.Unmarshal(checkLogRes.Body, &checkLog); err != nil {
+		t.Fatalf("decode attached REST repository check log: %v", err)
+	}
+	if !checkLog.Available || strings.TrimSpace(checkLog.Content) == "" || checkLog.RunID != checkRun.ID {
+		t.Fatalf("REST check log = run_id=%q available=%v size_bytes=%d, want available non-empty log",
+			checkLog.RunID, checkLog.Available, checkLog.SizeBytes)
+	}
+
+	afterCheckRes := server.api(t, http.MethodGet, "/api/v1/repos/"+url.PathEscape(repoB.ID), nil)
+	m63RequireStatusNoBody(t, afterCheckRes, http.StatusOK)
+	m63RequireNoSecrets(t, afterCheckRes, "attached REST repository post-check response", repoPassword, restPassword)
+	var checkedRepoB m63Repository
+	if err := json.Unmarshal(afterCheckRes.Body, &checkedRepoB); err != nil {
+		t.Fatalf("decode attached REST repository post-check detail: %v", err)
+	}
+	if checkedRepoB.LastStatus != "healthy" || checkedRepoB.LastError != "" ||
+		checkedRepoB.LastCheckedAt == nil || !checkedRepoB.RestAuthEnabled ||
+		checkedRepoB.RestUsername != "drey" {
+		t.Fatalf("attached REST repository after check = last_status=%q last_checked_at_set=%v rest_auth_enabled=%v rest_username=%q last_error_empty=%v",
+			checkedRepoB.LastStatus, checkedRepoB.LastCheckedAt != nil,
+			checkedRepoB.RestAuthEnabled, checkedRepoB.RestUsername, checkedRepoB.LastError == "")
+	}
+
+	// The token was actually used for REST authentication; last_used_at is
+	// recorded asynchronously and the token list never exposes plaintext.
+	deadline := time.Now().Add(asyncTimeout)
+	tokenUsed := false
+	for {
+		poll := server.api(t, http.MethodGet, "/api/v1/repos/"+url.PathEscape(repoA.ID)+"/tokens", nil)
+		m63RequireStatusNoBody(t, poll, http.StatusOK)
+		m63RequireNoSecrets(t, poll, "token list while polling REST auth last_used_at", repoPassword, restPassword)
+		polled := m63DecodeTokenList(t, poll)
+		for _, tok := range polled.Tokens {
+			if tok.ID == createdToken.ID && tok.LastUsedAt != nil {
+				tokenUsed = true
+			}
+		}
+		if tokenUsed {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("REST token %s last_used_at was not set within %s", createdToken.ID, asyncTimeout)
+		}
+		time.Sleep(pollInterval)
+	}
+
+	logs := server.logs.String()
+	if strings.Contains(logs, repoPassword) || strings.Contains(logs, restPassword) {
+		t.Fatal("server logs leaked repository or REST Basic Auth password")
 	}
 }
