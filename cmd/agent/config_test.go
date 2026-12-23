@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"fmt"
 	"net/url"
 	"os"
@@ -510,5 +511,20 @@ func TestBackoffCalculation(t *testing.T) {
 	}
 	if computeAuthBackoff(0, 0.5, authBase, authCap) <= computeNormalBackoff(10, 0.5, base, cap) {
 		t.Fatal("auth backoff floor should exceed normal cap")
+	}
+}
+
+func TestDispatchSecretsIncludesExternalRESTAuth(t *testing.T) {
+	payload := agentproto.RunDispatchPayload{
+		RunID: "run-1", Operation: "backup", RepoURL: "rest:https://example.com/repo",
+		ResticPassword: "repo-password", RestUsername: "basic-user", RestPassword: "basic-password",
+		Sources: []string{"/data"},
+	}
+	secrets := dispatchSecrets("agent-token", payload)
+	basic := base64.StdEncoding.EncodeToString([]byte("basic-user:basic-password"))
+	text := "failed basic-user:basic-password " + basic
+	redacted := redactSecrets(text, secrets...)
+	if strings.Contains(redacted, "basic-password") || strings.Contains(redacted, basic) {
+		t.Fatalf("redactSecrets() leaked external REST credentials: %q", redacted)
 	}
 }

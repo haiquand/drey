@@ -482,6 +482,71 @@ func TestDreyAgentSmoke(t *testing.T) {
 		}
 	})
 
+	t.Run("remote backup of externally protected REST repository passes Basic Auth with no leakage", func(t *testing.T) {
+		restAgent, restAgentToken := createSmokeAgent(t, server, "smoke-agent-rest")
+		restProc := startDreyAgent(t, server, restAgentToken, resticBin)
+		waitForAgentOnline(t, server, restAgent.ID, restProc)
+		gatewayRepo := createSmokeRepo(t, server, "smoke-agent-rest-gateway")
+		tokenRes := server.api(t, http.MethodPost, "/api/v1/repos/"+url.PathEscape(gatewayRepo.ID)+"/tokens", map[string]any{
+			"name": "smoke-agent-rest-gateway-token",
+		})
+		requireStatus(t, tokenRes, http.StatusCreated)
+		var gatewayToken struct {
+			Token string `json:"token"`
+		}
+		tokenRes.decode(t, &gatewayToken)
+		if gatewayToken.Token == "" {
+			t.Fatal("gateway repository token response missing plaintext token")
+		}
+		externalRepoRes := server.api(t, http.MethodPost, "/api/v1/repos", map[string]any{
+			"name":              "smoke-agent-rest-external",
+			"type":              "rest",
+			"location":          "rest:" + server.baseURL + "/rest/" + gatewayRepo.Name,
+			"origin":            "attach",
+			"password":          smokeRepoPassword,
+			"rest_auth_enabled": true,
+			"rest_username":     "drey",
+			"rest_password":     gatewayToken.Token,
+		})
+		requireStatus(t, externalRepoRes, http.StatusCreated)
+		var externalRepo repository
+		externalRepoRes.decode(t, &externalRepo)
+		if externalRepo.ID == "" {
+			t.Fatal("external REST repository has empty id")
+		}
+		grantExt := server.api(t, http.MethodPut,
+			"/api/v1/agents/"+url.PathEscape(restAgent.ID)+"/grants/"+url.PathEscape(externalRepo.ID),
+			map[string]any{"permission": "append_only"})
+		requireStatus(t, grantExt, http.StatusOK)
+		extBackupRes := server.api(t, http.MethodPost, "/api/v1/backups", map[string]any{
+			"name":     "smoke-agent-rest-external-backup",
+			"repo_id":  externalRepo.ID,
+			"agent_id": restAgent.ID,
+			"sources":  []string{sourceDir},
+		})
+		requireStatus(t, extBackupRes, http.StatusCreated)
+		var extBackup smokeBackup
+		extBackupRes.decode(t, &extBackup)
+		run := startBackup(t, server, extBackup.ID)
+		completed := waitForRunTerminal(t, server, run.ID)
+		requireCompletedRun(t, completed)
+		snapshots := server.api(t, http.MethodGet, "/api/v1/repos/"+url.PathEscape(externalRepo.ID)+"/snapshots", nil)
+		requireStatus(t, snapshots, http.StatusOK)
+		var snapBody snapshotList
+		snapshots.decode(t, &snapBody)
+		if snapBody.Count == 0 {
+			t.Fatal("external REST remote backup produced no snapshot")
+		}
+		logRes := server.api(t, http.MethodGet, "/api/v1/runs/"+url.PathEscape(run.ID)+"/log", nil)
+		requireStatus(t, logRes, http.StatusOK)
+		var runLog m61RunLog
+		logRes.decode(t, &runLog)
+		logs := server.logs.String() + "\n" + restProc.redactedLogs() + "\n" + runLog.Content
+		if strings.Contains(logs, gatewayToken.Token) || strings.Contains(logs, smokeRepoPassword) {
+			t.Fatal("remote external REST backup leaked repository credentials in logs")
+		}
+	})
+
 	t.Run("agent disconnect interrupts in-flight run and revokes ephemeral token", func(t *testing.T) {
 		disconnectRepo := createSmokeRepo(t, server, "smoke-agent-disconnect-repo")
 		disconnectAgent, disconnectToken := createSmokeAgent(t, server, "smoke-agent-disconnect")

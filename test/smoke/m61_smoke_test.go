@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -123,11 +124,18 @@ func m61FindCookie(cookies []*http.Cookie, name string) *http.Cookie {
 	return nil
 }
 
-func m61WaitUntilAfterNextMinuteTick(t *testing.T) {
+func m61WaitForBackupRun(t *testing.T, server *serverProcess, backupID string) []run {
 	t.Helper()
-	target := time.Now().Truncate(time.Minute).Add(time.Minute + 5*time.Second)
-	if wait := time.Until(target); wait > 0 {
-		time.Sleep(wait)
+	deadline := time.Now().Add(8 * time.Second)
+	for {
+		runs := m61RunsForBackup(t, server, backupID)
+		if len(runs) > 0 {
+			return runs
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for scheduled run of backup %s", backupID)
+		}
+		time.Sleep(25 * time.Millisecond)
 	}
 }
 
@@ -340,15 +348,59 @@ func TestM61SetupTokenAndOwnerAPITokenSmoke(t *testing.T) {
 	requireStatus(t, patAfterRevoke, http.StatusUnauthorized)
 }
 
+func m61InitResticReposParallel(t *testing.T, resticBin string, dirs ...string) {
+	t.Helper()
+	type result struct {
+		dir string
+		err error
+		out string
+	}
+	done := make(chan result, len(dirs))
+	type initJob struct {
+		dir string
+		env []string
+	}
+	jobs := make([]initJob, 0, len(dirs))
+	for _, dir := range dirs {
+		jobs = append(jobs, initJob{dir: dir, env: resticPasswordEnv(t, smokeRepoPassword)})
+	}
+	for _, init := range jobs {
+		go func(init initJob) {
+			ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, resticBin, "-r", init.dir, "init")
+			cmd.Env = append(filteredEnv("RESTIC_", "HOME"), init.env...)
+			out, err := cmd.CombinedOutput()
+			done <- result{dir: init.dir, err: err, out: string(out)}
+		}(init)
+	}
+	for range dirs {
+		res := <-done
+		if res.err != nil {
+			t.Fatalf("restic init %s failed: %v\n%s", res.dir, res.err, res.out)
+		}
+	}
+}
+
 func TestM61GlobalPauseSchedulerEffectSmoke(t *testing.T) {
 	resticBin := requireRestic(t)
-	server := startDreyServerWithEnv(t, resticBin)
+	workRoot := t.TempDir()
+	uiRepoDir := filepath.Join(workRoot, "ui-pause-repo")
+	gitWorkRoot := filepath.Join(workRoot, "gitops-pause")
+	gitRepoDir := filepath.Join(gitWorkRoot, "git-pause-repo")
+	gitSourceDir := filepath.Join(gitWorkRoot, "git-pause-source")
+	// Initialize both restic repositories in parallel; this is fixture setup
+	// only (the test behavior under check is the scheduler/pause contract).
+	m61InitResticReposParallel(t, resticBin, uiRepoDir, gitRepoDir)
+	// Test-only acceleration hook: scheduled cron Next() advances by 200ms so
+	// this black-box smoke completes in seconds instead of waiting on real
+	// minute boundaries.
+	server := startDreyServerWithEnv(t, resticBin, "DREY_SCHEDULER_TEST_TICK_INTERVAL=200ms")
 
 	// Real UI-managed repository, source and backups.
-	uiRepoDir := filepath.Join(t.TempDir(), "ui-pause-repo")
 	uiRepoRes := server.api(t, http.MethodPost, "/api/v1/repos", map[string]any{
 		"name": "smoke-pause-ui-repo", "type": "local", "location": uiRepoDir,
-		"origin": "init", "password": smokeRepoPassword,
+		"origin": "attach", "password": smokeRepoPassword,
 	})
 	requireStatus(t, uiRepoRes, http.StatusCreated)
 	var uiRepo repository
@@ -386,9 +438,6 @@ func TestM61GlobalPauseSchedulerEffectSmoke(t *testing.T) {
 	requireStatus(t, manualRes, http.StatusCreated)
 
 	// GitOps-managed scheduled backup created through the real sync flow.
-	gitWorkRoot := t.TempDir()
-	gitRepoDir := filepath.Join(gitWorkRoot, "git-pause-repo")
-	gitSourceDir := filepath.Join(gitWorkRoot, "git-pause-source")
 	writeFile(t, filepath.Join(gitSourceDir, "data.txt"), "gitops pause payload\n")
 	gitFixture := newGitopsSmokeGitRepo(t)
 	bundle := fmt.Sprintf(`version: 1
@@ -467,12 +516,8 @@ backups:
 		}
 	}
 
-	// Next minute tick: GitOps backup must run, UI-managed backup must stay skipped.
-	m61WaitUntilAfterNextMinuteTick(t)
-	gitRuns := m61RunsForBackup(t, server, gitBackup.ID)
-	if len(gitRuns) == 0 {
-		t.Fatal("git:* scheduled backup did not trigger while UI schedules were globally paused")
-	}
+	// Next accelerated tick: GitOps backup must run, UI-managed backup must stay skipped.
+	gitRuns := m61WaitForBackupRun(t, server, gitBackup.ID)
 	uiRuns := m61RunsForBackup(t, server, uiBackup.ID)
 	if len(uiRuns) != 0 {
 		t.Fatalf("UI-managed backup triggered while globally paused: %+v", uiRuns)
@@ -491,12 +536,8 @@ backups:
 		t.Fatal("state.backups_paused = true after resume-all")
 	}
 
-	// Following tick: resumed UI-managed backup must trigger again.
-	m61WaitUntilAfterNextMinuteTick(t)
-	uiRuns = m61RunsForBackup(t, server, uiBackup.ID)
-	if len(uiRuns) == 0 {
-		t.Fatal("UI-managed backup did not trigger after resume-all")
-	}
+	// Following accelerated tick: resumed UI-managed backup must trigger again.
+	uiRuns = m61WaitForBackupRun(t, server, uiBackup.ID)
 	_ = waitForRunTerminal(t, server, uiRuns[0].ID)
 }
 
