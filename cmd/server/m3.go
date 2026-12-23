@@ -991,9 +991,6 @@ func (r *jobStepRunner) RunStep(ctx context.Context, invocation job.StepInvocati
 		}
 		opts.Paths = pathStatus.Existing
 		result, err := r.runner.Backup(ctx, target, opts)
-		if err != nil {
-			err = errors.New(sanitizeJobSecrets(err.Error(), password, restSecret))
-		}
 		if len(missingWarnings) > 0 {
 			if result == nil {
 				result = &core.BackupResult{CommandResult: core.CommandResult{
@@ -1054,9 +1051,6 @@ func (r *jobStepRunner) RunStep(ctx context.Context, invocation job.StepInvocati
 			RunID:          legacyRun.ID,
 			ReadDataSubset: paramString(params, "read_data_subset"),
 		})
-		if err != nil {
-			err = errors.New(sanitizeJobSecrets(err.Error(), password, restSecret))
-		}
 		logContent := ""
 		if result != nil {
 			logContent = result.Output
@@ -1154,9 +1148,6 @@ func (r *jobStepRunner) RunStep(ctx context.Context, invocation job.StepInvocati
 			opts.Tags = tags
 		}
 		result, err := r.runner.Forget(ctx, target, opts)
-		if err != nil {
-			err = errors.New(sanitizeJobSecrets(err.Error(), password, restSecret))
-		}
 		logContent := ""
 		if result != nil {
 			logContent = result.Output

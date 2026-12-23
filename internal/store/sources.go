@@ -169,34 +169,36 @@ func (s *Store) UpdateSource(ctx context.Context, id string, params UpdateSource
 // DeleteSource removes a source that is not referenced by any backup. A
 // referenced source returns ErrConflict and is never implicitly unbound.
 func (s *Store) DeleteSource(ctx context.Context, id string) error {
-	var name string
-	if err := s.db.QueryRowContext(ctx, `SELECT name FROM sources WHERE id = ?`, id).Scan(&name); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		var name string
+		if err := tx.QueryRowContext(ctx, `SELECT name FROM sources WHERE id = ?`, id).Scan(&name); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return fmt.Errorf("store: source %q: %w", id, ErrNotFound)
+			}
+			return fmt.Errorf("store: load source %q: %w", id, classifyError(err))
+		}
+		names, err := referencingBackupNames(ctx, tx,
+			`SELECT name FROM backups WHERE source_id = ? ORDER BY name`, id)
+		if err != nil {
+			return fmt.Errorf("store: check source %q backups: %w", id, err)
+		}
+		if len(names) > 0 {
+			return fmt.Errorf("%w: source %q is referenced by backups: %s",
+				ErrConflict, name, strings.Join(names, ", "))
+		}
+		result, err := tx.ExecContext(ctx, `DELETE FROM sources WHERE id = ?`, id)
+		if err != nil {
+			return fmt.Errorf("store: delete source %q: %w", id, classifyError(err))
+		}
+		affected, err := result.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("store: delete source %q: %w", id, err)
+		}
+		if affected == 0 {
 			return fmt.Errorf("store: source %q: %w", id, ErrNotFound)
 		}
-		return fmt.Errorf("store: load source %q: %w", id, classifyError(err))
-	}
-	names, err := s.referencingBackupNames(ctx,
-		`SELECT name FROM backups WHERE source_id = ? ORDER BY name`, id)
-	if err != nil {
-		return fmt.Errorf("store: check source %q backups: %w", id, err)
-	}
-	if len(names) > 0 {
-		return fmt.Errorf("%w: source %q is referenced by backups: %s",
-			ErrConflict, name, strings.Join(names, ", "))
-	}
-	result, err := s.db.ExecContext(ctx, `DELETE FROM sources WHERE id = ?`, id)
-	if err != nil {
-		return fmt.Errorf("store: delete source %q: %w", id, classifyError(err))
-	}
-	affected, err := result.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("store: delete source %q: %w", id, err)
-	}
-	if affected == 0 {
-		return fmt.Errorf("store: source %q: %w", id, ErrNotFound)
-	}
-	return nil
+		return nil
+	})
 }
 
 func scanSource(row scanner, id string) (*Source, error) {

@@ -294,33 +294,35 @@ func (s *Store) UpdateRepositoryStatus(ctx context.Context, id string, params Up
 // A referenced repository returns ErrConflict naming the backups so callers can
 // surface a 409 without deleting anything; tokens/grants cascade on success.
 func (s *Store) DeleteRepository(ctx context.Context, id string) error {
-	var name string
-	if err := s.db.QueryRowContext(ctx, `SELECT name FROM repositories WHERE id = ?`, id).Scan(&name); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		var name string
+		if err := tx.QueryRowContext(ctx, `SELECT name FROM repositories WHERE id = ?`, id).Scan(&name); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return fmt.Errorf("store: repository %q: %w", id, ErrNotFound)
+			}
+			return fmt.Errorf("store: load repository %q: %w", id, classifyError(err))
+		}
+		names, err := referencingBackupNames(ctx, tx, `SELECT name FROM backups WHERE repo_id = ? ORDER BY name`, id)
+		if err != nil {
+			return fmt.Errorf("store: check repository %q backups: %w", id, err)
+		}
+		if len(names) > 0 {
+			return fmt.Errorf("%w: repository %q is referenced by backups: %s",
+				ErrConflict, name, strings.Join(names, ", "))
+		}
+		result, err := tx.ExecContext(ctx, `DELETE FROM repositories WHERE id = ?`, id)
+		if err != nil {
+			return fmt.Errorf("store: delete repository %q: %w", id, classifyError(err))
+		}
+		affected, err := result.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("store: delete repository %q: %w", id, err)
+		}
+		if affected == 0 {
 			return fmt.Errorf("store: repository %q: %w", id, ErrNotFound)
 		}
-		return fmt.Errorf("store: load repository %q: %w", id, classifyError(err))
-	}
-	names, err := s.referencingBackupNames(ctx, `SELECT name FROM backups WHERE repo_id = ? ORDER BY name`, id)
-	if err != nil {
-		return fmt.Errorf("store: check repository %q backups: %w", id, err)
-	}
-	if len(names) > 0 {
-		return fmt.Errorf("%w: repository %q is referenced by backups: %s",
-			ErrConflict, name, strings.Join(names, ", "))
-	}
-	result, err := s.db.ExecContext(ctx, `DELETE FROM repositories WHERE id = ?`, id)
-	if err != nil {
-		return fmt.Errorf("store: delete repository %q: %w", id, classifyError(err))
-	}
-	affected, err := result.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("store: delete repository %q: %w", id, err)
-	}
-	if affected == 0 {
-		return fmt.Errorf("store: repository %q: %w", id, ErrNotFound)
-	}
-	return nil
+		return nil
+	})
 }
 
 type scanner interface {
@@ -392,8 +394,8 @@ func nullableTextTimestamp(t *time.Time) any {
 	return formatTextTimestamp(*t)
 }
 
-func (s *Store) referencingBackupNames(ctx context.Context, query string, args ...any) ([]string, error) {
-	rows, err := s.db.QueryContext(ctx, query, args...)
+func referencingBackupNames(ctx context.Context, q queryer, query string, args ...any) ([]string, error) {
+	rows, err := q.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
