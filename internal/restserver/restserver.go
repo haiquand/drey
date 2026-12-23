@@ -21,9 +21,11 @@
 //     over-long segments). The repository prefix is stripped before the request
 //     reaches upstream, and the Authorization / Proxy-Authorization headers are
 //     removed so the Agent token stops at this handler.
-//   - append_only tokens are served by an upstream handler built with
-//     repo.Options{AppendOnly: true}, which forbids DELETE except under locks/
-//     so that `restic unlock` keeps working.
+//   - Every authenticated principal is served by an upstream handler built with
+//     repo.Options{AppendOnly: true}, regardless of the stored token flag,
+//     which forbids DELETE except under locks/ so `restic unlock` keeps working.
+//   - Successful POST/DELETE writes to /snapshots/ invoke an optional mutation
+//     callback so the control plane can invalidate its snapshot cache.
 //
 // This package must never be imported by cmd/agent, cmd/desktop or
 // internal/core; `make check-arch` enforces that.
@@ -124,27 +126,29 @@ type Options struct {
 	// Prefix is the mount point of the REST API, "/rest/" by default. It is
 	// normalised to start and end with a slash.
 	Prefix string
+	// OnSnapshotMutation is invoked with the repository ID after a successful
+	// (2xx) POST or DELETE targeting /snapshots/... . Optional.
+	OnSnapshotMutation func(repoID string)
 }
 
 // Handler serves /rest/{repo}/... requests.
 type Handler struct {
-	auth    Authenticator
-	repos   RepoStore
-	factory RepoHandlerFactory
-	prefix  string
+	auth       Authenticator
+	repos      RepoStore
+	factory    RepoHandlerFactory
+	prefix     string
+	onMutation func(repoID string)
 
 	mu       sync.Mutex
 	handlers map[string]*repoHandlers
 }
 
-// repoHandlers caches the upstream handlers of a single repository: one that
-// accepts writes and one restricted to append-only mode. repoID and location
-// identify what the handlers were built for, so a repository that is replaced or
-// moved is rebuilt instead of served from a stale handler.
+// repoHandlers caches the single append-only upstream handler of a repository.
+// repoID and location identify what the handler was built for, so a repository
+// that is replaced or moved is rebuilt instead of served from a stale handler.
 type repoHandlers struct {
 	repoID     string
 	location   string
-	readWrite  http.Handler
 	appendOnly http.Handler
 }
 
@@ -169,11 +173,12 @@ func New(opts Options) (*Handler, error) {
 		return nil, err
 	}
 	return &Handler{
-		auth:     opts.Authenticator,
-		repos:    opts.Repositories,
-		factory:  opts.HandlerFactory,
-		prefix:   prefix,
-		handlers: make(map[string]*repoHandlers),
+		auth:       opts.Authenticator,
+		repos:      opts.Repositories,
+		factory:    opts.HandlerFactory,
+		prefix:     prefix,
+		onMutation: opts.OnSnapshotMutation,
+		handlers:   make(map[string]*repoHandlers),
 	}, nil
 }
 
@@ -230,11 +235,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	handler, err := h.getOrCreateRepoHandler(repository, principal.AppendOnly)
+	handler, err := h.getOrCreateRepoHandler(repository)
 	if err != nil {
 		writeInternalError(w)
 		return
 	}
+	_ = principal // every authenticated principal is served in append-only mode
 
 	// Clone so the mutations are local to this call, then hand upstream the
 	// canonical protocol path and drop every credential header: the upstream
@@ -245,14 +251,49 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	forwarded.URL.RawPath = ""
 	forwarded.Header.Del("Authorization")
 	forwarded.Header.Del("Proxy-Authorization")
-	handler.ServeHTTP(w, forwarded)
+	recorder := &statusCaptureWriter{ResponseWriter: w}
+	handler.ServeHTTP(recorder, forwarded)
+	if h.onMutation != nil && (r.Method == http.MethodPost || r.Method == http.MethodDelete) &&
+		strings.HasPrefix(path.remainder, "/snapshots/") {
+		status := recorder.status
+		if status == 0 {
+			status = http.StatusOK
+		}
+		if status >= http.StatusOK && status < http.StatusMultipleChoices {
+			h.onMutation(repository.ID)
+		}
+	}
 }
 
-// getOrCreateRepoHandler returns the cached handler for the repository in the
-// requested mode, creating it on first use. The lock is held while creating so
+// statusCaptureWriter records the first response status written by the upstream
+// handler so the snapshot mutation callback only fires on 2xx responses.
+type statusCaptureWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *statusCaptureWriter) WriteHeader(status int) {
+	if w.status == 0 {
+		w.status = status
+	}
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *statusCaptureWriter) Write(p []byte) (int, error) {
+	if w.status == 0 {
+		w.status = http.StatusOK
+	}
+	return w.ResponseWriter.Write(p)
+}
+
+func (w *statusCaptureWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+// getOrCreateRepoHandler returns the cached append-only handler for the
+// repository, creating it on first use. The lock is held while creating so
 // concurrent first requests build exactly one handler, which preserves upstream
-// state (fsync bookkeeping) across requests.
-func (h *Handler) getOrCreateRepoHandler(repository *Repo, appendOnly bool) (http.Handler, error) {
+// state (fsync bookkeeping) across requests. Every principal is served in
+// append-only mode regardless of the token's stored flag.
+func (h *Handler) getOrCreateRepoHandler(repository *Repo) (http.Handler, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
@@ -265,25 +306,14 @@ func (h *Handler) getOrCreateRepoHandler(repository *Repo, appendOnly bool) (htt
 		cached = &repoHandlers{repoID: repository.ID, location: repository.Location}
 		h.handlers[repository.Name] = cached
 	}
-
-	if appendOnly {
-		if cached.appendOnly == nil {
-			handler, err := h.factory.NewRepoHandler(repository, true)
-			if err != nil {
-				return nil, err
-			}
-			cached.appendOnly = handler
-		}
-		return cached.appendOnly, nil
-	}
-	if cached.readWrite == nil {
-		handler, err := h.factory.NewRepoHandler(repository, false)
+	if cached.appendOnly == nil {
+		handler, err := h.factory.NewRepoHandler(repository, true)
 		if err != nil {
 			return nil, err
 		}
-		cached.readWrite = handler
+		cached.appendOnly = handler
 	}
-	return cached.readWrite, nil
+	return cached.appendOnly, nil
 }
 
 // InvalidateRepository drops the cached handlers of a repository. It must be

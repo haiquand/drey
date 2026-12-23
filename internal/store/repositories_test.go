@@ -351,6 +351,14 @@ func TestRepositoryDeleteCascades(t *testing.T) {
 		t.Fatalf("CreateRun() error = %v", err)
 	}
 
+	if err := s.DeleteRepository(ctx, repository.ID); !errors.Is(err, ErrConflict) {
+		t.Fatalf("DeleteRepository(referenced) error = %v, want ErrConflict", err)
+	} else if !strings.Contains(err.Error(), "cascade-backup") {
+		t.Fatalf("DeleteRepository(referenced) error = %v, want backup name", err)
+	}
+	if err := s.DeleteBackup(ctx, backup.ID); err != nil {
+		t.Fatalf("DeleteBackup() error = %v", err)
+	}
 	if err := s.DeleteRepository(ctx, repository.ID); err != nil {
 		t.Fatalf("DeleteRepository() error = %v", err)
 	}

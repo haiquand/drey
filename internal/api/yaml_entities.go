@@ -236,10 +236,16 @@ func (s *Server) getRepositoryYAML(ctx context.Context, in *entityYAMLIDOnlyInpu
 		return nil, apiError(err)
 	}
 	spec := declarative.RepositorySpec{
-		Name:     repository.Name,
-		Type:     string(repository.Type),
-		Location: repository.Location,
-		// Password is intentionally omitted: DB -> YAML never exports secrets.
+		Name:            repository.Name,
+		Type:            string(repository.Type),
+		Location:        repository.Location,
+		RestAuthEnabled: restAuthEnabled(repository),
+		RestUsername:    "",
+		// Password and RestPassword are intentionally omitted: DB -> YAML never
+		// exports secrets.
+	}
+	if repository.Type == store.RepoTypeREST {
+		spec.RestUsername = repository.RestUsername
 	}
 	rendered, err := declarative.FormatRepositoryYAML(&spec)
 	if err != nil {
@@ -297,7 +303,12 @@ func (s *Server) updateRepositoryYAML(ctx context.Context, in *entityYAMLIDInput
 	if repoType != existing.Type {
 		return nil, huma.Error400BadRequest("repository type cannot be changed")
 	}
+	restAuth, err := resolveRepositoryRestAuth(ctx, spec, repoType, existing)
+	if err != nil {
+		return nil, err
+	}
 	params := store.UpdateRepositoryParams{Name: &spec.Name, Location: &location}
+	applyDeclarativeRestAuth(&params, repoType, restAuth)
 	if spec.Password != "" {
 		password, err := declarative.ResolveSecret(ctx, spec.Password, nil)
 		if err != nil {
@@ -854,8 +865,13 @@ type repositoryOnboarding struct {
 	action       string // init | attach | update
 	password     string // transient plaintext, never logged or returned
 	provided     bool
+	restAuth     repositoryRestAuth // transient REST Basic Auth, never logged or returned
 	warning      string
 	requiresName bool
+}
+
+func (o *repositoryOnboarding) resticTarget() core.Repository {
+	return resticRepositoryWithAuth(o.location, o.password, o.repoType, o.restAuth.username, o.restAuth.password)
 }
 
 func (s *Server) validateDeclarativeRepository(spec declarative.RepositorySpec) (store.RepoType, string, error) {
@@ -869,6 +885,9 @@ func (s *Server) validateDeclarativeRepository(spec declarative.RepositorySpec) 
 	location, err := validateRepositoryLocation(repoType, spec.Location)
 	if err != nil {
 		return "", "", huma.Error400BadRequest(err.Error())
+	}
+	if repoType == store.RepoTypeLocal && (spec.RestAuthEnabled || strings.TrimSpace(spec.RestUsername) != "" || spec.RestPassword != "") {
+		return "", "", huma.Error400BadRequest("REST auth can only be configured for rest repositories")
 	}
 	return repoType, location, nil
 }
@@ -922,6 +941,11 @@ func (s *Server) probeRepositoryOnboarding(ctx context.Context, spec declarative
 		return nil, huma.Error400BadRequest("repository type cannot be changed")
 	}
 	onboarding := &repositoryOnboarding{spec: spec, repoType: repoType, location: location, existing: existing}
+	restAuth, err := resolveRepositoryRestAuth(ctx, spec, repoType, existing)
+	if err != nil {
+		return nil, err
+	}
+	onboarding.restAuth = restAuth
 	if repoType == store.RepoTypeREST {
 		if existing != nil {
 			onboarding.action = "update"
@@ -988,9 +1012,8 @@ func (s *Server) probeRepositoryOnboarding(ctx context.Context, spec declarative
 		onboarding.password, onboarding.provided = password, provided
 	}
 	if onboarding.action == "attach" && verify {
-		resticRepo := core.Repository{Location: location, Password: onboarding.password}
-		if _, err := s.restic.VerifyExisting(ctx, resticRepo); err != nil {
-			return nil, apiResticError(err, []byte(onboarding.password))
+		if _, err := s.restic.VerifyExisting(ctx, onboarding.resticTarget()); err != nil {
+			return nil, apiResticError(err, []byte(onboarding.password), []byte(onboarding.restAuth.password))
 		}
 	}
 	return onboarding, nil
@@ -1005,9 +1028,8 @@ func (s *Server) onboardRepository(ctx context.Context, spec declarative.Reposit
 		return nil, err
 	}
 	if apply && onboarding.action == "init" {
-		resticRepo := core.Repository{Location: onboarding.location, Password: onboarding.password}
-		if _, err := s.restic.Init(ctx, resticRepo, core.InitOptions{}); err != nil {
-			return nil, apiResticError(err, []byte(onboarding.password))
+		if _, err := s.restic.Init(ctx, onboarding.resticTarget(), core.InitOptions{}); err != nil {
+			return nil, apiResticError(err, []byte(onboarding.password), []byte(onboarding.restAuth.password))
 		}
 	}
 	return onboarding, nil
@@ -1020,13 +1042,18 @@ func (s *Server) materializeRepository(ctx context.Context, onboarding *reposito
 		if onboarding.action == "attach" {
 			origin = store.RepoOriginAttach
 		}
-		created, err := s.store.CreateRepository(ctx, store.CreateRepositoryParams{
+		createParams := store.CreateRepositoryParams{
 			Name:     spec.Name,
 			Type:     onboarding.repoType,
 			Location: onboarding.location,
 			Origin:   origin,
 			Password: []byte(onboarding.password),
-		})
+		}
+		if onboarding.repoType == store.RepoTypeREST && onboarding.restAuth.enabled {
+			createParams.RestUsername = onboarding.restAuth.username
+			createParams.RestPassword = []byte(onboarding.restAuth.password)
+		}
+		created, err := s.store.CreateRepository(ctx, createParams)
 		if err != nil {
 			return nil, apiError(err)
 		}
@@ -1048,6 +1075,7 @@ func (s *Server) materializeRepository(ctx context.Context, onboarding *reposito
 	}
 	name := spec.Name
 	params := store.UpdateRepositoryParams{Name: &name, Location: &onboarding.location}
+	applyDeclarativeRestAuth(&params, onboarding.repoType, onboarding.restAuth)
 	if onboarding.provided {
 		params.Password = []byte(onboarding.password)
 	}

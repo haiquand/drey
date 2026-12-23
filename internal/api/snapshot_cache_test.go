@@ -155,7 +155,7 @@ func TestSnapshotCacheInvalidationOnRepositoryLifecycle(t *testing.T) {
 
 	// Repository update invalidates the cache.
 	patched := env.request(http.MethodPatch, "/api/v1/repos/"+repository.ID, map[string]any{
-		"location": "/srv/restic/lifecycle-moved",
+		"name": "lifecycle-renamed",
 	})
 	if patched.Code != http.StatusOK {
 		t.Fatalf("patch status = %d: %s", patched.Code, patched.Body.String())

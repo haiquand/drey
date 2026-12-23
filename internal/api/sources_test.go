@@ -142,7 +142,7 @@ func TestSourceUpdateCrossFieldInvariants(t *testing.T) {
 	}
 	original := sourceFields{
 		name:      "docs",
-		paths:     []string{"/data/a", "/data/b"},
+		paths:     []string{t.TempDir(), t.TempDir()},
 		excludes:  []string{"*.tmp", "*.bak"},
 		managedBy: "gitops",
 	}

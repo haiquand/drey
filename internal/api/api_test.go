@@ -48,36 +48,48 @@ type fakeRestic struct {
 	keyPasswdRepo  []core.Repository
 	keyPasswdErr   error
 
+	checkCalls []core.CheckOptions
+	checkRepos []core.Repository
+	checkErr   error
+	checkFn    func(ctx context.Context, repo core.Repository, opts core.CheckOptions) (*core.CheckResult, error)
+
 	// panicInit/panicSnapshots make the fake panic with an arbitrary value so
 	// handler-level panic handling can be tested.
 	panicInit      any
 	panicSnapshots any
 
 	lsCalls      []core.LsOptions
+	lsRepos      []core.Repository
 	lsOut        []core.TreeNode
 	lsErr        error
 	dumpCalls    []core.DumpOptions
+	dumpRepos    []core.Repository
 	dumpFn       func(ctx context.Context, repo core.Repository, opts core.DumpOptions, dst io.Writer) error
 	restoreCalls []core.RestoreOptions
+	restoreRepos []core.Repository
 	restoreFn    func(ctx context.Context, repo core.Repository, opts core.RestoreOptions) (*core.RestoreResult, error)
 	unlockCalls  []core.UnlockOptions
+	unlockRepos  []core.Repository
 	unlockOut    *core.UnlockResult
 	unlockErr    error
+	backupRepos  []core.Repository
 }
 
 // defaultDumpContent is what the fake writes for a snapshot file download.
 const defaultDumpContent = "snapshot file content\n"
 
-func (f *fakeRestic) Ls(_ context.Context, _ core.Repository, opts core.LsOptions) ([]core.TreeNode, error) {
+func (f *fakeRestic) Ls(_ context.Context, repo core.Repository, opts core.LsOptions) ([]core.TreeNode, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.lsCalls = append(f.lsCalls, opts)
+	f.lsRepos = append(f.lsRepos, repo)
 	return f.lsOut, f.lsErr
 }
 
 func (f *fakeRestic) Dump(ctx context.Context, repo core.Repository, opts core.DumpOptions, dst io.Writer) error {
 	f.mu.Lock()
 	f.dumpCalls = append(f.dumpCalls, opts)
+	f.dumpRepos = append(f.dumpRepos, repo)
 	fn := f.dumpFn
 	f.mu.Unlock()
 	if fn != nil {
@@ -90,6 +102,7 @@ func (f *fakeRestic) Dump(ctx context.Context, repo core.Repository, opts core.D
 func (f *fakeRestic) Restore(ctx context.Context, repo core.Repository, opts core.RestoreOptions) (*core.RestoreResult, error) {
 	f.mu.Lock()
 	f.restoreCalls = append(f.restoreCalls, opts)
+	f.restoreRepos = append(f.restoreRepos, repo)
 	fn := f.restoreFn
 	f.mu.Unlock()
 	if fn != nil {
@@ -102,10 +115,11 @@ func (f *fakeRestic) Restore(ctx context.Context, repo core.Repository, opts cor
 	}, nil
 }
 
-func (f *fakeRestic) Unlock(_ context.Context, _ core.Repository, opts core.UnlockOptions) (*core.UnlockResult, error) {
+func (f *fakeRestic) Unlock(_ context.Context, repo core.Repository, opts core.UnlockOptions) (*core.UnlockResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.unlockCalls = append(f.unlockCalls, opts)
+	f.unlockRepos = append(f.unlockRepos, repo)
 	if f.unlockErr != nil {
 		return nil, f.unlockErr
 	}
@@ -164,6 +178,25 @@ func (f *fakeRestic) Snapshots(ctx context.Context, repo core.Repository, opts c
 	return out, nil
 }
 
+func (f *fakeRestic) Check(ctx context.Context, repo core.Repository, opts core.CheckOptions) (*core.CheckResult, error) {
+	f.mu.Lock()
+	f.checkCalls = append(f.checkCalls, opts)
+	f.checkRepos = append(f.checkRepos, repo)
+	fn, err := f.checkFn, f.checkErr
+	f.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, repo, opts)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &core.CheckResult{CommandResult: core.CommandResult{
+		RunID:     opts.RunID,
+		Operation: core.OperationCheck,
+		Status:    core.StatusCompleted,
+	}}, nil
+}
+
 func (f *fakeRestic) KeyPasswd(_ context.Context, repo core.Repository, opts core.KeyPasswdOptions) (*core.KeyPasswdResult, error) {
 	f.mu.Lock()
 	f.keyPasswdCalls = append(f.keyPasswdCalls, opts)
@@ -181,6 +214,7 @@ func (f *fakeRestic) KeyPasswd(_ context.Context, repo core.Repository, opts cor
 func (f *fakeRestic) Backup(ctx context.Context, repo core.Repository, opts core.BackupOptions) (*core.BackupResult, error) {
 	f.mu.Lock()
 	f.backupCalls = append(f.backupCalls, opts)
+	f.backupRepos = append(f.backupRepos, repo)
 	fn := f.backupFn
 	f.mu.Unlock()
 	if fn == nil {

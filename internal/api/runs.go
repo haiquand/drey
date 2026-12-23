@@ -56,12 +56,12 @@ func toRunResponse(run *store.Run, cancelable bool) runResponse {
 }
 
 // runBackup executes the restic backup and persists its outcome.
-func (s *Server) runBackup(ctx context.Context, cancel context.CancelFunc, runID string, repository *store.Repository, password []byte, backup *store.Backup) {
+func (s *Server) runBackup(ctx context.Context, cancel context.CancelFunc, runID string, repository *store.Repository, password, restSecret []byte, target core.Repository, backup *store.Backup) {
 	defer s.wg.Done()
 	defer cancel()
 	defer s.unregisterRun(runID)
 
-	result, runErr := s.executeBackup(ctx, runID, repository, password, backup)
+	result, runErr := s.executeBackup(ctx, runID, repository, target, password, restSecret, backup)
 	// Unregister before persisting the terminal status so observers that see a
 	// completed row can never still see a stale cancelable=true flag.
 	s.unregisterRun(runID)
@@ -72,8 +72,8 @@ func (s *Server) runBackup(ctx context.Context, cancel context.CancelFunc, runID
 	if logContent == "" && runErr != nil {
 		logContent = runErr.Error()
 	}
-	s.persistRunLog(runID, backup.ID, logContent, password)
-	params := finishParams(ctx, result, runErr, password)
+	s.persistRunLog(runID, backup.ID, logContent, password, restSecret)
+	params := finishParams(ctx, result, runErr, password, restSecret)
 	if _, err := s.finishRun(context.Background(), runID, params); err != nil {
 		// The error carries no secret (store messages name columns only).
 		s.logger.Error("persist run result", "run_id", runID, "error", err)
@@ -134,12 +134,12 @@ func (s *Server) runRemoteBackup(ctx context.Context, cancel context.CancelFunc,
 	notifyCancel()
 }
 
-func (s *Server) executeBackup(ctx context.Context, runID string, repository *store.Repository, password []byte, backup *store.Backup) (result *core.BackupResult, err error) {
+func (s *Server) executeBackup(ctx context.Context, runID string, repository *store.Repository, target core.Repository, password, restSecret []byte, backup *store.Backup) (result *core.BackupResult, err error) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
-			// A panic may embed the repository password (restic errors do), so
+			// A panic may embed a repository secret (restic errors do), so
 			// sanitize it before it reaches the log or the persisted run error.
-			detail := sanitizeSecret(fmt.Sprint(recovered), password)
+			detail := sanitizeSecret(fmt.Sprint(recovered), password, restSecret)
 			err = fmt.Errorf("backup runner panicked: %s", detail)
 			s.logger.Error("backup runner panicked", "run_id", runID, "panic", detail)
 		}
@@ -203,10 +203,7 @@ func (s *Server) executeBackup(ctx context.Context, runID string, repository *st
 	}
 	paths = pathStatus.Existing
 
-	result, err = s.restic.Backup(ctx, core.Repository{
-		Location: repository.Location,
-		Password: string(password),
-	}, core.BackupOptions{
+	result, err = s.restic.Backup(ctx, target, core.BackupOptions{
 		RunID:    runID,
 		Paths:    paths,
 		Tags:     backup.Tags,

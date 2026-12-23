@@ -362,7 +362,7 @@ func TestFactoryFailureYields500WithoutDetails(t *testing.T) {
 func TestAcceptsProtocolPaths(t *testing.T) {
 	backend := &recordingHandler{id: "rw"}
 	env := newTestEnv(t, func(o *Options) {
-		o.HandlerFactory = &fakeFactory{handlers: map[bool]http.Handler{false: backend}}
+		o.HandlerFactory = &fakeFactory{handlers: map[bool]http.Handler{true: backend}}
 	})
 	tests := []struct {
 		target    string
@@ -404,7 +404,7 @@ func TestAcceptsProtocolPaths(t *testing.T) {
 func TestProxiesWithStrippedPrefix(t *testing.T) {
 	backend := &recordingHandler{id: "rw"}
 	env := newTestEnv(t, func(o *Options) {
-		o.HandlerFactory = &fakeFactory{handlers: map[bool]http.Handler{false: backend}}
+		o.HandlerFactory = &fakeFactory{handlers: map[bool]http.Handler{true: backend}}
 	})
 
 	req := httptest.NewRequest(http.MethodPost,
@@ -527,8 +527,8 @@ func TestAppendOnlyDELETEForbiddenExceptLocks(t *testing.T) {
 		{name: "append-only data delete", token: appendToken, method: http.MethodDelete, target: "/rest/" + testRepoName + "/data/" + validBlobID, want: http.StatusForbidden},
 		{name: "append-only config delete", token: appendToken, method: http.MethodDelete, target: "/rest/" + testRepoName + "/config", want: http.StatusForbidden},
 		{name: "append-only lock delete allowed", token: appendToken, method: http.MethodDelete, target: "/rest/" + testRepoName + "/locks/" + validBlobID, want: http.StatusOK},
-		{name: "read-write snapshot delete allowed", token: rwToken, method: http.MethodDelete, target: "/rest/" + testRepoName + "/snapshots/" + validBlobID, want: http.StatusOK},
-		{name: "read-write config delete allowed", token: rwToken, method: http.MethodDelete, target: "/rest/" + testRepoName + "/config", want: http.StatusOK},
+		{name: "read-write snapshot delete forbidden", token: rwToken, method: http.MethodDelete, target: "/rest/" + testRepoName + "/snapshots/" + validBlobID, want: http.StatusForbidden},
+		{name: "read-write config delete forbidden", token: rwToken, method: http.MethodDelete, target: "/rest/" + testRepoName + "/config", want: http.StatusForbidden},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -549,34 +549,38 @@ func TestAppendOnlyDELETEForbiddenExceptLocks(t *testing.T) {
 
 // --- handler caching --------------------------------------------------------
 
-func TestHandlerCacheReusesInstancesPerMode(t *testing.T) {
-	rwBackend := &recordingHandler{id: "rw"}
+func TestHandlerCacheReusesAppendOnlyInstanceGlobally(t *testing.T) {
 	appendBackend := &recordingHandler{id: "append"}
-	factory := &fakeFactory{handlers: map[bool]http.Handler{false: rwBackend, true: appendBackend}}
+	factory := &fakeFactory{handlers: map[bool]http.Handler{true: appendBackend}}
 	env := newTestEnv(t, func(o *Options) { o.HandlerFactory = factory })
 
 	for i := 0; i < 3; i++ {
-		if rec := request(t, env.handler, http.MethodGet, "/rest/"+testRepoName+"/config", rwToken); rec.Header().Get("X-Handler-ID") != "rw" {
-			t.Fatalf("request %d served by %q, want the read-write handler", i, rec.Header().Get("X-Handler-ID"))
+		if rec := request(t, env.handler, http.MethodGet, "/rest/"+testRepoName+"/config", rwToken); rec.Header().Get("X-Handler-ID") != "append" {
+			t.Fatalf("request %d served by %q, want the global append-only handler", i, rec.Header().Get("X-Handler-ID"))
 		}
 	}
 	if got := factory.callCount(); got != 1 {
-		t.Fatalf("handler creations = %d, want 1 for repeated read-write requests", got)
+		t.Fatalf("handler creations = %d, want 1 for repeated requests", got)
 	}
 
 	if rec := request(t, env.handler, http.MethodGet, "/rest/"+testRepoName+"/config", appendToken); rec.Header().Get("X-Handler-ID") != "append" {
-		t.Fatalf("append-only request served by %q", rec.Header().Get("X-Handler-ID"))
+		t.Fatalf("append-only token served by %q", rec.Header().Get("X-Handler-ID"))
 	}
-	if got := factory.callCount(); got != 2 {
-		t.Fatalf("handler creations = %d, want 2 after the append-only request", got)
+	if got := factory.callCount(); got != 1 {
+		t.Fatalf("handler creations = %d, want 1 shared append-only handler", got)
+	}
+	for _, call := range factory.snapshot() {
+		if !call.appendOnly {
+			t.Fatalf("handler created with appendOnly=false: %+v", call)
+		}
 	}
 
-	// Another repository gets its own handlers.
+	// Another repository gets its own handler.
 	if rec := request(t, env.handler, http.MethodGet, "/rest/other/config", rwToken); rec.Code != http.StatusNotFound {
 		t.Fatalf("foreign token status = %d, want 404", rec.Code)
 	}
-	if got := factory.callCount(); got != 2 {
-		t.Fatalf("handler creations = %d, want 2 (foreign tokens must not create handlers)", got)
+	if got := factory.callCount(); got != 1 {
+		t.Fatalf("handler creations = %d, want 1 (foreign tokens must not create handlers)", got)
 	}
 	if got := env.handler.CachedHandlerCount(); got != 1 {
 		t.Fatalf("CachedHandlerCount() = %d, want 1", got)
@@ -639,19 +643,18 @@ func TestHandlerCacheRebuildsWhenLocationChanges(t *testing.T) {
 	env := newTestEnv(t)
 	configPath := "/rest/" + testRepoName + "/config"
 
-	// Prime both cached modes for the original location.
 	if rec := request(t, env.handler, http.MethodGet, configPath, rwToken); rec.Code != http.StatusOK {
-		t.Fatalf("read-write status = %d, want 200", rec.Code)
+		t.Fatalf("initial status = %d, want 200", rec.Code)
 	}
 	if rec := request(t, env.handler, http.MethodGet, configPath, appendToken); rec.Code != http.StatusOK {
 		t.Fatalf("append-only status = %d, want 200", rec.Code)
 	}
-	if got := env.factory.callCount(); got != 2 {
-		t.Fatalf("handler creations = %d, want 2", got)
+	if got := env.factory.callCount(); got != 1 {
+		t.Fatalf("handler creations = %d, want 1 shared append-only handler", got)
 	}
 
-	// Same repository id and name, new location: the cached handlers point at the
-	// old filesystem path and must be rebuilt.
+	// Same repository id and name, new location: the cached handler points at
+	// the old filesystem path and must be rebuilt.
 	env.repos.mu.Lock()
 	env.repos.repos[testRepoName].Location = "/srv/restic/moved"
 	env.repos.mu.Unlock()
@@ -660,26 +663,15 @@ func TestHandlerCacheRebuildsWhenLocationChanges(t *testing.T) {
 		t.Fatalf("status after move = %d, want 200", rec.Code)
 	}
 	calls := env.factory.snapshot()
-	if len(calls) != 3 {
-		t.Fatalf("handler creations = %d, want 3 after the location change", len(calls))
+	if len(calls) != 2 {
+		t.Fatalf("handler creations = %d, want 2 after the location change", len(calls))
 	}
-	if calls[2].repoID != "repo-id" || calls[2].location != "/srv/restic/moved" {
-		t.Fatalf("rebuilt handler = %+v, want the same id at the new location", calls[2])
+	if calls[1].repoID != "repo-id" || calls[1].location != "/srv/restic/moved" || !calls[1].appendOnly {
+		t.Fatalf("rebuilt handler = %+v, want append-only rebuilt at the new location", calls[1])
 	}
-
-	// The rebuilt handler is cached again for the read-write mode...
-	request(t, env.handler, http.MethodGet, configPath, rwToken)
-	if got := env.factory.callCount(); got != 3 {
-		t.Fatalf("handler creations = %d, want 3 for a repeated request", got)
-	}
-	// ...and the append-only variant is rebuilt for the new location as well.
 	request(t, env.handler, http.MethodGet, configPath, appendToken)
-	calls = env.factory.snapshot()
-	if len(calls) != 4 {
-		t.Fatalf("handler creations = %d, want 4 after the append-only request", len(calls))
-	}
-	if calls[3].location != "/srv/restic/moved" || !calls[3].appendOnly {
-		t.Fatalf("append-only handler = %+v, want rebuilt at the new location", calls[3])
+	if got := env.factory.callCount(); got != 2 {
+		t.Fatalf("handler creations = %d, want 2 for repeated requests", got)
 	}
 }
 
@@ -708,8 +700,8 @@ func TestConcurrentRequestsBuildOneHandlerPerMode(t *testing.T) {
 			t.Fatalf("request %d status = %d, want 200", i, code)
 		}
 	}
-	if got := env.factory.callCount(); got != 2 {
-		t.Fatalf("handler creations = %d, want exactly 2 (one per mode)", got)
+	if got := env.factory.callCount(); got != 1 {
+		t.Fatalf("handler creations = %d, want exactly 1 shared append-only handler", got)
 	}
 }
 

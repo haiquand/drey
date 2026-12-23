@@ -844,6 +844,23 @@ export interface paths {
         patch: operations["updateRepository"];
         trace?: never;
     };
+    "/api/v1/repos/{repoID}/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Quick-check repository integrity (restic check --read-data-subset=10%) */
+        post: operations["checkRepository"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/repos/{repoID}/detach": {
         parameters: {
             query?: never;
@@ -922,7 +939,10 @@ export interface paths {
         /** List Agent tokens (masked) */
         get: operations["listRepoTokens"];
         put?: never;
-        /** Create an Agent token (plaintext returned once) */
+        /**
+         * Create an append-only Agent token (drey_rp_, plaintext returned once)
+         * @description Repository tokens are always append-only. The optional append_only request field is accepted for backward compatibility and ignored.
+         */
         post: operations["createRepoToken"];
         delete?: never;
         options?: never;
@@ -1061,6 +1081,23 @@ export interface paths {
         put?: never;
         /** Send a test delivery through configured notification hooks */
         post: operations["testNotificationSettings"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/snapshots": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List snapshots across repositories (with linked backup/run metadata) */
+        get: operations["listAllSnapshots"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1388,6 +1425,22 @@ export interface components {
             updated_at: string;
             version: string;
         };
+        AllSnapshotsResponse: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/AllSnapshotsResponse.json
+             */
+            readonly $schema?: string;
+            items: components["schemas"]["CrossRepoSnapshotItem"][] | null;
+            /** Format: int64 */
+            limit: number;
+            offline_repos: components["schemas"]["OfflineRepoResponse"][] | null;
+            /** Format: int64 */
+            page: number;
+            /** Format: int64 */
+            total: number;
+        };
         ApplyGitSyncRequest: {
             /**
              * Format: uri
@@ -1619,6 +1672,16 @@ export interface components {
             /** Format: int64 */
             tree_blobs?: number;
         };
+        CheckRepositoryRequest: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/CheckRepositoryRequest.json
+             */
+            readonly $schema?: string;
+            /** @description Restricted read-data subset percentage (1-100%, default 10%) */
+            subset?: string;
+        };
         CreateAgentRequest: {
             /**
              * Format: uri
@@ -1740,6 +1803,9 @@ export interface components {
             name: string;
             origin: string;
             password: string;
+            rest_auth_enabled?: boolean;
+            rest_password?: string;
+            rest_username?: string;
             type: string;
         };
         CreateSourceRequest: {
@@ -1761,8 +1827,34 @@ export interface components {
              * @example https://example.com/CreateTokenRequest.json
              */
             readonly $schema?: string;
+            /** @description Ignored for backward compatibility; repository tokens are always append-only */
             append_only?: boolean;
             name: string;
+        };
+        CrossRepoSnapshotItem: {
+            /** Format: int64 */
+            added: number;
+            backup_id: string;
+            backup_name: string;
+            /** Format: int64 */
+            deleted: number;
+            /** Format: int64 */
+            files: number;
+            id: string;
+            /** Format: int64 */
+            modified: number;
+            origin: string;
+            repo_id: string;
+            repo_name: string;
+            retention_summary: string;
+            run_id: string;
+            short_id: string;
+            /** Format: int64 */
+            size_bytes: number;
+            source_name: string;
+            tags: string[] | null;
+            /** Format: date-time */
+            time: string;
         };
         EntityYAMLRequest: {
             /**
@@ -1856,6 +1948,8 @@ export interface components {
             is_dir: boolean;
             name: string;
             path: string;
+            /** Format: int64 */
+            size?: number;
         };
         FsTreeResponse: {
             /**
@@ -2185,6 +2279,11 @@ export interface components {
             status_code: number;
             trigger: string;
         };
+        OfflineRepoResponse: {
+            error: string;
+            repo_id: string;
+            repo_name: string;
+        };
         OwnerAPITokenListResponse: {
             /**
              * Format: uri
@@ -2295,14 +2394,24 @@ export interface components {
             /** Format: date-time */
             created_at: string;
             id: string;
+            /** Format: date-time */
+            last_checked_at?: string;
+            last_error?: string;
+            last_status?: string;
             location: string;
             managed_by: string;
             name: string;
             origin: string;
             password: string;
+            rest_auth_enabled?: boolean;
+            rest_username?: string;
+            /** Format: int64 */
+            snapshot_count?: number;
             type: string;
             /** Format: date-time */
             updated_at: string;
+            /** Format: int64 */
+            used_bytes?: number;
         };
         RepositorySnapshotSummary: {
             available: boolean;
@@ -2462,6 +2571,7 @@ export interface components {
             excludes: string[] | null;
             id: string;
             managed_by: string;
+            missing_paths?: string[] | null;
             name: string;
             paths: string[] | null;
             /** Format: date-time */
@@ -2566,6 +2676,8 @@ export interface components {
             created_at: string;
             fingerprint: string;
             id: string;
+            /** Format: date-time */
+            last_used_at?: string;
             masked: string;
             name: string;
             prefix: string;
@@ -2743,6 +2855,9 @@ export interface components {
             managed_by?: string;
             name?: string;
             password?: string;
+            rest_auth_enabled?: boolean;
+            rest_password?: string;
+            rest_username?: string;
         };
         UpdateSourceRequest: {
             /**
@@ -5224,6 +5339,42 @@ export interface operations {
             };
         };
     };
+    checkRepository: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Repository id */
+                repoID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["CheckRepositoryRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     detachRepository: {
         parameters: {
             query?: never;
@@ -5713,6 +5864,44 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["NotificationTestResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    listAllSnapshots: {
+        parameters: {
+            query?: {
+                /** @description Filter by repository id */
+                repo_id?: string;
+                /** @description Filter by linked backup id */
+                backup_id?: string;
+                /** @description Page number (default 1, minimum 1) */
+                page?: string;
+                /** @description Page size (default 20, 1-100) */
+                limit?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AllSnapshotsResponse"];
                 };
             };
             /** @description Error */

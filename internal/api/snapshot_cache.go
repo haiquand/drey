@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"sort"
 	"sync"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 
@@ -112,16 +113,21 @@ func (s *Server) loadSnapshotsCoalesced(ctx context.Context, repository *store.R
 func (s *Server) loadSnapshotsFromRestic(ctx context.Context, repository *store.Repository) (core.SnapshotCacheEntry, bool, error) {
 	password, err := s.store.DecryptRepositoryPassword(repository)
 	if err != nil {
+		s.recordRepositoryUnreachable(ctx, repository.ID, err.Error())
 		return core.SnapshotCacheEntry{}, false, apiError(err)
 	}
-	result, err := s.restic.Snapshots(ctx, core.Repository{
-		Location: repository.Location,
-		Password: string(password),
-	}, core.SnapshotsOptions{})
+	target, restSecret, err := BuildResticRepository(s.store, repository, password)
 	if err != nil {
-		return core.SnapshotCacheEntry{}, false, apiResticStatusError(http.StatusBadGateway, err, password)
+		s.recordRepositoryUnreachable(ctx, repository.ID, err.Error(), password)
+		return core.SnapshotCacheEntry{}, false, apiError(err)
+	}
+	result, err := s.restic.Snapshots(ctx, target, core.SnapshotsOptions{})
+	if err != nil {
+		s.recordRepositoryUnreachable(ctx, repository.ID, err.Error(), password, restSecret)
+		return core.SnapshotCacheEntry{}, false, apiResticStatusError(http.StatusBadGateway, err, password, restSecret)
 	}
 	if result == nil {
+		s.recordRepositoryUnreachable(ctx, repository.ID, "restic snapshots returned no result", password, restSecret)
 		return core.SnapshotCacheEntry{}, false, huma.Error502BadGateway("restic snapshots returned no result")
 	}
 	snapshots := append([]core.Snapshot(nil), result.Snapshots...)
@@ -129,6 +135,13 @@ func (s *Server) loadSnapshotsFromRestic(ctx context.Context, repository *store.
 		snapshots = []core.Snapshot{}
 	}
 	sortSnapshotsNewestFirst(snapshots)
+	var usedBytes int64
+	for i := range snapshots {
+		if snapshots[i].Summary != nil && snapshots[i].Summary.TotalBytesProcessed > 0 {
+			usedBytes += snapshots[i].Summary.TotalBytesProcessed
+		}
+	}
+	s.recordRepositoryReachable(ctx, repository.ID, len(snapshots), usedBytes, time.Now().UTC())
 	entry := core.SnapshotCacheEntry{Count: len(snapshots), Snapshots: snapshots}
 	if len(snapshots) > 0 {
 		latest := snapshots[0]

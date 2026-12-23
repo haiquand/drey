@@ -77,38 +77,71 @@ func (s RunStatus) Terminal() bool {
 	return false
 }
 
+// Repository passive health status values cached in SQLite.
+const (
+	RepoHealthNeverChecked = "never_checked"
+	RepoHealthHealthy      = "healthy"
+	RepoHealthUnreachable  = "unreachable"
+)
+
 // Repository is a restic repository managed by Drey. Password is the sealed
 // ciphertext; the plaintext is only ever held transiently while sealing.
+// RestPassword is the sealed external REST Basic Auth password, if configured.
 type Repository struct {
-	ID        string
-	Name      string
-	Type      RepoType
-	Location  string
-	ManagedBy string
-	Origin    RepoOrigin
-	Password  secret.Ciphertext
-	CreatedAt time.Time
-	UpdatedAt time.Time
+	ID            string
+	Name          string
+	Type          RepoType
+	Location      string
+	ManagedBy     string
+	Origin        RepoOrigin
+	Password      secret.Ciphertext
+	RestUsername  string
+	RestPassword  secret.Ciphertext
+	UsedBytes     int64
+	SnapshotCount int
+	LastStatus    string
+	LastError     string
+	LastCheckedAt *time.Time
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
 }
 
 // CreateRepositoryParams describes a new repository. Password is plaintext and
-// is sealed with the Store's secret key before it reaches SQLite.
+// is sealed with the Store's secret key before it reaches SQLite. RestPassword
+// is the optional plaintext password for external REST Basic Auth and is
+// sealed under a distinct purpose and the repository id as AAD.
 type CreateRepositoryParams struct {
-	Name      string
-	Type      RepoType
-	Location  string
-	ManagedBy string
-	Origin    RepoOrigin
-	Password  []byte
+	Name         string
+	Type         RepoType
+	Location     string
+	ManagedBy    string
+	Origin       RepoOrigin
+	Password     []byte
+	RestUsername string
+	RestPassword []byte
 }
 
-// UpdateRepositoryParams applies the non-nil fields. Password, when set, is
-// plaintext and is re-sealed.
+// UpdateRepositoryParams applies the non-nil fields. Password and RestPassword,
+// when non-empty, are plaintext and are re-sealed. ClearRestPassword removes
+// the stored external REST sealed password.
 type UpdateRepositoryParams struct {
-	Name      *string
-	Location  *string
-	ManagedBy *string
-	Password  []byte
+	Name              *string
+	Location          *string
+	ManagedBy         *string
+	Password          []byte
+	RestUsername      *string
+	RestPassword      []byte
+	ClearRestPassword bool
+}
+
+// UpdateRepositoryStatusParams updates the passive repository health cache.
+// Nil fields leave the corresponding column unchanged.
+type UpdateRepositoryStatusParams struct {
+	UsedBytes     *int64
+	SnapshotCount *int
+	LastStatus    *string
+	LastError     *string
+	LastCheckedAt *time.Time
 }
 
 // RepoToken authenticates an Agent against a single repository. TokenHash is
@@ -122,6 +155,7 @@ type RepoToken struct {
 	TokenFingerprint string
 	TokenHash        string `json:"-"`
 	AppendOnly       bool
+	LastUsedAt       *time.Time
 	CreatedAt        time.Time
 	RevokedAt        *time.Time
 }
@@ -130,9 +164,17 @@ type RepoToken struct {
 func (t RepoToken) Revoked() bool { return t.RevokedAt != nil }
 
 // Masked returns the display form of the token, safe for lists and logs.
+// Repo tokens use the drey_rp_ scheme and render as drey_rp_••••xxxx where xxxx
+// are the last four characters of the stored prefix's random part.
 func (t RepoToken) Masked() string {
 	if t.TokenPrefix == "" {
 		return "…"
+	}
+	if strings.HasPrefix(t.TokenPrefix, RepoTokenScheme) {
+		randomPart := strings.TrimPrefix(t.TokenPrefix, RepoTokenScheme)
+		if len(randomPart) >= 4 {
+			return RepoTokenScheme + "••••" + randomPart[len(randomPart)-4:]
+		}
 	}
 	return t.TokenPrefix + "…"
 }
@@ -334,6 +376,8 @@ const (
 
 	// tokenScheme prefixes generated Agent tokens.
 	tokenScheme = "drey_"
+	// RepoTokenScheme prefixes generated repository Agent tokens.
+	RepoTokenScheme = "drey_rp_"
 	// tokenRandomBytes is the entropy of an Agent token (256 bits).
 	tokenRandomBytes = 32
 	// tokenPrefixLen is how much of the token is kept for display/lookup-ish

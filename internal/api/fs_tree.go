@@ -30,6 +30,7 @@ type fsTreeEntry struct {
 	Path        string `json:"path"`
 	IsDir       bool   `json:"is_dir"`
 	HasChildren bool   `json:"has_children"`
+	Size        *int64 `json:"size,omitempty"`
 }
 
 type fsTreeResponse struct {
@@ -130,14 +131,19 @@ func (s *Server) browseFilesystemTree(_ context.Context, in *fsTreeInput) (*fsTr
 			continue
 		}
 		hasChildren := false
+		var size *int64
 		if isDir {
 			hasChildren = directoryHasChildren(resolvedChild)
+		} else if info.Mode().IsRegular() {
+			fileSize := info.Size()
+			size = &fileSize
 		}
 		out = append(out, fsTreeEntry{
 			Name:        name,
 			Path:        childDisplay,
 			IsDir:       isDir,
 			HasChildren: hasChildren,
+			Size:        size,
 		})
 	}
 

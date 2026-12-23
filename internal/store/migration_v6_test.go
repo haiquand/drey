@@ -179,8 +179,14 @@ func TestMigrationV6CreatesSourcesAndPreservesBackups(t *testing.T) {
 		t.Fatalf("DeleteSource(after backup delete) error = %v", err)
 	}
 
-	// Deleting the repository cascades its remaining backups and runs; orphaned
-	// sources remain until deleted explicitly.
+	// Deleting the repository is refused while a backup references it; once the
+	// remaining backup is removed it cascades runs and leaves orphan sources.
+	if err := s.DeleteRepository(ctx, "repo-v5"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("DeleteRepository(referenced legacy) error = %v, want ErrConflict", err)
+	}
+	if err := s.DeleteBackup(ctx, "backup-v5-cascade"); err != nil {
+		t.Fatalf("DeleteBackup(remaining) error = %v", err)
+	}
 	if err := s.DeleteRepository(ctx, "repo-v5"); err != nil {
 		t.Fatalf("DeleteRepository(legacy) error = %v", err)
 	}
