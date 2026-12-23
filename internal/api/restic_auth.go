@@ -187,6 +187,9 @@ func (s *Server) updateRepositoryStatusBestEffort(ctx context.Context, repoID st
 }
 
 func (s *Server) recordRepositoryReachable(ctx context.Context, repoID string, snapshotCount int, usedBytes int64, now time.Time) {
+	if ctx != nil && ctx.Err() != nil {
+		return
+	}
 	status := store.RepoHealthHealthy
 	empty := ""
 	s.updateRepositoryStatusBestEffort(ctx, repoID, store.UpdateRepositoryStatusParams{
@@ -199,6 +202,9 @@ func (s *Server) recordRepositoryReachable(ctx context.Context, repoID string, s
 }
 
 func (s *Server) recordRepositoryUnreachable(ctx context.Context, repoID, message string, secrets ...[]byte) {
+	if ctx != nil && ctx.Err() != nil {
+		return
+	}
 	status := store.RepoHealthUnreachable
 	sanitized := sanitizeRepositoryError(message, secrets...)
 	now := time.Now().UTC()
@@ -226,6 +232,9 @@ func resolveRepositoryRestAuth(ctx context.Context, spec declarative.RepositoryS
 		return repositoryRestAuth{}, nil
 	}
 	if !spec.RestAuthEnabled {
+		if strings.TrimSpace(spec.RestUsername) != "" || spec.RestPassword != "" {
+			return repositoryRestAuth{}, huma.Error400BadRequest("rest_auth_enabled must be true when REST credentials are provided")
+		}
 		return repositoryRestAuth{}, nil
 	}
 	username := strings.TrimSpace(spec.RestUsername)

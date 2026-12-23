@@ -249,3 +249,27 @@ repositories:
 		t.Fatalf("rejected local repository was persisted: %v", err)
 	}
 }
+
+func TestFollowupGitOpsRESTAuthCredentialsRequireEnabled(t *testing.T) {
+	env := newSyncEnv(t)
+	location := "https://restic.example.com/gitops-flag-missing"
+	// Bundle has rest_username/rest_password but omits rest_auth_enabled: true.
+	bundle := `version: 1
+repositories:
+  - name: rest-flag-missing
+    type: rest
+    location: "` + location + `"
+    password: "repo-pass"
+    rest_username: "flag-user"
+    rest_password: "flag-secret"
+`
+	sha := env.gitRepo.commit(t, map[string]string{"bundle.yaml": bundle})
+	cfg := env.createSync("prod-rest-flag-missing", nil)
+	engine := env.newEngine()
+	if _, err := engine.Apply(env.ctx, ApplyRequest{SyncID: cfg.ID, ExpectedCommitSHA: sha}); err == nil {
+		t.Fatal("Apply(rest creds without rest_auth_enabled) error = nil, want rejection")
+	}
+	if _, err := env.st.GetRepositoryByName(env.ctx, "rest-flag-missing"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("rejected REST repository was persisted: %v", err)
+	}
+}

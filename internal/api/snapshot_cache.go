@@ -110,24 +110,39 @@ func (s *Server) loadSnapshotsCoalesced(ctx context.Context, repository *store.R
 	return entry, err
 }
 
+func statusUpdateSuppressed(ctx context.Context, err error) bool {
+	if ctx != nil && ctx.Err() != nil {
+		return true
+	}
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+}
+
 func (s *Server) loadSnapshotsFromRestic(ctx context.Context, repository *store.Repository) (core.SnapshotCacheEntry, bool, error) {
 	password, err := s.store.DecryptRepositoryPassword(repository)
 	if err != nil {
-		s.recordRepositoryUnreachable(ctx, repository.ID, err.Error())
+		if !statusUpdateSuppressed(ctx, err) {
+			s.recordRepositoryUnreachable(ctx, repository.ID, err.Error())
+		}
 		return core.SnapshotCacheEntry{}, false, apiError(err)
 	}
 	target, restSecret, err := BuildResticRepository(s.store, repository, password)
 	if err != nil {
-		s.recordRepositoryUnreachable(ctx, repository.ID, err.Error(), password)
+		if !statusUpdateSuppressed(ctx, err) {
+			s.recordRepositoryUnreachable(ctx, repository.ID, err.Error(), password)
+		}
 		return core.SnapshotCacheEntry{}, false, apiError(err)
 	}
 	result, err := s.restic.Snapshots(ctx, target, core.SnapshotsOptions{})
 	if err != nil {
-		s.recordRepositoryUnreachable(ctx, repository.ID, err.Error(), password, restSecret)
+		if !statusUpdateSuppressed(ctx, err) {
+			s.recordRepositoryUnreachable(ctx, repository.ID, err.Error(), password, restSecret)
+		}
 		return core.SnapshotCacheEntry{}, false, apiResticStatusError(http.StatusBadGateway, err, password, restSecret)
 	}
 	if result == nil {
-		s.recordRepositoryUnreachable(ctx, repository.ID, "restic snapshots returned no result", password, restSecret)
+		if !statusUpdateSuppressed(ctx, nil) {
+			s.recordRepositoryUnreachable(ctx, repository.ID, "restic snapshots returned no result", password, restSecret)
+		}
 		return core.SnapshotCacheEntry{}, false, huma.Error502BadGateway("restic snapshots returned no result")
 	}
 	snapshots := append([]core.Snapshot(nil), result.Snapshots...)

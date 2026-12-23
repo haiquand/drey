@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"sort"
 	"strconv"
@@ -130,6 +131,9 @@ func (s *Server) listAllSnapshots(ctx context.Context, in *allSnapshotsInput) (*
 	limit, err := parseSnapshotLimit(in.Limit)
 	if err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
+	}
+	if int64(page-1) > math.MaxInt64/int64(limit) {
+		return nil, huma.Error400BadRequest("page is out of range")
 	}
 	repoID := strings.TrimSpace(in.RepoID)
 	backupFilter := strings.TrimSpace(in.BackupID)
@@ -258,9 +262,9 @@ func (s *Server) listAllSnapshots(ctx context.Context, in *allSnapshotsInput) (*
 	start64 := int64(page-1) * int64(limit)
 	if start64 < int64(total) {
 		start := int(start64)
-		end := start + limit
-		if end > total {
-			end = total
+		end := total
+		if limit < total-start {
+			end = start + limit
 		}
 		paged = append(paged, items[start:end]...)
 	}

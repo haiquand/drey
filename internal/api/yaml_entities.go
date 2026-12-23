@@ -244,7 +244,7 @@ func (s *Server) getRepositoryYAML(ctx context.Context, in *entityYAMLIDOnlyInpu
 		// Password and RestPassword are intentionally omitted: DB -> YAML never
 		// exports secrets.
 	}
-	if repository.Type == store.RepoTypeREST {
+	if restAuthEnabled(repository) {
 		spec.RestUsername = repository.RestUsername
 	}
 	rendered, err := declarative.FormatRepositoryYAML(&spec)
@@ -302,6 +302,9 @@ func (s *Server) updateRepositoryYAML(ctx context.Context, in *entityYAMLIDInput
 	}
 	if repoType != existing.Type {
 		return nil, huma.Error400BadRequest("repository type cannot be changed")
+	}
+	if existing.Type == store.RepoTypeLocal && location != existing.Location {
+		return nil, huma.Error400BadRequest("local repository location cannot be changed")
 	}
 	restAuth, err := resolveRepositoryRestAuth(ctx, spec, repoType, existing)
 	if err != nil {

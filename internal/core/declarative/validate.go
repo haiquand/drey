@@ -281,6 +281,9 @@ func validateRepository(ctx context.Context, spec RepositorySpec, resolver Secre
 	if spec.Type == RepositoryTypeLocal && (spec.RestAuthEnabled || spec.RestUsername != "" || spec.RestPassword != "") {
 		return invalidAt(spec.SourceLocation, "repository %q of type local cannot configure REST auth", spec.Name)
 	}
+	if !spec.RestAuthEnabled && (spec.RestUsername != "" || spec.RestPassword != "") {
+		return invalidAt(spec.SourceLocation, "repository %q rest_username/rest_password require rest_auth_enabled: true", spec.Name)
+	}
 	if spec.RestPassword != "" {
 		if _, err := ResolveSecret(ctx, spec.RestPassword, resolver); err != nil {
 			return fmt.Errorf("%s: %w: repository %q rest_password: %w", spec.SourceLocation.String(), ErrInvalidBundle, spec.Name, err)

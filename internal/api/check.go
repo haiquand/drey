@@ -104,27 +104,29 @@ func (s *Server) checkRepository(ctx context.Context, in *checkRepositoryInput) 
 		return nil, apiError(err)
 	}
 
-	now := time.Now().UTC()
-	if params.Status == store.RunStatusCompleted || params.Status == store.RunStatusCompletedWithWarnings {
-		status := store.RepoHealthHealthy
-		empty := ""
-		s.updateRepositoryStatusBestEffort(ctx, repository.ID, store.UpdateRepositoryStatusParams{
-			LastStatus:    &status,
-			LastError:     &empty,
-			LastCheckedAt: &now,
-		})
-	} else {
-		status := store.RepoHealthUnreachable
-		message := params.ErrorMsg
-		if strings.TrimSpace(message) == "" {
-			message = "repository check failed"
+	if !statusUpdateSuppressed(ctx, runErr) && params.Status != store.RunStatusCanceled {
+		now := time.Now().UTC()
+		if params.Status == store.RunStatusCompleted || params.Status == store.RunStatusCompletedWithWarnings {
+			status := store.RepoHealthHealthy
+			empty := ""
+			s.updateRepositoryStatusBestEffort(ctx, repository.ID, store.UpdateRepositoryStatusParams{
+				LastStatus:    &status,
+				LastError:     &empty,
+				LastCheckedAt: &now,
+			})
+		} else {
+			status := store.RepoHealthUnreachable
+			message := params.ErrorMsg
+			if strings.TrimSpace(message) == "" {
+				message = "repository check failed"
+			}
+			message = sanitizeRepositoryError(message, password, restSecret)
+			s.updateRepositoryStatusBestEffort(ctx, repository.ID, store.UpdateRepositoryStatusParams{
+				LastStatus:    &status,
+				LastError:     &message,
+				LastCheckedAt: &now,
+			})
 		}
-		message = sanitizeRepositoryError(message, password, restSecret)
-		s.updateRepositoryStatusBestEffort(ctx, repository.ID, store.UpdateRepositoryStatusParams{
-			LastStatus:    &status,
-			LastError:     &message,
-			LastCheckedAt: &now,
-		})
 	}
 	s.invalidateSnapshots(repository.ID)
 	s.recordAdminAudit(ctx, "repo.check", "repository", repository.ID, repository.Name, map[string]any{

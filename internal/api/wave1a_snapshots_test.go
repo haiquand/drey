@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -142,7 +143,12 @@ func TestWave1AImplListAllSnapshotsAggregationAndFilters(t *testing.T) {
 	}
 
 	// Invalid query values -> 400; unknown ids -> 404.
-	for _, query := range []string{"page=0", "page=-1", "page=abc", "limit=0", "limit=101", "limit=abc"} {
+	for _, query := range []string{
+		"page=0", "page=-1", "page=abc", "limit=0", "limit=101",
+		"page=9223372036854775807&limit=2",
+		"page=9223372036854775807",
+		"page=461168601842738792&limit=20",
+	} {
 		if got := env.request(http.MethodGet, "/api/v1/snapshots?"+query, nil).Code; got != http.StatusBadRequest {
 			t.Fatalf("query %s status = %d, want 400", query, got)
 		}
@@ -495,4 +501,92 @@ func TestWave1AImplSnapshotRefreshRecoversPanicsAndStopsOnClose(t *testing.T) {
 	if got := calls.Load(); got != afterClose {
 		t.Fatalf("background refresh ran after Close: %d -> %d", afterClose, got)
 	}
+}
+
+func TestWave1AImplCanceledOperationsPreserveRepositoryHealth(t *testing.T) {
+	seedHealthy := func(t *testing.T, env *testEnv, repoID string) time.Time {
+		t.Helper()
+		ctx := context.Background()
+		status := store.RepoHealthHealthy
+		empty := ""
+		checkedAt := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
+		if _, err := env.store.UpdateRepositoryStatus(ctx, repoID, store.UpdateRepositoryStatusParams{
+			LastStatus: &status, LastError: &empty, LastCheckedAt: &checkedAt,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return checkedAt
+	}
+
+	t.Run("snapshot list error context canceled", func(t *testing.T) {
+		env := newTestEnv(t)
+		repo := env.createRepositoryViaStore("cancel-list", "/srv/restic/cancel-list", "p")
+		checkedAt := seedHealthy(t, env, repo.ID)
+		env.restic.snapshotsFn = func(context.Context, core.Repository, core.SnapshotsOptions) (*core.SnapshotsResult, error) {
+			return nil, context.Canceled
+		}
+		rec := env.request(http.MethodGet, "/api/v1/repos/"+repo.ID+"/snapshots", nil)
+		if rec.Code != http.StatusBadGateway {
+			t.Fatalf("canceled list status = %d, want 502: %s", rec.Code, rec.Body.String())
+		}
+		stored, err := env.store.GetRepository(context.Background(), repo.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if stored.LastStatus != store.RepoHealthHealthy || stored.LastError != "" ||
+			stored.LastCheckedAt == nil || !stored.LastCheckedAt.Equal(checkedAt) {
+			t.Fatalf("canceled list changed repository health: %+v", stored)
+		}
+	})
+
+	t.Run("check request context canceled", func(t *testing.T) {
+		env := newTestEnv(t)
+		repo := env.createRepositoryViaStore("cancel-check", "/srv/restic/cancel-check", "p")
+		checkedAt := seedHealthy(t, env, repo.ID)
+		ctx, cancel := context.WithCancel(context.Background())
+		env.restic.checkFn = func(context.Context, core.Repository, core.CheckOptions) (*core.CheckResult, error) {
+			cancel()
+			return nil, ctx.Err()
+		}
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/repos/"+repo.ID+"/check", nil).WithContext(ctx)
+		rec := httptest.NewRecorder()
+		env.server.Router().ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("canceled check status = %d, want 200: %s", rec.Code, rec.Body.String())
+		}
+		var run runResponse
+		decodeBody(t, rec, &run)
+		if run.Status != string(store.RunStatusCanceled) {
+			t.Fatalf("canceled check run status = %q, want canceled", run.Status)
+		}
+		stored, err := env.store.GetRepository(context.Background(), repo.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if stored.LastStatus != store.RepoHealthHealthy || stored.LastError != "" ||
+			stored.LastCheckedAt == nil || !stored.LastCheckedAt.Equal(checkedAt) {
+			t.Fatalf("canceled check changed repository health: %+v", stored)
+		}
+	})
+
+	t.Run("check returns context canceled error", func(t *testing.T) {
+		env := newTestEnv(t)
+		repo := env.createRepositoryViaStore("cancel-check-err", "/srv/restic/cancel-check-err", "p")
+		checkedAt := seedHealthy(t, env, repo.ID)
+		env.restic.checkFn = func(context.Context, core.Repository, core.CheckOptions) (*core.CheckResult, error) {
+			return nil, context.Canceled
+		}
+		rec := env.request(http.MethodPost, "/api/v1/repos/"+repo.ID+"/check", nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("canceled check error status = %d, want 200: %s", rec.Code, rec.Body.String())
+		}
+		stored, err := env.store.GetRepository(context.Background(), repo.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if stored.LastStatus != store.RepoHealthHealthy || stored.LastError != "" ||
+			stored.LastCheckedAt == nil || !stored.LastCheckedAt.Equal(checkedAt) {
+			t.Fatalf("canceled check error changed repository health: %+v", stored)
+		}
+	})
 }

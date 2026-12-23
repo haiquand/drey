@@ -82,6 +82,7 @@ func (r *Runner) Init(ctx context.Context, repo Repository, opts InitOptions) (*
 	}
 	defer release()
 
+	secrets := r.secretValues(repo)
 	args := []string{"init", "--json"}
 	if opts.RepositoryVersion != "" {
 		args = append(args, "--repository-version", opts.RepositoryVersion)
@@ -89,22 +90,23 @@ func (r *Runner) Init(ctx context.Context, repo Repository, opts InitOptions) (*
 
 	cmd := r.newCommand(ctx, repo, args)
 	stdout, stderr, waitErr := runCaptured(cmd)
-	status, code, runErr := classifyCommandOutput(ctx, OperationInit, waitErr, stdout, stderr, repo.Password)
+	status, code, runErr := classifyCommandOutput(ctx, OperationInit, waitErr, stdout, stderr, secrets...)
+	runErr = sanitizeError(runErr, secrets...)
 
 	result := &InitResult{CommandResult: CommandResult{
 		RunID:     runID,
 		Operation: OperationInit,
 		Status:    status,
 		ExitCode:  code,
-		Output:    sanitize(joinOutput(stdout, stderr), repo.Password),
-		Warnings:  warningsFromStderr(stderr, repo.Password),
+		Output:    sanitizeSecrets(joinOutput(stdout, stderr), secrets...),
+		Warnings:  warningsFromStderr(stderr, secrets...),
 	}}
 	if waitErr == nil {
 		var msg struct {
 			ID string `json:"id"`
 		}
 		if json.Unmarshal([]byte(strings.TrimSpace(stdout)), &msg) == nil {
-			result.RepositoryID = msg.ID
+			result.RepositoryID = sanitizeSecrets(msg.ID, secrets...)
 		}
 	}
 	r.finishRun(repo, &result.CommandResult, result.RepositoryID, runErr)
@@ -149,6 +151,7 @@ func (r *Runner) Backup(ctx context.Context, repo Repository, opts BackupOptions
 	}
 	defer release()
 
+	secrets := r.secretValues(repo)
 	args := []string{"backup", "--json"}
 	if opts.DryRun {
 		args = append(args, "--dry-run")
@@ -184,7 +187,7 @@ func (r *Runner) Backup(ctx context.Context, repo Repository, opts BackupOptions
 	cmd.Stderr = &stderr
 
 	if err := cmd.Start(); err != nil {
-		status, code, runErr := classifyCommand(ctx, OperationBackup, err, "", repo.Password)
+		status, code, runErr := classifyCommand(ctx, OperationBackup, err, "", secrets...)
 		result.Status = status
 		result.ExitCode = code
 		r.finishRun(repo, &result.CommandResult, "", runErr)
@@ -220,6 +223,9 @@ func (r *Runner) Backup(ctx context.Context, repo Repository, opts BackupOptions
 		switch msg.MessageType {
 		case "status":
 			p := msg.progress()
+			for i := range p.CurrentFiles {
+				p.CurrentFiles[i] = sanitizeSecrets(p.CurrentFiles[i], secrets...)
+			}
 			result.Progress = &p
 			r.publishEvent(Event{
 				RunID:      runID,
@@ -228,7 +234,7 @@ func (r *Runner) Backup(ctx context.Context, repo Repository, opts BackupOptions
 				Type:       EventRunProgress,
 				Message:    "backup progress",
 				Progress:   &p,
-			})
+			}, secrets...)
 		case "summary":
 			s := msg.summary()
 			result.Summary = &s
@@ -243,9 +249,9 @@ func (r *Runner) Backup(ctx context.Context, repo Repository, opts BackupOptions
 				Message:    "backup summary",
 				Summary:    &s,
 				SnapshotID: s.SnapshotID,
-			})
+			}, secrets...)
 		case "error":
-			w := msg.warning(repo.Password)
+			w := msg.warning(secrets...)
 			result.Warnings = append(result.Warnings, w)
 			diagnostics.WriteString(w.Message)
 			diagnostics.WriteByte('\n')
@@ -256,7 +262,7 @@ func (r *Runner) Backup(ctx context.Context, repo Repository, opts BackupOptions
 				Type:       EventRunWarning,
 				Message:    w.Message,
 				Warnings:   []Warning{w},
-			})
+			}, secrets...)
 		}
 	}
 	if err := scanner.Err(); err != nil {
@@ -267,7 +273,7 @@ func (r *Runner) Backup(ctx context.Context, repo Repository, opts BackupOptions
 	}
 	waitErr := cmd.Wait()
 
-	status, code, runErr := classifyCommandOutput(ctx, OperationBackup, waitErr, diagnostics.String(), stderr.String(), repo.Password)
+	status, code, runErr := classifyCommandOutput(ctx, OperationBackup, waitErr, diagnostics.String(), stderr.String(), secrets...)
 	result.Status = status
 	result.ExitCode = code
 	rawProcess := rawStdout.String()
@@ -277,20 +283,25 @@ func (r *Runner) Backup(ctx context.Context, repo Repository, opts BackupOptions
 		}
 		rawProcess += stderr.String()
 	}
-	result.Output = sanitize(rawProcess, repo.Password)
-	result.Warnings = append(result.Warnings, warningsFromStderr(stderr.String(), repo.Password)...)
+	result.Output = sanitizeSecrets(rawProcess, secrets...)
+	result.Warnings = append(result.Warnings, warningsFromStderr(stderr.String(), secrets...)...)
 	if result.Status == StatusCompletedWithWarnings && len(result.Warnings) == 0 {
 		result.Warnings = append(result.Warnings, Warning{
 			Message: "restic reported that some source files could not be read",
 			Source:  "exit_code_3",
 		})
 	}
-	result.Warnings = sanitizeWarnings(result.Warnings, repo.Password)
+	result.Warnings = sanitizeWarnings(result.Warnings, secrets...)
+	if result.Summary != nil {
+		result.Summary.SnapshotID = sanitizeSecrets(result.Summary.SnapshotID, secrets...)
+	}
+	result.SnapshotID = sanitizeSecrets(result.SnapshotID, secrets...)
 
 	if parseErr != nil {
 		result.Status = StatusFailed
 		runErr = parseErr
 	}
+	runErr = sanitizeError(runErr, secrets...)
 	r.finishRun(repo, &result.CommandResult, result.SnapshotID, runErr)
 	return result, runErr
 }
@@ -310,6 +321,7 @@ func (r *Runner) snapshots(ctx context.Context, repo Repository, opts SnapshotsO
 	}
 	defer release()
 
+	secrets := r.secretValues(repo)
 	args := []string{"snapshots", "--json"}
 	args = appendFlagValues(args, "--host", opts.Hosts)
 	args = appendFlagValues(args, "--tag", opts.Tags)
@@ -320,15 +332,15 @@ func (r *Runner) snapshots(ctx context.Context, repo Repository, opts SnapshotsO
 
 	cmd := r.newCommand(ctx, repo, args)
 	stdout, stderr, waitErr := runCaptured(cmd)
-	status, code, runErr := classifyCommandOutput(ctx, op, waitErr, stdout, stderr, repo.Password)
+	status, code, runErr := classifyCommandOutput(ctx, op, waitErr, stdout, stderr, secrets...)
 
 	result := &SnapshotsResult{CommandResult: CommandResult{
 		RunID:     runID,
 		Operation: op,
 		Status:    status,
 		ExitCode:  code,
-		Output:    sanitize(strings.TrimSpace(stdout), repo.Password),
-		Warnings:  warningsFromStderr(stderr, repo.Password),
+		Output:    sanitizeSecrets(strings.TrimSpace(stdout), secrets...),
+		Warnings:  warningsFromStderr(stderr, secrets...),
 	}}
 
 	if waitErr == nil || status == StatusCompletedWithWarnings {
@@ -344,6 +356,7 @@ func (r *Runner) snapshots(ctx context.Context, repo Repository, opts SnapshotsO
 			result.Snapshots = snapshots
 		}
 	}
+	runErr = sanitizeError(runErr, secrets...)
 	r.finishRun(repo, &result.CommandResult, "", runErr)
 	return result, runErr
 }
@@ -367,20 +380,20 @@ func (r *Runner) KeyPasswd(ctx context.Context, repo Repository, opts KeyPasswdO
 	}
 	defer release()
 
+	secrets := r.secretValues(repo)
+	secrets = append(secrets, opts.NewPassword)
 	cmd := r.newCommand(ctx, repo, []string{"key", "passwd"})
 	cmd.Stdin = strings.NewReader(opts.NewPassword + "\n")
 	stdout, stderr, waitErr := runCaptured(cmd)
-	status, code, runErr := classifyCommandOutput(ctx, OperationKeyPasswd, waitErr, stdout, stderr, repo.Password)
-	if runErr != nil {
-		runErr = fmt.Errorf("%s", sanitize(runErr.Error(), opts.NewPassword))
-	}
+	status, code, runErr := classifyCommandOutput(ctx, OperationKeyPasswd, waitErr, stdout, stderr, secrets...)
+	runErr = sanitizeError(runErr, secrets...)
 	result := &KeyPasswdResult{CommandResult: CommandResult{
 		RunID:     runID,
 		Operation: OperationKeyPasswd,
 		Status:    status,
 		ExitCode:  code,
-		Output:    sanitize(sanitize(joinOutput(stdout, stderr), repo.Password), opts.NewPassword),
-		Warnings:  sanitizeWarnings(warningsFromStderr(stderr, repo.Password), opts.NewPassword),
+		Output:    sanitizeSecrets(joinOutput(stdout, stderr), secrets...),
+		Warnings:  sanitizeWarnings(warningsFromStderr(stderr, secrets...), secrets...),
 	}}
 	r.finishRun(repo, &result.CommandResult, "", runErr)
 	return result, runErr
@@ -404,6 +417,7 @@ func (r *Runner) Restore(ctx context.Context, repo Repository, opts RestoreOptio
 	}
 	defer release()
 
+	secrets := r.secretValues(repo)
 	args := []string{"restore", "--json", "--target", opts.Target}
 	if opts.Verify {
 		args = append(args, "--verify")
@@ -423,15 +437,15 @@ func (r *Runner) Restore(ctx context.Context, repo Repository, opts RestoreOptio
 
 	cmd := r.newCommand(ctx, repo, args)
 	stdout, stderr, waitErr := runCaptured(cmd)
-	status, code, runErr := classifyCommandOutput(ctx, OperationRestore, waitErr, stdout, stderr, repo.Password)
+	status, code, runErr := classifyCommandOutput(ctx, OperationRestore, waitErr, stdout, stderr, secrets...)
 
 	result := &RestoreResult{CommandResult: CommandResult{
 		RunID:     runID,
 		Operation: OperationRestore,
 		Status:    status,
 		ExitCode:  code,
-		Output:    sanitize(strings.TrimSpace(stdout), repo.Password),
-		Warnings:  warningsFromStderr(stderr, repo.Password),
+		Output:    sanitizeSecrets(strings.TrimSpace(stdout), secrets...),
+		Warnings:  warningsFromStderr(stderr, secrets...),
 	}, SnapshotID: opts.SnapshotID}
 
 	if waitErr == nil || status == StatusCompletedWithWarnings {
@@ -442,6 +456,7 @@ func (r *Runner) Restore(ctx context.Context, repo Repository, opts RestoreOptio
 			result.Summary = summary
 		}
 	}
+	runErr = sanitizeError(runErr, secrets...)
 	r.finishRun(repo, &result.CommandResult, result.SnapshotID, runErr)
 	return result, runErr
 }
@@ -458,6 +473,7 @@ func (r *Runner) Check(ctx context.Context, repo Repository, opts CheckOptions) 
 	}
 	defer release()
 
+	secrets := r.secretValues(repo)
 	args := []string{"check"}
 	if opts.ReadData {
 		args = append(args, "--read-data")
@@ -468,16 +484,17 @@ func (r *Runner) Check(ctx context.Context, repo Repository, opts CheckOptions) 
 
 	cmd := r.newCommand(ctx, repo, args)
 	stdout, stderr, waitErr := runCaptured(cmd)
-	status, code, runErr := classifyCommandOutput(ctx, OperationCheck, waitErr, stdout, stderr, repo.Password)
+	status, code, runErr := classifyCommandOutput(ctx, OperationCheck, waitErr, stdout, stderr, secrets...)
 
 	result := &CheckResult{CommandResult: CommandResult{
 		RunID:     runID,
 		Operation: OperationCheck,
 		Status:    status,
 		ExitCode:  code,
-		Output:    sanitize(joinOutput(stdout, stderr), repo.Password),
-		Warnings:  warningsFromStderr(stderr, repo.Password),
+		Output:    sanitizeSecrets(joinOutput(stdout, stderr), secrets...),
+		Warnings:  warningsFromStderr(stderr, secrets...),
 	}}
+	runErr = sanitizeError(runErr, secrets...)
 	r.finishRun(repo, &result.CommandResult, "", runErr)
 	return result, runErr
 }
@@ -519,6 +536,7 @@ func (r *Runner) Forget(ctx context.Context, target any, options ...ForgetOption
 	}
 	defer release()
 
+	secrets := r.secretValues(repo)
 	args := []string{"forget", "--json"}
 	appendPositiveFlag := func(flag string, value int) {
 		if value > 0 {
@@ -547,13 +565,14 @@ func (r *Runner) Forget(ctx context.Context, target any, options ...ForgetOption
 
 	cmd := r.newCommand(ctx, repo, args)
 	stdout, stderr, waitErr := runCaptured(cmd)
-	status, code, runErr := classifyCommandOutput(ctx, OperationForget, waitErr, stdout, stderr, repo.Password)
+	status, code, runErr := classifyCommandOutput(ctx, OperationForget, waitErr, stdout, stderr, secrets...)
 
 	result := &ForgetResult{CommandResult: CommandResult{
 		RunID: runID, Operation: OperationForget, Status: status, ExitCode: code,
-		Output:   sanitize(joinOutput(stdout, stderr), repo.Password),
-		Warnings: warningsFromStderr(stderr, repo.Password),
+		Output:   sanitizeSecrets(joinOutput(stdout, stderr), secrets...),
+		Warnings: warningsFromStderr(stderr, secrets...),
 	}}
+	runErr = sanitizeError(runErr, secrets...)
 	r.finishRun(repo, &result.CommandResult, "", runErr)
 	return result, runErr
 }
@@ -570,6 +589,7 @@ func (r *Runner) Unlock(ctx context.Context, repo Repository, opts UnlockOptions
 	}
 	defer release()
 
+	secrets := r.secretValues(repo)
 	args := []string{"unlock"}
 	if opts.RemoveAll {
 		args = append(args, "--remove-all")
@@ -577,16 +597,17 @@ func (r *Runner) Unlock(ctx context.Context, repo Repository, opts UnlockOptions
 
 	cmd := r.newCommand(ctx, repo, args)
 	stdout, stderr, waitErr := runCaptured(cmd)
-	status, code, runErr := classifyCommandOutput(ctx, OperationUnlock, waitErr, stdout, stderr, repo.Password)
+	status, code, runErr := classifyCommandOutput(ctx, OperationUnlock, waitErr, stdout, stderr, secrets...)
 
 	result := &UnlockResult{CommandResult: CommandResult{
 		RunID:     runID,
 		Operation: OperationUnlock,
 		Status:    status,
 		ExitCode:  code,
-		Output:    sanitize(joinOutput(stdout, stderr), repo.Password),
-		Warnings:  warningsFromStderr(stderr, repo.Password),
+		Output:    sanitizeSecrets(joinOutput(stdout, stderr), secrets...),
+		Warnings:  warningsFromStderr(stderr, secrets...),
 	}}
+	runErr = sanitizeError(runErr, secrets...)
 	r.finishRun(repo, &result.CommandResult, "", runErr)
 	return result, runErr
 }
@@ -597,6 +618,7 @@ func (r *Runner) startRun(ctx context.Context, repo Repository, op Operation, re
 		runID = newRunID()
 	}
 	release := func() {}
+	secrets := r.secretValues(repo)
 
 	if serialize && r.locker != nil {
 		rel, err := r.locker.Acquire(ctx, repo.lockKey())
@@ -607,8 +629,8 @@ func (r *Runner) startRun(ctx context.Context, repo Repository, op Operation, re
 				Operation:  op,
 				Type:       EventRunFailed,
 				Status:     StatusFailed,
-				Error:      sanitize(fmt.Errorf("%s: %w", op, err).Error(), repo.Password),
-			})
+				Error:      sanitizeSecrets(fmt.Errorf("%s: %w", op, err).Error(), secrets...),
+			}, secrets...)
 			return runID, nil, fmt.Errorf("%s: %w", op, err)
 		}
 		release = rel
@@ -620,11 +642,12 @@ func (r *Runner) startRun(ctx context.Context, repo Repository, op Operation, re
 		Operation:  op,
 		Type:       EventRunStarted,
 		Message:    string(op) + " started",
-	})
+	}, secrets...)
 	return runID, release, nil
 }
 
 func (r *Runner) finishRun(repo Repository, result *CommandResult, snapshotID string, runErr error) {
+	secrets := r.secretValues(repo)
 	ev := Event{
 		RunID:      result.RunID,
 		Repository: repo.safeLocation(),
@@ -632,11 +655,11 @@ func (r *Runner) finishRun(repo Repository, result *CommandResult, snapshotID st
 		Status:     result.Status,
 		ExitCode:   result.ExitCode,
 		SnapshotID: snapshotID,
-		Warnings:   sanitizeWarnings(result.Warnings, repo.Password),
+		Warnings:   sanitizeWarnings(result.Warnings, secrets...),
 	}
 	if runErr != nil {
 		ev.Type = EventRunFailed
-		ev.Error = sanitize(runErr.Error(), repo.Password)
+		ev.Error = sanitizeSecrets(runErr.Error(), secrets...)
 	} else {
 		ev.Type = EventRunCompleted
 		if result.Status == StatusCompletedWithWarnings {
@@ -645,10 +668,11 @@ func (r *Runner) finishRun(repo Repository, result *CommandResult, snapshotID st
 			ev.Message = "completed"
 		}
 	}
-	r.publishEvent(ev)
+	r.publishEvent(ev, secrets...)
 }
 
-func (r *Runner) publishEvent(ev Event) {
+func (r *Runner) publishEvent(ev Event, secrets ...string) {
+	ev = sanitizeEvent(ev, secrets...)
 	if r.bus != nil {
 		r.bus.Publish(ev)
 	}
@@ -738,11 +762,11 @@ func stopCommandAndDrain(cmd *exec.Cmd, stdout io.ReadCloser) {
 	_ = stdout.Close()
 }
 
-func classifyCommand(ctx context.Context, op Operation, waitErr error, stderr, password string) (Status, int, error) {
-	return classifyCommandOutput(ctx, op, waitErr, "", stderr, password)
+func classifyCommand(ctx context.Context, op Operation, waitErr error, stderr string, secrets ...string) (Status, int, error) {
+	return classifyCommandOutput(ctx, op, waitErr, "", stderr, secrets...)
 }
 
-func classifyCommandOutput(ctx context.Context, op Operation, waitErr error, stdout, stderr, password string) (Status, int, error) {
+func classifyCommandOutput(ctx context.Context, op Operation, waitErr error, stdout, stderr string, secrets ...string) (Status, int, error) {
 	if waitErr == nil {
 		return StatusCompleted, 0, nil
 	}
@@ -750,8 +774,8 @@ func classifyCommandOutput(ctx context.Context, op Operation, waitErr error, std
 		return StatusFailed, exitCode(waitErr), fmt.Errorf("restic %s canceled: %w", op, ctxErr)
 	}
 	code := exitCode(waitErr)
-	sanitizedStderr := sanitize(stderr, password)
-	combined := sanitize(joinOutput(stdout, stderr), password)
+	sanitizedStderr := sanitizeSecrets(stderr, secrets...)
+	combined := sanitizeSecrets(joinOutput(stdout, stderr), secrets...)
 	if code == 11 || IsExternalLockOutput(combined) {
 		return StatusFailed, code, &ExternalLockError{
 			Operation: op,
@@ -772,7 +796,7 @@ func classifyCommandOutput(ctx context.Context, op Operation, waitErr error, std
 	return StatusFailed, -1, &StartError{
 		Operation: op,
 		Err:       waitErr,
-		Message:   sanitize(waitErr.Error(), password),
+		Message:   sanitizeSecrets(waitErr.Error(), secrets...),
 	}
 }
 
@@ -860,32 +884,43 @@ func joinOutput(stdout, stderr string) string {
 }
 
 func sanitize(text, password string) string {
-	if text == "" || password == "" {
-		return text
-	}
-	return strings.ReplaceAll(text, password, "***")
+	return sanitizeSecrets(text, password)
 }
 
-func sanitizeWarnings(warnings []Warning, password string) []Warning {
+func sanitizeSecrets(text string, secrets ...string) string {
+	if text == "" {
+		return text
+	}
+	out := text
+	for _, secret := range secrets {
+		if secret == "" {
+			continue
+		}
+		out = strings.ReplaceAll(out, secret, "***")
+	}
+	return out
+}
+
+func sanitizeWarnings(warnings []Warning, secrets ...string) []Warning {
 	if len(warnings) == 0 {
 		return warnings
 	}
 	out := make([]Warning, len(warnings))
 	for i, w := range warnings {
-		w.Message = sanitize(w.Message, password)
-		w.During = sanitize(w.During, password)
-		w.Item = sanitize(w.Item, password)
+		w.Message = sanitizeSecrets(w.Message, secrets...)
+		w.During = sanitizeSecrets(w.During, secrets...)
+		w.Item = sanitizeSecrets(w.Item, secrets...)
 		out[i] = w
 	}
 	return out
 }
 
-func warningsFromStderr(stderr, password string) []Warning {
+func warningsFromStderr(stderr string, secrets ...string) []Warning {
 	if strings.TrimSpace(stderr) == "" {
 		return nil
 	}
 	var warnings []Warning
-	for _, line := range strings.Split(sanitize(stderr, password), "\n") {
+	for _, line := range strings.Split(sanitizeSecrets(stderr, secrets...), "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" {
 			continue
@@ -893,6 +928,101 @@ func warningsFromStderr(stderr, password string) []Warning {
 		warnings = append(warnings, Warning{Message: line, Source: "stderr"})
 	}
 	return warnings
+}
+
+// collectSecretValues returns every non-empty secret value carried by the
+// repository password and sensitive environment entries. It never logs them.
+func collectSecretValues(password string, env []string) []string {
+	values := make([]string, 0, 2)
+	seen := make(map[string]struct{}, 2)
+	add := func(value string) {
+		if value == "" {
+			return
+		}
+		if _, ok := seen[value]; ok {
+			return
+		}
+		seen[value] = struct{}{}
+		values = append(values, value)
+	}
+	add(password)
+	for _, entry := range env {
+		key, value, ok := strings.Cut(entry, "=")
+		if !ok || value == "" {
+			continue
+		}
+		if isSensitiveEnvKey(strings.TrimSpace(key)) {
+			add(value)
+		}
+	}
+	return values
+}
+
+func isSensitiveEnvKey(key string) bool {
+	upper := strings.ToUpper(strings.TrimSpace(key))
+	switch upper {
+	case "RESTIC_PASSWORD", "RESTIC_PASSWORD_FILE", "RESTIC_PASSWORD_COMMAND", "RESTIC_REST_PASSWORD":
+		return true
+	}
+	return strings.HasSuffix(upper, "_PASSWORD") ||
+		strings.HasSuffix(upper, "_SECRET") ||
+		strings.HasSuffix(upper, "_TOKEN")
+}
+
+func repositorySecretValues(repo Repository) []string {
+	return collectSecretValues(repo.Password, repo.Env)
+}
+
+func (r *Runner) secretValues(repo Repository) []string {
+	var env []string
+	if r != nil {
+		env = append(env, r.env...)
+	}
+	env = append(env, repo.Env...)
+	return collectSecretValues(repo.Password, env)
+}
+
+type sanitizedError struct {
+	msg   string
+	cause error
+}
+
+func (e *sanitizedError) Error() string { return e.msg }
+func (e *sanitizedError) Unwrap() error { return e.cause }
+
+func sanitizeError(err error, secrets ...string) error {
+	if err == nil {
+		return nil
+	}
+	clean := sanitizeSecrets(err.Error(), secrets...)
+	if clean == err.Error() {
+		return err
+	}
+	return &sanitizedError{msg: clean, cause: err}
+}
+
+func sanitizeEvent(ev Event, secrets ...string) Event {
+	ev.Repository = sanitizeSecrets(ev.Repository, secrets...)
+	ev.Message = sanitizeSecrets(ev.Message, secrets...)
+	ev.SnapshotID = sanitizeSecrets(ev.SnapshotID, secrets...)
+	ev.StepID = sanitizeSecrets(ev.StepID, secrets...)
+	ev.Actor = sanitizeSecrets(ev.Actor, secrets...)
+	ev.Error = sanitizeSecrets(ev.Error, secrets...)
+	ev.Warnings = sanitizeWarnings(ev.Warnings, secrets...)
+	if ev.Progress != nil {
+		progress := *ev.Progress
+		progress.CurrentFiles = append([]string(nil), ev.Progress.CurrentFiles...)
+		for i := range progress.CurrentFiles {
+			progress.CurrentFiles[i] = sanitizeSecrets(progress.CurrentFiles[i], secrets...)
+		}
+		ev.Progress = &progress
+	}
+	if ev.Summary != nil {
+		summary := *ev.Summary
+		summary.SnapshotID = sanitizeSecrets(summary.SnapshotID, secrets...)
+		ev.Summary = &summary
+	}
+	return ev
 }
 
 func newRunID() string {
@@ -915,7 +1045,7 @@ func (r Repository) lockKey() string {
 }
 
 func (r Repository) safeLocation() string {
-	return sanitize(r.Location, r.Password)
+	return sanitizeSecrets(r.Location, repositorySecretValues(r)...)
 }
 
 type backupMessage struct {
@@ -985,11 +1115,11 @@ func (m backupMessage) summary() BackupSummary {
 	}
 }
 
-func (m backupMessage) warning(password string) Warning {
+func (m backupMessage) warning(secrets ...string) Warning {
 	return Warning{
-		Message: sanitize(m.errorMessage(), password),
-		During:  sanitize(m.During, password),
-		Item:    sanitize(m.Item, password),
+		Message: sanitizeSecrets(m.errorMessage(), secrets...),
+		During:  sanitizeSecrets(m.During, secrets...),
+		Item:    sanitizeSecrets(m.Item, secrets...),
 		Source:  "restic_json",
 	}
 }

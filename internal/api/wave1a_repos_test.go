@@ -445,4 +445,57 @@ rest_password: x
 	if rec := env.request(http.MethodPost, "/api/v1/repos/yaml", map[string]any{"yaml": localYAML}); rec.Code != http.StatusBadRequest {
 		t.Fatalf("local YAML rest auth status = %d, want 400: %s", rec.Code, rec.Body.String())
 	}
+	// REST credential fields without rest_auth_enabled: true are rejected.
+	missingFlagYAML := `version: 1
+name: rest-flag-missing
+type: rest
+location: https://restic.example.com/flag
+password: ` + repoPass + `
+rest_username: flag-user
+rest_password: ` + restPass + `
+`
+	if rec := env.request(http.MethodPost, "/api/v1/repos/yaml", map[string]any{"yaml": missingFlagYAML}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("rest creds without rest_auth_enabled status = %d, want 400: %s", rec.Code, rec.Body.String())
+	}
+	// Update YAML with rest credentials but no rest_auth_enabled is rejected too.
+	updateMissingFlagYAML := `version: 1
+name: rest-yaml-renamed
+type: rest
+location: https://restic.example.com/yaml
+rest_username: flag-user
+rest_password: ` + restPass + `
+`
+	if rec := env.request(http.MethodPut, "/api/v1/repos/"+body.ID+"/yaml", map[string]any{"yaml": updateMissingFlagYAML}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("update rest creds without rest_auth_enabled status = %d, want 400: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestWave1AImplUpdateRepositoryYAMLLocalLocationLocked(t *testing.T) {
+	env := newTestEnv(t)
+	existingLocation := "/srv/restic/yaml-local-lock"
+	repository := env.createRepositoryViaStore("yaml-local-lock", existingLocation, "p")
+	moveYAML := `version: 1
+name: yaml-local-lock
+type: local
+location: /srv/restic/yaml-local-moved
+`
+	rec := env.request(http.MethodPut, "/api/v1/repos/"+repository.ID+"/yaml", map[string]any{"yaml": moveYAML})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("YAML local location change status = %d, want 400: %s", rec.Code, rec.Body.String())
+	}
+	stored, err := env.store.GetRepository(t.Context(), repository.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Location != existingLocation {
+		t.Fatalf("YAML rejected move still changed location: %q", stored.Location)
+	}
+	sameYAML := `version: 1
+name: yaml-local-lock
+type: local
+location: /srv/restic//yaml-local-lock/
+`
+	if rec := env.request(http.MethodPut, "/api/v1/repos/"+repository.ID+"/yaml", map[string]any{"yaml": sameYAML}); rec.Code != http.StatusOK {
+		t.Fatalf("YAML same normalized local location status = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
 }

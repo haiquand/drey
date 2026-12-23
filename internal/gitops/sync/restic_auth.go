@@ -31,6 +31,9 @@ func resolveRepositoryRestAuth(ctx context.Context, st *store.Store, resolver de
 		return repositoryRestAuth{}, nil
 	}
 	if !spec.RestAuthEnabled {
+		if strings.TrimSpace(spec.RestUsername) != "" || spec.RestPassword != "" {
+			return repositoryRestAuth{}, fmt.Errorf("%w: repository %q rest_username/rest_password require rest_auth_enabled: true", ErrValidation, spec.Name)
+		}
 		return repositoryRestAuth{}, nil
 	}
 	username := strings.TrimSpace(spec.RestUsername)
