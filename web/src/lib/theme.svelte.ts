@@ -1,3 +1,5 @@
+export type ThemeMode = 'light' | 'dark' | 'system';
+
 const THEME_KEY = 'drey.theme';
 
 function prefersDark(): boolean {
@@ -40,16 +42,31 @@ function applyClass(dark: boolean): void {
 
 class ThemeStore {
 	dark = $state(false);
+	mode = $state<ThemeMode>('system');
 
 	init(): void {
 		if (typeof window === 'undefined') return;
 		const stored = readStoredTheme();
-		this.dark = stored ? stored === 'dark' : prefersDark();
+		if (stored === 'dark' || stored === 'light') {
+			this.mode = stored;
+			this.dark = stored === 'dark';
+		} else {
+			this.mode = 'system';
+			this.dark = prefersDark();
+		}
+		this.apply();
+	}
+
+	setMode(mode: ThemeMode): void {
+		if (mode !== 'light' && mode !== 'dark' && mode !== 'system') mode = 'system';
+		this.mode = mode;
+		this.dark = mode === 'dark' ? true : mode === 'light' ? false : prefersDark();
 		this.apply();
 	}
 
 	toggle(): void {
 		this.dark = !this.dark;
+		this.mode = this.dark ? 'dark' : 'light';
 		this.apply();
 	}
 

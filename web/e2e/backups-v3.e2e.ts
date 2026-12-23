@@ -102,6 +102,9 @@ test.describe.serial('Owner auth setup and login flow', () => {
 		await expect(page.getByRole('heading', { name: 'Overview', level: 1 })).toBeVisible();
 		await page.locator('button').filter({ hasText: OWNER_USERNAME }).last().click();
 		await page.getByRole('menuitem', { name: 'Log out', exact: true }).click();
+		const logoutDialog = page.locator('[data-slot="alert-dialog-content"]');
+		await expect(logoutDialog).toBeVisible();
+		await logoutDialog.getByRole('button', { name: 'Log out', exact: true }).click();
 		await expect(page).toHaveURL(/\/login$/);
 
 		// Logout is awaited: reload stays on /login, cookie is gone, and the old

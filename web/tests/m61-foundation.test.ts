@@ -8,6 +8,11 @@ import layoutSource from '../src/routes/+layout.svelte?raw';
 import setupPageSource from '../src/routes/setup/+page.svelte?raw';
 import loginPageSource from '../src/routes/login/+page.svelte?raw';
 import settingsPageSource from '../src/routes/settings/+page.svelte?raw';
+import preferencesTabSource from '../src/routes/settings/PreferencesTab.svelte?raw';
+import systemTabSource from '../src/routes/settings/SystemTab.svelte?raw';
+import notificationsTabSource from '../src/routes/settings/NotificationsTab.svelte?raw';
+import accountTabSource from '../src/routes/settings/AccountTab.svelte?raw';
+import credentialsTabSource from '../src/routes/settings/CredentialsTab.svelte?raw';
 import backupsListSource from '../src/routes/backups/+page.svelte?raw';
 import backupDetailSource from '../src/routes/backups/[id]/+page.svelte?raw';
 import backupEditorSource from '../src/lib/components/backups/BackupEditor.svelte?raw';
@@ -22,21 +27,34 @@ import { translate } from '../src/lib/i18n/index.svelte';
 const appCss = readFileSync(fileURLToPath(new URL('../src/app.css', import.meta.url)), 'utf8');
 
 describe('M6.1 shell, tokens and toast foundation', () => {
-	it('renders a 240px sidebar with exactly the six approved nav items and no version', () => {
+	it('renders a 240px sidebar with the approved four-group nav and no version', () => {
 		expect(appShellSource).toContain('--sidebar-width: 240px');
-		for (const href of ['/', '/backups', '/snapshots', '/sources', '/repositories', '/settings']) {
+		for (const href of [
+			'/',
+			'/backups',
+			'/jobs',
+			'/snapshots',
+			'/activity',
+			'/sources',
+			'/repositories',
+			'/agents',
+			'/gitops',
+			'/settings'
+		]) {
 			expect(appShellSource).toContain(`href: '${href}'`);
 		}
-		for (const banned of ['/agents', '/jobs', '/hooks', '/runs', '/syncs']) {
+		for (const banned of ['/hooks', '/runs', '/syncs']) {
 			expect(appShellSource).not.toContain(`href: '${banned}'`);
 		}
 		expect(appShellSource).toContain("nav.groups.operations");
 		expect(appShellSource).toContain("nav.groups.resources");
+		expect(appShellSource).toContain("nav.groups.automation");
 		expect(appShellSource).toContain("nav.groups.system");
 		expect(appShellSource).not.toContain('version');
 		expect(appShellSource).toContain('ChevronUpIcon');
 		expect(appShellSource.match(/<DropdownMenu\.Item/g)?.length).toBe(1);
 		expect(appShellSource).toContain("nav.logOut");
+		expect(appShellSource).toContain('LogoutConfirmDialog');
 		expect(appShellSource).toContain('max-w-[1360px]');
 		expect(appShellSource).toContain('rounded-full');
 	});
@@ -133,11 +151,23 @@ describe('Auth UI contracts', () => {
 		expect(authErrorText(null, (key) => translate('en', key))).toBe('');
 	});
 
-	it('exposes version, language and theme controls on the lightweight settings page', () => {
-		expect(settingsPageSource).toContain('settings.system.version');
-		expect(settingsPageSource).toContain('LanguageToggle');
-		expect(settingsPageSource).toContain('ThemeToggle');
-		expect(settingsPageSource).toContain('api.getState');
+	it('renders the five-tab Settings suite with typed controls and shared preferences', () => {
+		expect(settingsPageSource).toContain('createSettingsApi');
+		expect(settingsPageSource).toContain('preferences.load');
+		expect(settingsPageSource).toContain('PreferencesTab');
+		expect(settingsPageSource).toContain('SystemTab');
+		expect(settingsPageSource).toContain('NotificationsTab');
+		expect(settingsPageSource).toContain('AccountTab');
+		expect(settingsPageSource).toContain('CredentialsTab');
+		expect(settingsPageSource).toContain('getState');
+		expect(preferencesTabSource).toContain('listTimezones');
+		expect(preferencesTabSource).toContain('preferences.update');
+		expect(systemTabSource).toContain('beforeNavigate');
+		expect(systemTabSource).toContain('max_concurrent_backups_env_locked');
+		expect(notificationsTabSource).toContain('buildNotificationUpdate');
+		expect(accountTabSource).toContain('validatePasswordChange');
+		expect(credentialsTabSource).toContain('validateSopsAgeKey');
+		expect(credentialsTabSource).toContain('canDeleteProvider');
 	});
 });
 
@@ -149,7 +179,12 @@ describe('M6.1 Do-Not hard rules on new surfaces', () => {
 		backupEditorSource,
 		setupPageSource,
 		loginPageSource,
-		settingsPageSource
+		settingsPageSource,
+		preferencesTabSource,
+		systemTabSource,
+		notificationsTabSource,
+		accountTabSource,
+		credentialsTabSource
 	};
 
 	it('never uses the banned "Backup jobs" term or multi-user role badges', () => {

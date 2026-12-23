@@ -42,6 +42,7 @@ import {
 	parseConflictBackupNames,
 	parseExcludeLines,
 	parseSourceList,
+	previewToggleAction,
 	selectedSource,
 	sortSources,
 	sourceDraftToPayload,
@@ -728,6 +729,32 @@ describe('Source FileTree cascading selection', () => {
 	});
 });
 
+describe('source preview lazy loading (#169)', () => {
+	it('decides collapse, cache-hit expand and lazy load actions', () => {
+		expect(previewToggleAction('/srv/data', new Set(['/srv/data']), {})).toBe('collapse');
+		expect(previewToggleAction('/srv/data', new Set(), { '/srv/data': [] })).toBe('expand');
+		expect(previewToggleAction('/srv/data', new Set(), {})).toBe('load');
+	});
+
+	it('clears stale tree loading state in collapse and cache-hit branches', () => {
+		const body = sourceDetailSource.slice(
+			sourceDetailSource.indexOf('async function togglePreview'),
+			sourceDetailSource.indexOf('async function copyYaml')
+		);
+		expect(body).toContain('previewToggleAction');
+		expect(body).toContain("if (action === 'collapse')");
+		expect(body).toContain("if (action === 'expand')");
+		const collapseBranch = body.slice(
+			body.indexOf("if (action === 'collapse')"),
+			body.indexOf("if (action === 'expand')")
+		);
+		expect(collapseBranch).toContain('treeLoadingPath = null;');
+		const expandBranch = body.slice(body.indexOf("if (action === 'expand')"));
+		expect(expandBranch).toContain('treeLoadingPath = null;');
+		expect(sourceDetailSource).toContain('treeLoadingPath = null;');
+	});
+});
+
 describe('sources UI source contracts', () => {
 	it('keeps Sources in the six-item AppShell navigation', () => {
 		expect(appShellSource).toContain("href: '/sources'");
@@ -809,6 +836,11 @@ describe('sources UI source contracts', () => {
 		expect(sourceEditorSource).toContain('sources.config.action.invalidExcludes');
 		expect(sourceEditorSource).toContain('validation.excludesError');
 		expect(sourceEditorSource).toContain('validation.pathsError');
+		expect(sourceEditorSource).toContain('pathsTouched');
+		expect(sourceEditorSource).toContain('saveAttempted');
+		expect(sourceEditorSource).toContain(
+			"validation.pathsError && (mode === 'config' || pathsTouched || saveAttempted)"
+		);
 		expect(sourceEditorSource).toContain('excludeErrorText');
 		expect(sourceEditorSource).toContain('pathErrorText');
 		expect(sourceEditorSource).toContain('sources.errors.pathRequired');

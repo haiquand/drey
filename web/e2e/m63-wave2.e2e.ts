@@ -691,7 +691,7 @@ test.describe.serial('M6.3 Wave 2 integration', () => {
 		expect(tokenCreateResponse.status()).toBe(201);
 		const createdToken = (await tokenCreateResponse.json()) as RepositoryTokenPayload;
 		expect(createdToken.token).toMatch(/^drey_rp_/);
-		expect(createdToken.masked).toMatch(/^drey_rp_••••[A-Za-z0-9]{4}$/);
+		expect(createdToken.masked).toMatch(/^drey_rp_••••[A-Za-z0-9_-]{4}$/);
 		await expect(
 			page.getByText('Copy this token now. Once closed, you will not be able to view it again.', {
 				exact: true

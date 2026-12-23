@@ -477,6 +477,19 @@ export function treeAncestorPaths(path: string): string[] {
 	return ancestors;
 }
 
+export type PreviewToggleAction = 'collapse' | 'expand' | 'load';
+
+/** Decides how a directory-preview click should update the lazy tree. */
+export function previewToggleAction(
+	path: string,
+	expandedPaths: ReadonlySet<string>,
+	childrenByPath: Readonly<Record<string, unknown>>
+): PreviewToggleAction {
+	if (expandedPaths.has(path)) return 'collapse';
+	if (childrenByPath[path] !== undefined) return 'expand';
+	return 'load';
+}
+
 export function treeParentPath(path: string): string | null {
 	const canonical = canonicalTreePath(path);
 	if (!canonical || canonical === '/' || canonical === '.') return null;

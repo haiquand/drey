@@ -76,7 +76,7 @@ async function createGitFixture(
 }
 
 test.describe.serial('GitOps Sync UI flow', () => {
-	test('create sync, show one-time webhook secret, plan/apply, lock badge and detach to UI', async ({
+	test('create sync, show one-time webhook secret, plan/apply, lock badge and retired detach guard', async ({
 		page,
 		serverGitOps
 	}) => {
@@ -136,6 +136,7 @@ jobs:
 		});
 
 		await page.goto(`${serverRef.baseURL}/syncs`);
+		await expect(page).toHaveURL(/\/gitops$/);
 		await expect(page.getByRole('heading', { name: 'GitOps Syncs', level: 1 })).toBeVisible();
 
 		await page.getByRole('button', { name: 'Create sync', exact: true }).first().click();
@@ -156,7 +157,7 @@ jobs:
 		expect(createResponse.status()).toBe(201);
 		const created = (await createResponse.json()) as GitSyncCreateResponse;
 		expect(created.id).toBeTruthy();
-		expect(created.webhook_url).toContain(`/hooks/generic/sync/${created.id}`);
+		expect(created.webhook_url).toBe(`/hooks/generic/sync/${syncName}`);
 		expect(created.webhook_secret).toBeTruthy();
 
 		const secretDialog = page.getByRole('dialog').filter({ hasText: 'GitOps sync created' });
@@ -234,32 +235,24 @@ jobs:
 		expect(managedSource).toBeTruthy();
 		expect(managedSource?.managed_by).toBe(`git:${syncName}`);
 
-		await page.getByRole('button', { name: 'Detach to UI', exact: true }).click();
-		const confirmDialog = page.getByRole('dialog').filter({ hasText: 'Detach source to UI' });
-		await expect(confirmDialog).toBeVisible();
-		const detachPromise = page.waitForResponse(
-			(response) =>
-				response.request().method() === 'POST' &&
-				new URL(response.url()).pathname === `/api/v1/sources/${managedSource?.id}/detach`
+		// M6.4 Wave 1A retired the detach endpoints; Git-managed entities stay read-only.
+		const detachResponse = await fetch(
+			`${serverRef.baseURL}/api/v1/sources/${managedSource?.id}/detach`,
+			{
+				method: 'POST',
+				headers: { Cookie: serverRef.sessionCookie ?? '' }
+			}
 		);
-		await confirmDialog.getByRole('button', { name: 'Detach to UI', exact: true }).click();
-		const detachResponse = await detachPromise;
-		expect(detachResponse.status()).toBe(200);
-		await expect(confirmDialog).toBeHidden();
-
-		await expect(page.getByText(`git:${syncName}`, { exact: true })).toHaveCount(0);
-		await expect(editButton).toBeEnabled();
-		// The detached source is still referenced by the GitOps backup, so the
-		// Wave 1B referenced-delete guard keeps Delete disabled until unbound.
-		await expect(deleteButton).toBeDisabled();
-
-		const { status: detachedStatus, data: detachedList } = await apiRequest<SourceListResponse>(
+		expect([404, 405]).toContain(detachResponse.status);
+		const { status: afterStatus, data: afterList } = await apiRequest<SourceListResponse>(
 			serverRef,
 			'GET',
 			'/api/v1/sources'
 		);
-		expect(detachedStatus).toBe(200);
-		const detachedSource = (detachedList.sources ?? []).find((source) => source.name === sourceName);
-		expect(detachedSource?.managed_by).toBe('ui');
+		expect(afterStatus).toBe(200);
+		const stillManagedSource = (afterList.sources ?? []).find((source) => source.name === sourceName);
+		expect(stillManagedSource?.managed_by).toBe(`git:${syncName}`);
+		await expect(editButton).toBeDisabled();
+		await expect(deleteButton).toHaveCount(0);
 	});
 });

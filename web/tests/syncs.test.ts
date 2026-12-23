@@ -1,10 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import appShellSource from '../src/lib/components/AppShell.svelte?raw';
 import overviewPageSource from '../src/routes/+page.svelte?raw';
-import syncFormSource from '../src/routes/syncs/SyncFormDialog.svelte?raw';
-import syncPlanSource from '../src/routes/syncs/SyncPlanDialog.svelte?raw';
-import syncWebhookSecretSource from '../src/routes/syncs/SyncWebhookSecretDialog.svelte?raw';
-import syncPageSource from '../src/routes/syncs/+page.svelte?raw';
+import syncFormSource from '../src/routes/gitops/SyncFormDialog.svelte?raw';
+import syncPlanSource from '../src/routes/gitops/SyncPlanDialog.svelte?raw';
+import syncWebhookSecretSource from '../src/routes/gitops/SyncWebhookSecretDialog.svelte?raw';
+import syncPageSource from '../src/routes/gitops/+page.svelte?raw';
+import syncRedirectSource from '../src/routes/syncs/+page.ts?raw';
 import {
 	applySync,
 	auditStatusMeta,
@@ -512,11 +513,15 @@ describe('sync list and mutation flow', () => {
 });
 
 describe('syncs UI source contracts', () => {
-	it('keeps /syncs as a direct route while the shell nav stays at six items', () => {
+	it('routes GitOps at /gitops with a /syncs redirect while the shell nav uses four groups', () => {
 		expect(appShellSource).not.toContain("href: '/syncs'");
+		expect(appShellSource).toContain("href: '/gitops'");
+		expect(appShellSource).not.toContain("href: '/hooks'");
 		expect(syncPageSource.length).toBeGreaterThan(0);
+		expect(syncRedirectSource).toContain('redirect(307');
+		expect(syncRedirectSource).toContain('/gitops${url.search}${url.hash}');
 		expect(overviewPageSource).toContain('pendingSyncCount');
-		expect(overviewPageSource).toContain("href: '/syncs'");
+		expect(overviewPageSource).toContain("href: '/gitops'");
 	});
 
 	it('keeps the sync form safe for numeric input and routes secrets through one dialog', () => {

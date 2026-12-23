@@ -1,86 +1,136 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import * as Card from '$lib/components/ui/card';
-	import { Badge } from '$lib/components/ui/badge';
-	import { Button } from '$lib/components/ui/button';
-	import LanguageToggle from '$lib/components/LanguageToggle.svelte';
-	import ThemeToggle from '$lib/components/ThemeToggle.svelte';
+	import { page } from '$app/state';
+	import * as Breadcrumb from '$lib/components/ui/breadcrumb';
 	import { i18n } from '$lib/i18n/index.svelte';
-	import { backupsV3Api as api } from '$lib/backups/v3/client';
+	import { cn } from '$lib/utils';
+	import { preferences } from '$lib/preferences.svelte';
+	import { createSettingsApi } from '$lib/settings/client';
+	import PreferencesTab from './PreferencesTab.svelte';
+	import SystemTab from './SystemTab.svelte';
+	import NotificationsTab from './NotificationsTab.svelte';
+	import AccountTab from './AccountTab.svelte';
+	import CredentialsTab from './CredentialsTab.svelte';
 
-	let version = $state('v0.0.1');
-	let loading = $state(true);
+	type SettingsTab = 'preferences' | 'system' | 'notifications' | 'account' | 'credentials';
+	const TABS: SettingsTab[] = ['preferences', 'system', 'notifications', 'account', 'credentials'];
 
-	onMount(async () => {
-		try {
-			const state = await api.getState();
-			if (state.version?.version) version = state.version.version;
-		} catch {
-			// Keep the fallback version label when the control plane is unavailable.
-		} finally {
-			loading = false;
+	const api = createSettingsApi();
+	const queryTab = page.url.searchParams.get('tab');
+	const initialTab: SettingsTab = TABS.includes(queryTab as SettingsTab)
+		? (queryTab as SettingsTab)
+		: 'preferences';
+	let activeTab = $state<SettingsTab>(initialTab);
+
+	const tabLabels: Record<SettingsTab, string> = {
+		get preferences() {
+			return i18n.t('settings.tabs.preferences');
+		},
+		get system() {
+			return i18n.t('settings.tabs.system');
+		},
+		get notifications() {
+			return i18n.t('settings.tabs.notifications');
+		},
+		get account() {
+			return i18n.t('settings.tabs.account');
+		},
+		get credentials() {
+			return i18n.t('settings.tabs.credentials');
 		}
+	};
+
+	const tabDescriptions = $derived<Record<SettingsTab, string>>({
+		preferences: i18n.t('settings.tabs.preferencesDescription'),
+		system: i18n.t('settings.tabs.systemDescription'),
+		notifications: i18n.t('settings.tabs.notificationsDescription'),
+		account: i18n.t('settings.tabs.accountDescription'),
+		credentials: i18n.t('settings.tabs.credentialsDescription')
 	});
+
+	onMount(() => {
+		void (async () => {
+			if (!preferences.loaded) await preferences.load(api);
+			try {
+				const state = await api.getState();
+				if (state.default_timezone) preferences.setServerTimezone(state.default_timezone);
+			} catch {
+				// Non-fatal: timezone display falls back to UTC.
+			}
+		})();
+	});
+
+	function selectTab(tab: SettingsTab): void {
+		activeTab = tab;
+		try {
+			if (typeof window !== 'undefined') {
+				const url = new URL(window.location.href);
+				url.searchParams.set('tab', tab);
+				window.history.replaceState(window.history.state, '', url);
+			}
+		} catch {
+			// URL syncing is best-effort.
+		}
+	}
 </script>
 
 <div class="space-y-6">
+	<Breadcrumb.Root>
+		<Breadcrumb.List>
+			<Breadcrumb.Item>
+				<Breadcrumb.Link href="/settings" class="text-xs">
+					{i18n.t('settings.title')}
+				</Breadcrumb.Link>
+			</Breadcrumb.Item>
+			<Breadcrumb.Separator />
+			<Breadcrumb.Item>
+				<Breadcrumb.Page class="text-xs font-medium">
+					{tabLabels[activeTab]}
+				</Breadcrumb.Page>
+			</Breadcrumb.Item>
+		</Breadcrumb.List>
+	</Breadcrumb.Root>
+
 	<div>
-		<h1 class="text-2xl font-semibold tracking-tight">{i18n.t('settings.title')}</h1>
-		<p class="mt-1 text-sm text-muted-foreground">{i18n.t('settings.subtitle')}</p>
+		<h1 class="text-2xl font-semibold tracking-tight">{tabLabels[activeTab]}</h1>
+		<p class="mt-1.5 text-sm text-muted-foreground">{tabDescriptions[activeTab]}</p>
 	</div>
 
-	<div class="grid grid-cols-1 gap-6 lg:grid-cols-2">
-		<Card.Root>
-			<Card.Header>
-				<Card.Title class="text-sm">{i18n.t('settings.system.title')}</Card.Title>
-			</Card.Header>
-			<Card.Content class="space-y-4">
-				<div class="flex items-center justify-between gap-3">
-					<span class="text-sm text-muted-foreground">
-						{i18n.t('settings.system.version')}
-					</span>
-					<Badge
-						variant="outline"
-						class="rounded-full border-border bg-muted px-3 py-1 font-mono text-xs"
-					>
-						{loading ? '…' : version}
-					</Badge>
-				</div>
-				<p class="text-xs text-muted-foreground">{i18n.t('settings.system.about')}</p>
-			</Card.Content>
-		</Card.Root>
-
-		<Card.Root>
-			<Card.Header>
-				<Card.Title class="text-sm">{i18n.t('settings.preferences.title')}</Card.Title>
-			</Card.Header>
-			<Card.Content class="space-y-5">
-				<div class="flex flex-wrap items-center justify-between gap-3">
-					<div>
-						<p class="text-sm font-medium">{i18n.t('settings.preferences.language')}</p>
-						<p class="text-xs text-muted-foreground">
-							{i18n.t('settings.preferences.languageHint')}
-						</p>
-					</div>
-					<LanguageToggle />
-				</div>
-				<div class="flex flex-wrap items-center justify-between gap-3">
-					<div>
-						<p class="text-sm font-medium">{i18n.t('settings.preferences.theme')}</p>
-						<p class="text-xs text-muted-foreground">
-							{i18n.t('settings.preferences.themeHint')}
-						</p>
-					</div>
-					<ThemeToggle />
-				</div>
-			</Card.Content>
-		</Card.Root>
+	<div class="w-full overflow-x-auto">
+		<div
+			class="inline-flex items-center gap-1 rounded-full border border-border bg-card p-1"
+			role="tablist"
+			aria-label={i18n.t('settings.tabs.label')}
+		>
+			{#each TABS as tab (tab)}
+				{@const active = activeTab === tab}
+				<button
+					type="button"
+					role="tab"
+					aria-selected={active}
+					class={cn(
+						'whitespace-nowrap rounded-full px-4 py-1.5 text-xs font-medium transition-colors',
+						active
+							? 'bg-primary text-primary-foreground shadow-sm'
+							: 'text-muted-foreground hover:bg-muted hover:text-foreground'
+					)}
+					onclick={() => selectTab(tab)}
+				>
+					{tabLabels[tab]}
+				</button>
+			{/each}
+		</div>
 	</div>
 
-	<div class="flex flex-col items-start gap-3 rounded-2xl border border-border bg-card p-6 sm:flex-row sm:items-center sm:justify-between">
-		<p class="text-xs text-muted-foreground">{i18n.t('settings.placeholder.other')}</p>
-		<Button href="/backups" variant="outline" size="sm" class="rounded-full">
-			{i18n.t('settings.placeholder.backToBackups')}
-		</Button>
-	</div>
+	{#if activeTab === 'preferences'}
+		<PreferencesTab {api} />
+	{:else if activeTab === 'system'}
+		<SystemTab {api} />
+	{:else if activeTab === 'notifications'}
+		<NotificationsTab {api} />
+	{:else if activeTab === 'account'}
+		<AccountTab {api} />
+	{:else}
+		<CredentialsTab {api} />
+	{/if}
 </div>

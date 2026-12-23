@@ -11,6 +11,7 @@
 	import { Label } from '$lib/components/ui/label';
 	import * as Alert from '$lib/components/ui/alert';
 	import { auth } from '$lib/auth.svelte';
+	import { preferences } from '$lib/preferences.svelte';
 	import { i18n } from '$lib/i18n/index.svelte';
 	import {
 		authErrorText,
@@ -49,7 +50,12 @@
 		event.preventDefault();
 		submitted = true;
 		if (!canSubmit) return;
-		const ok = await auth.setup(username, password, setupToken);
+		const ok = await auth.setup(
+			username,
+			password,
+			setupToken,
+			preferences.detectInitialPreferences()
+		);
 		if (ok) await goto('/', { replaceState: true });
 	}
 </script>

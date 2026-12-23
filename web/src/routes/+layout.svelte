@@ -2,6 +2,8 @@
 	import '../app.css';
 	import { auth } from '$lib/auth.svelte';
 	import { theme } from '$lib/theme.svelte';
+	import { preferences } from '$lib/preferences.svelte';
+	import { createSettingsApi } from '$lib/settings/client';
 	import { i18n } from '$lib/i18n/index.svelte';
 	import AppShell from '$lib/components/AppShell.svelte';
 	import { Toaster } from '$lib/components/ui/sonner';
@@ -12,6 +14,7 @@
 
 	let { children }: { children: Snippet } = $props();
 	let booting = $state(true);
+	const settingsApi = createSettingsApi();
 
 	const path = $derived(page.url.pathname);
 	const isAuthRoute = $derived(path === '/setup' || path === '/login');
@@ -22,7 +25,9 @@
 			// privacy-restricted browsers; keep it inside the guard so the boot
 			// flag is cleared no matter what.
 			theme.init();
+			preferences.init();
 			await auth.restore();
+			if (auth.authenticated) await preferences.load(settingsApi);
 		} finally {
 			booting = false;
 		}

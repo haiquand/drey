@@ -102,16 +102,27 @@ class AuthStore {
 		}
 	}
 
-	async setup(username: string, password: string, setupToken = ''): Promise<boolean> {
+	async setup(
+		username: string,
+		password: string,
+		setupToken = '',
+		preferences?: components['schemas']['PreferencesRequest']
+	): Promise<boolean> {
 		this.loading = true;
 		this.error = null;
 		try {
-			const body: { username: string; password: string; setup_token?: string } = {
+			const body: {
+				username: string;
+				password: string;
+				setup_token?: string;
+				preferences?: components['schemas']['PreferencesRequest'];
+			} = {
 				username,
 				password
 			};
 			const trimmedSetupToken = setupToken.trim();
 			if (trimmedSetupToken) body.setup_token = trimmedSetupToken;
+			if (preferences) body.preferences = preferences;
 			const session: AuthSession = unwrap(
 				await api.POST('/api/v1/auth/setup', {
 					body
@@ -173,11 +184,15 @@ class AuthStore {
 		}
 	}
 
-	private onUnauthorized(): void {
+	clearSession(): void {
 		this.loading = false;
 		this.authenticated = false;
 		this.username = '';
 		this.error = null;
+	}
+
+	private onUnauthorized(): void {
+		this.clearSession();
 	}
 }
 

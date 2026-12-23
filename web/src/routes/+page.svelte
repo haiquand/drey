@@ -22,7 +22,7 @@
 		{
 			label: 'Pending Syncs',
 			value: overview.stats.pendingSyncCount,
-			href: '/syncs',
+			href: '/gitops',
 			highlight: overview.stats.pendingSyncCount > 0
 		}
 	]);
