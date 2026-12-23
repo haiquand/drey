@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/netip"
 	"strings"
 	"sync"
 	"time"
@@ -76,13 +77,18 @@ func newM3DependenciesWithGitOps(st *store.Store, runner *core.Runner, bus *core
 }
 
 func newM3DependenciesWithGitOpsSecurity(st *store.Store, runner *core.Runner, bus *core.EventBus, restHandler interface{ InvalidateRepository(string) }, setupToken, repoDir string, allowInitNonemptyDir bool, logger *slog.Logger, hub *agenthub.Hub, snapshotCache *core.SnapshotCache, dataDir, publicURL string, hookAllowedHosts hooks.AllowedHosts, browseRoots ...string) (*m3Dependencies, error) {
+	return newM3DependenciesWithGitOpsSecurityAndProxies(st, runner, bus, restHandler, setupToken, repoDir, allowInitNonemptyDir, logger, hub, snapshotCache, dataDir, publicURL, hookAllowedHosts, nil, browseRoots...)
+}
+
+func newM3DependenciesWithGitOpsSecurityAndProxies(st *store.Store, runner *core.Runner, bus *core.EventBus, restHandler interface{ InvalidateRepository(string) }, setupToken, repoDir string, allowInitNonemptyDir bool, logger *slog.Logger, hub *agenthub.Hub, snapshotCache *core.SnapshotCache, dataDir, publicURL string, hookAllowedHosts hooks.AllowedHosts, trustedProxies []netip.Prefix, browseRoots ...string) (*m3Dependencies, error) {
 	if snapshotCache == nil {
 		snapshotCache = core.NewSnapshotCache(core.DefaultSnapshotCacheTTL, time.Now)
 	}
+	hookFailureSink := recordHookFailure(st, bus, logger)
 	dispatcher := hooks.NewDispatcher(st,
 		hooks.WithLogger(logger),
 		hooks.WithAllowedHosts(hookAllowedHosts),
-		hooks.WithAuditSink(recordHookFailure(st, bus, logger)),
+		hooks.WithAuditSink(hookFailureSink),
 	)
 	state := &jobStateAdapter{st: st}
 	approvals := job.NewApprovalManager(job.ApprovalManagerConfig{Events: bus, State: &approvalStateAdapter{st: st}})
@@ -101,7 +107,7 @@ func newM3DependenciesWithGitOpsSecurity(st *store.Store, runner *core.Runner, b
 		Runner:    stepRunner,
 		State:     state,
 		Approvals: approvals,
-		Hooks:     &jobHookAdapter{st: st, dispatcher: dispatcher, logger: logger},
+		Hooks:     &jobHookAdapter{st: st, dispatcher: dispatcher, logger: logger, failureSink: hookFailureSink},
 	})
 	runtime := newJobRuntime(st, engine, approvals)
 	sched, err := scheduler.New(st, runtime, scheduler.WithLogger(logger))
@@ -165,6 +171,7 @@ func newM3DependenciesWithGitOpsSecurity(st *store.Store, runner *core.Runner, b
 		BrowseRoots:          browseRoots,
 		Version:              versionString(),
 		SetupToken:           setupToken,
+		TrustedProxies:       trustedProxies,
 		Logger:               logger,
 	})
 	if err != nil {
@@ -271,21 +278,32 @@ func (r *remoteJobStepRunner) RunStep(ctx context.Context, invocation job.StepIn
 		Excludes:   excludes,
 		Tags:       backup.Tags,
 	})
-	// Persist the sanitized Agent output through the same path as local job
-	// steps. Older agents omit Output, so fall back to the terminal error.
-	logContent := outcome.Output
-	if logContent == "" && outcome.ErrorMsg != "" {
-		logContent = outcome.ErrorMsg
+	// The Hub persists the sanitized log atomically with the terminal run row
+	// (falling back to the sanitized terminal error for older agents), so no
+	// post-return log write is needed here.
+	output := map[string]any{"run_id": legacyRun.ID}
+	if outcome.SnapshotID != "" {
+		output["snapshot_id"] = outcome.SnapshotID
 	}
-	persistJobRunLog(r.st, r.log(), legacyRun.ID, backup.ID, logContent)
+	if outcome.PersistFailed {
+		// The run row is still running for startup recovery. Never mark the
+		// job step completed from an unpersisted outcome.
+		message := strings.TrimSpace(outcome.ErrorMsg)
+		if message == "" {
+			message = "run log persistence failed"
+		} else if !strings.Contains(message, "run log persistence failed") {
+			message = "run log persistence failed: " + message
+		}
+		message = fmt.Sprintf("%s (run_id %s)", message, legacyRun.ID)
+		persistErr := fmt.Errorf("job: run log persistence failed for run %s", legacyRun.ID)
+		r.log().Error("job: remote run log persistence failed",
+			"run_id", legacyRun.ID, "error", outcome.ErrorMsg)
+		return job.StepResult{Status: job.StepFailed, Error: message, Err: persistErr, Output: output}, persistErr
+	}
 	if r.onRunFinalized != nil {
 		if stored, err := r.st.GetRun(ctx, legacyRun.ID); err == nil {
 			r.onRunFinalized(stored)
 		}
-	}
-	output := map[string]any{"run_id": legacyRun.ID}
-	if outcome.SnapshotID != "" {
-		output["snapshot_id"] = outcome.SnapshotID
 	}
 	message := strings.TrimSpace(outcome.ErrorMsg)
 	if runErr != nil && message == "" {
@@ -656,9 +674,10 @@ func (a *approvalStateAdapter) MarkApprovalOutcome(ctx context.Context, request 
 }
 
 type jobHookAdapter struct {
-	st         *store.Store
-	dispatcher *hooks.Dispatcher
-	logger     *slog.Logger
+	st          *store.Store
+	dispatcher  *hooks.Dispatcher
+	logger      *slog.Logger
+	failureSink func(hooks.Event)
 }
 
 func inlineHookRuntimeConfig(ctx context.Context, http job.HookHTTP) (hooks.Config, []byte, error) {
@@ -719,16 +738,18 @@ func (a *jobHookAdapter) Dispatch(ctx context.Context, event job.HookEvent) erro
 		if item.Inline.Enabled != nil && !*item.Inline.Enabled {
 			continue
 		}
-		cfg, secret, err := inlineHookRuntimeConfig(ctx, item.Inline.HTTP)
-		if err != nil {
-			errs = append(errs, err)
-			continue
-		}
 		name := strings.TrimSpace(item.Inline.Name)
 		if name == "" {
 			name = "inline"
 		}
+		cfg, secret, err := inlineHookRuntimeConfig(ctx, item.Inline.HTTP)
+		if err != nil {
+			a.recordInlineFailure(trigger, name, event, err)
+			errs = append(errs, err)
+			continue
+		}
 		if err := a.dispatcher.DispatchConfig(ctx, trigger, name, cfg, secret, payload); err != nil {
+			a.recordInlineFailure(trigger, name, event, err)
 			errs = append(errs, err)
 		}
 	}
@@ -738,6 +759,34 @@ func (a *jobHookAdapter) Dispatch(ctx context.Context, event job.HookEvent) erro
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// recordInlineFailure routes inline hook config/resolve errors through the same
+// warning sink as async dispatcher failures so they are persisted on the job
+// run and published as run warnings instead of being silently dropped by
+// StartJobRun.
+func (a *jobHookAdapter) recordInlineFailure(trigger hooks.Trigger, name string, event job.HookEvent, err error) {
+	if err == nil {
+		return
+	}
+	wrapped := fmt.Errorf("inline hook %q: %w", name, err)
+	failure := hooks.Event{
+		Time:     time.Now().UTC(),
+		HookID:   "inline",
+		HookName: name,
+		Trigger:  trigger,
+		RunID:    event.RunID,
+		Status:   string(event.Status),
+		Err:      wrapped,
+	}
+	if a.failureSink != nil {
+		a.failureSink(failure)
+		return
+	}
+	if a.logger != nil {
+		a.logger.Warn("inline hook failed",
+			"hook_name", name, "trigger", string(trigger), "run_id", event.RunID, "error", wrapped)
+	}
 }
 
 func hookTriggerFor(trigger job.HookTrigger) (hooks.Trigger, bool) {

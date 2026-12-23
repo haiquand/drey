@@ -164,6 +164,21 @@ func (s *Store) CountRuns(ctx context.Context) (RunCounts, error) {
 // FinishRun closes a running run. Status must be terminal (completed,
 // completed_with_warnings, failed, interrupted or canceled).
 func (s *Store) FinishRun(ctx context.Context, id string, params FinishRunParams) (*Run, error) {
+	return s.finishRun(ctx, id, params, nil)
+}
+
+// FinishRunWithLog closes a running run and stores its complete process log in
+// the same transaction. Callers must sanitize logContent before calling; it is
+// stored verbatim and never truncated. An empty logContent leaves run_logs
+// untouched (no row is created), preserving the unavailable-log behavior for
+// older agents that report no output. If any write fails the whole transition
+// rolls back, so the run stays running for startup recovery instead of becoming
+// terminal without its log.
+func (s *Store) FinishRunWithLog(ctx context.Context, id string, params FinishRunParams, logContent string) (*Run, error) {
+	return s.finishRun(ctx, id, params, &logContent)
+}
+
+func (s *Store) finishRun(ctx context.Context, id string, params FinishRunParams, logContent *string) (*Run, error) {
 	if !params.Status.valid() || !params.Status.Terminal() {
 		return nil, fmt.Errorf("%w: finish requires a terminal run status, got %q",
 			ErrInvalid, string(params.Status))
@@ -172,7 +187,13 @@ func (s *Store) FinishRun(ctx context.Context, id string, params FinishRunParams
 	if err != nil {
 		return nil, err
 	}
-	finishedAt := s.nowMillis()
+	now := s.now()
+	finishedAt := toMillis(now)
+	logCreatedAt := ""
+	writeLog := logContent != nil && *logContent != ""
+	if writeLog {
+		logCreatedAt = formatTextTimestamp(now)
+	}
 	snapshotID := strings.TrimSpace(params.SnapshotID)
 	err = s.inTx(ctx, func(tx *sql.Tx) error {
 		var (
@@ -224,6 +245,18 @@ func (s *Store) FinishRun(ctx context.Context, id string, params FinishRunParams
 				id, string(params.Status), snapshotID, snapshotSize, startedAt, backupID.String, startedAt,
 			); err != nil {
 				return fmt.Errorf("store: update backup summary for run %q: %w", id, classifyError(err))
+			}
+		}
+		if writeLog {
+			sizeBytes := len([]byte(*logContent))
+			if _, err := tx.ExecContext(ctx, `INSERT INTO run_logs (`+runLogColumns+`)
+				VALUES (?, ?, ?, ?)
+				ON CONFLICT(run_id) DO UPDATE SET
+					content = excluded.content,
+					size_bytes = excluded.size_bytes,
+					created_at = excluded.created_at`,
+				id, *logContent, sizeBytes, logCreatedAt); err != nil {
+				return fmt.Errorf("store: put run log %q: %w", id, classifyError(err))
 			}
 		}
 		return nil
@@ -278,20 +311,79 @@ func int64FromJSON(value any) int64 {
 
 // MarkInterruptedRuns marks every run still in running state as interrupted and
 // returns how many rows were updated. It is meant to run at startup to recover
-// from a crash; calling it again is a no-op.
+// from a crash; calling it again is a no-op. The backups summary cache is
+// refreshed in the same transaction using the same started_at guard as
+// FinishRun, so older interrupted runs never clobber a newer run summary.
 func (s *Store) MarkInterruptedRuns(ctx context.Context) (int64, error) {
-	result, err := s.db.ExecContext(ctx, `UPDATE runs
-		SET status = ?, finished_at = ?,
-			error_msg = CASE WHEN length(trim(error_msg)) = 0 THEN ? ELSE error_msg END
-		WHERE status = ?`,
-		string(RunStatusInterrupted), s.nowMillis(), interruptedMessage, string(RunStatusRunning),
-	)
+	var affected int64
+	finishedAt := s.nowMillis()
+	err := s.inTx(ctx, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, `SELECT id, backup_id, snapshot_id, summary_json, started_at
+			FROM runs WHERE status = ? ORDER BY started_at, id`, string(RunStatusRunning))
+		if err != nil {
+			return fmt.Errorf("store: list running runs: %w", classifyError(err))
+		}
+		type runningRun struct {
+			id         string
+			backupID   sql.NullString
+			snapshotID string
+			summary    string
+			startedAt  int64
+		}
+		var running []runningRun
+		for rows.Next() {
+			var run runningRun
+			if err := rows.Scan(&run.id, &run.backupID, &run.snapshotID, &run.summary, &run.startedAt); err != nil {
+				rows.Close()
+				return fmt.Errorf("store: scan running run: %w", err)
+			}
+			running = append(running, run)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return fmt.Errorf("store: list running runs: %w", err)
+		}
+		if err := rows.Close(); err != nil {
+			return fmt.Errorf("store: list running runs: %w", err)
+		}
+		if len(running) == 0 {
+			return nil
+		}
+		result, err := tx.ExecContext(ctx, `UPDATE runs
+			SET status = ?, finished_at = ?,
+				error_msg = CASE WHEN length(trim(error_msg)) = 0 THEN ? ELSE error_msg END
+			WHERE status = ?`,
+			string(RunStatusInterrupted), finishedAt, interruptedMessage, string(RunStatusRunning),
+		)
+		if err != nil {
+			return fmt.Errorf("store: mark interrupted runs: %w", classifyError(err))
+		}
+		affected, err = result.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("store: mark interrupted runs: %w", err)
+		}
+		for _, run := range running {
+			if !run.backupID.Valid {
+				continue
+			}
+			snapshotID := strings.TrimSpace(run.snapshotID)
+			snapshotSize := int64(0)
+			if snapshotID != "" {
+				snapshotSize = summarySnapshotSize(run.summary)
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE backups
+				SET last_run_id = ?, last_run_status = ?, last_snapshot_id = ?, last_snapshot_size = ?, last_run_at = ?
+				WHERE id = ? AND (last_run_at IS NULL OR last_run_at <= ?)`,
+				run.id, string(RunStatusInterrupted), snapshotID, snapshotSize, run.startedAt,
+				run.backupID.String, run.startedAt,
+			); err != nil {
+				return fmt.Errorf("store: update backup summary for interrupted run %q: %w", run.id, classifyError(err))
+			}
+		}
+		return nil
+	})
 	if err != nil {
-		return 0, fmt.Errorf("store: mark interrupted runs: %w", classifyError(err))
-	}
-	affected, err := result.RowsAffected()
-	if err != nil {
-		return 0, fmt.Errorf("store: mark interrupted runs: %w", err)
+		return 0, err
 	}
 	return affected, nil
 }

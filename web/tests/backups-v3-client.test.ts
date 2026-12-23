@@ -276,6 +276,184 @@ describe('Backups V3 real OpenAPI adapter', () => {
 		expect(backup.snapshots).toEqual([]);
 	});
 
+	it('treats repo backup count as unknown when state rejects and only keeps matching snapshots', async () => {
+		const target = {
+			...BASE_BACKUP,
+			last_snapshot_id: '',
+			schedule: { enabled: false, cron_expr: '', timezone: 'UTC', overlap_policy: 'skip' }
+		};
+		installFetch({
+			'GET /api/v1/backups/b1': target,
+			'GET /api/v1/state': () => {
+				throw new Error('state unavailable');
+			},
+			'GET /api/v1/sources': {
+				sources: [{ id: 's1', name: 'Core', paths: ['/data/home'], excludes: [], managed_by: 'ui' }]
+			},
+			'GET /api/v1/agents': { agents: [] },
+			'GET /api/v1/repos': { repositories: [{ id: 'r1', name: 'restic-rest-server' }] },
+			'GET /api/v1/runs?backup_id=b1': { runs: [] },
+			'GET /api/v1/repos/r1/snapshots': {
+				snapshots: [
+					{
+						id: 'snap-matching',
+						short_id: 'match',
+						time: '2026-12-22T10:00:42Z',
+						paths: ['/data/home'],
+						tags: ['other'],
+						is_latest: true
+					},
+					{
+						id: 'snap-sibling',
+						short_id: 'sib',
+						time: '2026-12-21T10:00:00Z',
+						paths: ['/data/sibling'],
+						tags: ['sibling'],
+						is_latest: false
+					}
+				]
+			}
+		});
+		const { api } = await loadClient();
+		const backup = await api.getBackup('b1');
+
+		expect(backup.runs).toEqual([]);
+		expect(backup.snapshots.map((snapshot) => snapshot.id)).toEqual(['snap-matching']);
+		expect(backup.last_snapshot?.id).toBe('snap-matching');
+	});
+
+	it('returns no snapshots when state rejects and the backup has no path/tag metadata', async () => {
+		const target = {
+			...BASE_BACKUP,
+			sources: null,
+			tags: null,
+			last_snapshot_id: '',
+			schedule: { enabled: false, cron_expr: '', timezone: 'UTC', overlap_policy: 'skip' }
+		};
+		installFetch({
+			'GET /api/v1/backups/b1': target,
+			'GET /api/v1/state': () =>
+				json({ title: 'Internal Server Error', detail: 'state down', status: 500 }, 500),
+			'GET /api/v1/sources': { sources: [] },
+			'GET /api/v1/agents': { agents: [] },
+			'GET /api/v1/repos': { repositories: [{ id: 'r1', name: 'restic-rest-server' }] },
+			'GET /api/v1/runs?backup_id=b1': { runs: [] },
+			'GET /api/v1/repos/r1/snapshots': {
+				snapshots: [
+					{
+						id: 'snap-existing',
+						short_id: 'exist',
+						time: '2026-12-22T10:00:42Z',
+						paths: ['/data/home'],
+						tags: ['daily'],
+						is_latest: true
+					}
+				]
+			}
+		});
+		const { api } = await loadClient();
+		const backup = await api.getBackup('b1');
+
+		expect(backup.runs).toEqual([]);
+		expect(backup.snapshots).toEqual([]);
+		expect(backup.last_snapshot).toBeUndefined();
+	});
+
+	it('treats a missing backups list in state as unknown cardinality', async () => {
+		const target = {
+			...BASE_BACKUP,
+			last_snapshot_id: '',
+			schedule: { enabled: false, cron_expr: '', timezone: 'UTC', overlap_policy: 'skip' }
+		};
+		installFetch({
+			'GET /api/v1/backups/b1': target,
+			'GET /api/v1/state': {
+				version: { component: 'drey-server', version: 'v9.9.9' },
+				default_timezone: 'UTC',
+				backups_paused: false,
+				backups: null,
+				repositories: [{ id: 'r1', name: 'restic-rest-server' }],
+				recent_runs: [],
+				snapshot_summaries: []
+			},
+			'GET /api/v1/sources': { sources: [] },
+			'GET /api/v1/agents': { agents: [] },
+			'GET /api/v1/runs?backup_id=b1': { runs: [] },
+			'GET /api/v1/repos/r1/snapshots': {
+				snapshots: [
+					{
+						id: 'snap-matching',
+						short_id: 'match',
+						time: '2026-12-22T10:00:42Z',
+						paths: ['/data/home'],
+						tags: [],
+						is_latest: true
+					},
+					{
+						id: 'snap-sibling',
+						short_id: 'sib',
+						time: '2026-12-21T10:00:00Z',
+						paths: ['/data/sibling'],
+						tags: [],
+						is_latest: false
+					}
+				]
+			}
+		});
+		const { api } = await loadClient();
+		const backup = await api.getBackup('b1');
+
+		expect(backup.snapshots.map((snapshot) => snapshot.id)).toEqual(['snap-matching']);
+	});
+
+	it('attributes all repo snapshots when state confirms a single-backup repository', async () => {
+		const target = {
+			...BASE_BACKUP,
+			last_snapshot_id: '',
+			schedule: { enabled: false, cron_expr: '', timezone: 'UTC', overlap_policy: 'skip' }
+		};
+		installFetch({
+			'GET /api/v1/backups/b1': target,
+			'GET /api/v1/state': {
+				version: { component: 'drey-server', version: 'v9.9.9' },
+				default_timezone: 'UTC',
+				backups_paused: false,
+				backups: [target],
+				repositories: [{ id: 'r1', name: 'restic-rest-server' }],
+				recent_runs: [],
+				snapshot_summaries: []
+			},
+			'GET /api/v1/sources': { sources: [] },
+			'GET /api/v1/agents': { agents: [] },
+			'GET /api/v1/runs?backup_id=b1': { runs: [] },
+			'GET /api/v1/repos/r1/snapshots': {
+				snapshots: [
+					{
+						id: 'snap-new',
+						short_id: 'new',
+						time: '2026-12-22T10:00:42Z',
+						paths: ['/data/other-a'],
+						tags: [],
+						is_latest: true
+					},
+					{
+						id: 'snap-old',
+						short_id: 'old',
+						time: '2026-12-21T10:00:00Z',
+						paths: ['/data/other-b'],
+						tags: [],
+						is_latest: false
+					}
+				]
+			}
+		});
+		const { api } = await loadClient();
+		const backup = await api.getBackup('b1');
+
+		expect(backup.snapshots.map((snapshot) => snapshot.id)).toEqual(['snap-new', 'snap-old']);
+		expect(backup.last_snapshot?.id).toBe('snap-new');
+	});
+
 	it('maps pause/resume and run-log responses', async () => {
 		installFetch({
 			'POST /api/v1/backups/pause-all': {

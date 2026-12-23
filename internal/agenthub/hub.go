@@ -147,18 +147,23 @@ type RunRequest struct {
 
 // RunOutcome is the terminal state persisted for a remote run. Output carries
 // the sanitized restic process log reported by the Agent (empty for older
-// agents that do not send it).
+// agents that do not send it). PersistFailed reports that the terminal state
+// and log could not be committed: the stored run remains running for startup
+// recovery and callers must not treat the remaining outcome fields as a
+// persisted terminal result.
 type RunOutcome struct {
-	Status     store.RunStatus
-	ExitCode   *int
-	SnapshotID string
-	Summary    json.RawMessage
-	Output     string
-	ErrorMsg   string
+	Status        store.RunStatus
+	ExitCode      *int
+	SnapshotID    string
+	Summary       json.RawMessage
+	Output        string
+	ErrorMsg      string
+	PersistFailed bool
 }
 
 type activeRun struct {
 	runID       string
+	backupID    string
 	agentID     string
 	repoID      string
 	operation   string
@@ -853,7 +858,7 @@ func (h *Hub) RunBackup(ctx context.Context, req RunRequest) (RunOutcome, error)
 		}
 		token, issueErr := h.cfg.Ephemeral.Issue(req.RunID, req.AgentID, repository.ID, repository.Name, appendOnly, h.cfg.EphemeralTTL)
 		if issueErr != nil {
-			return h.failUnstartedRun(req, store.RunStatusFailed, "issue ephemeral repository token failed"), issueErr
+			return h.failUnstartedRun(req, store.RunStatusFailed, "issue ephemeral repository token failed", secrets...), issueErr
 		}
 		secrets = append(secrets, token)
 		repoURL = h.localRepoURL(repository.Name)
@@ -862,7 +867,7 @@ func (h *Hub) RunBackup(ctx context.Context, req RunRequest) (RunOutcome, error)
 		repoURL = repository.Location
 	default:
 		err := fmt.Errorf("agenthub: unsupported repository type %q", string(repository.Type))
-		return h.failUnstartedRun(req, store.RunStatusFailed, "unsupported repository type"), err
+		return h.failUnstartedRun(req, store.RunStatusFailed, "unsupported repository type", secrets...), err
 	}
 
 	payload := agentproto.RunDispatchPayload{
@@ -881,18 +886,19 @@ func (h *Hub) RunBackup(ctx context.Context, req RunRequest) (RunOutcome, error)
 		if repoAuth != nil {
 			h.cfg.Ephemeral.RevokeByRun(req.RunID)
 		}
-		return h.failUnstartedRun(req, store.RunStatusFailed, "invalid dispatch payload"), err
+		return h.failUnstartedRun(req, store.RunStatusFailed, "invalid dispatch payload", secrets...), err
 	}
 	frame, err := agentproto.NewFrame(agentproto.FrameRunDispatch, payload)
 	if err != nil {
 		if repoAuth != nil {
 			h.cfg.Ephemeral.RevokeByRun(req.RunID)
 		}
-		return h.failUnstartedRun(req, store.RunStatusFailed, "encode dispatch frame failed"), err
+		return h.failUnstartedRun(req, store.RunStatusFailed, "encode dispatch frame failed", secrets...), err
 	}
 
 	run := &activeRun{
 		runID:       req.RunID,
+		backupID:    strings.TrimSpace(req.BackupID),
 		agentID:     req.AgentID,
 		repoID:      req.RepoID,
 		operation:   req.Operation,
@@ -912,14 +918,14 @@ func (h *Hub) RunBackup(ctx context.Context, req RunRequest) (RunOutcome, error)
 		if repoAuth != nil {
 			h.cfg.Ephemeral.RevokeByRun(req.RunID)
 		}
-		return h.failUnstartedRun(req, store.RunStatusCanceled, "run canceled"), context.Canceled
+		return h.failUnstartedRun(req, store.RunStatusCanceled, "run canceled", secrets...), context.Canceled
 	}
 	if h.closed || h.conns[req.AgentID] != conn {
 		h.mu.Unlock()
 		if repoAuth != nil {
 			h.cfg.Ephemeral.RevokeByRun(req.RunID)
 		}
-		return h.failUnstartedRun(req, store.RunStatusInterrupted, ErrAgentOffline.Error()), ErrAgentOffline
+		return h.failUnstartedRun(req, store.RunStatusInterrupted, ErrAgentOffline.Error(), secrets...), ErrAgentOffline
 	}
 	h.runs[req.RunID] = run
 	delete(h.starting, req.RunID)
@@ -1058,22 +1064,37 @@ func (h *Hub) localRepoURL(repoName string) string {
 	return "/rest/" + repoName + "/"
 }
 
-func (h *Hub) failUnstartedRun(req RunRequest, status store.RunStatus, message string) RunOutcome {
+func (h *Hub) failUnstartedRun(req RunRequest, status store.RunStatus, message string, secrets ...string) RunOutcome {
 	if status == "" {
 		status = store.RunStatusFailed
 	}
+	message = sanitizeSecrets(message, secrets...)
+	outcome := RunOutcome{Status: status, ErrorMsg: message}
 	if req.RunID != "" && h.cfg.Store != nil {
+		logContent := message
+		if strings.TrimSpace(logContent) == "" {
+			logContent = ""
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), defaultPersistTimeout)
-		_, err := h.cfg.Store.FinishRun(ctx, req.RunID, store.FinishRunParams{
+		_, err := h.cfg.Store.FinishRunWithLog(ctx, req.RunID, store.FinishRunParams{
 			Status:   status,
 			ErrorMsg: message,
-		})
+		}, logContent)
 		cancel()
-		if err != nil && !errors.Is(err, store.ErrConflict) && !errors.Is(err, store.ErrNotFound) {
-			h.cfg.Logger.Error("agenthub: persist failed run", "run_id", req.RunID, "error", err)
+		if err != nil {
+			if !errors.Is(err, store.ErrConflict) && !errors.Is(err, store.ErrNotFound) {
+				h.cfg.Logger.Error("agenthub: persist failed run", "run_id", req.RunID, "error", err)
+			}
+			outcome.PersistFailed = true
+			outcome.ErrorMsg = runPersistFailureMessage(err, secrets...)
+		} else if size := len([]byte(logContent)); size > store.RunLogSizeWarnThreshold {
+			h.cfg.Logger.Warn("run log exceeds 256KB threshold",
+				"run_id", req.RunID,
+				"backup_id", strings.TrimSpace(req.BackupID),
+				"bytes", size)
 		}
 	}
-	return RunOutcome{Status: status, ErrorMsg: message}
+	return outcome
 }
 
 // completeRun is idempotent: whichever path (run.result, disconnect cleanup or
@@ -1120,29 +1141,43 @@ func (h *Hub) completeRun(run *activeRun, outcome RunOutcome) RunOutcome {
 			run.lockRelease = nil
 		}
 
-		ctx, cancel := context.WithTimeout(context.Background(), defaultPersistTimeout)
-		// Persist the sanitized run log before closing the terminal run row so
-		// observers that see a terminal status can immediately read its log
-		// (#136). A log write failure never blocks terminal state persistence.
+		// The sanitized log is persisted in the same transaction as the terminal
+		// run row and backup summary, so anyone who observes the terminal status
+		// or event immediately sees the log, and a failed write leaves the run
+		// running for startup recovery (#136).
 		logContent := outcome.Output
 		if strings.TrimSpace(logContent) == "" && strings.TrimSpace(outcome.ErrorMsg) != "" {
 			logContent = outcome.ErrorMsg
 		}
-		if strings.TrimSpace(logContent) != "" {
-			if _, logErr := h.cfg.Store.PutRunLog(ctx, run.runID, logContent); logErr != nil {
-				h.cfg.Logger.Error("agenthub: persist run log", "run_id", run.runID, "error", logErr)
-			}
+		if strings.TrimSpace(logContent) == "" {
+			logContent = ""
 		}
-		_, err := h.cfg.Store.FinishRun(ctx, run.runID, store.FinishRunParams{
+		ctx, cancel := context.WithTimeout(context.Background(), defaultPersistTimeout)
+		_, err := h.cfg.Store.FinishRunWithLog(ctx, run.runID, store.FinishRunParams{
 			Status:     outcome.Status,
 			ExitCode:   cloneIntPtr(outcome.ExitCode),
 			SnapshotID: outcome.SnapshotID,
 			Summary:    outcome.Summary,
 			ErrorMsg:   outcome.ErrorMsg,
-		})
+		}, logContent)
 		cancel()
-		if err != nil && !errors.Is(err, store.ErrConflict) && !errors.Is(err, store.ErrNotFound) {
+		if err != nil {
 			h.cfg.Logger.Error("agenthub: persist run result", "run_id", run.runID, "error", err)
+			// The terminal state and log did not commit: keep the stored run
+			// running for startup recovery, signal the failure explicitly and
+			// close done exactly once so waiting callers never hang. No
+			// terminal event is published for an unpersisted outcome.
+			outcome.PersistFailed = true
+			outcome.ErrorMsg = runPersistFailureMessage(err, run.secrets...)
+			run.outcome = outcome
+			close(run.done)
+			return
+		}
+		if size := len([]byte(logContent)); size > store.RunLogSizeWarnThreshold {
+			h.cfg.Logger.Warn("run log exceeds 256KB threshold",
+				"run_id", run.runID,
+				"backup_id", run.backupID,
+				"bytes", size)
 		}
 
 		if outcome.Status == store.RunStatusCompleted || outcome.Status == store.RunStatusCompletedWithWarnings {
@@ -1469,6 +1504,18 @@ func (h *Hub) Close() {
 	for _, conn := range conns {
 		conn.cleanup("server shutting down")
 	}
+}
+
+// runPersistFailureMessage builds a secret-free error description for a failed
+// terminal run/log persistence transaction.
+func runPersistFailureMessage(err error, secrets ...string) string {
+	message := "run log persistence failed"
+	if err != nil {
+		if detail := strings.TrimSpace(sanitizeSecrets(err.Error(), secrets...)); detail != "" {
+			message += ": " + detail
+		}
+	}
+	return message
 }
 
 func sanitizeSecrets(text string, secrets ...string) string {

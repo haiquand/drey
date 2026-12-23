@@ -302,7 +302,7 @@ func TestResolverEnvPlaintextAndUnsupportedScheme(t *testing.T) {
 		"DREY_SECRET_EMPTY":        "   ",
 		"DREY_MASTER_KEY":          "master-secret",
 		"DREY_MASTER_KEY_FILE":     "/tmp/master-key",
-		"DREY_SETUP_TOKEN":         "setup-secret",
+		"DREY_SETUP_TOKEN":         "setup-secret-token-2026",
 		"SOPS_AGE_KEY":             "age-secret",
 		"DREY_ADMIN_TOKEN":         "admin-secret",
 		"PATH":                     "/usr/bin",

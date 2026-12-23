@@ -112,6 +112,13 @@ func (s *Store) ListOwnerAPITokens(ctx context.Context) ([]OwnerAPIToken, error)
 // VerifyOwnerAPIToken resolves a plaintext drey_pat_ token to its row using a
 // constant-time comparison of the SHA-256 hash. Revoked tokens return
 // ErrTokenRevoked and unknown tokens return ErrTokenInvalid.
+//
+// Legacy audit guard: a PAT whose created_at is strictly before the singleton
+// owner account's created_at could only have been minted during the pre-fix
+// vulnerable build window before setup. Such tokens are treated as revoked
+// (and lazily marked revoked_at best-effort). A token created at or after the
+// owner account timestamp is accepted. When no owner account exists yet the
+// legacy check is skipped; requireAdmin still blocks token routes pre-setup.
 func (s *Store) VerifyOwnerAPIToken(ctx context.Context, plaintext string) (*OwnerAPIToken, error) {
 	sum := sha256.Sum256([]byte(plaintext))
 	computed := hex.EncodeToString(sum[:])
@@ -132,6 +139,16 @@ func (s *Store) VerifyOwnerAPIToken(ctx context.Context, plaintext string) (*Own
 		return nil, ErrTokenInvalid
 	}
 	if token.Revoked() {
+		return nil, fmt.Errorf("store: API token %q: %w", token.ID, ErrTokenRevoked)
+	}
+	owner, err := s.GetOwnerAccount(ctx)
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return nil, fmt.Errorf("store: verify API token owner: %w", err)
+	}
+	if err == nil && token.CreatedAt.Before(owner.CreatedAt) {
+		_, _ = s.db.ExecContext(ctx, `UPDATE owner_api_tokens
+			SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL`,
+			formatTextTimestamp(s.now()), token.ID)
 		return nil, fmt.Errorf("store: API token %q: %w", token.ID, ErrTokenRevoked)
 	}
 	return token, nil

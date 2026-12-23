@@ -128,3 +128,43 @@ func TestUpdateOwnerPasswordRevokesAllSessions(t *testing.T) {
 		t.Fatalf("sessions after password change = %+v, %v", sessions, err)
 	}
 }
+
+func TestVerifyOwnerAPITokenRejectsLegacyPreOwnerToken(t *testing.T) {
+	clock := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	s := openTestStore(t, WithClock(func() time.Time { return clock }))
+	ctx := context.Background()
+
+	legacy, legacyPlain, err := s.CreateOwnerAPIToken(ctx, "legacy")
+	if err != nil {
+		t.Fatalf("CreateOwnerAPIToken(legacy) error = %v", err)
+	}
+	clock = clock.Add(time.Minute)
+	if _, err := s.CreateOwnerAccount(ctx, CreateOwnerAccountParams{Username: "owner", PasswordHash: "hash"}); err != nil {
+		t.Fatalf("CreateOwnerAccount() error = %v", err)
+	}
+	// Equal timestamps are allowed (created at the same instant as the owner).
+	if _, boundaryPlain, err := s.CreateOwnerAPIToken(ctx, "boundary"); err != nil {
+		t.Fatalf("CreateOwnerAPIToken(boundary) error = %v", err)
+	} else if _, err := s.VerifyOwnerAPIToken(ctx, boundaryPlain); err != nil {
+		t.Fatalf("VerifyOwnerAPIToken(boundary) error = %v, want nil", err)
+	}
+	clock = clock.Add(time.Minute)
+	_, afterPlain, err := s.CreateOwnerAPIToken(ctx, "after")
+	if err != nil {
+		t.Fatalf("CreateOwnerAPIToken(after) error = %v", err)
+	}
+
+	if _, err := s.VerifyOwnerAPIToken(ctx, legacyPlain); !errors.Is(err, ErrTokenRevoked) {
+		t.Fatalf("VerifyOwnerAPIToken(legacy) error = %v, want ErrTokenRevoked", err)
+	}
+	stored, err := s.GetOwnerAPIToken(ctx, legacy.ID)
+	if err != nil {
+		t.Fatalf("GetOwnerAPIToken(legacy) error = %v", err)
+	}
+	if stored.RevokedAt == nil {
+		t.Fatal("legacy token was not lazily marked revoked")
+	}
+	if _, err := s.VerifyOwnerAPIToken(ctx, afterPlain); err != nil {
+		t.Fatalf("VerifyOwnerAPIToken(after) error = %v, want nil", err)
+	}
+}

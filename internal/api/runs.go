@@ -106,15 +106,26 @@ func (s *Server) runRemoteBackup(ctx context.Context, cancel context.CancelFunc,
 		Excludes:   backup.Excludes,
 		Tags:       backup.Tags,
 	})
-	// Persist the sanitized process output reported by the Agent through the
-	// same run_logs path as local backups. Older agents omit the field, leaving
-	// the log unavailable. The Hub has already sanitized Output/ErrorMsg with
-	// the repository password and ephemeral repository token.
-	logContent := outcome.Output
-	if logContent == "" && outcome.ErrorMsg != "" {
-		logContent = outcome.ErrorMsg
+	// The Hub already persisted the sanitized log atomically with the terminal
+	// run row (including the sanitized error fallback), so no post-return log
+	// write is needed here.
+	if outcome.PersistFailed {
+		// The synchronous start endpoint already returned 202 Accepted, so the
+		// persistence failure cannot change that HTTP response. Surface it as
+		// an error notification/log instead of treating the attempted outcome
+		// as a terminal success. The stored run remains running for startup
+		// recovery (MarkInterruptedRuns), and no terminal event is published so
+		// SSE subscribers never observe a false terminal transition.
+		message := strings.TrimSpace(outcome.ErrorMsg)
+		if message == "" {
+			message = "run log persistence failed"
+		}
+		s.logger.Error("remote run persistence failed", "run_id", runID, "error", message)
+		notifyCtx, notifyCancel := context.WithTimeout(context.Background(), runPersistTimeout)
+		s.NotifyRunOutcome(notifyCtx, runID, backup.Name, store.RunStatusFailed, message)
+		notifyCancel()
+		return
 	}
-	s.persistRunLog(runID, backup.ID, logContent)
 	if outcome.Status == store.RunStatusCompleted || outcome.Status == store.RunStatusCompletedWithWarnings {
 		s.invalidateSnapshots(backup.RepoID)
 	}

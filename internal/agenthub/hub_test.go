@@ -2,6 +2,7 @@ package agenthub
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"io"
@@ -587,6 +588,169 @@ func TestRunBackupOutcomeCarriesSanitizedLogOutput(t *testing.T) {
 	}
 }
 
+func TestTerminalEventPublishedAfterRunLogPersistedAtomically(t *testing.T) {
+	env := newHubEnv(t)
+	conn := env.connectAgent(env.token)
+	defer conn.CloseNow()
+
+	sub := env.events.SubscribeRun(t.Context(), "", 16)
+	defer sub.Close()
+
+	run := env.createRun(env.agent.ID)
+	done := make(chan RunOutcome, 1)
+	go func() {
+		out, _ := env.hub.RunBackup(context.Background(), RunRequest{
+			RunID: run.ID, AgentID: env.agent.ID, RepoID: env.repo.ID,
+			Operation: "backup", Sources: []string{"/remote/data"},
+		})
+		done <- out
+	}()
+
+	dispatchFrame := env.read(conn, 3*time.Second)
+	if dispatchFrame.Type != agentproto.FrameRunDispatch {
+		t.Fatalf("dispatch frame type = %q", dispatchFrame.Type)
+	}
+	dispatch, err := agentproto.DecodePayload[agentproto.RunDispatchPayload](dispatchFrame)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.write(conn, agentproto.FrameRunResult, agentproto.RunResultPayload{
+		RunID: run.ID, Status: "completed", ExitCode: 0, SnapshotID: "snap-event-log",
+		Output: "atomic-log-line password=super-secret-repo-password token=" + dispatch.RepoAuth.Token,
+	})
+
+	var terminal core.Event
+	deadline := time.After(3 * time.Second)
+	for {
+		select {
+		case ev := <-sub.C():
+			if ev.RunID == run.ID && ev.Type == core.EventRunCompleted {
+				terminal = ev
+				goto gotTerminal
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for terminal event")
+		}
+	}
+gotTerminal:
+	if terminal.SnapshotID != "snap-event-log" {
+		t.Fatalf("terminal event = %+v", terminal)
+	}
+	entry, err := env.store.GetRunLog(context.Background(), run.ID)
+	if err != nil {
+		t.Fatalf("GetRunLog() immediately after terminal event error = %v", err)
+	}
+	if !strings.Contains(entry.Content, "atomic-log-line") || strings.Contains(entry.Content, "super-secret-repo-password") ||
+		strings.Contains(entry.Content, dispatch.RepoAuth.Token) {
+		t.Fatalf("persisted run log = %q", entry.Content)
+	}
+	stored, err := env.store.GetRun(t.Context(), run.ID)
+	if err != nil || stored.Status != store.RunStatusCompleted {
+		t.Fatalf("stored terminal run = %+v, %v", stored, err)
+	}
+	select {
+	case out := <-done:
+		if out.Status != store.RunStatusCompleted {
+			t.Fatalf("outcome = %+v", out)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for RunBackup return")
+	}
+}
+
+func installRunLogInsertFailure(t *testing.T, st *store.Store) {
+	t.Helper()
+	db, err := sql.Open("sqlite", st.Path())
+	if err != nil {
+		t.Fatalf("open trigger connection: %v", err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`CREATE TRIGGER fail_run_log
+		BEFORE INSERT ON run_logs
+		BEGIN
+			SELECT RAISE(ABORT, 'synthetic run log failure');
+		END`); err != nil {
+		t.Fatalf("create failure trigger: %v", err)
+	}
+}
+
+func TestCompleteRunLeavesRunRunningWhenLogInsertFails(t *testing.T) {
+	env := newHubEnv(t)
+	conn := env.connectAgent(env.token)
+	defer conn.CloseNow()
+
+	sub := env.events.SubscribeRun(t.Context(), "", 16)
+	defer sub.Close()
+
+	run := env.createRun(env.agent.ID)
+	installRunLogInsertFailure(t, env.store)
+
+	done := make(chan RunOutcome, 1)
+	go func() {
+		out, _ := env.hub.RunBackup(context.Background(), RunRequest{
+			RunID: run.ID, AgentID: env.agent.ID, RepoID: env.repo.ID,
+			Operation: "backup", Sources: []string{"/remote/data"},
+		})
+		done <- out
+	}()
+	dispatchFrame := env.read(conn, 3*time.Second)
+	if dispatchFrame.Type != agentproto.FrameRunDispatch {
+		t.Fatalf("dispatch frame type = %q", dispatchFrame.Type)
+	}
+	dispatch, err := agentproto.DecodePayload[agentproto.RunDispatchPayload](dispatchFrame)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.write(conn, agentproto.FrameRunResult, agentproto.RunResultPayload{
+		RunID: run.ID, Status: "completed", ExitCode: 0, SnapshotID: "snap-failed-log",
+		Output: "log pending insert failure password=super-secret-repo-password token=" + dispatch.RepoAuth.Token,
+	})
+	var outcome RunOutcome
+	select {
+	case outcome = <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for RunBackup return after persistence failure")
+	}
+	if !outcome.PersistFailed {
+		t.Fatalf("outcome.PersistFailed = false, want true: %+v", outcome)
+	}
+	if !strings.Contains(outcome.ErrorMsg, "run log persistence failed") {
+		t.Fatalf("outcome error = %q, want persistence failure", outcome.ErrorMsg)
+	}
+	if strings.Contains(outcome.ErrorMsg, "super-secret-repo-password") || strings.Contains(outcome.ErrorMsg, dispatch.RepoAuth.Token) {
+		t.Fatalf("outcome error leaked secrets: %q", outcome.ErrorMsg)
+	}
+
+	stored, err := env.store.GetRun(t.Context(), run.ID)
+	if err != nil {
+		t.Fatalf("GetRun() error = %v", err)
+	}
+	if stored.Status != store.RunStatusRunning || stored.FinishedAt != nil || stored.SnapshotID != "" {
+		t.Fatalf("stored run after failed log transaction = %+v, want running", stored)
+	}
+	if _, err := env.store.GetRunLog(t.Context(), run.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("GetRunLog() after rollback error = %v, want ErrNotFound", err)
+	}
+	// No terminal event may be published for a run whose terminal state did
+	// not commit.
+	select {
+	case ev := <-sub.C():
+		if ev.RunID == run.ID && ev.Type == core.EventRunCompleted {
+			t.Fatalf("terminal event published without persisted run/log: %+v", ev)
+		}
+	case <-time.After(150 * time.Millisecond):
+	}
+
+	affected, err := env.store.MarkInterruptedRuns(t.Context())
+	if err != nil || affected != 1 {
+		t.Fatalf("MarkInterruptedRuns() = %d, %v, want 1", affected, err)
+	}
+	recovered, err := env.store.GetRun(t.Context(), run.ID)
+	if err != nil || recovered.Status != store.RunStatusInterrupted {
+		t.Fatalf("recovered run = %+v, %v", recovered, err)
+	}
+}
+
 func TestRemoteRunEventLogsConvergeIntoRunLogsWhenResultOutputOmitted(t *testing.T) {
 	env := newHubEnv(t)
 	conn := env.connectAgent(env.token)
@@ -682,6 +846,19 @@ func TestRemoteRunEventLogsConvergeIntoRunLogsWhenResultOutputOmitted(t *testing
 		}
 		if strings.Contains(entry.Content, dispatchBoth.RepoAuth.Token) {
 			t.Fatalf("merged remote run log leaked token: %q", entry.Content)
+		}
+		logs, err := env.store.ListRunLogs(context.Background(), 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rowCount := 0
+		for _, logEntry := range logs {
+			if logEntry.RunID == runWithBoth.ID {
+				rowCount++
+			}
+		}
+		if rowCount != 1 {
+			t.Fatalf("merged remote run has %d run_logs rows, want 1", rowCount)
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for merged remote run result")
@@ -1404,4 +1581,52 @@ func TestRunCancelContextGraceTimeoutForcesCanceled(t *testing.T) {
 		t.Fatalf("repository lock not released after grace timeout: %v", err)
 	}
 	release()
+}
+
+func TestFailUnstartedRunFlagsPersistFailureAndKeepsRunRunning(t *testing.T) {
+	env := newHubEnv(t)
+	run := env.createRun(env.agent.ID)
+	installRunLogInsertFailure(t, env.store)
+	const secret = "super-secret-repo-password"
+	out := env.hub.failUnstartedRun(RunRequest{RunID: run.ID}, store.RunStatusFailed, "dispatch failed: "+secret, secret)
+	if !out.PersistFailed {
+		t.Fatalf("outcome.PersistFailed = false, want true: %+v", out)
+	}
+	if !strings.Contains(out.ErrorMsg, "run log persistence failed") {
+		t.Fatalf("outcome error = %q, want persistence failure", out.ErrorMsg)
+	}
+	if strings.Contains(out.ErrorMsg, secret) {
+		t.Fatalf("outcome error leaked secret: %q", out.ErrorMsg)
+	}
+	stored, err := env.store.GetRun(t.Context(), run.ID)
+	if err != nil {
+		t.Fatalf("GetRun() error = %v", err)
+	}
+	if stored.Status != store.RunStatusRunning || stored.FinishedAt != nil {
+		t.Fatalf("stored run after persistence failure = %+v, want running", stored)
+	}
+}
+
+func TestFailUnstartedRunSanitizesSecrets(t *testing.T) {
+	env := newHubEnv(t)
+	run := env.createRun(env.agent.ID)
+	const secret = "super-secret-repo-password"
+	out := env.hub.failUnstartedRun(RunRequest{RunID: run.ID}, store.RunStatusFailed, "dispatch failed: "+secret, secret)
+	if strings.Contains(out.ErrorMsg, secret) || !strings.Contains(out.ErrorMsg, "***") {
+		t.Fatalf("outcome error = %q, want secret masked", out.ErrorMsg)
+	}
+	stored, err := env.store.GetRun(t.Context(), run.ID)
+	if err != nil {
+		t.Fatalf("GetRun() error = %v", err)
+	}
+	if strings.Contains(stored.ErrorMsg, secret) || !strings.Contains(stored.ErrorMsg, "***") {
+		t.Fatalf("stored error = %q, want secret masked", stored.ErrorMsg)
+	}
+	logEntry, err := env.store.GetRunLog(t.Context(), run.ID)
+	if err != nil {
+		t.Fatalf("GetRunLog() error = %v", err)
+	}
+	if strings.Contains(logEntry.Content, secret) || !strings.Contains(logEntry.Content, "***") {
+		t.Fatalf("run log = %q, want secret masked", logEntry.Content)
+	}
 }

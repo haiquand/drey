@@ -47,6 +47,116 @@ func TestRunLogCRUD(t *testing.T) {
 	}
 }
 
+func TestFinishRunWithLogPersistsAtomically(t *testing.T) {
+	clock := time.Date(2026, 4, 5, 6, 7, 8, 0, time.UTC)
+	s := openTestStore(t, WithClock(func() time.Time { return clock }))
+	ctx := context.Background()
+	repo := createTestRepo(t, s, "finish-log-repo")
+	backup := createTestBackup(t, s, repo, "finish-log-backup")
+	run, err := s.CreateRun(ctx, CreateRunParams{
+		RepoID: repo.ID, BackupID: &backup.ID, Operation: "backup",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	clock = clock.Add(5 * time.Minute)
+	exitCode := 0
+	content := strings.Repeat("x", RunLogSizeWarnThreshold+1024)
+	finished, err := s.FinishRunWithLog(ctx, run.ID, FinishRunParams{
+		Status:     RunStatusCompleted,
+		ExitCode:   &exitCode,
+		SnapshotID: " snap-atomic ",
+		Summary:    []byte(`{"restic":{"total_bytes_processed":4096}}`),
+	}, content)
+	if err != nil {
+		t.Fatalf("FinishRunWithLog() error = %v", err)
+	}
+	if finished.Status != RunStatusCompleted || finished.SnapshotID != "snap-atomic" ||
+		finished.FinishedAt == nil || !finished.FinishedAt.Equal(clock) {
+		t.Fatalf("finished run = %+v", finished)
+	}
+	entry, err := s.GetRunLog(ctx, run.ID)
+	if err != nil {
+		t.Fatalf("GetRunLog() error = %v", err)
+	}
+	if entry.Content != content || entry.SizeBytes != len([]byte(content)) || !entry.CreatedAt.Equal(clock) {
+		t.Fatalf("run log = %+v (content len %d)", entry, len(entry.Content))
+	}
+	updatedBackup, err := s.GetBackup(ctx, backup.ID)
+	if err != nil {
+		t.Fatalf("GetBackup() error = %v", err)
+	}
+	if updatedBackup.LastRunID != run.ID || updatedBackup.LastRunStatus != string(RunStatusCompleted) ||
+		updatedBackup.LastSnapshotID != "snap-atomic" || updatedBackup.LastSnapshotSize != 4096 ||
+		updatedBackup.LastRunAt == nil || !updatedBackup.LastRunAt.Equal(run.StartedAt) {
+		t.Fatalf("updated backup summary = %+v", updatedBackup)
+	}
+}
+
+func TestFinishRunWithLogRollsBackWhenLogInsertFails(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	repo := createTestRepo(t, s, "finish-log-rollback-repo")
+	backup := createTestBackup(t, s, repo, "finish-log-rollback-backup")
+	run, err := s.CreateRun(ctx, CreateRunParams{
+		RepoID: repo.ID, BackupID: &backup.ID, Operation: "backup",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.ExecContext(ctx, `CREATE TRIGGER fail_run_log
+		BEFORE INSERT ON run_logs
+		BEGIN
+			SELECT RAISE(ABORT, 'synthetic run log failure');
+		END`); err != nil {
+		t.Fatalf("create failure trigger: %v", err)
+	}
+
+	_, err = s.FinishRunWithLog(ctx, run.ID, FinishRunParams{
+		Status:     RunStatusCompleted,
+		SnapshotID: "snap-rollback",
+		Summary:    []byte(`{"restic":{"total_bytes_processed":123}}`),
+	}, "should roll back")
+	if err == nil {
+		t.Fatal("FinishRunWithLog() error = nil, want log insert failure")
+	}
+
+	stored, err := s.GetRun(ctx, run.ID)
+	if err != nil {
+		t.Fatalf("GetRun() error = %v", err)
+	}
+	if stored.Status != RunStatusRunning || stored.FinishedAt != nil || stored.SnapshotID != "" {
+		t.Fatalf("run after failed atomic finish = %+v, want still running", stored)
+	}
+	if _, err := s.GetRunLog(ctx, run.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetRunLog() after rollback error = %v, want ErrNotFound", err)
+	}
+	unchangedBackup, err := s.GetBackup(ctx, backup.ID)
+	if err != nil {
+		t.Fatalf("GetBackup() error = %v", err)
+	}
+	if unchangedBackup.LastRunID != "" || unchangedBackup.LastRunStatus == string(RunStatusCompleted) ||
+		unchangedBackup.LastSnapshotID != "" || unchangedBackup.LastRunAt != nil {
+		t.Fatalf("backup summary changed despite rollback: %+v", unchangedBackup)
+	}
+
+	if _, err := s.db.ExecContext(ctx, `DROP TRIGGER fail_run_log`); err != nil {
+		t.Fatalf("drop failure trigger: %v", err)
+	}
+	affected, err := s.MarkInterruptedRuns(ctx)
+	if err != nil {
+		t.Fatalf("MarkInterruptedRuns() error = %v", err)
+	}
+	if affected != 1 {
+		t.Fatalf("MarkInterruptedRuns() affected = %d, want 1", affected)
+	}
+	recovered, err := s.GetRun(ctx, run.ID)
+	if err != nil || recovered.Status != RunStatusInterrupted {
+		t.Fatalf("recovered run = %+v, %v", recovered, err)
+	}
+}
+
 func ageAllRunLogs(t *testing.T, s *Store) {
 	t.Helper()
 	old := formatTextTimestamp(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))

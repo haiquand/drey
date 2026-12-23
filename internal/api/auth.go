@@ -11,10 +11,12 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/danielgtaylor/huma/v2"
 	"golang.org/x/crypto/bcrypt"
@@ -25,6 +27,15 @@ import (
 const (
 	// EnvSetupToken optionally gates the first-run owner setup endpoint.
 	EnvSetupToken = "DREY_SETUP_TOKEN"
+
+	// EnvTrustedProxies lists comma-separated IPs/CIDRs whose
+	// X-Forwarded-Proto header is trusted. When unset, only loopback peers are
+	// trusted so a same-host reverse proxy still yields Secure cookies.
+	EnvTrustedProxies = "DREY_TRUSTED_PROXIES"
+
+	// minSetupTokenLength is the minimum accepted DREY_SETUP_TOKEN length in
+	// characters. Short bootstrap secrets are rejected at startup.
+	minSetupTokenLength = 16
 
 	// SessionCookieName is the HttpOnly cookie holding the owner session token.
 	SessionCookieName = "drey_session"
@@ -53,7 +64,8 @@ const (
 )
 
 // LoadSetupTokenFromEnv resolves the optional DREY_SETUP_TOKEN gate. An empty
-// value disables the gate. The token is never logged.
+// value disables the gate. Non-empty values must be at least 16 characters.
+// The token value is never echoed in errors or logs.
 func LoadSetupTokenFromEnv(getenv func(string) string) (string, error) {
 	if getenv == nil {
 		getenv = os.Getenv
@@ -65,7 +77,52 @@ func LoadSetupTokenFromEnv(getenv func(string) string) (string, error) {
 	if hasControlChars(token) {
 		return "", fmt.Errorf("%s must not contain control characters", EnvSetupToken)
 	}
+	if utf8.RuneCountInString(token) < minSetupTokenLength {
+		return "", fmt.Errorf("%s must be at least %d characters", EnvSetupToken, minSetupTokenLength)
+	}
 	return token, nil
+}
+
+// ParseTrustedProxies parses a comma-separated list of IPs and CIDR ranges.
+// An empty value returns nil, which selects the loopback-only default. Invalid
+// entries return an error naming DREY_TRUSTED_PROXIES; entries are not secret.
+func ParseTrustedProxies(raw string) ([]netip.Prefix, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	prefixes := make([]netip.Prefix, 0, 4)
+	for _, part := range strings.Split(raw, ",") {
+		entry := strings.TrimSpace(part)
+		if entry == "" {
+			return nil, fmt.Errorf("%s contains an empty proxy entry", EnvTrustedProxies)
+		}
+		if strings.Contains(entry, "/") {
+			prefix, err := netip.ParsePrefix(entry)
+			if err != nil {
+				return nil, fmt.Errorf("%s invalid CIDR %q: %v", EnvTrustedProxies, entry, err)
+			}
+			prefixes = append(prefixes, prefix.Masked())
+			continue
+		}
+		addr, err := netip.ParseAddr(entry)
+		if err != nil {
+			return nil, fmt.Errorf("%s invalid IP %q: %v", EnvTrustedProxies, entry, err)
+		}
+		if addr.Is4In6() {
+			addr = addr.Unmap()
+		}
+		prefixes = append(prefixes, netip.PrefixFrom(addr, addr.BitLen()))
+	}
+	return prefixes, nil
+}
+
+// LoadTrustedProxiesFromEnv resolves DREY_TRUSTED_PROXIES.
+func LoadTrustedProxiesFromEnv(getenv func(string) string) ([]netip.Prefix, error) {
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	return ParseTrustedProxies(getenv(EnvTrustedProxies))
 }
 
 func hashSetupToken(token string) [sha256.Size]byte {
@@ -92,15 +149,65 @@ func requestMetaFrom(ctx context.Context) requestMeta {
 
 // isSecureRequest reports whether the browser reached us over HTTPS, either
 // directly or through a trusted reverse proxy setting X-Forwarded-Proto.
-func isSecureRequest(r *http.Request) bool {
+// Actual TLS is always trusted. When trustedProxies is empty/unset, only a
+// loopback RemoteAddr may assert X-Forwarded-Proto: https; otherwise only
+// peers inside the configured IP/CIDR prefixes may do so.
+func isSecureRequest(r *http.Request, trustedProxies ...[]netip.Prefix) bool {
 	if r.TLS != nil || strings.EqualFold(r.URL.Scheme, "https") {
 		return true
+	}
+	var configured []netip.Prefix
+	if len(trustedProxies) > 0 {
+		configured = trustedProxies[0]
+	}
+	if !isTrustedForwardedPeer(r.RemoteAddr, configured) {
+		return false
 	}
 	forwarded := r.Header.Get("X-Forwarded-Proto")
 	if comma := strings.IndexByte(forwarded, ','); comma >= 0 {
 		forwarded = forwarded[:comma]
 	}
 	return strings.EqualFold(strings.TrimSpace(forwarded), "https")
+}
+
+// isTrustedForwardedPeer reports whether the direct peer may assert
+// X-Forwarded-Proto. An empty configured list means loopback-only.
+func isTrustedForwardedPeer(remoteAddr string, configured []netip.Prefix) bool {
+	addr, ok := parseRemoteAddrIP(remoteAddr)
+	if !ok {
+		return false
+	}
+	if len(configured) == 0 {
+		return addr.IsLoopback()
+	}
+	for _, prefix := range configured {
+		if prefix.IsValid() && prefix.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+func parseRemoteAddrIP(remoteAddr string) (netip.Addr, bool) {
+	remote := strings.TrimSpace(remoteAddr)
+	if remote == "" {
+		return netip.Addr{}, false
+	}
+	host := remote
+	if parsedHost, _, err := net.SplitHostPort(remote); err == nil {
+		host = parsedHost
+	} else {
+		host = strings.Trim(host, "[]")
+	}
+	host = strings.TrimSpace(host)
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return netip.Addr{}, false
+	}
+	if addr.Is4In6() {
+		addr = addr.Unmap()
+	}
+	return addr, true
 }
 
 func clientIP(r *http.Request) string {
@@ -229,6 +336,19 @@ func isOwnerAPITokenRoute(path string) bool {
 	return path == apiPrefix+"/auth/tokens" || strings.HasPrefix(path, apiPrefix+"/auth/tokens/")
 }
 
+// isCookieSessionOnlyAdminRoute reports whether path requires a cookie session
+// specifically. Personal access tokens and Bearer session tokens are rejected
+// with 403 on these identity/admin-of-admin endpoints.
+func isCookieSessionOnlyAdminRoute(path string) bool {
+	return isOwnerAPITokenRoute(path) || path == apiPrefix+"/auth/password"
+}
+
+// writeCookieSessionRequired writes the 403 used when an authenticated but
+// non-cookie-session credential targets a cookie-session-only endpoint.
+func writeCookieSessionRequired(w http.ResponseWriter) {
+	writeError(w, http.StatusForbidden, "cookie_session_required", "cookie session authentication is required for this endpoint")
+}
+
 func isPublicAuthMutation(r *http.Request) bool {
 	if r.Method != http.MethodPost {
 		return false
@@ -253,7 +373,7 @@ func isPublicAuthMutation(r *http.Request) bool {
 func (s *Server) requireAdmin(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r = r.WithContext(withRequestMeta(r.Context(), requestMeta{
-			Secure:   isSecureRequest(r),
+			Secure:   isSecureRequest(r, s.trustedProxies),
 			ClientIP: clientIP(r),
 		}))
 		if !underAPIPrefix(r.URL.Path) {
@@ -298,6 +418,13 @@ func (s *Server) requireAdmin(next http.Handler) http.Handler {
 		}
 		if (initialized || isLogoutRequest(r)) && !info.Authenticated {
 			writeUnauthorized(w)
+			return
+		}
+		// Admin-of-admin endpoints (token CRUD and password change) require a
+		// real cookie session: PATs and Bearer session tokens get 403, distinct
+		// from the 401 returned for unauthenticated requests.
+		if info.Authenticated && isCookieSessionOnlyAdminRoute(r.URL.Path) && !(info.ViaCookie && !info.ViaPAT) {
+			writeCookieSessionRequired(w)
 			return
 		}
 		next.ServeHTTP(w, r)
@@ -609,6 +736,11 @@ func (s *Server) setupOwner(ctx context.Context, in *authSetupInput) (*authSessi
 	}
 	s.authMu.Lock()
 	defer s.authMu.Unlock()
+	// Re-check under authMu so a parallel burst cannot race past the limiter and
+	// perform more than loginRateLimit setup-token comparisons per window.
+	if s.loginLimiter.Blocked(meta.ClientIP) {
+		return nil, huma.Error429TooManyRequests("too many setup attempts; try again later")
+	}
 	initialized, err := s.store.IsOwnerInitialized(ctx)
 	if err != nil {
 		return nil, apiError(err)
@@ -671,6 +803,11 @@ func (s *Server) loginOwner(ctx context.Context, in *authCredentialsInput) (*aut
 	}
 	s.authMu.Lock()
 	defer s.authMu.Unlock()
+	// Re-check under authMu so a parallel burst cannot race past the limiter and
+	// perform more than loginRateLimit password comparisons per window.
+	if s.loginLimiter.Blocked(meta.ClientIP) {
+		return nil, huma.Error429TooManyRequests("too many login attempts; try again later")
+	}
 	fail := func() (*authSessionOutput, error) {
 		s.loginLimiter.RecordFailure(meta.ClientIP)
 		return nil, huma.Error401Unauthorized("invalid username or password")
@@ -753,7 +890,15 @@ func (s *Server) logoutOwner(ctx context.Context, _ *struct{}) (*authLogoutOutpu
 // and atomically revokes every existing owner session. The current session is
 // revoked too: the caller receives a cleared cookie and must sign in again with
 // the new password.
+//
+// The endpoint itself requires a cookie session (PATs and Bearer session tokens
+// are rejected with 403 by requireAdmin and the defense-in-depth check below).
+// Personal API tokens are intentionally NOT revoked by a password change: they
+// are independent lifetime credentials managed explicitly via /auth/tokens.
 func (s *Server) changeOwnerPassword(ctx context.Context, in *authPasswordInput) (*authPasswordOutput, error) {
+	if err := requireCookieSessionAuth(ctx); err != nil {
+		return nil, err
+	}
 	s.authMu.Lock()
 	defer s.authMu.Unlock()
 	account, err := s.store.GetOwnerAccount(ctx)
@@ -788,6 +933,20 @@ func (s *Server) changeOwnerPassword(ctx context.Context, in *authPasswordInput)
 		SetCookie: []http.Cookie{clearSessionCookie(requestMetaFrom(ctx).Secure)},
 		Body:      struct{}{},
 	}, nil
+}
+
+// requireCookieSessionAuth is the handler-level defense-in-depth check for
+// admin-of-admin endpoints: a real cookie session is required, not a Bearer
+// session token or a personal access token.
+func requireCookieSessionAuth(ctx context.Context) error {
+	info := requestAuthFrom(ctx)
+	if !info.Authenticated {
+		return huma.Error401Unauthorized("authentication required")
+	}
+	if !info.ViaCookie || info.ViaPAT {
+		return huma.Error403Forbidden("cookie session authentication is required for this endpoint")
+	}
+	return nil
 }
 
 func validateOwnerPassword(password string) error {

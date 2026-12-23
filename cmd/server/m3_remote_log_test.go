@@ -3,7 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -363,5 +365,72 @@ func TestRemoteJobStepRunLogFallsBackToSanitizedError(t *testing.T) {
 	}
 	if strings.Contains(body.Content, env.password) || strings.Contains(body.Content, dispatch.RepoAuth.Token) {
 		t.Fatalf("remote job failed run log leaked secrets: %q", body.Content)
+	}
+}
+
+func installRemoteJobRunLogFailure(t *testing.T, st *store.Store) {
+	t.Helper()
+	db, err := sql.Open("sqlite", st.Path())
+	if err != nil {
+		t.Fatalf("open trigger connection: %v", err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`CREATE TRIGGER fail_run_log
+		BEFORE INSERT ON run_logs
+		BEGIN
+			SELECT RAISE(ABORT, 'synthetic run log failure');
+		END`); err != nil {
+		t.Fatalf("create failure trigger: %v", err)
+	}
+}
+
+func TestRemoteJobStepFailsWhenRunLogPersistenceFails(t *testing.T) {
+	env := newRemoteJobLogEnv(t)
+	dispatch := env.startJobAndReadDispatch()
+	installRemoteJobRunLogFailure(t, env.st)
+
+	writeRemoteJobAgentFrame(t, env.conn, agentproto.FrameRunResult, agentproto.RunResultPayload{
+		RunID: dispatch.RunID, Status: "completed", ExitCode: 0,
+		SnapshotID: "snap-unpersisted-log",
+		Output: "remote job backup finished password=" + env.password +
+			" token=" + dispatch.RepoAuth.Token,
+	})
+	jobRun := env.waitJobRun(store.JobRunFailed)
+
+	steps, err := env.st.ListJobStepRuns(env.ctx, jobRun.ID)
+	if err != nil || len(steps) != 1 {
+		t.Fatalf("job steps = %+v, %v, want 1", steps, err)
+	}
+	step := steps[0]
+	if step.Status != store.JobStepFailed {
+		t.Fatalf("job step status = %q, want failed", step.Status)
+	}
+	if !strings.Contains(step.ErrorMsg, "run log persistence failed") ||
+		!strings.Contains(step.ErrorMsg, dispatch.RunID) {
+		t.Fatalf("job step error = %q, want persistence failure and run id", step.ErrorMsg)
+	}
+	if strings.Contains(step.ErrorMsg, env.password) || strings.Contains(step.ErrorMsg, dispatch.RepoAuth.Token) {
+		t.Fatalf("job step error leaked secrets: %q", step.ErrorMsg)
+	}
+	if step.RunID == nil || *step.RunID != dispatch.RunID {
+		t.Fatalf("job step linked run = %v, want %q", step.RunID, dispatch.RunID)
+	}
+	run, err := env.st.GetRun(env.ctx, dispatch.RunID)
+	if err != nil {
+		t.Fatalf("GetRun() error = %v", err)
+	}
+	if run.Status != store.RunStatusRunning || run.FinishedAt != nil || run.SnapshotID != "" {
+		t.Fatalf("stored run after failed persistence = %+v, want running", run)
+	}
+	if _, err := env.st.GetRunLog(env.ctx, dispatch.RunID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("GetRunLog() error = %v, want ErrNotFound", err)
+	}
+	logged := env.logs.String()
+	if !strings.Contains(logged, "run log persistence failed") ||
+		!strings.Contains(logged, "run_id="+dispatch.RunID) {
+		t.Fatalf("persistence failure not logged with run id: %s", logged)
+	}
+	if strings.Contains(logged, env.password) || strings.Contains(logged, dispatch.RepoAuth.Token) {
+		t.Fatalf("logs leaked secrets: %s", logged)
 	}
 }

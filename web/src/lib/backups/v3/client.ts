@@ -203,7 +203,7 @@ function snapshotsForBackup(
 	backup: RealBackup,
 	runs: RealRun[],
 	repoSnapshots: RealSnapshot[],
-	repoBackupCount: number
+	repoBackupCount: number | null
 ): BackupSnapshot[] {
 	const ids = runSnapshotIds(runs);
 	let selected: RealSnapshot[];
@@ -211,9 +211,15 @@ function snapshotsForBackup(
 		selected = repoSnapshots.filter(
 			(snapshot) => ids.has(snapshot.id) || ids.has(snapshot.short_id ?? '')
 		);
-	} else if (repoBackupCount <= 1) {
+	} else if (repoBackupCount === 1) {
+		// Only a known single-backup repository can safely attribute snapshots
+		// that lack identifying run metadata to this backup.
 		selected = repoSnapshots;
 	} else {
+		// Shared repository (>= 2 backups) or unknown repo backup count (`null`):
+		// never assume every repo snapshot belongs to this backup. Match only on
+		// the backup record's own source paths or tags; if neither is available,
+		// nothing matches and the result is an empty snapshot list.
 		const backupPaths = new Set(backup.sources ?? []);
 		const backupTags = new Set(backup.tags ?? []);
 		selected = repoSnapshots.filter((snapshot) => {
@@ -237,11 +243,12 @@ interface MappingContext {
 	agents: Map<string, string>;
 	runsByBackup: Map<string, RealRun[]>;
 	snapshotsByRepo: Map<string, RealSnapshot[]>;
-	repoBackupCounts: Map<string, number>;
+	/** `null` means the repo's backup cardinality is unknown, not zero/one. */
+	repoBackupCounts: Map<string, number | null>;
 }
 
-function countBackupsByRepo(backups: RealBackup[]): Map<string, number> {
-	const counts = new Map<string, number>();
+function countBackupsByRepo(backups: RealBackup[]): Map<string, number | null> {
+	const counts = new Map<string, number | null>();
 	for (const backup of backups) {
 		const repoId = backup.repo_id ?? '';
 		counts.set(repoId, (counts.get(repoId) ?? 0) + 1);
@@ -270,7 +277,7 @@ function mapBackup(backup: RealBackup, ctx: MappingContext): BackupRecord {
 		backup,
 		runsRaw,
 		ctx.snapshotsByRepo.get(backup.repo_id ?? '') ?? [],
-		ctx.repoBackupCounts.get(backup.repo_id ?? '') ?? 0
+		ctx.repoBackupCounts.get(backup.repo_id ?? '') ?? null
 	);
 	const sourceName =
 		ctx.sources.get(backup.source_id ?? '')?.name ??
@@ -374,10 +381,15 @@ async function loadBackupRecord(id: string): Promise<BackupRecord> {
 		backup.repo_id ? loadRepoSnapshots(backup.repo_id, state) : Promise.resolve([])
 	]);
 	const repoId = backup.repo_id ?? '';
-	const stateBackups = state?.backups ?? [];
-	const backupsForCounts = stateBackups.some((entry) => entry.id === backup.id)
-		? stateBackups
-		: [backup, ...stateBackups];
+	const stateBackups = Array.isArray(state?.backups) ? state.backups : null;
+	// Only trust the state backups list for repository cardinality when the
+	// request succeeded and actually includes this backup. If state failed or
+	// the backups list is unavailable/incomplete, represent the count as unknown
+	// (`null`) instead of manufacturing a single-backup repository.
+	const repoBackupCounts: Map<string, number | null> =
+		stateBackups && stateBackups.some((entry) => entry.id === backup.id)
+			? countBackupsByRepo(stateBackups)
+			: new Map([[repoId, null]]);
 	const ctx: MappingContext = {
 		defaultTimezone: state?.default_timezone || 'UTC',
 		sources: new Map(
@@ -389,7 +401,7 @@ async function loadBackupRecord(id: string): Promise<BackupRecord> {
 		agents: new Map(agents.map((agent) => [agent.id, agent.name])),
 		runsByBackup: new Map([[backup.id, runs]]),
 		snapshotsByRepo: new Map([[repoId, snapshots]]),
-		repoBackupCounts: countBackupsByRepo(backupsForCounts)
+		repoBackupCounts
 	};
 	return mapBackup(backup, ctx);
 }

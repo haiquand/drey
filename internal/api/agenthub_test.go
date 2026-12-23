@@ -2,7 +2,9 @@ package api
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -30,24 +32,22 @@ func newAPIHubEnv(t *testing.T, mutate ...func(*Config)) *apiHubEnv {
 	t.Helper()
 	ephemeral := restserver.NewEphemeralTokenStore()
 	var hub *agenthub.Hub
-	extra := []func(*Config){
-		func(cfg *Config) {
-			h, err := agenthub.New(agenthub.Config{
-				Store:         cfg.Store,
-				EventBus:      cfg.Events,
-				Ephemeral:     ephemeral,
-				Locker:        core.NewRepoLocker(),
-				ServerVersion: "test-version",
-				Logger:        cfg.Logger,
-			})
-			if err != nil {
-				t.Fatalf("agenthub.New() error = %v", err)
-			}
-			hub = h
-			cfg.AgentHub = h
-		},
-	}
-	extra = append(extra, mutate...)
+	extra := append([]func(*Config){}, mutate...)
+	extra = append(extra, func(cfg *Config) {
+		h, err := agenthub.New(agenthub.Config{
+			Store:         cfg.Store,
+			EventBus:      cfg.Events,
+			Ephemeral:     ephemeral,
+			Locker:        core.NewRepoLocker(),
+			ServerVersion: "test-version",
+			Logger:        cfg.Logger,
+		})
+		if err != nil {
+			t.Fatalf("agenthub.New() error = %v", err)
+		}
+		hub = h
+		cfg.AgentHub = h
+	})
 	env := newTestEnv(t, extra...)
 	server := httptest.NewServer(env.server.Router())
 	t.Cleanup(func() {
@@ -467,5 +467,114 @@ func TestDeleteOnlineAgentDisconnectsWebSocket(t *testing.T) {
 	defer cancel()
 	if _, _, err := conn.Read(ctx); err == nil {
 		t.Fatal("active WebSocket was not closed by agent delete")
+	}
+}
+
+func installAPIRunLogInsertFailure(t *testing.T, st *store.Store) {
+	t.Helper()
+	db, err := sql.Open("sqlite", st.Path())
+	if err != nil {
+		t.Fatalf("open trigger connection: %v", err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`CREATE TRIGGER fail_run_log
+		BEFORE INSERT ON run_logs
+		BEGIN
+			SELECT RAISE(ABORT, 'synthetic run log failure');
+		END`); err != nil {
+		t.Fatalf("create failure trigger: %v", err)
+	}
+}
+
+func TestAPIRemoteBackupPersistFailureSurfacesErrorAndKeepsRunRunning(t *testing.T) {
+	logs := &syncBuffer{}
+	env := newAPIHubEnv(t, func(cfg *Config) {
+		cfg.Logger = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	})
+	const password = "remote-persist-fail-pw"
+	repo := env.createRepositoryViaStore("remote-persist-fail-repo", "/srv/restic/remote-persist-fail", password)
+	agent, token := env.createAgentViaAPI("remote-persist-fail-agent")
+	if rec := env.request(http.MethodPut, "/api/v1/agents/"+agent.ID+"/grants/"+repo.ID, map[string]any{}); rec.Code != http.StatusOK {
+		t.Fatalf("grant status = %d: %s", rec.Code, rec.Body.String())
+	}
+	backup := env.createBackupViaStore("remote-persist-fail-backup", repo, "/remote/data")
+	if _, err := env.store.UpdateBackup(t.Context(), backup.ID, store.UpdateBackupParams{AgentID: &agent.ID}); err != nil {
+		t.Fatalf("UpdateBackup(agent) error = %v", err)
+	}
+
+	env.server.SnapshotCache().Set(repo.ID, core.SnapshotCacheEntry{Count: 7})
+	generationBefore := env.server.SnapshotCache().Generation(repo.ID)
+
+	conn := env.dialAgent(token)
+	defer conn.CloseNow()
+	sub := env.events.SubscribeRun(t.Context(), "", 16)
+	defer sub.Close()
+
+	start := env.request(http.MethodPost, "/api/v1/backups/"+backup.ID+"/backup", nil)
+	if start.Code != http.StatusAccepted {
+		t.Fatalf("start remote backup status = %d: %s", start.Code, start.Body.String())
+	}
+	var accepted runResponse
+	decodeBody(t, start, &accepted)
+
+	dispatchFrame := env.readAgentFrame(conn)
+	if dispatchFrame.Type != agentproto.FrameRunDispatch {
+		t.Fatalf("dispatch frame type = %q", dispatchFrame.Type)
+	}
+	dispatch, err := agentproto.DecodePayload[agentproto.RunDispatchPayload](dispatchFrame)
+	if err != nil {
+		t.Fatalf("decode dispatch: %v", err)
+	}
+	if dispatch.RepoAuth == nil {
+		t.Fatal("dispatch missing ephemeral repo auth")
+	}
+	installAPIRunLogInsertFailure(t, env.store)
+	env.writeAgentFrame(conn, agentproto.FrameRunResult, agentproto.RunResultPayload{
+		RunID: accepted.ID, Status: "completed", ExitCode: 0, SnapshotID: "snap-unpersisted",
+		Output: "remote backup finished password=" + password + " token=" + dispatch.RepoAuth.Token,
+	})
+
+	deadline := time.Now().Add(3 * time.Second)
+	for !strings.Contains(logs.String(), "remote run persistence failed") && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	logged := logs.String()
+	if !strings.Contains(logged, "remote run persistence failed") ||
+		!strings.Contains(logged, "run_id="+accepted.ID) {
+		t.Fatalf("persistence failure not logged with run id: %s", logged)
+	}
+	if strings.Contains(logged, password) || strings.Contains(logged, dispatch.RepoAuth.Token) {
+		t.Fatalf("logs leaked secrets: %s", logged)
+	}
+
+	run, err := env.store.GetRun(t.Context(), accepted.ID)
+	if err != nil {
+		t.Fatalf("GetRun() error = %v", err)
+	}
+	if run.Status != store.RunStatusRunning || run.FinishedAt != nil || run.SnapshotID != "" {
+		t.Fatalf("stored run after failed persistence = %+v, want running", run)
+	}
+	if _, err := env.store.GetRunLog(t.Context(), accepted.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("GetRunLog() error = %v, want ErrNotFound", err)
+	}
+	if gen := env.server.SnapshotCache().Generation(repo.ID); gen != generationBefore {
+		t.Fatalf("snapshot cache generation = %d, want %d (no invalidation)", gen, generationBefore)
+	}
+	if entry, ok := env.server.SnapshotCache().Get(repo.ID); !ok || entry.Count != 7 {
+		t.Fatalf("snapshot cache entry = %+v, %v, want preserved count 7", entry, ok)
+	}
+
+	// SSE must never receive a false terminal event for a run whose terminal
+	// state was not persisted.
+	quiet := time.After(150 * time.Millisecond)
+	for done := false; !done; {
+		select {
+		case ev := <-sub.C():
+			if ev.RunID == accepted.ID && (ev.Type == core.EventRunCompleted || ev.Type == core.EventRunFailed) {
+				t.Fatalf("terminal event published without persisted run/log: %+v", ev)
+			}
+		case <-quiet:
+			done = true
+		}
 	}
 }
