@@ -147,14 +147,18 @@ type RunRequest struct {
 
 // RunOutcome is the terminal state persisted for a remote run. Output carries
 // the sanitized restic process log reported by the Agent (empty for older
-// agents that do not send it).
+// agents that do not send it). PersistFailed reports that the terminal state
+// and log could not be committed: the stored run remains running for startup
+// recovery and callers must not treat the remaining outcome fields as a
+// persisted terminal result.
 type RunOutcome struct {
-	Status     store.RunStatus
-	ExitCode   *int
-	SnapshotID string
-	Summary    json.RawMessage
-	Output     string
-	ErrorMsg   string
+	Status        store.RunStatus
+	ExitCode      *int
+	SnapshotID    string
+	Summary       json.RawMessage
+	Output        string
+	ErrorMsg      string
+	PersistFailed bool
 }
 
 type activeRun struct {
@@ -1065,6 +1069,7 @@ func (h *Hub) failUnstartedRun(req RunRequest, status store.RunStatus, message s
 		status = store.RunStatusFailed
 	}
 	message = sanitizeSecrets(message, secrets...)
+	outcome := RunOutcome{Status: status, ErrorMsg: message}
 	if req.RunID != "" && h.cfg.Store != nil {
 		logContent := message
 		if strings.TrimSpace(logContent) == "" {
@@ -1080,6 +1085,8 @@ func (h *Hub) failUnstartedRun(req RunRequest, status store.RunStatus, message s
 			if !errors.Is(err, store.ErrConflict) && !errors.Is(err, store.ErrNotFound) {
 				h.cfg.Logger.Error("agenthub: persist failed run", "run_id", req.RunID, "error", err)
 			}
+			outcome.PersistFailed = true
+			outcome.ErrorMsg = runPersistFailureMessage(err, secrets...)
 		} else if size := len([]byte(logContent)); size > store.RunLogSizeWarnThreshold {
 			h.cfg.Logger.Warn("run log exceeds 256KB threshold",
 				"run_id", req.RunID,
@@ -1087,7 +1094,7 @@ func (h *Hub) failUnstartedRun(req RunRequest, status store.RunStatus, message s
 				"bytes", size)
 		}
 	}
-	return RunOutcome{Status: status, ErrorMsg: message}
+	return outcome
 }
 
 // completeRun is idempotent: whichever path (run.result, disconnect cleanup or
@@ -1156,6 +1163,12 @@ func (h *Hub) completeRun(run *activeRun, outcome RunOutcome) RunOutcome {
 		cancel()
 		if err != nil {
 			h.cfg.Logger.Error("agenthub: persist run result", "run_id", run.runID, "error", err)
+			// The terminal state and log did not commit: keep the stored run
+			// running for startup recovery, signal the failure explicitly and
+			// close done exactly once so waiting callers never hang. No
+			// terminal event is published for an unpersisted outcome.
+			outcome.PersistFailed = true
+			outcome.ErrorMsg = runPersistFailureMessage(err, run.secrets...)
 			run.outcome = outcome
 			close(run.done)
 			return
@@ -1491,6 +1504,18 @@ func (h *Hub) Close() {
 	for _, conn := range conns {
 		conn.cleanup("server shutting down")
 	}
+}
+
+// runPersistFailureMessage builds a secret-free error description for a failed
+// terminal run/log persistence transaction.
+func runPersistFailureMessage(err error, secrets ...string) string {
+	message := "run log persistence failed"
+	if err != nil {
+		if detail := strings.TrimSpace(sanitizeSecrets(err.Error(), secrets...)); detail != "" {
+			message += ": " + detail
+		}
+	}
+	return message
 }
 
 func sanitizeSecrets(text string, secrets ...string) string {

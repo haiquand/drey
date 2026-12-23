@@ -281,14 +281,29 @@ func (r *remoteJobStepRunner) RunStep(ctx context.Context, invocation job.StepIn
 	// The Hub persists the sanitized log atomically with the terminal run row
 	// (falling back to the sanitized terminal error for older agents), so no
 	// post-return log write is needed here.
+	output := map[string]any{"run_id": legacyRun.ID}
+	if outcome.SnapshotID != "" {
+		output["snapshot_id"] = outcome.SnapshotID
+	}
+	if outcome.PersistFailed {
+		// The run row is still running for startup recovery. Never mark the
+		// job step completed from an unpersisted outcome.
+		message := strings.TrimSpace(outcome.ErrorMsg)
+		if message == "" {
+			message = "run log persistence failed"
+		} else if !strings.Contains(message, "run log persistence failed") {
+			message = "run log persistence failed: " + message
+		}
+		message = fmt.Sprintf("%s (run_id %s)", message, legacyRun.ID)
+		persistErr := fmt.Errorf("job: run log persistence failed for run %s", legacyRun.ID)
+		r.log().Error("job: remote run log persistence failed",
+			"run_id", legacyRun.ID, "error", outcome.ErrorMsg)
+		return job.StepResult{Status: job.StepFailed, Error: message, Err: persistErr, Output: output}, persistErr
+	}
 	if r.onRunFinalized != nil {
 		if stored, err := r.st.GetRun(ctx, legacyRun.ID); err == nil {
 			r.onRunFinalized(stored)
 		}
-	}
-	output := map[string]any{"run_id": legacyRun.ID}
-	if outcome.SnapshotID != "" {
-		output["snapshot_id"] = outcome.SnapshotID
 	}
 	message := strings.TrimSpace(outcome.ErrorMsg)
 	if runErr != nil && message == "" {

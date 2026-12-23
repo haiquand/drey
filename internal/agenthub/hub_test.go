@@ -697,14 +697,28 @@ func TestCompleteRunLeavesRunRunningWhenLogInsertFails(t *testing.T) {
 	if dispatchFrame.Type != agentproto.FrameRunDispatch {
 		t.Fatalf("dispatch frame type = %q", dispatchFrame.Type)
 	}
+	dispatch, err := agentproto.DecodePayload[agentproto.RunDispatchPayload](dispatchFrame)
+	if err != nil {
+		t.Fatal(err)
+	}
 	env.write(conn, agentproto.FrameRunResult, agentproto.RunResultPayload{
 		RunID: run.ID, Status: "completed", ExitCode: 0, SnapshotID: "snap-failed-log",
-		Output: "log pending insert failure",
+		Output: "log pending insert failure password=super-secret-repo-password token=" + dispatch.RepoAuth.Token,
 	})
+	var outcome RunOutcome
 	select {
-	case <-done:
+	case outcome = <-done:
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for RunBackup return after persistence failure")
+	}
+	if !outcome.PersistFailed {
+		t.Fatalf("outcome.PersistFailed = false, want true: %+v", outcome)
+	}
+	if !strings.Contains(outcome.ErrorMsg, "run log persistence failed") {
+		t.Fatalf("outcome error = %q, want persistence failure", outcome.ErrorMsg)
+	}
+	if strings.Contains(outcome.ErrorMsg, "super-secret-repo-password") || strings.Contains(outcome.ErrorMsg, dispatch.RepoAuth.Token) {
+		t.Fatalf("outcome error leaked secrets: %q", outcome.ErrorMsg)
 	}
 
 	stored, err := env.store.GetRun(t.Context(), run.ID)
@@ -1567,6 +1581,30 @@ func TestRunCancelContextGraceTimeoutForcesCanceled(t *testing.T) {
 		t.Fatalf("repository lock not released after grace timeout: %v", err)
 	}
 	release()
+}
+
+func TestFailUnstartedRunFlagsPersistFailureAndKeepsRunRunning(t *testing.T) {
+	env := newHubEnv(t)
+	run := env.createRun(env.agent.ID)
+	installRunLogInsertFailure(t, env.store)
+	const secret = "super-secret-repo-password"
+	out := env.hub.failUnstartedRun(RunRequest{RunID: run.ID}, store.RunStatusFailed, "dispatch failed: "+secret, secret)
+	if !out.PersistFailed {
+		t.Fatalf("outcome.PersistFailed = false, want true: %+v", out)
+	}
+	if !strings.Contains(out.ErrorMsg, "run log persistence failed") {
+		t.Fatalf("outcome error = %q, want persistence failure", out.ErrorMsg)
+	}
+	if strings.Contains(out.ErrorMsg, secret) {
+		t.Fatalf("outcome error leaked secret: %q", out.ErrorMsg)
+	}
+	stored, err := env.store.GetRun(t.Context(), run.ID)
+	if err != nil {
+		t.Fatalf("GetRun() error = %v", err)
+	}
+	if stored.Status != store.RunStatusRunning || stored.FinishedAt != nil {
+		t.Fatalf("stored run after persistence failure = %+v, want running", stored)
+	}
 }
 
 func TestFailUnstartedRunSanitizesSecrets(t *testing.T) {
