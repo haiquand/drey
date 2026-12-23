@@ -46,6 +46,7 @@ import {
 	sortSources,
 	sourceDraftToPayload,
 	sourcePathError,
+	sourcePathErrorCode,
 	sourcePathSummary,
 	sourceToCanonicalYaml,
 	sourceToDraft,
@@ -236,6 +237,38 @@ describe('source draft validation, YAML and conflict parsing', () => {
 				existing
 			)
 		).toMatchObject({ valid: true, hint: 'ready' });
+
+		expect(sourcePathErrorCode('')).toBe('required');
+		expect(sourcePathErrorCode('/srv/\u0000')).toBe('control');
+		expect(sourcePathErrorCode('relative')).toBe('absolute');
+		expect(sourcePathErrorCode('/srv/../etc')).toBe('parent');
+		expect(sourcePathErrorCode('/srv/data')).toBeNull();
+
+		expect(
+			validateSourceDraft({ name: 'Fresh', paths: [], excludes: [] }, existing)
+		).toMatchObject({ valid: false, hint: 'needPath', pathsErrorCode: 'required' });
+		expect(
+			validateSourceDraft({ name: 'Fresh', paths: ['relative'], excludes: [] }, existing)
+		).toMatchObject({
+			valid: false,
+			hint: 'invalidPaths',
+			pathsErrorCode: 'absolute',
+			pathsErrorPath: 'relative'
+		});
+		expect(
+			validateSourceDraft({ name: 'Fresh', paths: ['/srv/data'], excludes: ['../bad'] }, existing)
+		).toMatchObject({
+			valid: false,
+			hint: 'invalidExcludes',
+			excludesErrorCode: 'parent',
+			excludesErrorPattern: '../bad'
+		});
+		expect(
+			validateSourceDraft(
+				{ name: 'Fresh', paths: ['/srv/data'], excludes: ['bad\u0000pattern'] },
+				existing
+			)
+		).toMatchObject({ valid: false, hint: 'invalidExcludes', excludesErrorCode: 'control' });
 	});
 
 	it('generates read-only canonical Sources YAML preview', () => {
@@ -682,20 +715,22 @@ describe('sources UI source contracts', () => {
 		expect(appShellSource).toContain("labelKey: 'nav.sources'");
 	});
 
-	it('renders the multi-level list with 4 columns, used-by summary and YAML affordances', () => {
+	it('renders the prototype 4-column list Source/Paths/Excludes/Used By with YAML import', () => {
 		expect(sourcesPageSource).toContain('createSourcesApi');
 		expect(sourcesPageSource).toContain('sources.list.colSource');
 		expect(sourcesPageSource).toContain('sources.list.colPaths');
 		expect(sourcesPageSource).toContain('sources.list.colExcludes');
-		expect(sourcesPageSource).toContain('sources.list.colActions');
-		expect(sourcesPageSource).toContain('sources.list.usedByShort');
-		expect(sourcesPageSource).toContain('ManagedByBadge');
+		expect(sourcesPageSource).toContain('sources.list.colUsedBy');
+		expect(sourcesPageSource).not.toContain('sources.list.colActions');
+		expect(sourcesPageSource).toContain('{backup.name}');
+		expect(sourcesPageSource).toContain('sources.badge.yaml');
 		expect(sourcesPageSource).toContain('EntityYamlDialog');
 		expect(sourcesPageSource).toContain('kind="sources"');
-		expect(sourcesPageSource).toContain('Import YAML');
-		expect(sourcesPageSource).toContain('View YAML');
-		expect(sourcesPageSource).toContain('Edit YAML');
-		expect(sourcesPageSource).toContain('DetachConfirmDialog');
+		expect(sourcesPageSource).toContain("sources.list.importYaml");
+		expect(sourcesPageSource).toContain("aria-label={i18n.t('sources.list.importYaml')}");
+		expect(sourcesPageSource).not.toContain('aria-label="Import YAML"');
+		expect(sourcesPageSource).not.toContain('aria-label="View YAML"');
+		expect(sourcesPageSource).not.toContain('aria-label="Edit YAML"');
 		expect(sourcesPageSource).toContain('/sources/${encodeURIComponent(source.id)}');
 		expect(sourcesPageSource).not.toContain('SourceFormDialog');
 		expect(sourcesPageSource).not.toContain('{source.id}');
@@ -716,6 +751,13 @@ describe('sources UI source contracts', () => {
 		expect(sourceDetailSource).toContain('sourceToCanonicalYaml');
 		expect(sourceDetailSource).toContain('sources.config.gitopsBanner');
 		expect(sourceDetailSource).toContain('copyYaml');
+		expect(sourceDetailSource).toContain('mode={yamlMode}');
+		expect(sourceDetailSource).toContain('sources.detail.viewYaml');
+		expect(sourceDetailSource).toContain('sources.detail.editYaml');
+		expect(sourceDetailSource).toContain('copyTextToClipboard');
+		expect(sourceDetailSource).toContain('loadSeq');
+		expect(sourceDetailSource).toContain('{#snippet child({ props })}');
+		expect(sourceDetailSource).not.toContain('navigator.clipboard');
 		expect(sourceDetailSource).not.toContain('>{source.id}<');
 		expect(sourceDetailSource).not.toContain('#{source.id}');
 	});
@@ -744,6 +786,23 @@ describe('sources UI source contracts', () => {
 		expect(sourceEditorSource).toContain('sources.config.unsaved.title');
 		expect(sourceEditorSource).toContain('sources.config.action.create');
 		expect(sourceEditorSource).toContain('sources.config.action.save');
+		expect(sourceEditorSource).toContain('sources.config.action.invalidPaths');
+		expect(sourceEditorSource).toContain('sources.config.action.invalidExcludes');
+		expect(sourceEditorSource).toContain('validation.excludesError');
+		expect(sourceEditorSource).toContain('validation.pathsError');
+		expect(sourceEditorSource).toContain('excludeErrorText');
+		expect(sourceEditorSource).toContain('pathErrorText');
+		expect(sourceEditorSource).toContain('sources.errors.pathRequired');
+		expect(sourceEditorSource).toContain('sources.errors.pathControl');
+		expect(sourceEditorSource).toContain('sources.errors.pathAbsolute');
+		expect(sourceEditorSource).toContain('sources.errors.pathParent');
+		expect(sourceEditorSource).toContain('sources.errors.excludeControl');
+		expect(sourceEditorSource).toContain('sources.errors.excludeParent');
+		expect(sourceEditorSource).toContain('for="source-excludes"');
+		expect(sourceEditorSource).toContain('id="source-excludes"');
+		expect(sourceEditorSource).toContain('copyTextToClipboard');
+		expect(sourceEditorSource).toContain('{#snippet child({ props })}');
+		expect(sourceEditorSource).not.toContain('navigator.clipboard');
 		expect(sourceEditorSource).toContain('disabled={!editable}');
 		expect(sourceEditorSource).toContain('DeleteSourceDialog');
 		expect(sourceEditorSource).toContain('xl:grid-cols-[minmax(0,1fr)_390px]');
@@ -775,6 +834,9 @@ describe('Mock Sources client', () => {
 		expect(list.find((item) => item.name === 'Core')?.missing_paths).toBeUndefined();
 		const detail = await api.getSource('src-work');
 		expect(detail.missing_paths).toContain('/srv/missing/legacy.tar');
+		const core = await api.getSource('src-core');
+		expect('missing_paths' in core).toBe(false);
+		expect(core.missing_paths).toBeUndefined();
 
 		const tree = await api.browseTree(undefined, true);
 		const dir = tree.entries.find((entry) => entry.name === 'srv');

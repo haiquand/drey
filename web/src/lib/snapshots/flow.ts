@@ -359,13 +359,35 @@ export function finishSnapshotDownload(state: DownloadGuardState, path: string):
 	return state.active === path ? { active: null } : state;
 }
 
+export type RestoreErrorCode =
+	| 'noSnapshot'
+	| 'targetRequired'
+	| 'targetControl'
+	| 'targetAbsolute'
+	| 'targetParent';
+
+export function restoreTargetErrorCode(raw: string): RestoreErrorCode | null {
+	const target = raw.trim();
+	if (!target) return 'targetRequired';
+	if (/[\u0000-\u001f\u007f]/.test(target)) return 'targetControl';
+	if (!target.startsWith('/')) return 'targetAbsolute';
+	if (target.split(/[\\/]/).includes('..')) return 'targetParent';
+	return null;
+}
+
 export function restoreTargetError(raw: string): string | null {
 	const target = raw.trim();
-	if (!target) return 'Enter an absolute target path.';
-	if (/[\u0000-\u001f\u007f]/.test(target)) return 'The target path must not contain control characters.';
-	if (!target.startsWith('/')) return 'The target path must be absolute (start with "/").';
-	if (target.split(/[\\/]/).includes('..')) return 'The target path must not contain ".." segments.';
+	const code = restoreTargetErrorCode(target);
+	if (code === 'targetRequired') return 'Enter an absolute target path.';
+	if (code === 'targetControl') return 'The target path must not contain control characters.';
+	if (code === 'targetAbsolute') return 'The target path must be absolute (start with "/").';
+	if (code === 'targetParent') return 'The target path must not contain ".." segments.';
 	return null;
+}
+
+export function restorePlanErrorCode(draft: RestoreDraft): RestoreErrorCode | null {
+	if (!draft.snapshotId.trim()) return 'noSnapshot';
+	return restoreTargetErrorCode(draft.target);
 }
 
 export interface RestoreDraft {

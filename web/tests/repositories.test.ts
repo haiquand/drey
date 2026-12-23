@@ -8,6 +8,7 @@ import revokeTokenDialogSource from '../src/routes/repositories/RevokeTokenDialo
 import {
 	MASKED_PASSWORD,
 	activeTokens,
+	canDeleteRepository,
 	cascadeGrantNames,
 	cascadeTokenNames,
 	createRepositoriesState,
@@ -17,6 +18,7 @@ import {
 	deleteRepository,
 	deriveDeleteCascade,
 	generateStrongPassword,
+	isDeleteConfirmBlocked,
 	isPathValidForOrigin,
 	isRepositoryDraftDirty,
 	loadRepositories,
@@ -45,6 +47,7 @@ import {
 	type ValidateRepositoryPathResponse
 } from '../src/lib/repositories/flow';
 import { createRepositoriesApi } from '../src/lib/repositories/client';
+import { copyTextToClipboard } from '../src/lib/components/clipboard';
 
 const CREATED_AT = '2026-01-02T03:04:05Z';
 
@@ -73,7 +76,6 @@ function token(overrides: Partial<RepoToken> = {}): RepoToken {
 		masked: 'drey_rp_••••abcd',
 		append_only: true,
 		created_at: CREATED_AT,
-		last_used_at: null,
 		...overrides
 	};
 }
@@ -135,16 +137,30 @@ describe('repository contract normalization and presentation', () => {
 		);
 	});
 
-	it('normalizes tokens with append_only true, last_used_at fallback and no plaintext', () => {
+	it('normalizes tokens with append_only true, optional last_used_at and no plaintext', () => {
 		const raw = { ...token(), token: 'plaintext-should-strip' } as RepoToken;
 		const safe = sanitizeToken(raw);
 		expect(safe.append_only).toBe(true);
-		expect(safe.last_used_at).toBeNull();
+		expect('last_used_at' in safe).toBe(false);
+		expect(safe.last_used_at).toBeUndefined();
 		expect('token' in safe).toBe(false);
 		expect(tokenMasked(safe)).toBe('drey_rp_••••abcd');
+		const used = sanitizeToken(token({ last_used_at: '2026-12-22T07:12:00Z' }));
+		expect(used.last_used_at).toBe('2026-12-22T07:12:00Z');
 		expect(activeTokens([token(), token({ id: 'revoked', revoked_at: CREATED_AT })]).map((t) => t.id)).toEqual([
 			'token-1'
 		]);
+		expect(canDeleteRepository(0)).toBe(true);
+		expect(canDeleteRepository(1)).toBe(false);
+		expect(
+			isDeleteConfirmBlocked({ matches: true, busy: false, loadingCascade: false, linkedBackupCount: 0 })
+		).toBe(false);
+		expect(
+			isDeleteConfirmBlocked({ matches: true, busy: false, loadingCascade: false, linkedBackupCount: 2 })
+		).toBe(true);
+		expect(
+			isDeleteConfirmBlocked({ matches: false, busy: false, loadingCascade: false, linkedBackupCount: 0 })
+		).toBe(true);
 	});
 
 	it('builds init paths, suggestions and embedded credential detection', () => {
@@ -464,6 +480,8 @@ describe('Mock Repositories client', () => {
 		expect(created.token.masked).toMatch(/^drey_rp_••••[A-Za-z0-9]{4}$/);
 		expect(created.plaintext).toMatch(/^drey_rp_/);
 		expect('token' in created.token).toBe(false);
+		expect('last_used_at' in created.token).toBe(false);
+		expect(created.token.last_used_at).toBeUndefined();
 
 		await api.revokeToken('repo-local-vault', created.token.id);
 		const after = await api.listTokens('repo-local-vault');
@@ -545,6 +563,9 @@ describe('Repositories UI source contracts', () => {
 		expect(repositoriesPageSource).toContain('Import YAML');
 		expect(repositoriesPageSource).toContain('View YAML');
 		expect(repositoriesPageSource).toContain('Edit YAML');
+		expect(repositoriesPageSource).not.toContain('aria-label="Import YAML"');
+		expect(repositoriesPageSource).not.toContain('title="View YAML"');
+		expect(repositoriesPageSource).not.toContain('aria-label={`View YAML');
 		expect(repositoriesPageSource).toContain('DetachConfirmDialog');
 		expect(repositoriesPageSource).not.toContain('checkRepository');
 		expect(repositoriesPageSource).not.toContain('listTokens');
@@ -565,7 +586,16 @@ describe('Repositories UI source contracts', () => {
 		expect(repositoryDetailSource).toContain('copyLog');
 		expect(repositoryDetailSource).toContain('RepositoryTokensCard');
 		expect(repositoryDetailSource).toContain('isLocal');
-		expect(repositoryDetailSource).toContain('DeleteRepositoryDialog');
+		expect(repositoryDetailSource).toContain('repositories.detail.check');
+		expect(repositoryDetailSource).toContain('repositories.detail.unlock');
+		expect(repositoryDetailSource).toContain('repositories.detail.config');
+		expect(repositoryDetailSource).not.toContain('DeleteRepositoryDialog');
+		expect(repositoryDetailSource).not.toContain('repositories.detail.delete');
+		expect(repositoryDetailSource).not.toContain('openDeleteDialog');
+		expect(repositoryDetailSource).toContain('loadSeq');
+		expect(repositoryDetailSource).toContain('logSeq');
+		expect(repositoryDetailSource).toContain('copyTextToClipboard');
+		expect(repositoryDetailSource).toContain('{#snippet child({ props })}');
 		expect(repositoryDetailSource).toContain('repositories.detail.passwordConfigured');
 		expect(repositoryDetailSource).not.toContain('{repository.id}');
 	});
@@ -588,6 +618,17 @@ describe('Repositories UI source contracts', () => {
 		expect(repositoryTokensSource).toContain('repositories.tokens.gitopsNote');
 	});
 
+	it('blocks repository deletion when backups still reference it', () => {
+		expect(canDeleteRepository(0)).toBe(true);
+		expect(canDeleteRepository(1)).toBe(false);
+		expect(repositoryEditorSource).toContain('disabled={deleteBusy || usedBy.length > 0}');
+		expect(repositoryEditorSource).toContain('repositories.config.danger.usedTip');
+		expect(repositoryEditorSource).toContain('canDeleteRepository(usedBy.length)');
+		expect(repositoryDetailSource).not.toContain('repositories.detail.delete');
+		expect(deleteRepositoryDialogSource).toContain('linkedBackups.length > 0');
+		expect(deleteRepositoryDialogSource).toContain('if (confirmDisabled) return;');
+	});
+
 	it('implements the GitHub-style delete dialog with dynamic amber cascade warning', () => {
 		expect(deleteRepositoryDialogSource).toContain('tokens');
 		expect(deleteRepositoryDialogSource).toContain('grants');
@@ -599,6 +640,9 @@ describe('Repositories UI source contracts', () => {
 		expect(deleteRepositoryDialogSource).toContain('typed === repositoryName');
 		expect(deleteRepositoryDialogSource).toContain('border-amber-300');
 		expect(deleteRepositoryDialogSource).toContain('repositories.delete.linkedBackups');
+		expect(deleteRepositoryDialogSource).toContain('linkedBackups.length > 0');
+		expect(deleteRepositoryDialogSource).toContain('confirmDisabled');
+		expect(deleteRepositoryDialogSource).toContain('if (confirmDisabled) return;');
 	});
 
 	it('warns before revoking the last active token', () => {
@@ -634,7 +678,50 @@ describe('Repositories UI source contracts', () => {
 		expect(repositoryEditorSource).toContain('repositories.config.unsaved.title');
 		expect(repositoryEditorSource).toContain('repositories.config.gitopsBanner');
 		expect(repositoryEditorSource).toContain('DeleteRepositoryDialog');
+		expect(repositoryEditorSource).toContain('disabled={deleteBusy || usedBy.length > 0}');
+		expect(repositoryEditorSource).toContain('repositories.config.danger.usedTip');
+		expect(repositoryEditorSource).toContain('canDeleteRepository(usedBy.length)');
+		expect(repositoryEditorSource).toContain('for="repo-name-inp"');
+		expect(repositoryEditorSource).toContain('id="repo-name-inp"');
+		expect(repositoryEditorSource).toContain('copyTextToClipboard');
+		expect(repositoryEditorSource).toContain('linkedBackups');
 		expect(repositoryEditorSource).not.toContain('type="number"');
 		expect(repositoryEditorSource).not.toContain('Sheet');
+	});
+
+	it('provides a centralized clipboard helper with execCommand fallback', async () => {
+		const writeText = vi.fn(async () => undefined);
+		vi.stubGlobal('navigator', { clipboard: { writeText } });
+		await expect(copyTextToClipboard('hello')).resolves.toBe(true);
+		expect(writeText).toHaveBeenCalledWith('hello');
+		expect(await copyTextToClipboard('')).toBe(false);
+
+		const execCommand = vi.fn(() => true);
+		const remove = vi.fn();
+		const appendChild = vi.fn();
+		vi.stubGlobal('navigator', {});
+		vi.stubGlobal('document', {
+			createElement: () => ({
+				value: '',
+				style: {},
+				setAttribute: vi.fn(),
+				select: vi.fn(),
+				setSelectionRange: vi.fn(),
+				remove
+			}),
+			body: { appendChild },
+			execCommand
+		});
+		await expect(copyTextToClipboard('fallback')).resolves.toBe(true);
+		expect(execCommand).toHaveBeenCalledWith('copy');
+		expect(remove).toHaveBeenCalled();
+
+		execCommand.mockReturnValueOnce(false);
+		await expect(copyTextToClipboard('fallback-fail')).resolves.toBe(false);
+
+		vi.stubGlobal('navigator', {});
+		vi.stubGlobal('document', undefined);
+		await expect(copyTextToClipboard('no-dom')).resolves.toBe(false);
+		vi.unstubAllGlobals();
 	});
 });

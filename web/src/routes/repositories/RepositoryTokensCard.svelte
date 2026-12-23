@@ -14,6 +14,7 @@
 	import { Input } from '$lib/components/ui/input';
 	import { Skeleton } from '$lib/components/ui/skeleton';
 	import * as Table from '$lib/components/ui/table';
+	import { copyTextToClipboard } from '$lib/components/clipboard';
 	import { i18n } from '$lib/i18n/index.svelte';
 	import { formatExact, formatExactTooltip, formatRelativeTime } from '$lib/backups/v3/format';
 	import { createRepositoriesApi } from '$lib/repositories/client';
@@ -158,30 +159,19 @@
 		}
 	}
 
-	async function copyText(text: string, successKey: string): Promise<void> {
-		try {
-			if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-				await navigator.clipboard.writeText(text);
-			} else if (typeof document !== 'undefined') {
-				const area = document.createElement('textarea');
-				area.value = text;
-				area.style.position = 'fixed';
-				area.style.opacity = '0';
-				document.body.appendChild(area);
-				area.select();
-				document.execCommand('copy');
-				area.remove();
-			}
+	async function copyText(text: string, successKey: string): Promise<boolean> {
+		if (await copyTextToClipboard(text)) {
 			toast.success(i18n.t(successKey as Parameters<typeof i18n.t>[0]));
-		} catch {
-			toast.error(i18n.t('repositories.toast.copyFailed'));
+			return true;
 		}
+		toast.error(i18n.t('repositories.toast.copyFailed'));
+		return false;
 	}
 
 	async function copyToken(): Promise<void> {
 		if (!revealed) return;
-		await copyText(revealed.plaintext, 'repositories.toast.copiedToken');
-		copiedToken = true;
+		const ok = await copyText(revealed.plaintext, 'repositories.toast.copiedToken');
+		if (ok) copiedToken = true;
 	}
 
 	function snippetFor(name: string, plaintext: string): string {

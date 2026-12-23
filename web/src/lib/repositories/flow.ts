@@ -23,7 +23,7 @@ export interface Repository extends Omit<SchemaRepository, 'type' | 'origin'> {
 
 export interface RepoToken extends Omit<SchemaToken, 'masked'> {
 	masked: string;
-	last_used_at?: string | null;
+	last_used_at?: string;
 }
 
 export interface CreateRepositoryRequest {
@@ -185,7 +185,7 @@ export function sanitizeRepository(repository: Repository): Repository {
 
 /** Keep only token display metadata; strips any one-time plaintext. */
 export function sanitizeToken(token: RepoToken): RepoToken {
-	return {
+	const safe: RepoToken = {
 		id: token.id,
 		repo_id: token.repo_id,
 		name: token.name,
@@ -194,9 +194,12 @@ export function sanitizeToken(token: RepoToken): RepoToken {
 		masked: token.masked,
 		append_only: true,
 		created_at: token.created_at,
-		revoked_at: token.revoked_at,
-		last_used_at: token.last_used_at ?? null
+		revoked_at: token.revoked_at
 	};
+	if (typeof token.last_used_at === 'string' && token.last_used_at.trim() !== '') {
+		safe.last_used_at = token.last_used_at;
+	}
+	return safe;
 }
 
 export function tokenMasked(token: Pick<RepoToken, 'masked' | 'prefix'>): string {
@@ -552,6 +555,25 @@ export function resticCliSnippet(repoName: string, fullToken: string, origin = '
 }
 
 /** Derives the dynamic delete cascade warning payload for a repository. */
+/** Deletion is blocked whenever any Backup still references the repository. */
+export function canDeleteRepository(linkedBackupCount: number): boolean {
+	return linkedBackupCount <= 0;
+}
+
+export function isDeleteConfirmBlocked(options: {
+	matches: boolean;
+	busy: boolean;
+	loadingCascade: boolean;
+	linkedBackupCount: number;
+}): boolean {
+	return (
+		options.busy ||
+		options.loadingCascade ||
+		!options.matches ||
+		!canDeleteRepository(options.linkedBackupCount)
+	);
+}
+
 export function deriveDeleteCascade(
 	tokens: readonly RepoToken[],
 	grants: readonly AgentGrantRef[],

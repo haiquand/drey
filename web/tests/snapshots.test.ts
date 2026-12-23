@@ -44,7 +44,9 @@ import {
 	resolveSnapshotMetadata,
 	resolveSnapshotRunLogMessage,
 	restoreFeedback,
+	restorePlanErrorCode,
 	restoreTargetError,
+	restoreTargetErrorCode,
 	snapshotBackupConfigHref,
 	snapshotMappingLabel,
 	snapshotPageSummary,
@@ -490,6 +492,16 @@ describe('restore planning', () => {
 		expect(restoreTargetError('/var/restore')).toBeNull();
 	});
 
+	it('exposes error codes for localized restore validation', () => {
+		expect(restorePlanErrorCode({ snapshotId: '', target: '/var' })).toBe('noSnapshot');
+		expect(restorePlanErrorCode({ snapshotId: 'abc', target: '' })).toBe('targetRequired');
+		expect(restorePlanErrorCode({ snapshotId: 'abc', target: 'var/x' })).toBe('targetAbsolute');
+		expect(restorePlanErrorCode({ snapshotId: 'abc', target: '/var/../etc' })).toBe('targetParent');
+		expect(restorePlanErrorCode({ snapshotId: 'abc', target: '/var/\u0000x' })).toBe('targetControl');
+		expect(restorePlanErrorCode({ snapshotId: 'abc', target: '/var/restore' })).toBeNull();
+		expect(restoreTargetErrorCode('/var/restore')).toBeNull();
+	});
+
 	it('formats restore and unlock feedback', () => {
 		expect(restoreFeedback({ id: 'run-1', status: 'completed' })).toContain('run-1');
 		expect(unlockFeedback({ status: 'ok', exit_code: 0, output: 'removed 2 locks' })).toContain(
@@ -587,6 +599,9 @@ describe('Snapshots UI source contracts', () => {
 		expect(snapshotsPageSource).toContain('snapshots.list.externalBadge');
 		expect(snapshotsPageSource).toContain('snapshots.list.externalMapping');
 		expect(snapshotsPageSource).toContain('Skeleton');
+		expect(snapshotsPageSource).toContain('initialized');
+		expect(snapshotsPageSource).toContain('if (seq !== requestSeq) return;');
+		expect(snapshotsPageSource).toContain('disabled={!initialized}');
 		expect(snapshotsPageSource).not.toContain('{snapshot.repo_id}');
 		expect(snapshotsPageSource).not.toContain('{snapshot.id}');
 	});
@@ -619,13 +634,25 @@ describe('Snapshots UI source contracts', () => {
 		expect(snapshotDetailSource).toContain('resolveSnapshotRunLogMessage');
 		expect(snapshotDetailSource).toContain('snapshots.detail.log.unavailable');
 		expect(snapshotDetailSource).toContain('replaceState');
+		expect(snapshotDetailSource).toContain('snapshotRequestSeq');
+		expect(snapshotDetailSource).toContain('copyTextToClipboard');
+		expect(snapshotDetailSource).toContain('snapshots.detail.files.tooManyDownloads');
+		expect(snapshotDetailSource).toContain('snapshots.detail.files.fileNotFound');
+		expect(snapshotDetailSource).toContain('snapshots.detail.files.networkError');
+		expect(snapshotDetailSource).toContain('{#snippet child({ props })}');
+		expect(snapshotDetailSource).not.toContain('navigator.clipboard');
 		expect(snapshotDetailSource).not.toContain('{snapshot.id}');
 		expect(snapshotDetailSource).not.toContain('>{repoId}<');
 	});
 
-	it('implements the restore dialog with path validation and no per-path selection payload', () => {
+	it('implements the restore dialog with localized path validation and no per-path selection payload', () => {
 		expect(restoreDialogSource).toContain('planRestore');
-		expect(restoreDialogSource).toContain('restoreTargetError');
+		expect(restoreDialogSource).toContain('restorePlanErrorCode');
+		expect(restoreDialogSource).toContain('restoreTargetErrorCode');
+		expect(restoreDialogSource).toContain('snapshots.restore.errors.targetRequired');
+		expect(restoreDialogSource).toContain('snapshots.restore.errors.targetAbsolute');
+		expect(restoreDialogSource).toContain('snapshots.restore.errors.targetParent');
+		expect(restoreDialogSource).toContain('snapshots.restore.errors.targetControl');
 		expect(restoreDialogSource).toContain('snapshots.restore.scopeFull');
 		expect(restoreDialogSource).toContain('snapshots.restore.scopeHint');
 		expect(restoreDialogSource).toContain('startRestore');

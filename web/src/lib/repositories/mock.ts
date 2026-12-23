@@ -35,7 +35,6 @@ function token(overrides: Partial<RepoToken> & Pick<RepoToken, 'id' | 'repo_id' 
 		masked: 'drey_rp_••••0000',
 		append_only: true,
 		created_at: NOW,
-		last_used_at: null,
 		...overrides
 	};
 }
@@ -350,8 +349,7 @@ export function createMockRepositoriesApi(): RepositoryApi {
 				masked: `drey_rp_••••${suffix}`,
 				fingerprint: `fp-${suffix}`,
 				append_only: true,
-				created_at: new Date().toISOString(),
-				last_used_at: null
+				created_at: new Date().toISOString()
 			});
 			tokensByRepo.set(repoId, [created, ...tokenList(repoId)]);
 			return { token: cloneToken(created), plaintext };

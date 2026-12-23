@@ -9,7 +9,9 @@
 	import { createSnapshotsApi } from '$lib/snapshots/client';
 	import {
 		planRestore,
-		restoreTargetError,
+		restorePlanErrorCode,
+		restoreTargetErrorCode,
+		type RestoreErrorCode,
 		type SnapshotListItem,
 		type SnapshotsApi
 	} from '$lib/snapshots/flow';
@@ -49,12 +51,32 @@
 		});
 	});
 
+	function restoreErrorText(code: RestoreErrorCode): string {
+		switch (code) {
+			case 'noSnapshot':
+				return i18n.t('snapshots.restore.errors.noSnapshot');
+			case 'targetRequired':
+				return i18n.t('snapshots.restore.errors.targetRequired');
+			case 'targetControl':
+				return i18n.t('snapshots.restore.errors.targetControl');
+			case 'targetAbsolute':
+				return i18n.t('snapshots.restore.errors.targetAbsolute');
+			case 'targetParent':
+				return i18n.t('snapshots.restore.errors.targetParent');
+		}
+	}
+
 	async function submit(event: SubmitEvent): Promise<void> {
 		event.preventDefault();
 		if (!snapshot) return;
+		const errorCode = restorePlanErrorCode({ snapshotId: snapshot.id, target });
+		if (errorCode) {
+			error = restoreErrorText(errorCode);
+			return;
+		}
 		const planning = planRestore({ snapshotId: snapshot.id, target });
 		if (!planning.ok) {
-			error = planning.error;
+			error = i18n.t('snapshots.restore.failed');
 			return;
 		}
 		busy = true;
@@ -65,15 +87,17 @@
 			message = i18n.t('snapshots.restore.started', { target: planning.plan.payload.target });
 			onStarted?.(planning.plan.payload.target);
 			open = false;
-		} catch (caught) {
-			error = caught instanceof Error ? caught.message : i18n.t('snapshots.restore.failed');
+		} catch {
+			error = i18n.t('snapshots.restore.failed');
 		} finally {
 			busy = false;
 		}
 	}
 
 	function validateOnInput(): void {
-		if (error) error = restoreTargetError(target);
+		if (!error) return;
+		const code = restoreTargetErrorCode(target);
+		error = code ? restoreErrorText(code) : null;
 	}
 </script>
 

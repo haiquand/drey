@@ -21,6 +21,7 @@
 	import { Skeleton } from '$lib/components/ui/skeleton';
 	import * as Table from '$lib/components/ui/table';
 	import * as Tooltip from '$lib/components/ui/tooltip';
+	import { copyTextToClipboard } from '$lib/components/clipboard';
 	import { i18n } from '$lib/i18n/index.svelte';
 	import {
 		formatBytes,
@@ -90,6 +91,7 @@
 	let copiedLog = $state(false);
 
 	let loadedKey = '';
+	let snapshotRequestSeq = 0;
 
 	const downloadDeps: DownloadDeps = {
 		fetch: (input, init) => globalThis.fetch(input, init),
@@ -131,6 +133,9 @@
 	});
 
 	async function loadSnapshot(): Promise<void> {
+		const seq = ++snapshotRequestSeq;
+		const currentRepoId = repoId;
+		const currentSnapId = snapId;
 		loading = true;
 		notFound = false;
 		error = null;
@@ -146,7 +151,10 @@
 		treeRequestSeq += 1;
 		logRequestSeq += 1;
 		try {
-			const resolved = await api.resolveSnapshot(repoId, snapId);
+			const resolved = await api.resolveSnapshot(currentRepoId, currentSnapId);
+			if (seq !== snapshotRequestSeq || currentRepoId !== repoId || currentSnapId !== snapId) {
+				return;
+			}
 			if (!resolved) {
 				notFound = true;
 				return;
@@ -156,9 +164,11 @@
 			const initialPath = readInitialPath();
 			await loadTree(initialPath);
 		} catch (caught) {
-			error = describeError(caught);
+			if (seq === snapshotRequestSeq && currentRepoId === repoId && currentSnapId === snapId) {
+				error = describeError(caught);
+			}
 		} finally {
-			loading = false;
+			if (seq === snapshotRequestSeq) loading = false;
 		}
 	}
 
@@ -215,6 +225,20 @@
 		void loadTree(node.path || joinSnapshotPath(treePath, node.name));
 	}
 
+	function downloadErrorText(caught: unknown): string {
+		if (caught instanceof SnapshotDownloadError) {
+			if (caught.status === 429) return i18n.t('snapshots.detail.files.tooManyDownloads');
+			if (caught.status === 404) return i18n.t('snapshots.detail.files.fileNotFound');
+			if (caught.status === 400) return i18n.t('snapshots.detail.files.invalidPath');
+			if (caught.status === 401) return i18n.t('snapshots.detail.files.sessionExpired');
+			if (caught.status === 0) return i18n.t('snapshots.detail.files.networkError');
+			if (caught.status >= 500) {
+				return i18n.t('snapshots.detail.files.serverError', { status: caught.status });
+			}
+		}
+		return i18n.t('snapshots.detail.files.toastFailed');
+	}
+
 	async function downloadNode(node: SnapshotTreeNode): Promise<void> {
 		if (!snapshot) return;
 		const path = node.path || joinSnapshotPath(treePath, node.name);
@@ -239,10 +263,7 @@
 				})
 			);
 		} catch (caught) {
-			const message =
-				caught instanceof SnapshotDownloadError
-					? caught.message
-					: i18n.t('snapshots.detail.files.toastFailed');
+			const message = downloadErrorText(caught);
 			downloadError = message;
 			toast.error(message);
 		} finally {
@@ -284,22 +305,10 @@
 	async function copyLog(): Promise<void> {
 		const content = resolveSnapshotRunLogMessage(logData);
 		if (!content) return;
-		try {
-			if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-				await navigator.clipboard.writeText(content);
-			} else if (typeof document !== 'undefined') {
-				const area = document.createElement('textarea');
-				area.value = content;
-				area.style.position = 'fixed';
-				area.style.opacity = '0';
-				document.body.appendChild(area);
-				area.select();
-				document.execCommand('copy');
-				area.remove();
-			}
+		if (await copyTextToClipboard(content)) {
 			copiedLog = true;
 			toast.success(i18n.t('snapshots.detail.log.copied'));
-		} catch {
+		} else {
 			toast.error(i18n.t('snapshots.detail.log.copyFailed'));
 		}
 	}
@@ -391,16 +400,19 @@
 				{#if retentionVisible}
 					<Tooltip.Root>
 						<Tooltip.Trigger>
-							<Button
-								variant="outline"
-								size="sm"
-								class="rounded-full"
-								onclick={() => void openRetention()}
-							>
-								<ClockIcon class="size-3.5" aria-hidden="true" />
-								{i18n.t('snapshots.detail.retentionLabel')}
-								<strong class="font-medium">{snapshot.retention_summary}</strong>
-							</Button>
+							{#snippet child({ props })}
+								<Button
+									{...props}
+									variant="outline"
+									size="sm"
+									class="rounded-full"
+									onclick={() => void openRetention()}
+								>
+									<ClockIcon class="size-3.5" aria-hidden="true" />
+									{i18n.t('snapshots.detail.retentionLabel')}
+									<strong class="font-medium">{snapshot?.retention_summary ?? ''}</strong>
+								</Button>
+							{/snippet}
 						</Tooltip.Trigger>
 						<Tooltip.Content>{i18n.t('snapshots.detail.retentionTooltip')}</Tooltip.Content>
 					</Tooltip.Root>

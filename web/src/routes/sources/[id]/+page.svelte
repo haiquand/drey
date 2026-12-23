@@ -18,6 +18,7 @@
 	import DetachConfirmDialog from '$lib/components/DetachConfirmDialog.svelte';
 	import EntityYamlDialog from '$lib/components/EntityYamlDialog.svelte';
 	import ManagedByBadge from '$lib/components/ManagedByBadge.svelte';
+	import { copyTextToClipboard } from '$lib/components/clipboard';
 	import { i18n } from '$lib/i18n/index.svelte';
 	import { createSourcesApi } from '$lib/sources/client';
 	import {
@@ -56,6 +57,7 @@
 	let treeError = $state<string | null>(null);
 
 	let yamlOpen = $state(false);
+	let yamlMode = $state<'view' | 'edit'>('view');
 	let detachOpen = $state(false);
 	let detachBusy = $state(false);
 	let detachError = $state<string | null>(null);
@@ -73,6 +75,8 @@
 	const missingPaths = $derived(source?.missing_paths ?? []);
 
 	let loadedKey = '';
+	let loadSeq = 0;
+	let previewSeq = 0;
 	$effect(() => {
 		if (!sourceId || sourceId === loadedKey) return;
 		loadedKey = sourceId;
@@ -88,29 +92,34 @@
 	});
 
 	async function load(): Promise<void> {
+		const seq = ++loadSeq;
+		const currentId = sourceId;
 		loading = true;
 		notFound = false;
 		error = null;
 		try {
 			const [loadedSource, backupList] = await Promise.all([
-				api.getSource(sourceId),
+				api.getSource(currentId),
 				api.listBackups()
 			]);
+			if (seq !== loadSeq || currentId !== sourceId) return;
 			source = loadedSource;
 			backups = backupList;
 			preparePreview(loadedSource);
 		} catch (caught) {
+			if (seq !== loadSeq || currentId !== sourceId) return;
 			if (String(caught).includes('not found') || (caught as { status?: number })?.status === 404) {
 				notFound = true;
 			} else {
 				error = describeError(caught);
 			}
 		} finally {
-			loading = false;
+			if (seq === loadSeq) loading = false;
 		}
 	}
 
 	function preparePreview(loaded: Source): void {
+		previewSeq += 1;
 		const missing = loaded.missing_paths ?? [];
 		previewRoots = loaded.paths
 			.filter((path) => !isPathMissing(path, missing))
@@ -140,6 +149,7 @@
 	}
 
 	async function togglePreview(entry: FileTreeEntry): Promise<void> {
+		const seq = ++previewSeq;
 		const path = canonicalTreePath(entry.path || entry.name);
 		if (expandedPaths.has(path)) {
 			const next = new Set(expandedPaths);
@@ -155,25 +165,30 @@
 		treeError = null;
 		try {
 			const tree = await api.browseTree(path, true);
+			if (seq !== previewSeq) return;
 			childrenByPath = {
 				...childrenByPath,
 				[path]: (tree.entries ?? []).map(mapEntry)
 			};
 			expandedPaths = new Set([...expandedPaths, path]);
 		} catch (caught) {
-			treeError = describeError(caught);
+			if (seq === previewSeq) treeError = describeError(caught);
 		} finally {
-			treeLoadingPath = null;
+			if (seq === previewSeq) treeLoadingPath = null;
 		}
 	}
 
 	async function copyYaml(): Promise<void> {
-		try {
-			if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(yamlText);
+		if (await copyTextToClipboard(yamlText)) {
 			toast.success(i18n.t('sources.toast.copiedYaml'));
-		} catch {
+		} else {
 			toast.error(i18n.t('sources.toast.copyFailed'));
 		}
+	}
+
+	function openYaml(mode: 'view' | 'edit'): void {
+		yamlMode = mode;
+		yamlOpen = true;
 	}
 
 	function requestDetach(): void {
@@ -296,8 +311,17 @@
 			</div>
 
 			<div class="flex flex-wrap items-center gap-2">
-				<Button variant="outline" size="sm" onclick={() => (yamlOpen = true)}>
+				<Button variant="outline" size="sm" onclick={() => openYaml('view')}>
 					{i18n.t('sources.detail.viewYaml')}
+				</Button>
+				<Button
+					variant="outline"
+					size="sm"
+					disabled={gitops}
+					title={gitops ? gitManagedTitle(source.managed_by) : i18n.t('sources.detail.editYaml')}
+					onclick={() => openYaml('edit')}
+				>
+					{i18n.t('sources.detail.editYaml')}
 				</Button>
 				<Button variant="outline" size="sm" onclick={() => void copyYaml()}>
 					<CopyIcon class="size-3.5" aria-hidden="true" />
@@ -315,19 +339,22 @@
 				{#if !gitops}
 					<Tooltip.Root>
 						<Tooltip.Trigger>
-							<Button
-								variant="destructive"
-								size="sm"
-								disabled={usedBy.length > 0}
-								onclick={requestDelete}
-							>
-								{#if usedBy.length > 0}
-									<LockIcon class="size-3.5" aria-hidden="true" />
-								{:else}
-									<Trash2Icon class="size-3.5" aria-hidden="true" />
-								{/if}
-								{i18n.t('sources.detail.delete')}
-							</Button>
+							{#snippet child({ props })}
+								<Button
+									{...props}
+									variant="destructive"
+									size="sm"
+									disabled={usedBy.length > 0}
+									onclick={requestDelete}
+								>
+									{#if usedBy.length > 0}
+										<LockIcon class="size-3.5" aria-hidden="true" />
+									{:else}
+										<Trash2Icon class="size-3.5" aria-hidden="true" />
+									{/if}
+									{i18n.t('sources.detail.delete')}
+								</Button>
+							{/snippet}
 						</Tooltip.Trigger>
 						{#if usedBy.length > 0}
 							<Tooltip.Content>
@@ -357,11 +384,14 @@
 								{#if missing}
 									<Tooltip.Root>
 										<Tooltip.Trigger>
-											<span
-												class="inline-flex rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-medium text-amber-700 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-400"
-											>
-												{i18n.t('sources.missing.badge')}
-											</span>
+											{#snippet child({ props })}
+												<span
+													{...props}
+													class="inline-flex rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-medium text-amber-700 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-400"
+												>
+													{i18n.t('sources.missing.badge')}
+												</span>
+											{/snippet}
 										</Tooltip.Trigger>
 										<Tooltip.Content>{i18n.t('sources.missing.tooltip')}</Tooltip.Content>
 									</Tooltip.Root>
@@ -471,7 +501,7 @@
 
 	<EntityYamlDialog
 		bind:open={yamlOpen}
-		mode="view"
+		mode={yamlMode}
 		kind="sources"
 		entityId={source.id}
 		entityName={source.name}

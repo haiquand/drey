@@ -20,6 +20,7 @@
 	import * as Tooltip from '$lib/components/ui/tooltip';
 	import { createLatestRequestGuard } from '$lib/async/latest-request';
 	import { i18n } from '$lib/i18n/index.svelte';
+	import { copyTextToClipboard } from '$lib/components/clipboard';
 	import { createSourcesApi } from '$lib/sources/client';
 	import {
 		addPresetExclude,
@@ -33,7 +34,7 @@
 		parseConflictBackupNames,
 		parseExcludeLines,
 		selectTreePath,
-		sourcePathError,
+		sourcePathErrorCode,
 		sourceToCanonicalYaml,
 		sourceToDraft,
 		treeAncestorPaths,
@@ -124,7 +125,11 @@
 					? i18n.t('sources.config.action.nameDuplicate')
 					: validation.hint === 'needPath'
 						? i18n.t('sources.config.action.needPath')
-						: i18n.t('sources.config.action.ready')
+						: validation.hint === 'invalidPaths'
+							? i18n.t('sources.config.action.invalidPaths')
+							: validation.hint === 'invalidExcludes'
+								? i18n.t('sources.config.action.invalidExcludes')
+								: i18n.t('sources.config.action.ready')
 			: i18n.t('sources.config.action.unsaved')
 	);
 
@@ -260,13 +265,35 @@
 		localError = null;
 	}
 
+	function pathErrorText(
+		code: ReturnType<typeof sourcePathErrorCode>,
+		path: string | null
+	): string {
+		if (code === 'required') return i18n.t('sources.errors.pathRequired');
+		if (code === 'control') return i18n.t('sources.errors.pathControl');
+		if (code === 'absolute') return i18n.t('sources.errors.pathAbsolute', { path: path ?? '' });
+		if (code === 'parent') return i18n.t('sources.errors.pathParent', { path: path ?? '' });
+		return '';
+	}
+
+	function excludeErrorText(
+		code: ReturnType<typeof sourcePathErrorCode>,
+		pattern: string | null
+	): string {
+		if (code === 'control') return i18n.t('sources.errors.excludeControl');
+		if (code === 'parent') {
+			return i18n.t('sources.errors.excludeParent', { pattern: pattern ?? '' });
+		}
+		return '';
+	}
+
 	function addManualPath(): void {
 		if (!editable) return;
 		const candidate = manualPath.trim();
 		if (!candidate) return;
-		const error = sourcePathError(candidate);
-		if (error) {
-			manualPathError = error;
+		const code = sourcePathErrorCode(candidate);
+		if (code) {
+			manualPathError = pathErrorText(code, candidate);
 			return;
 		}
 		const canonical = canonicalTreePath(candidate);
@@ -363,21 +390,9 @@
 	}
 
 	async function copyYaml(): Promise<void> {
-		try {
-			if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-				await navigator.clipboard.writeText(yamlText);
-			} else if (typeof document !== 'undefined') {
-				const area = document.createElement('textarea');
-				area.value = yamlText;
-				area.style.position = 'fixed';
-				area.style.opacity = '0';
-				document.body.appendChild(area);
-				area.select();
-				document.execCommand('copy');
-				area.remove();
-			}
+		if (await copyTextToClipboard(yamlText)) {
 			toast.success(i18n.t('sources.toast.copiedYaml'));
-		} catch {
+		} else {
 			toast.error(i18n.t('sources.toast.copyFailed'));
 		}
 	}
@@ -588,6 +603,7 @@
 								<Input
 									id="source-manual-path"
 									bind:value={manualPath}
+									aria-label={i18n.t('sources.config.manual.label')}
 									placeholder={i18n.t('sources.config.manual.placeholder')}
 									autocomplete="off"
 									spellcheck={false}
@@ -611,6 +627,12 @@
 							</div>
 							{#if manualPathError}
 								<p class="px-2 text-[11px] text-rose-600 dark:text-rose-400">{manualPathError}</p>
+							{/if}
+							{#if validation.pathsError}
+								<p class="px-2 text-[11px] text-rose-600 dark:text-rose-400">
+									{pathErrorText(validation.pathsErrorCode, validation.pathsErrorPath) ||
+										validation.pathsError}
+								</p>
 							{/if}
 						</div>
 
@@ -674,16 +696,27 @@
 								</button>
 							{/each}
 						</div>
-						<Textarea
-							id="source-excludes"
-							value={excludesText}
-							oninput={(event) => updateExcludes(event.currentTarget.value)}
-							placeholder={'*.tmp\n.DS_Store\nnode_modules/'}
-							rows={4}
-							spellcheck={false}
-							disabled={!editable}
-							class="min-h-24 max-h-[360px] resize-none overflow-y-auto rounded-2xl p-3.5 font-mono text-xs leading-relaxed"
-						/>
+						<div class="space-y-1.5">
+							<Label for="source-excludes" class="text-xs">
+								{i18n.t('sources.config.excludes.textareaLabel')}
+							</Label>
+							<Textarea
+								id="source-excludes"
+								value={excludesText}
+								oninput={(event) => updateExcludes(event.currentTarget.value)}
+								placeholder={'*.tmp\n.DS_Store\nnode_modules/'}
+								rows={4}
+								spellcheck={false}
+								disabled={!editable}
+								class="min-h-24 max-h-[360px] resize-none overflow-y-auto rounded-2xl p-3.5 font-mono text-xs leading-relaxed"
+							/>
+						</div>
+						{#if validation.excludesError}
+							<p class="text-[11px] text-rose-600 dark:text-rose-400">
+								{excludeErrorText(validation.excludesErrorCode, validation.excludesErrorPattern) ||
+									validation.excludesError}
+							</p>
+						{/if}
 						<p class="text-[11px] tabular-nums text-muted-foreground">
 							{i18n.t('sources.config.excludes.meta', { n: draft.excludes.length })}
 						</p>
@@ -826,11 +859,14 @@
 											<div>
 												<Tooltip.Root>
 													<Tooltip.Trigger>
-														<span
-															class="inline-flex rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-medium text-amber-700 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-400"
-														>
-															{i18n.t('sources.missing.badge')}
-														</span>
+														{#snippet child({ props })}
+															<span
+																{...props}
+																class="inline-flex rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-medium text-amber-700 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-400"
+															>
+																{i18n.t('sources.missing.badge')}
+															</span>
+														{/snippet}
 													</Tooltip.Trigger>
 													<Tooltip.Content>{i18n.t('sources.missing.tooltip')}</Tooltip.Content>
 												</Tooltip.Root>

@@ -203,13 +203,25 @@ function hasParentSegment(value: string): boolean {
 	return value.split(/[\\/]/).includes('..');
 }
 
+export type SourcePathErrorCode = 'required' | 'control' | 'absolute' | 'parent';
+
+export function sourcePathErrorCode(raw: string): SourcePathErrorCode | null {
+	const path = raw.trim();
+	if (!path) return 'required';
+	if (CONTROL_CHARS.test(path)) return 'control';
+	if (!path.startsWith('/')) return 'absolute';
+	if (hasParentSegment(path)) return 'parent';
+	return null;
+}
+
 /** Mirrors the backend source path validation rules. */
 export function sourcePathError(raw: string): string | null {
 	const path = raw.trim();
-	if (!path) return 'Enter an absolute path.';
-	if (CONTROL_CHARS.test(path)) return 'Source paths must not contain control characters.';
-	if (!path.startsWith('/')) return `Source path must be absolute: ${path}`;
-	if (hasParentSegment(path)) return `Source path must not contain "..": ${path}`;
+	const code = sourcePathErrorCode(path);
+	if (code === 'required') return 'Enter an absolute path.';
+	if (code === 'control') return 'Source paths must not contain control characters.';
+	if (code === 'absolute') return `Source path must be absolute: ${path}`;
+	if (code === 'parent') return `Source path must not contain "..": ${path}`;
 	return null;
 }
 
@@ -300,12 +312,24 @@ export function validateSourceName(
 	return duplicate ? 'duplicate' : null;
 }
 
+export type SourceDraftHint =
+	| 'nameRequired'
+	| 'nameDuplicate'
+	| 'needPath'
+	| 'invalidPaths'
+	| 'invalidExcludes'
+	| 'ready';
+
 export interface SourceDraftValidation {
 	nameCode: SourceNameCode;
 	pathsError: string | null;
+	pathsErrorCode: SourcePathErrorCode | null;
+	pathsErrorPath: string | null;
 	excludesError: string | null;
+	excludesErrorCode: SourcePathErrorCode | null;
+	excludesErrorPattern: string | null;
 	valid: boolean;
-	hint: 'nameRequired' | 'nameDuplicate' | 'needPath' | 'ready';
+	hint: SourceDraftHint;
 }
 
 export function validateSourceDraft(
@@ -314,30 +338,60 @@ export function validateSourceDraft(
 	selfId?: string | null
 ): SourceDraftValidation {
 	const nameCode = validateSourceName(draft.name, sources, selfId);
-	const pathResult = normalizeSourcePaths(draft.paths);
-	let pathsError = pathResult.error ?? null;
-	const excludesError =
-		draft.excludes.find((pattern) => {
-			const trimmed = pattern.trim();
-			if (!trimmed) return false;
-			return CONTROL_CHARS.test(trimmed) || hasParentSegment(trimmed);
-		}) ?? null;
-	let excludesErrorMessage: string | null = null;
-	if (excludesError) {
-		excludesErrorMessage = CONTROL_CHARS.test(excludesError)
-			? 'Exclude patterns must not contain control characters.'
-			: `Exclude pattern must not contain "..": ${excludesError}`;
+	const nonEmptyPaths = draft.paths.map((path) => path.trim()).filter((path) => path.length > 0);
+	let pathsError: string | null = null;
+	let pathsErrorCode: SourcePathErrorCode | null = null;
+	let pathsErrorPath: string | null = null;
+	if (nonEmptyPaths.length === 0) {
+		pathsError = 'Add at least one source path.';
+		pathsErrorCode = 'required';
+	} else {
+		for (const path of nonEmptyPaths) {
+			const code = sourcePathErrorCode(path);
+			if (code) {
+				pathsErrorCode = code;
+				pathsErrorPath = path;
+				pathsError = sourcePathError(path) ?? 'Invalid source path.';
+				break;
+			}
+		}
 	}
-	let hint: SourceDraftValidation['hint'] = 'ready';
+
+	let excludesError: string | null = null;
+	let excludesErrorCode: SourcePathErrorCode | null = null;
+	let excludesErrorPattern: string | null = null;
+	for (const pattern of draft.excludes) {
+		const trimmed = pattern.trim();
+		if (!trimmed) continue;
+		if (CONTROL_CHARS.test(trimmed)) {
+			excludesErrorCode = 'control';
+			excludesErrorPattern = trimmed;
+			excludesError = 'Exclude patterns must not contain control characters.';
+			break;
+		}
+		if (hasParentSegment(trimmed)) {
+			excludesErrorCode = 'parent';
+			excludesErrorPattern = trimmed;
+			excludesError = `Exclude pattern must not contain "..": ${trimmed}`;
+			break;
+		}
+	}
+
+	let hint: SourceDraftHint = 'ready';
 	if (nameCode === 'required') hint = 'nameRequired';
 	else if (nameCode === 'duplicate') hint = 'nameDuplicate';
-	else if (pathsError) hint = 'needPath';
-	const valid = nameCode === null && !pathsError && !excludesErrorMessage;
-	if (!valid && !pathsError && !excludesErrorMessage) pathsError = null;
+	else if (pathsErrorCode === 'required') hint = 'needPath';
+	else if (pathsError) hint = 'invalidPaths';
+	else if (excludesError) hint = 'invalidExcludes';
+	const valid = nameCode === null && !pathsError && !excludesError;
 	return {
 		nameCode,
 		pathsError,
-		excludesError: excludesErrorMessage,
+		pathsErrorCode,
+		pathsErrorPath,
+		excludesError,
+		excludesErrorCode,
+		excludesErrorPattern,
 		valid,
 		hint
 	};

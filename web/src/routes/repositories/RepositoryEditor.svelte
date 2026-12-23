@@ -21,8 +21,10 @@
 	import { Label } from '$lib/components/ui/label';
 	import * as Select from '$lib/components/ui/select';
 	import { Switch } from '$lib/components/ui/switch';
+	import { copyTextToClipboard } from '$lib/components/clipboard';
 	import { createRepositoriesApi } from '$lib/repositories/client';
 	import {
+		canDeleteRepository,
 		cloneRepositoryDraft,
 		defaultInitLocation,
 		describeError,
@@ -347,19 +349,17 @@
 
 	async function copyPassword(): Promise<void> {
 		if (!draft.password) return;
-		try {
-			await navigator.clipboard.writeText(draft.password);
+		if (await copyTextToClipboard(draft.password)) {
 			toast.success(i18n.t('repositories.toast.copiedPwd'));
-		} catch {
+		} else {
 			toast.error(i18n.t('repositories.toast.copyFailed'));
 		}
 	}
 
 	async function copyYaml(): Promise<void> {
-		try {
-			await navigator.clipboard.writeText(yamlText);
+		if (await copyTextToClipboard(yamlText)) {
 			toast.success(i18n.t('repositories.toast.copiedYaml'));
-		} catch {
+		} else {
 			toast.error(i18n.t('repositories.toast.copyFailed'));
 		}
 	}
@@ -429,7 +429,7 @@
 	}
 
 	async function openDeleteDialog(): Promise<void> {
-		if (gitops) return;
+		if (gitops || !canDeleteRepository(usedBy.length)) return;
 		deleteError = null;
 		deleteOpen = true;
 		deleteLoadingCascade = true;
@@ -563,7 +563,7 @@
 					<Card.Content class="space-y-5">
 						<div class="grid grid-cols-1 gap-4 md:grid-cols-2">
 							<div class="space-y-1.5">
-								<Label for="repo-name">
+								<Label for="repo-name-inp">
 									{i18n.t('repositories.config.field.name')}
 									<span class="text-rose-500" aria-hidden="true">*</span>
 								</Label>
@@ -824,6 +824,7 @@
 									</span>
 									<Switch
 										id="repo-rest-auth"
+										aria-label={i18n.t('repositories.config.restAuthToggle')}
 										checked={draft.restAuthEnabled}
 										disabled={!editable}
 										onCheckedChange={(checked) => {
@@ -1036,7 +1037,10 @@
 							type="button"
 							variant="destructive"
 							class="shrink-0 rounded-full bg-rose-600 text-white hover:bg-rose-700"
-							disabled={deleteBusy}
+							disabled={deleteBusy || usedBy.length > 0}
+							title={usedBy.length > 0
+								? i18n.t('repositories.config.danger.usedTip')
+								: i18n.t('repositories.config.danger.delete')}
 							onclick={() => void openDeleteDialog()}
 						>
 							<Trash2Icon class="size-3.5" aria-hidden="true" />

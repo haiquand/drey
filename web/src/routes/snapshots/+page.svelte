@@ -47,6 +47,7 @@
 	let loading = $state(true);
 	let error = $state<string | null>(null);
 	let requestSeq = 0;
+	let initialized = $state(false);
 	let now = $state(Date.now());
 
 	const pagination = $derived(
@@ -62,6 +63,7 @@
 	});
 
 	async function initialize(): Promise<void> {
+		const seq = ++requestSeq;
 		loading = true;
 		error = null;
 		try {
@@ -70,15 +72,19 @@
 				api.listBackups(),
 				api.listSnapshots({ page: 1, limit: DEFAULT_SNAPSHOT_PAGE_LIMIT })
 			]);
+			if (seq !== requestSeq) return;
 			repositories = repoList;
 			backups = backupList;
 			allTotal = firstPage.total;
 			pageData = firstPage;
 			currentPage = firstPage.page;
 		} catch (caught) {
-			error = describeError(caught);
+			if (seq === requestSeq) error = describeError(caught);
 		} finally {
-			loading = false;
+			if (seq === requestSeq) {
+				loading = false;
+				initialized = true;
+			}
 		}
 	}
 
@@ -105,13 +111,14 @@
 	}
 
 	function setRepoFilter(value: string): void {
-		if (repoFilter === value) return;
+		if (!initialized || repoFilter === value) return;
 		repoFilter = value;
 		currentPage = 1;
 		void loadPage();
 	}
 
 	function setBackupFilter(value: string | undefined): void {
+		if (!initialized) return;
 		const next = value || 'all';
 		if (backupFilter === next) return;
 		backupFilter = next;
@@ -174,6 +181,7 @@
 		<div class="flex flex-wrap items-center gap-1.5">
 			<button
 				type="button"
+				disabled={!initialized}
 				onclick={() => setRepoFilter('all')}
 				class={cn(
 					'rounded-full border px-3.5 py-1.5 text-xs font-medium tabular-nums transition-colors',
@@ -204,9 +212,14 @@
 			<Select.Root
 				type="single"
 				value={backupFilter}
+				disabled={!initialized}
 				onValueChange={(value) => setBackupFilter(value)}
 			>
-				<Select.Trigger class="w-48 rounded-full text-xs">
+				<Select.Trigger
+					class="w-48 rounded-full text-xs"
+					disabled={!initialized}
+					aria-label={i18n.t('snapshots.list.allBackups')}
+				>
 					<span class="truncate">
 						{backupFilter === 'all'
 							? i18n.t('snapshots.list.allBackups')

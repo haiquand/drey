@@ -1,6 +1,5 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { toast } from 'svelte-sonner';
 	import ArrowUpRightIcon from '@lucide/svelte/icons/arrow-up-right';
@@ -12,7 +11,6 @@
 	import LockOpenIcon from '@lucide/svelte/icons/lock-open';
 	import ServerIcon from '@lucide/svelte/icons/server';
 	import SlidersHorizontalIcon from '@lucide/svelte/icons/sliders-horizontal';
-	import Trash2Icon from '@lucide/svelte/icons/trash-2';
 	import WifiOffIcon from '@lucide/svelte/icons/wifi-off';
 	import * as Alert from '$lib/components/ui/alert';
 	import * as AlertDialog from '$lib/components/ui/alert-dialog';
@@ -25,14 +23,13 @@
 	import DetachConfirmDialog from '$lib/components/DetachConfirmDialog.svelte';
 	import { i18n } from '$lib/i18n/index.svelte';
 	import { formatBytes, formatExact, formatExactTooltip, formatNumber, formatRelativeTime } from '$lib/backups/v3/format';
+	import { copyTextToClipboard } from '$lib/components/clipboard';
 	import { createRepositoriesApi } from '$lib/repositories/client';
 	import {
 		describeError,
 		normalizeRepository,
 		repositoryToCanonicalYaml,
-		type AgentGrantRef,
 		type RepoBackupRef,
-		type RepoToken,
 		type Repository,
 		type RepositoryRunLog
 	} from '$lib/repositories/flow';
@@ -42,7 +39,6 @@
 		gitManagedTitle,
 		isGitManaged
 	} from '$lib/syncs/flow';
-	import DeleteRepositoryDialog from '../DeleteRepositoryDialog.svelte';
 	import RepositoryTokensCard from '../RepositoryTokensCard.svelte';
 	import { cn } from '$lib/utils';
 
@@ -67,18 +63,13 @@
 	let detachBusy = $state(false);
 	let detachError = $state<string | null>(null);
 
-	let deleteOpen = $state(false);
-	let deleteBusy = $state(false);
-	let deleteLoadingCascade = $state(false);
-	let deleteError = $state<string | null>(null);
-	let cascadeTokens = $state<RepoToken[]>([]);
-	let cascadeGrants = $state<AgentGrantRef[]>([]);
-
 	const gitops = $derived(repository ? isGitManaged(repository.managed_by) : false);
 	const unreachable = $derived(repository?.last_status === 'unreachable');
 	const isLocal = $derived(repository?.type === 'local');
 
 	let loadedKey = '';
+	let loadSeq = 0;
+	let logSeq = 0;
 	$effect(() => {
 		if (!repositoryId || repositoryId === loadedKey) return;
 		loadedKey = repositoryId;
@@ -97,18 +88,22 @@
 	});
 
 	async function load(): Promise<void> {
+		const seq = ++loadSeq;
+		const currentId = repositoryId;
 		loading = true;
 		notFound = false;
 		error = null;
 		try {
 			const [repo, backupList] = await Promise.all([
-				api.getRepository(repositoryId),
-				api.listBackups(repositoryId)
+				api.getRepository(currentId),
+				api.listBackups(currentId)
 			]);
+			if (seq !== loadSeq || currentId !== repositoryId) return;
 			repository = normalizeRepository(repo);
 			backups = backupList;
-			await loadLog();
+			await loadLog(currentId);
 		} catch (caught) {
+			if (seq !== loadSeq || currentId !== repositoryId) return;
 			const status = (caught as { status?: number })?.status;
 			if (status === 404 || String(caught).toLowerCase().includes('not found')) {
 				notFound = true;
@@ -116,25 +111,30 @@
 				error = describeError(caught);
 			}
 		} finally {
-			loading = false;
+			if (seq === loadSeq) loading = false;
 		}
 	}
 
-	async function loadLog(): Promise<void> {
-		if (!repositoryId) return;
+	async function loadLog(repoId = repositoryId): Promise<void> {
+		if (!repoId) return;
+		const seq = ++logSeq;
 		logLoading = true;
 		try {
-			log = await api.getMaintenanceLog(repositoryId);
+			const loaded = await api.getMaintenanceLog(repoId);
+			if (seq === logSeq && repoId === repositoryId) log = loaded;
 		} catch {
-			log = null;
+			if (seq === logSeq && repoId === repositoryId) log = null;
 		} finally {
-			logLoading = false;
+			if (seq === logSeq) logLoading = false;
 		}
 	}
 
 	async function reloadRepository(): Promise<void> {
-		repository = normalizeRepository(await api.getRepository(repositoryId));
-		await loadLog();
+		const currentId = repositoryId;
+		const updated = normalizeRepository(await api.getRepository(currentId));
+		if (currentId !== repositoryId) return;
+		repository = updated;
+		await loadLog(currentId);
 	}
 
 	async function runCheck(): Promise<void> {
@@ -187,42 +187,6 @@
 		}
 	}
 
-	async function openDeleteDialog(): Promise<void> {
-		if (!repository || gitops) return;
-		deleteError = null;
-		deleteOpen = true;
-		deleteLoadingCascade = true;
-		try {
-			const [tokens, grants] = await Promise.all([
-				api.listTokens(repository.id),
-				api.listGrants(repository.id)
-			]);
-			cascadeTokens = tokens;
-			cascadeGrants = grants;
-		} catch (caught) {
-			deleteError = describeError(caught);
-		} finally {
-			deleteLoadingCascade = false;
-		}
-	}
-
-	async function confirmDelete(): Promise<void> {
-		if (!repository || deleteBusy) return;
-		deleteBusy = true;
-		deleteError = null;
-		try {
-			const name = repository.name;
-			await api.deleteRepository(repository.id);
-			deleteOpen = false;
-			toast.success(i18n.t('repositories.toast.deleted', { name }));
-			await goto('/repositories');
-		} catch (caught) {
-			deleteError = describeError(caught);
-		} finally {
-			deleteBusy = false;
-		}
-	}
-
 	function sanitizeMessage(value: string): string {
 		return value.replace(/[\u0000-\u001f\u007f]/g, ' ').trim();
 	}
@@ -263,10 +227,9 @@
 			restAuthEnabled: Boolean(repository.rest_auth_enabled),
 			restUsername: repository.rest_username ?? ''
 		});
-		try {
-			await navigator.clipboard.writeText(yaml);
+		if (await copyTextToClipboard(yaml)) {
 			toast.success(i18n.t('repositories.toast.copiedYaml'));
-		} catch {
+		} else {
 			toast.error(i18n.t('repositories.toast.copyFailed'));
 		}
 	}
@@ -279,10 +242,9 @@
 	async function copyLog(): Promise<void> {
 		const content = logContent();
 		if (!content) return;
-		try {
-			await navigator.clipboard.writeText(content);
+		if (await copyTextToClipboard(content)) {
 			toast.success(i18n.t('repositories.toast.copiedLog'));
-		} catch {
+		} else {
 			toast.error(i18n.t('repositories.toast.copyFailed'));
 		}
 	}
@@ -412,17 +374,6 @@
 					</Button>
 				{/if}
 
-				{#if !gitops}
-					<Button
-						variant="destructive"
-						size="sm"
-						class="rounded-full"
-						onclick={() => void openDeleteDialog()}
-					>
-						<Trash2Icon class="size-3.5" aria-hidden="true" />
-						{i18n.t('repositories.detail.delete')}
-					</Button>
-				{/if}
 			</div>
 		</div>
 
@@ -684,17 +635,5 @@
 		busy={detachBusy}
 		error={detachError}
 		onConfirm={confirmDetach}
-	/>
-
-	<DeleteRepositoryDialog
-		bind:open={deleteOpen}
-		repositoryName={repository.name}
-		tokens={cascadeTokens}
-		grants={cascadeGrants}
-		loadingCascade={deleteLoadingCascade}
-		linkedBackups={backups.map((backup) => backup.name)}
-		busy={deleteBusy}
-		error={deleteError}
-		onConfirm={confirmDelete}
 	/>
 {/if}

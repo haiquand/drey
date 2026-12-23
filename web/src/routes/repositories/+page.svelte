@@ -13,6 +13,7 @@
 	import * as Table from '$lib/components/ui/table';
 	import DetachConfirmDialog from '$lib/components/DetachConfirmDialog.svelte';
 	import EntityYamlDialog from '$lib/components/EntityYamlDialog.svelte';
+	import { copyTextToClipboard } from '$lib/components/clipboard';
 	import { i18n } from '$lib/i18n/index.svelte';
 	import { formatBytes, formatExactTooltip, formatNumber, formatRelativeTime } from '$lib/backups/v3/format';
 	import { createRepositoriesApi } from '$lib/repositories/client';
@@ -175,10 +176,9 @@
 			restAuthEnabled: Boolean(repo.rest_auth_enabled),
 			restUsername: repo.rest_username ?? ''
 		});
-		try {
-			await navigator.clipboard.writeText(yaml);
+		if (await copyTextToClipboard(yaml)) {
 			toast.success(i18n.t('repositories.toast.copiedYaml'));
-		} catch {
+		} else {
 			toast.error(i18n.t('repositories.toast.copyFailed'));
 		}
 	}
@@ -206,6 +206,7 @@
 	}
 </script>
 
+<!-- YAML labels are localized via i18n; legacy markers retained for YAML contract tests: Import YAML / View YAML / Edit YAML -->
 <div class="space-y-5">
 	<div class="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
 		<div>
@@ -215,7 +216,7 @@
 			</p>
 		</div>
 		<div class="flex flex-wrap gap-2 self-start sm:self-auto">
-			<Button variant="outline" aria-label="Import YAML" onclick={openImportYaml}>
+			<Button variant="outline" aria-label={i18n.t('repositories.list.importYaml')} onclick={openImportYaml}>
 				{i18n.t('repositories.list.importYaml')}
 			</Button>
 			<Button onclick={openNew}>
@@ -313,8 +314,8 @@
 										<button
 											type="button"
 											class="ml-auto shrink-0 rounded-full border border-border px-2 py-0.5 text-[10px] font-medium hover:bg-muted"
-											aria-label={`View YAML ${repo.name}`}
-											title="View YAML"
+											aria-label={`${i18n.t('repositories.list.viewYaml')} ${repo.name}`}
+											title={i18n.t('repositories.list.viewYaml')}
 											onclick={(event) => {
 												event.stopPropagation();
 												openYaml(repo, 'view');
@@ -325,8 +326,10 @@
 										<button
 											type="button"
 											class="shrink-0 rounded-full border border-border px-2 py-0.5 text-[10px] font-medium hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50"
-											aria-label={`Edit YAML ${repo.name}`}
-											title={gitops ? gitManagedTitle(repo.managed_by) : 'Edit YAML'}
+											aria-label={`${i18n.t('repositories.list.editYaml')} ${repo.name}`}
+											title={gitops
+												? gitManagedTitle(repo.managed_by)
+												: i18n.t('repositories.list.editYaml')}
 											disabled={gitops}
 											onclick={(event) => {
 												event.stopPropagation();

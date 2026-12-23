@@ -97,7 +97,8 @@ function cloneSource(source: Source, detail = false): Source {
 		paths,
 		excludes: [...source.excludes]
 	};
-	if (detail) clone.missing_paths = missing;
+	delete clone.missing_paths;
+	if (detail && missing.length > 0) clone.missing_paths = missing;
 	return clone;
 }
 

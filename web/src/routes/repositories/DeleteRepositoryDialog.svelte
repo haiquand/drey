@@ -55,6 +55,14 @@
 	const tokenNames = $derived(cascadeTokenNames({ tokens: activeTokens(tokens) }));
 	const grantNames = $derived(cascadeGrantNames({ grants }));
 	const hasCascade = $derived(tokenNames.length > 0 || grantNames.length > 0);
+	const confirmDisabled = $derived(
+		!matches || busy || loadingCascade || linkedBackups.length > 0
+	);
+
+	function submitConfirm(): void {
+		if (confirmDisabled) return;
+		void onConfirm();
+	}
 </script>
 
 <AlertDialog.Root bind:open>
@@ -136,8 +144,11 @@
 			<Button
 				variant="destructive"
 				class="rounded-full bg-rose-600 text-white hover:bg-rose-700"
-				disabled={!matches || busy || loadingCascade}
-				onclick={() => void onConfirm()}
+				disabled={confirmDisabled}
+				title={linkedBackups.length > 0
+					? i18n.t('repositories.delete.linkedBackupBlocked')
+					: undefined}
+				onclick={submitConfirm}
 			>
 				{busy ? i18n.t('repositories.delete.deleting') : i18n.t('repositories.delete.confirm')}
 			</Button>
