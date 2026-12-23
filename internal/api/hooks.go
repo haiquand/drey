@@ -196,6 +196,9 @@ func (s *Server) deleteHook(ctx context.Context, in *hookIDInput) (*deleteOutput
 		return nil, err
 	}
 	if err := s.store.DeleteHook(ctx, in.ID); err != nil {
+		if !errors.Is(err, store.ErrNotFound) {
+			s.logger.Error("delete hook failed", "hook_id", in.ID, "error", err)
+		}
 		return nil, apiError(err)
 	}
 	return &deleteOutput{}, nil

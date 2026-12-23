@@ -335,3 +335,104 @@ func TestJobInlineHTTPStepExecutesThroughRealRuntimeAndPersistsHTTPAction(t *tes
 		t.Fatalf("persisted job steps = %+v, want action=http status=completed", steps)
 	}
 }
+
+func TestInlineJobHookSecretResolutionFailureRecordsWarningAndCompletesJob(t *testing.T) {
+	t.Setenv("DREY_SECRET_MISSING", "")
+	ctx := context.Background()
+	st := newInlineHookTestStore(t)
+	bus := core.NewEventBus()
+	defer bus.Close()
+	runner := core.NewRunner(core.RunnerConfig{EventBus: bus})
+	adapter := restserver.NewStoreAdapter(st)
+	restHandler, err := restserver.New(restserver.Options{
+		Authenticator: adapter, Repositories: adapter, HandlerFactory: restserver.LocalRepoHandlerFactory{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	deps, err := newM3DependenciesWithGitOpsSecurity(st, runner, bus, restHandler, "", "", false, logger, nil, nil, "", "", hooks.AllowedHostsLoopback)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = deps.runtime.Close(context.Background())
+		_ = deps.scheduler.Stop(context.Background())
+		_ = deps.hooks.Close()
+		deps.apiServer.Close()
+	}()
+
+	proc, err := st.CreateJob(ctx, store.CreateJobParams{
+		Name: "inline-hook-missing-secret", Mode: store.JobModeGraph,
+		Definition: map[string]any{"steps": []any{map[string]any{"id": "plan", "action": "plan"}}},
+		Hooks: map[string]any{"on_success": []any{
+			map[string]any{
+				"name": "missing-secret-alert",
+				"http": map[string]any{
+					"url":    "https://hooks.example/hook",
+					"method": "POST",
+					"secret": "env://DREY_SECRET_MISSING",
+				},
+			},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	jobRun, err := st.CreateJobRun(ctx, store.CreateJobRunParams{
+		JobID: &proc.ID, Trigger: store.JobTriggerManual,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub := bus.SubscribeRun(ctx, jobRun.ID, 16)
+	defer sub.Close()
+	if err := deps.runtime.StartJobRun(ctx, jobRun, proc); err != nil {
+		t.Fatalf("StartJobRun() error = %v", err)
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		jobRun, err = st.GetJobRun(ctx, jobRun.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if jobRun.Status.Terminal() && len(jobRun.Warnings) > 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if jobRun.Status != store.JobRunCompleted {
+		t.Fatalf("job run status = %q error=%q warnings=%+v, want completed", jobRun.Status, jobRun.ErrorMsg, jobRun.Warnings)
+	}
+	if len(jobRun.Warnings) != 1 {
+		t.Fatalf("job run warnings = %+v, want 1", jobRun.Warnings)
+	}
+	warning := jobRun.Warnings[0]
+	if warning.HookID != "inline" || warning.HookName != "missing-secret-alert" ||
+		warning.Trigger != "on_success" || !strings.Contains(strings.ToLower(warning.Message), "hook") {
+		t.Fatalf("warning = %+v, want inline hook failure", warning)
+	}
+	if strings.Contains(warning.Message, "DREY_SECRET_MISSING") {
+		t.Fatalf("warning leaked secret reference or value: %q", warning.Message)
+	}
+
+	deadline = time.Now().Add(2 * time.Second)
+	for {
+		select {
+		case event := <-sub.Events():
+			if event.Type != core.EventRunWarning || event.RunID != jobRun.ID {
+				continue
+			}
+			if !strings.Contains(strings.ToLower(event.Message), "hook") || len(event.Warnings) != 1 {
+				t.Fatalf("warning event = %+v", event)
+			}
+			if strings.Contains(event.Message, "DREY_SECRET_MISSING") {
+				t.Fatalf("warning event leaked secret reference or value: %q", event.Message)
+			}
+			return
+		case <-time.After(time.Until(deadline)):
+			t.Fatal("timed out waiting for hook warning event")
+		}
+	}
+}

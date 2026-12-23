@@ -1568,3 +1568,27 @@ func TestRunCancelContextGraceTimeoutForcesCanceled(t *testing.T) {
 	}
 	release()
 }
+
+func TestFailUnstartedRunSanitizesSecrets(t *testing.T) {
+	env := newHubEnv(t)
+	run := env.createRun(env.agent.ID)
+	const secret = "super-secret-repo-password"
+	out := env.hub.failUnstartedRun(RunRequest{RunID: run.ID}, store.RunStatusFailed, "dispatch failed: "+secret, secret)
+	if strings.Contains(out.ErrorMsg, secret) || !strings.Contains(out.ErrorMsg, "***") {
+		t.Fatalf("outcome error = %q, want secret masked", out.ErrorMsg)
+	}
+	stored, err := env.store.GetRun(t.Context(), run.ID)
+	if err != nil {
+		t.Fatalf("GetRun() error = %v", err)
+	}
+	if strings.Contains(stored.ErrorMsg, secret) || !strings.Contains(stored.ErrorMsg, "***") {
+		t.Fatalf("stored error = %q, want secret masked", stored.ErrorMsg)
+	}
+	logEntry, err := env.store.GetRunLog(t.Context(), run.ID)
+	if err != nil {
+		t.Fatalf("GetRunLog() error = %v", err)
+	}
+	if strings.Contains(logEntry.Content, secret) || !strings.Contains(logEntry.Content, "***") {
+		t.Fatalf("run log = %q, want secret masked", logEntry.Content)
+	}
+}

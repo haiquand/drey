@@ -175,20 +175,26 @@ func (s *Store) UpdateHook(ctx context.Context, id string, params UpdateHookPara
 	return updated, nil
 }
 
-// DeleteHook removes a hook.
+// DeleteHook removes a hook and prunes its id from the global notification
+// targets in the same transaction. If the global_notification_hooks setting is
+// present but corrupt JSON, deletion fails closed so the setting is never
+// silently discarded or left referencing a deleted hook.
 func (s *Store) DeleteHook(ctx context.Context, id string) error {
-	result, err := s.db.ExecContext(ctx, `DELETE FROM hooks WHERE id = ?`, id)
-	if err != nil {
-		return fmt.Errorf("store: delete hook %q: %w", id, classifyError(err))
-	}
-	affected, err := result.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("store: delete hook %q: %w", id, err)
-	}
-	if affected == 0 {
-		return fmt.Errorf("store: hook %q: %w", id, ErrNotFound)
-	}
-	return nil
+	target := strings.TrimSpace(id)
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		result, err := tx.ExecContext(ctx, `DELETE FROM hooks WHERE id = ?`, id)
+		if err != nil {
+			return fmt.Errorf("store: delete hook %q: %w", id, classifyError(err))
+		}
+		affected, err := result.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("store: delete hook %q: %w", id, err)
+		}
+		if affected == 0 {
+			return fmt.Errorf("store: hook %q: %w", id, ErrNotFound)
+		}
+		return s.pruneHookFromNotificationSettingsTx(ctx, tx, target)
+	})
 }
 
 // DecryptHookSecret opens the sealed secret of a hook for internal callers.

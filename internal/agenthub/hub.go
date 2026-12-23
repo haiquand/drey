@@ -854,7 +854,7 @@ func (h *Hub) RunBackup(ctx context.Context, req RunRequest) (RunOutcome, error)
 		}
 		token, issueErr := h.cfg.Ephemeral.Issue(req.RunID, req.AgentID, repository.ID, repository.Name, appendOnly, h.cfg.EphemeralTTL)
 		if issueErr != nil {
-			return h.failUnstartedRun(req, store.RunStatusFailed, "issue ephemeral repository token failed"), issueErr
+			return h.failUnstartedRun(req, store.RunStatusFailed, "issue ephemeral repository token failed", secrets...), issueErr
 		}
 		secrets = append(secrets, token)
 		repoURL = h.localRepoURL(repository.Name)
@@ -863,7 +863,7 @@ func (h *Hub) RunBackup(ctx context.Context, req RunRequest) (RunOutcome, error)
 		repoURL = repository.Location
 	default:
 		err := fmt.Errorf("agenthub: unsupported repository type %q", string(repository.Type))
-		return h.failUnstartedRun(req, store.RunStatusFailed, "unsupported repository type"), err
+		return h.failUnstartedRun(req, store.RunStatusFailed, "unsupported repository type", secrets...), err
 	}
 
 	payload := agentproto.RunDispatchPayload{
@@ -882,14 +882,14 @@ func (h *Hub) RunBackup(ctx context.Context, req RunRequest) (RunOutcome, error)
 		if repoAuth != nil {
 			h.cfg.Ephemeral.RevokeByRun(req.RunID)
 		}
-		return h.failUnstartedRun(req, store.RunStatusFailed, "invalid dispatch payload"), err
+		return h.failUnstartedRun(req, store.RunStatusFailed, "invalid dispatch payload", secrets...), err
 	}
 	frame, err := agentproto.NewFrame(agentproto.FrameRunDispatch, payload)
 	if err != nil {
 		if repoAuth != nil {
 			h.cfg.Ephemeral.RevokeByRun(req.RunID)
 		}
-		return h.failUnstartedRun(req, store.RunStatusFailed, "encode dispatch frame failed"), err
+		return h.failUnstartedRun(req, store.RunStatusFailed, "encode dispatch frame failed", secrets...), err
 	}
 
 	run := &activeRun{
@@ -914,14 +914,14 @@ func (h *Hub) RunBackup(ctx context.Context, req RunRequest) (RunOutcome, error)
 		if repoAuth != nil {
 			h.cfg.Ephemeral.RevokeByRun(req.RunID)
 		}
-		return h.failUnstartedRun(req, store.RunStatusCanceled, "run canceled"), context.Canceled
+		return h.failUnstartedRun(req, store.RunStatusCanceled, "run canceled", secrets...), context.Canceled
 	}
 	if h.closed || h.conns[req.AgentID] != conn {
 		h.mu.Unlock()
 		if repoAuth != nil {
 			h.cfg.Ephemeral.RevokeByRun(req.RunID)
 		}
-		return h.failUnstartedRun(req, store.RunStatusInterrupted, ErrAgentOffline.Error()), ErrAgentOffline
+		return h.failUnstartedRun(req, store.RunStatusInterrupted, ErrAgentOffline.Error(), secrets...), ErrAgentOffline
 	}
 	h.runs[req.RunID] = run
 	delete(h.starting, req.RunID)
@@ -1060,10 +1060,11 @@ func (h *Hub) localRepoURL(repoName string) string {
 	return "/rest/" + repoName + "/"
 }
 
-func (h *Hub) failUnstartedRun(req RunRequest, status store.RunStatus, message string) RunOutcome {
+func (h *Hub) failUnstartedRun(req RunRequest, status store.RunStatus, message string, secrets ...string) RunOutcome {
 	if status == "" {
 		status = store.RunStatusFailed
 	}
+	message = sanitizeSecrets(message, secrets...)
 	if req.RunID != "" && h.cfg.Store != nil {
 		logContent := message
 		if strings.TrimSpace(logContent) == "" {
