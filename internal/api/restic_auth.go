@@ -16,8 +16,10 @@ const (
 	// maxRepositoryLastErrorLen caps the passive health cache error message.
 	maxRepositoryLastErrorLen = 512
 	// DefaultSnapshotRefreshInterval is the low-frequency silent refresh cadence
-	// wired by cmd/server. Config.SnapshotRefreshInterval=0 disables it.
-	DefaultSnapshotRefreshInterval = 5 * time.Minute
+	// wired by cmd/server. It must stay shorter than core.DefaultSnapshotCacheTTL
+	// so cached entries are refreshed before they expire and RepositoryIDs still
+	// reports them. Config.SnapshotRefreshInterval=0 disables it.
+	DefaultSnapshotRefreshInterval = time.Minute
 )
 
 // BuildResticRepository builds the core.Repository target for server-side

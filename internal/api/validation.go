@@ -76,6 +76,14 @@ func validateLocalPath(field, path string) (string, error) {
 	return filepath.Clean(path), nil
 }
 
+func normalizeLocalRepositoryLocation(location string) string {
+	return filepath.Clean(strings.TrimSpace(location))
+}
+
+func localRepositoryLocationChanged(existingLocation, newLocation string) bool {
+	return normalizeLocalRepositoryLocation(existingLocation) != normalizeLocalRepositoryLocation(newLocation)
+}
+
 func hasParentSegment(path string) bool {
 	normalized := strings.ReplaceAll(path, "\\", "/")
 	for _, segment := range strings.Split(normalized, "/") {

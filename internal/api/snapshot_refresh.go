@@ -36,7 +36,13 @@ func (s *Server) refreshCachedRepository(ctx context.Context, repoID string) {
 	}()
 	repository, err := s.store.GetRepository(ctx, repoID)
 	if err != nil {
-		if !errors.Is(err, store.ErrNotFound) && s.logger != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			// The repository was removed outside the normal API lifecycle; drop
+			// the stale cache entry instead of leaving it until TTL expiry.
+			s.snapshotCache.Delete(repoID)
+			return
+		}
+		if s.logger != nil {
 			s.logger.Warn("silent snapshot refresh: load repository failed", "repo_id", repoID, "error", err)
 		}
 		return

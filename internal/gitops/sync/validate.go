@@ -94,6 +94,10 @@ func validateRepoLocation(repoType store.RepoType, location string) (string, err
 	}
 }
 
+func normalizeLocalRepositoryLocation(location string) string {
+	return filepath.Clean(strings.TrimSpace(location))
+}
+
 func isWindowsAbsolutePath(value string) bool {
 	if len(value) < 3 {
 		return false
@@ -457,6 +461,10 @@ func (e *Engine) validateBundle(ctx context.Context, cfg *store.GitSync, bundle 
 		}
 		if existing != nil && existing.ManagedBy == own && repoType != existing.Type {
 			return fmt.Errorf("%w: repository %q type cannot be changed", ErrValidation, spec.Name)
+		}
+		if existing != nil && existing.ManagedBy == own && existing.Type == store.RepoTypeLocal &&
+			normalizeLocalRepositoryLocation(existing.Location) != normalizeLocalRepositoryLocation(location) {
+			return fmt.Errorf("%w: repository %q local repository location cannot be changed", ErrValidation, spec.Name)
 		}
 		if existing == nil {
 			if spec.Password == "" {

@@ -93,6 +93,95 @@ func TestStateSnapshotCacheHitTTLAndAvailability(t *testing.T) {
 	}
 }
 
+func TestDefaultSnapshotRefreshIntervalShorterThanCacheTTL(t *testing.T) {
+	if DefaultSnapshotRefreshInterval <= 0 {
+		t.Fatalf("DefaultSnapshotRefreshInterval = %v, want positive", DefaultSnapshotRefreshInterval)
+	}
+	if DefaultSnapshotRefreshInterval >= core.DefaultSnapshotCacheTTL {
+		t.Fatalf("DefaultSnapshotRefreshInterval = %v must be shorter than core.DefaultSnapshotCacheTTL = %v",
+			DefaultSnapshotRefreshInterval, core.DefaultSnapshotCacheTTL)
+	}
+}
+
+func TestRefreshCachedSnapshotsRefreshesBeforeExpiry(t *testing.T) {
+	initial := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	now := initial
+	cache := core.NewSnapshotCache(core.DefaultSnapshotCacheTTL, func() time.Time { return now })
+	env := newTestEnv(t, func(cfg *Config) { cfg.SnapshotCache = cache })
+	repository := env.createRepositoryViaStore("refresh-before-expiry", "/srv/restic/refresh-before-expiry", "pw")
+	env.restic.snapshotsOut = &core.SnapshotsResult{Snapshots: []core.Snapshot{{
+		ID: "old-snapshot", ShortID: "old", Time: initial,
+	}}}
+
+	rec := env.request(http.MethodGet, "/api/v1/repos/"+repository.ID+"/snapshots", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("prime snapshots status = %d: %s", rec.Code, rec.Body.String())
+	}
+	_, _, calls, _ := env.restic.counts()
+	if calls != 1 {
+		t.Fatalf("primed snapshot calls = %d, want 1", calls)
+	}
+
+	// Advance by one default refresh cadence: the entry must still be live and
+	// therefore visible to RefreshCachedSnapshots.
+	now = now.Add(DefaultSnapshotRefreshInterval)
+	if !now.Before(initial.Add(core.DefaultSnapshotCacheTTL)) {
+		t.Fatalf("refresh cadence %v reached cache expiry %v", DefaultSnapshotRefreshInterval, core.DefaultSnapshotCacheTTL)
+	}
+	ids := cache.RepositoryIDs()
+	if len(ids) != 1 || ids[0] != repository.ID {
+		t.Fatalf("RepositoryIDs() before expiry = %v, want [%s]", ids, repository.ID)
+	}
+
+	env.restic.snapshotsOut = &core.SnapshotsResult{Snapshots: []core.Snapshot{{
+		ID: "new-snapshot", ShortID: "new", Time: initial.Add(time.Hour),
+	}}}
+	env.server.RefreshCachedSnapshots(context.Background())
+	_, _, calls, _ = env.restic.counts()
+	if calls != 2 {
+		t.Fatalf("snapshot calls after refresh = %d, want 2", calls)
+	}
+	entry, ok := cache.Get(repository.ID)
+	if !ok || entry.Count != 1 || entry.Latest == nil || entry.Latest.ID != "new-snapshot" {
+		t.Fatalf("cache after pre-expiry refresh = %+v, %v", entry, ok)
+	}
+
+	// Refresh reset the TTL, so the entry remains available beyond the original
+	// expiry window.
+	now = initial.Add(core.DefaultSnapshotCacheTTL + time.Second)
+	if _, ok := cache.Get(repository.ID); !ok {
+		t.Fatal("refreshed cache entry expired at the original TTL deadline")
+	}
+}
+
+func TestRefreshCachedSnapshotsEvictsDeletedRepository(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	repository := env.createRepositoryViaStore("refresh-deleted", "/srv/restic/refresh-deleted", "pw")
+	env.restic.snapshotsOut = cachedSnapshotsResult()
+	rec := env.request(http.MethodGet, "/api/v1/repos/"+repository.ID+"/snapshots", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("prime snapshots status = %d: %s", rec.Code, rec.Body.String())
+	}
+	_, _, callsBefore, _ := env.restic.counts()
+
+	// Delete directly through the store, bypassing API cache invalidation.
+	if err := env.store.DeleteRepository(ctx, repository.ID); err != nil {
+		t.Fatalf("DeleteRepository() error = %v", err)
+	}
+	if _, ok := env.server.SnapshotCache().Get(repository.ID); !ok {
+		t.Fatal("fixture expected stale cache entry after direct store delete")
+	}
+	env.server.RefreshCachedSnapshots(ctx)
+	if _, ok := env.server.SnapshotCache().Get(repository.ID); ok {
+		t.Fatal("refresh left a deleted repository in the cache")
+	}
+	_, _, callsAfter, _ := env.restic.counts()
+	if callsAfter != callsBefore {
+		t.Fatalf("snapshot calls for deleted repository = %d, want %d", callsAfter, callsBefore)
+	}
+}
+
 func TestStateSnapshotFailureMarksUnavailableWithoutLeakingPassword(t *testing.T) {
 	const password = "state-snapshot-secret-pw"
 	env := newTestEnv(t)

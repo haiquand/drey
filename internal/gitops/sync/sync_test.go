@@ -480,11 +480,13 @@ func TestFullFiveEntityLifecyclePlanApplyNoopUpdateDelete(t *testing.T) {
 		t.Fatalf("updated job schedule = %+v", jobItem.Schedule)
 	}
 
-	// 5. Omitting secrets preserves the existing sealed values.
+	// 5. Omitting secrets preserves the existing sealed values. Local repository
+	// locations are immutable, so trigger the update through the hook URL while
+	// omitting both the repository password and hook secret.
 	preserve := updated
 	preserve.repoPassword = ""
 	preserve.hookSecret = ""
-	preserve.repoLocation = filepath.Join(t.TempDir(), "restic-repo-moved")
+	preserve.hookURL = "https://hooks.example.com/notify-v3"
 	sha3 := env.gitRepo.commit(t, map[string]string{"bundle.yaml": renderFullBundle(preserve)})
 	preservePlan, err := engine.Plan(env.ctx, cfg.ID)
 	if err != nil {
@@ -498,7 +500,7 @@ func TestFullFiveEntityLifecyclePlanApplyNoopUpdateDelete(t *testing.T) {
 	}
 	repo, _ = env.st.GetRepositoryByName(env.ctx, params.repoName)
 	if repo.Location != preserve.repoLocation {
-		t.Fatalf("moved repo location = %q, want %q", repo.Location, preserve.repoLocation)
+		t.Fatalf("repo location = %q, want unchanged %q", repo.Location, preserve.repoLocation)
 	}
 	pw, _ = env.st.DecryptRepositoryPassword(repo)
 	if string(pw) != updated.repoPassword {
@@ -568,6 +570,55 @@ func TestFullFiveEntityLifecyclePlanApplyNoopUpdateDelete(t *testing.T) {
 	finalCfg, _ := env.st.GetGitSyncByID(env.ctx, cfg.ID)
 	if strings.Contains(string(finalCfg.LastPlan), updated.repoPassword) || strings.Contains(finalCfg.LastError, pat) {
 		t.Fatalf("final sync state leaked secrets: plan=%s err=%s", finalCfg.LastPlan, finalCfg.LastError)
+	}
+}
+
+func TestGitOpsApplyRejectsLocalRepositoryLocationChange(t *testing.T) {
+	env := newSyncEnv(t)
+	oldLocation := filepath.Join(t.TempDir(), "existing-local-repo")
+	if err := os.MkdirAll(oldLocation, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	sentinel := filepath.Join(oldLocation, "keep.txt")
+	if err := os.WriteFile(sentinel, []byte("existing repository data"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	existing, err := env.st.CreateRepository(env.ctx, store.CreateRepositoryParams{
+		Name: "locked-local", Type: store.RepoTypeLocal, Location: oldLocation,
+		Origin: store.RepoOriginAttach, Password: []byte("existing-pass"),
+		ManagedBy: "git:prod",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	originalCiphertext := append([]byte(nil), existing.Password...)
+	newLocation := filepath.Join(t.TempDir(), "moved-local-repo")
+	sha := env.gitRepo.commit(t, map[string]string{
+		"bundle.yaml": repoOnlyBundle("locked-local", "local", newLocation, "rotated-pass"),
+	})
+	cfg := env.createSync("prod", nil)
+	engine := env.newEngine()
+
+	if _, err := engine.Apply(env.ctx, ApplyRequest{SyncID: cfg.ID, ExpectedCommitSHA: sha}); !errors.Is(err, ErrValidation) {
+		t.Fatalf("Apply(local location change) error = %v, want ErrValidation", err)
+	} else if !strings.Contains(err.Error(), "local repository location cannot be changed") {
+		t.Fatalf("Apply(local location change) error = %v, want immutable location message", err)
+	}
+	if len(env.initCalls) != 0 || len(env.verifyCalls) != 0 {
+		t.Fatalf("restic side effects on rejected move: init=%v verify=%v", env.initCalls, env.verifyCalls)
+	}
+	stored, err := env.st.GetRepository(env.ctx, existing.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Location != oldLocation || stored.ID != existing.ID || string(stored.Password) != string(originalCiphertext) {
+		t.Fatalf("rejected local move mutated repository: %+v", stored)
+	}
+	if content, err := os.ReadFile(sentinel); err != nil || string(content) != "existing repository data" {
+		t.Fatalf("existing local repository data changed: content=%q err=%v", content, err)
+	}
+	if _, err := os.Stat(newLocation); !os.IsNotExist(err) {
+		t.Fatalf("new local repository path was touched: stat err=%v", err)
 	}
 }
 

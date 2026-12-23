@@ -207,6 +207,10 @@ func (r *applyRunner) applyRepository(ctx context.Context, spec declarative.Repo
 	}
 	repoType := store.RepoType(spec.Type)
 	location := spec.Location
+	if existing != nil && existing.Type == store.RepoTypeLocal &&
+		normalizeLocalRepositoryLocation(existing.Location) != normalizeLocalRepositoryLocation(location) {
+		return fmt.Errorf("%w: repository %q local repository location cannot be changed", ErrValidation, spec.Name)
+	}
 	restAuth, err := resolveRepositoryRestAuth(ctx, r.engine.store, r.computed.resolver, r.redactor, spec, repoType, existing)
 	if err != nil {
 		return err
