@@ -20,6 +20,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/signal"
@@ -83,6 +84,7 @@ type config struct {
 	logLevel             slog.Level
 	shutdownTimeout      time.Duration
 	publicURL            string
+	trustedProxies       []netip.Prefix
 	hookAllowedHosts     hooks.AllowedHosts
 	hookAllowedHostWarn  string
 }
@@ -125,6 +127,11 @@ func loadConfig(args []string, getenv func(string) string) (config, error) {
 		return config{}, err
 	}
 	cfg.allowInitNonemptyDir = allowInitNonemptyDir
+	trustedProxies, err := api.LoadTrustedProxiesFromEnv(getenv)
+	if err != nil {
+		return config{}, err
+	}
+	cfg.trustedProxies = trustedProxies
 	if raw := strings.TrimSpace(getenv(hooks.EnvAllowedHosts)); raw != "" {
 		mode, ok := hooks.ParseAllowedHosts(raw)
 		cfg.hookAllowedHosts = mode
@@ -435,7 +442,7 @@ func runServer(ctx context.Context, args []string, getenv func(string) string, o
 		return err
 	}
 	defer hub.Close()
-	deps, err := newM3DependenciesWithGitOpsSecurity(st, runner, bus, restHandler, setupToken, cfg.repoDir, cfg.allowInitNonemptyDir, logger, hub, snapshotCache, cfg.dataDir, cfg.publicURL, cfg.hookAllowedHosts, cfg.browseRoots...)
+	deps, err := newM3DependenciesWithGitOpsSecurityAndProxies(st, runner, bus, restHandler, setupToken, cfg.repoDir, cfg.allowInitNonemptyDir, logger, hub, snapshotCache, cfg.dataDir, cfg.publicURL, cfg.hookAllowedHosts, cfg.trustedProxies, cfg.browseRoots...)
 	if err != nil {
 		return err
 	}

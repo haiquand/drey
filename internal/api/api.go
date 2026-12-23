@@ -35,6 +35,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"runtime"
 	"strings"
 	"sync"
@@ -143,6 +144,10 @@ type Config struct {
 	// SetupToken optionally gates first-run owner setup. It is loaded by the
 	// caller from DREY_SETUP_TOKEN and only kept here as a SHA-256 hash.
 	SetupToken string
+	// TrustedProxies lists the peers allowed to assert X-Forwarded-Proto.
+	// Empty/nil preserves the loopback-only default so tests remain backward
+	// compatible without injecting trusted configuration.
+	TrustedProxies []netip.Prefix
 	// Logger receives operational logs. A discard logger is used when nil.
 	Logger *slog.Logger
 	// ShutdownTimeout bounds Close. Defaults to DefaultShutdownTimeout.
@@ -177,6 +182,7 @@ type Server struct {
 	specVersion          string
 	setupTokenHash       [32]byte
 	setupTokenConfigured bool
+	trustedProxies       []netip.Prefix
 	crossOrigin          *http.CrossOriginProtection
 	loginLimiter         *loginRateLimiter
 	authMu               sync.Mutex
@@ -223,6 +229,11 @@ func New(cfg Config) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("api: %w", err)
 	}
+	for _, prefix := range cfg.TrustedProxies {
+		if !prefix.IsValid() {
+			return nil, fmt.Errorf("api: invalid trusted proxy prefix %q", prefix.String())
+		}
+	}
 	baseCtx, cancel := context.WithCancel(context.Background())
 	setupHash := hashSetupToken(cfg.SetupToken)
 	return &Server{
@@ -252,6 +263,7 @@ func New(cfg Config) (*Server, error) {
 		specVersion:          cfg.SpecVersion,
 		setupTokenHash:       setupHash,
 		setupTokenConfigured: cfg.SetupToken != "",
+		trustedProxies:       append([]netip.Prefix(nil), cfg.TrustedProxies...),
 		crossOrigin:          http.NewCrossOriginProtection(),
 		loginLimiter:         newLoginRateLimiter(loginRateLimit, loginRateWindow),
 		logger:               cfg.Logger,

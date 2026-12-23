@@ -295,11 +295,11 @@ describe('AuthStore cookie flow', () => {
 		vi.stubGlobal('localStorage', throwingStorage());
 		const { auth: freshAuth } = await import('../src/lib/auth.svelte');
 
-		await expect(freshAuth.setup('owner', 'owner-password-123', ' setup-secret ')).resolves.toBe(true);
+		await expect(freshAuth.setup('owner', 'owner-password-123', ' setup-token-2026-abcdef ')).resolves.toBe(true);
 		expect(body).toEqual({
 			username: 'owner',
 			password: 'owner-password-123',
-			setup_token: 'setup-secret'
+			setup_token: 'setup-token-2026-abcdef'
 		});
 		expect(credentials).toBe('include');
 		expect(freshAuth.authenticated).toBe(true);
