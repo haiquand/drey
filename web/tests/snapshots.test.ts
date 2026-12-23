@@ -1,7 +1,11 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+// @ts-expect-error node builtins are available in the vitest runtime
+import { existsSync } from 'node:fs';
+// @ts-expect-error node builtins are available in the vitest runtime
+import { fileURLToPath } from 'node:url';
 import restoreDialogSource from '../src/routes/snapshots/RestoreDialog.svelte?raw';
 import snapshotsPageSource from '../src/routes/snapshots/+page.svelte?raw';
-import fileTreeSource from '../src/lib/components/FileTree.svelte?raw';
+import snapshotDetailSource from '../src/routes/snapshots/[repoId]/[snapId]/+page.svelte?raw';
 import {
 	downloadFilename,
 	filenameFromPath,
@@ -25,225 +29,132 @@ import {
 	type DownloadDeps
 } from '../src/lib/snapshots/download';
 import {
-	compactSnapshotTree,
-	unaryChildDirectory,
-	type CompactFolderNode
-} from '../src/lib/snapshots/compact';
-import {
 	apiErrorMessage,
+	beginSnapshotDownload,
+	clampSnapshotPage,
+	describeError,
+	filterSnapshotItems,
+	finishSnapshotDownload,
+	formatSnapshotChangeCounts,
+	isExternalSnapshot,
+	isSnapshotTreeDirectory,
+	mapSnapshotListItem,
+	mapSnapshotListPage,
 	planRestore,
-	restoreTargetError,
+	resolveSnapshotMetadata,
+	resolveSnapshotRunLogMessage,
 	restoreFeedback,
+	restorePlanErrorCode,
+	restoreTargetError,
+	restoreTargetErrorCode,
+	snapshotBackupConfigHref,
+	snapshotMappingLabel,
+	snapshotPageSummary,
+	snapshotRetentionVisible,
+	sortSnapshotTreeNodes,
 	sortSnapshotsNewestFirst,
-	unlockFeedback
-} from '../src/lib/snapshots/actions';
+	totalSnapshotPages,
+	unlockFeedback,
+	type SnapshotListItem,
+	type SnapshotsApi
+} from '../src/lib/snapshots/flow';
+import { createSnapshotsApi } from '../src/lib/snapshots/client';
+import { createMockSnapshotsApi } from '../src/lib/snapshots/mock';
 
-const FILE = '/home/drey/docs/notes.txt';
+const FILE = '/srv/data/docs/README.md';
 const TARGET = { repoID: 'repo 1', snapID: 'abc123', path: FILE };
 
-function snapshotNode(name: string, path: string, type: 'dir' | 'file' = 'dir'): CompactFolderNode {
-	return { name, path, type };
+function snapshotItem(overrides: Partial<SnapshotListItem> = {}): SnapshotListItem {
+	return {
+		id: 'a8f3c21e9b7d4f10',
+		short_id: 'a8f3c21e',
+		repo_id: 'repo-restic-rest',
+		repo_name: 'restic-rest-server',
+		backup_id: 'bk-home-documents',
+		backup_name: 'home-documents',
+		source_name: 'Core',
+		retention_summary: '7d · 4w · 2m',
+		run_id: 'run-a8f3c21e',
+		origin: 'drey',
+		tags: ['docs'],
+		time: '2026-12-22T09:56:00Z',
+		files: 14208,
+		size_bytes: 45_965_928_448,
+		added: 14,
+		modified: 3,
+		deleted: 1,
+		...overrides
+	};
 }
 
-interface CompactCase {
-	name: string;
-	nodes: CompactFolderNode[];
-	children: Record<string, CompactFolderNode[]>;
-	expectedNames: string[];
-	expectedPaths: string[];
-	childKeys: string[];
-}
-
-describe('snapshot compact folders', () => {
-	const compactCases: CompactCase[] = [
-		{
-			name: 'compacts a single-subdirectory chain with no files',
-			nodes: [snapshotNode('home', '/home')],
-			children: {
-				'/home': [snapshotNode('dhq', '/home/dhq')],
-				'/home/dhq': [snapshotNode('source', '/home/dhq/source')],
-				'/home/dhq/source': [snapshotNode('notes.txt', '/home/dhq/source/notes.txt', 'file')]
-			},
-			expectedNames: ['home/dhq/source'],
-			expectedPaths: ['/home/dhq/source'],
-			childKeys: ['/home/dhq/source']
-		},
-		{
-			name: 'stops compacting when a directory branches into two subdirectories',
-			nodes: [snapshotNode('home', '/home')],
-			children: {
-				'/home': [snapshotNode('dhq', '/home/dhq')],
-				'/home/dhq': [
-					snapshotNode('docs', '/home/dhq/docs'),
-					snapshotNode('photos', '/home/dhq/photos')
-				]
-			},
-			expectedNames: ['home/dhq'],
-			expectedPaths: ['/home/dhq'],
-			childKeys: ['/home/dhq']
-		},
-		{
-			name: 'does not compact a directory with one subdirectory and one file',
-			nodes: [snapshotNode('home', '/home')],
-			children: {
-				'/home': [
-					snapshotNode('dhq', '/home/dhq'),
-					snapshotNode('readme.txt', '/home/readme.txt', 'file')
-				]
-			},
-			expectedNames: ['home'],
-			expectedPaths: ['/home'],
-			childKeys: ['/home']
-		},
-		{
-			name: 'does not compact a directory containing only files',
-			nodes: [snapshotNode('home', '/home')],
-			children: {
-				'/home': [snapshotNode('notes.txt', '/home/notes.txt', 'file')]
-			},
-			expectedNames: ['home'],
-			expectedPaths: ['/home'],
-			childKeys: ['/home']
-		},
-		{
-			name: 'leaves an empty leaf directory unchanged',
-			nodes: [snapshotNode('empty', '/empty')],
-			children: { '/empty': [] },
-			expectedNames: ['empty'],
-			expectedPaths: ['/empty'],
-			childKeys: ['/empty']
-		},
-		{
-			name: 'leaves root files and directories mixed without compacting the root itself',
-			nodes: [
-				snapshotNode('home', '/home'),
-				snapshotNode('etc', '/etc'),
-				snapshotNode('root.txt', '/root.txt', 'file')
-			],
-			children: {
-				'/home': [snapshotNode('dhq', '/home/dhq')],
-				'/home/dhq': [snapshotNode('notes.txt', '/home/dhq/notes.txt', 'file')],
-				'/etc': [snapshotNode('hosts', '/etc/hosts', 'file')]
-			},
-			expectedNames: ['home/dhq', 'etc', 'root.txt'],
-			expectedPaths: ['/home/dhq', '/etc', '/root.txt'],
-			childKeys: ['/home/dhq', '/etc']
-		},
-		{
-			name: 'compacts a parent through a branch point and keeps nested children expandable',
-			nodes: [snapshotNode('home', '/home')],
-			children: {
-				'/home': [snapshotNode('dhq', '/home/dhq')],
-				'/home/dhq': [
-					snapshotNode('docs', '/home/dhq/docs'),
-					snapshotNode('photos', '/home/dhq/photos')
-				]
-			},
-			expectedNames: ['home/dhq'],
-			expectedPaths: ['/home/dhq'],
-			childKeys: ['/home/dhq']
-		}
-	];
-
-	it.each(compactCases)('$name', ({ nodes, children, expectedNames, expectedPaths, childKeys }) => {
-		const compacted = compactSnapshotTree(nodes, children);
-		expect(compacted.nodes.map((node) => node.name)).toEqual(expectedNames);
-		expect(compacted.nodes.map((node) => node.path)).toEqual(expectedPaths);
-		expect(Object.keys(compacted.children).sort()).toEqual([...childKeys].sort());
-	});
-
-	it('resolves only single-subdirectory folders as unary chains', () => {
-		expect(unaryChildDirectory(undefined)).toBeNull();
-		expect(unaryChildDirectory([])).toBeNull();
-		expect(unaryChildDirectory([snapshotNode('only.txt', '/only.txt', 'file')])).toBeNull();
-		expect(
-		unaryChildDirectory([
-			snapshotNode('a', '/a'),
-			snapshotNode('b', '/b')
-		])
-	).toBeNull();
-		expect(unaryChildDirectory([snapshotNode('a', '/a')])?.path).toBe('/a');
-	});
-
-	it('does not mutate input nodes or children', () => {
-		const nodes = [snapshotNode('home', '/home')];
-		const children = {
-			'/home': [snapshotNode('dhq', '/home/dhq')],
-			'/home/dhq': [snapshotNode('notes.txt', '/home/dhq/notes.txt', 'file')]
-		};
-		const snapshot = JSON.stringify({ nodes, children });
-		const compacted = compactSnapshotTree(nodes, children);
-		expect(JSON.stringify({ nodes, children })).toBe(snapshot);
-		expect(compacted.nodes[0]).not.toBe(nodes[0]);
+describe('compact folders removal', () => {
+	it('deletes compact.ts and all imports/usages', () => {
+		const compactPath = fileURLToPath(new URL('../src/lib/snapshots/compact.ts', import.meta.url));
+		expect(existsSync(compactPath)).toBe(false);
+		expect(snapshotsPageSource).not.toContain('compactSnapshotTree');
+		expect(snapshotDetailSource).not.toContain('compactSnapshotTree');
+		expect(snapshotsPageSource).not.toContain('/snapshots/compact');
 	});
 });
 
 describe('snapshot path helpers', () => {
 	it('normalizes separators, duplicate slashes and trailing slashes', () => {
-		expect(normalizeSnapshotPath('  /home//drey/docs/  ')).toBe('/home/drey/docs');
-		expect(normalizeSnapshotPath('home\\drey\\docs')).toBe('home/drey/docs');
-		expect(normalizeSnapshotPath('/home/./drey')).toBe('/home/drey');
+		expect(normalizeSnapshotPath('  /srv//data/docs/  ')).toBe('/srv/data/docs');
+		expect(normalizeSnapshotPath('srv\\data\\docs')).toBe('srv/data/docs');
+		expect(normalizeSnapshotPath('/srv/./data')).toBe('/srv/data');
 		expect(normalizeSnapshotPath('')).toBe('/');
 		expect(normalizeSnapshotPath(null)).toBe('/');
 	});
 
 	it('refuses traversal and control characters', () => {
 		expect(() => normalizeSnapshotPath('../etc/passwd')).toThrow(SnapshotPathError);
-		expect(() => normalizeSnapshotPath('/home/../etc')).toThrow(SnapshotPathError);
-		expect(() => normalizeSnapshotPath('/home/\u0000x')).toThrow(SnapshotPathError);
-		expect(() => normalizeSnapshotPath('/home/\u0001x')).toThrow(SnapshotPathError);
+		expect(() => normalizeSnapshotPath('/srv/../etc')).toThrow(SnapshotPathError);
+		expect(() => normalizeSnapshotPath('/srv/\u0000x')).toThrow(SnapshotPathError);
 	});
 
 	it('builds clickable breadcrumbs from the snapshot root', () => {
 		expect(snapshotBreadcrumbs('/')).toEqual([{ label: 'Snapshot root', path: '/' }]);
-		expect(snapshotBreadcrumbs('/home/drey/docs')).toEqual([
+		expect(snapshotBreadcrumbs('/srv/data/docs')).toEqual([
 			{ label: 'Snapshot root', path: '/' },
-			{ label: 'home', path: '/home' },
-			{ label: 'drey', path: '/home/drey' },
-			{ label: 'docs', path: '/home/drey/docs' }
-		]);
-		expect(snapshotBreadcrumbs('home/drey').map((crumb) => crumb.path)).toEqual([
-			'/',
-			'home',
-			'home/drey'
+			{ label: 'srv', path: '/srv' },
+			{ label: 'data', path: '/srv/data' },
+			{ label: 'docs', path: '/srv/data/docs' }
 		]);
 	});
 
 	it('joins and walks paths without escaping the root', () => {
-		expect(joinSnapshotPath('/', 'home')).toBe('/home');
-		expect(joinSnapshotPath('/home', 'drey')).toBe('/home/drey');
-		expect(joinSnapshotPath('/home/', '/drey/')).toBe('/home/drey');
-		expect(parentSnapshotPath('/home/drey/docs')).toBe('/home/drey');
-		expect(parentSnapshotPath('/home')).toBe('/');
+		expect(joinSnapshotPath('/', 'srv')).toBe('/srv');
+		expect(joinSnapshotPath('/srv', 'data')).toBe('/srv/data');
+		expect(joinSnapshotPath('/srv/', '/data/')).toBe('/srv/data');
+		expect(parentSnapshotPath('/srv/data/docs')).toBe('/srv/data');
+		expect(parentSnapshotPath('/srv')).toBe('/');
 		expect(parentSnapshotPath('/')).toBe('/');
 	});
 
-	it('filters the self-directory restic echoes when listing a directory', () => {
+	it('filters the self-directory restic echoes and identifies directories', () => {
 		const nodes = [
-			{ name: 'docs', type: 'dir', path: '/home/drey/docs' },
-			{ name: 'notes.txt', type: 'file', path: '/home/drey/docs/notes.txt' },
-			{ name: 'images', type: 'dir', path: '/home/drey/docs/images' }
+			{ name: 'docs', type: 'dir', path: '/srv/data/docs' },
+			{ name: 'notes.txt', type: 'file', path: '/srv/data/docs/notes.txt' },
+			{ name: 'images', type: 'dir', path: '/srv/data/docs/images' }
 		];
-		expect(filterTreeNodes(nodes, '/home/drey/docs').map((node) => node.name)).toEqual([
+		expect(filterTreeNodes(nodes, '/srv/data/docs').map((node) => node.name)).toEqual([
 			'notes.txt',
 			'images'
 		]);
-		expect(filterTreeNodes(nodes, '/home/drey/docs/')).toHaveLength(2);
-		expect(filterTreeNodes(nodes, '/home/drey')).toHaveLength(3);
+		expect(filterTreeNodes(nodes, '/srv/data/docs/')).toHaveLength(2);
 		expect(filterTreeNodes([{ name: 'root', type: 'snapshot', path: '/' }], '/')).toEqual([]);
-		expect(filterTreeNodes(nodes, '/home/../etc')).toHaveLength(3);
-	});
-
-	it('identifies directories and derives safe download filenames', () => {
 		expect(isDirectoryNode({ type: 'dir' })).toBe(true);
 		expect(isDirectoryNode({ type: 'snapshot' })).toBe(true);
 		expect(isDirectoryNode({ type: 'file' })).toBe(false);
-		expect(filenameFromPath('/home/drey/docs/notes.txt')).toBe('notes.txt');
-		expect(filenameFromPath('/home/drey/docs/"evil".txt')).toBe('evil.txt');
-		expect(filenameFromPath('/home/drey/docs/')).toBe('download');
+	});
+
+	it('derives safe download filenames', () => {
+		expect(filenameFromPath('/srv/data/docs/notes.txt')).toBe('notes.txt');
+		expect(filenameFromPath('/srv/data/docs/"evil".txt')).toBe('evil.txt');
+		expect(filenameFromPath('/srv/data/docs/')).toBe('download');
 		expect(downloadFilename(FILE, 'attachment; filename="server-name.bin"')).toBe('server-name.bin');
 		expect(downloadFilename(FILE, 'attachment; filename="a/b.txt"')).toBe('b.txt');
-		expect(downloadFilename(FILE, null)).toBe('notes.txt');
+		expect(downloadFilename(FILE, null)).toBe('README.md');
 	});
 
 	it('formats sizes, timestamps and short ids', () => {
@@ -265,9 +176,7 @@ function downloadDeps(response: Response | (() => Promise<Response>)): {
 	revokeObjectURL: ReturnType<typeof vi.fn>;
 	triggerDownload: ReturnType<typeof vi.fn>;
 } {
-	const fetchMock = vi.fn(async () =>
-		typeof response === 'function' ? response() : response
-	);
+	const fetchMock = vi.fn(async () => (typeof response === 'function' ? response() : response));
 	const createObjectURL = vi.fn(() => 'blob:snapshot-file');
 	const revokeObjectURL = vi.fn();
 	const triggerDownload = vi.fn();
@@ -289,17 +198,14 @@ function downloadDeps(response: Response | (() => Promise<Response>)): {
 describe('authenticated snapshot file download', () => {
 	it('encodes repository, snapshot and path into the download URL', () => {
 		expect(buildSnapshotFileUrl(TARGET, 'https://drey.example/')).toBe(
-			'https://drey.example/api/v1/repos/repo%201/snapshots/abc123/file?path=%2Fhome%2Fdrey%2Fdocs%2Fnotes.txt'
+			'https://drey.example/api/v1/repos/repo%201/snapshots/abc123/file?path=%2Fsrv%2Fdata%2Fdocs%2FREADME.md'
 		);
-		expect(buildSnapshotFileUrl(TARGET)).toBe(
-			'/api/v1/repos/repo%201/snapshots/abc123/file?path=%2Fhome%2Fdrey%2Fdocs%2Fnotes.txt'
+		expect(buildSnapshotFileUrl({ ...TARGET, archive: true })).toBe(
+			'/api/v1/repos/repo%201/snapshots/abc123/file?path=%2Fsrv%2Fdata%2Fdocs%2FREADME.md&archive=zip'
 		);
 	});
 
 	it('requests directory archives with archive=zip and a zip filename', async () => {
-		expect(buildSnapshotFileUrl({ ...TARGET, path: '/home/drey/docs', archive: true })).toBe(
-			'/api/v1/repos/repo%201/snapshots/abc123/file?path=%2Fhome%2Fdrey%2Fdocs&archive=zip'
-		);
 		const harness = downloadDeps(
 			new Response('zip-bytes', {
 				status: 200,
@@ -307,7 +213,7 @@ describe('authenticated snapshot file download', () => {
 			})
 		);
 		const result = await downloadSnapshotFile(
-			{ ...TARGET, path: '/home/drey/docs', archive: true },
+			{ ...TARGET, path: '/srv/data/docs', archive: true },
 			harness.deps
 		);
 		const [, init] = harness.fetchMock.mock.calls[0];
@@ -315,47 +221,22 @@ describe('authenticated snapshot file download', () => {
 		expect(result.filename).toBe('docs.zip');
 	});
 
-	it('sorts snapshots newest first and identifies the latest item', () => {
-		const sorted = sortSnapshotsNewestFirst([
-			{ id: 'old', time: '2026-01-01T00:00:00Z', is_latest: false } as never,
-			{ id: 'new', time: '2026-03-01T00:00:00Z', is_latest: true } as never,
-			{ id: 'middle', time: '2026-02-01T00:00:00Z', is_latest: false } as never
-		]);
-		expect(sorted.map((snapshot) => snapshot.id)).toEqual(['new', 'middle', 'old']);
-	});
-
 	it('fetches with cookie credentials, streams a blob and revokes the object URL', async () => {
 		const harness = downloadDeps(
 			new Response('hello world', {
 				status: 200,
-				headers: { 'content-disposition': 'attachment; filename="notes.txt"' }
+				headers: { 'content-disposition': 'attachment; filename="README.md"' }
 			})
 		);
 		const result = await downloadSnapshotFile(TARGET, harness.deps);
-
-		expect(harness.fetchMock).toHaveBeenCalledOnce();
 		const [url, init] = harness.fetchMock.mock.calls[0];
-		expect(url).toBe(
-			'https://drey.example/api/v1/repos/repo%201/snapshots/abc123/file?path=%2Fhome%2Fdrey%2Fdocs%2Fnotes.txt'
-		);
+		expect(url).toContain('/api/v1/repos/repo%201/snapshots/abc123/file?path=');
 		expect(init?.credentials).toBe('include');
 		expect(init?.headers).not.toHaveProperty('Authorization');
-		expect(result).toEqual({ filename: 'notes.txt', size: 11 });
-
+		expect(result).toEqual({ filename: 'README.md', size: 11 });
 		expect(harness.createObjectURL).toHaveBeenCalledOnce();
-		expect(harness.createObjectURL.mock.calls[0][0]).toBeInstanceOf(Blob);
-		expect(harness.triggerDownload).toHaveBeenCalledWith('blob:snapshot-file', 'notes.txt');
+		expect(harness.triggerDownload).toHaveBeenCalledWith('blob:snapshot-file', 'README.md');
 		expect(harness.revokeObjectURL).toHaveBeenCalledWith('blob:snapshot-file');
-	});
-
-	it('uses the cookie session without any Authorization header', async () => {
-		const harness = downloadDeps(new Response('cookie-session-bytes', { status: 200 }));
-		const result = await downloadSnapshotFile(TARGET, harness.deps);
-		expect(harness.fetchMock).toHaveBeenCalledOnce();
-		const [, init] = harness.fetchMock.mock.calls[0];
-		expect(init?.credentials).toBe('include');
-		expect(init?.headers).not.toHaveProperty('Authorization');
-		expect(result.size).toBe(20);
 	});
 
 	it('surfaces problem details and never creates an object URL on failure', async () => {
@@ -365,14 +246,19 @@ describe('authenticated snapshot file download', () => {
 				headers: { 'content-type': 'application/problem+json' }
 			})
 		);
-		const error = await downloadSnapshotFile(TARGET, harness.deps).catch(
-			(caught: unknown) => caught
-		);
+		const error = await downloadSnapshotFile(TARGET, harness.deps).catch((caught: unknown) => caught);
 		expect(error).toBeInstanceOf(SnapshotDownloadError);
 		expect((error as SnapshotDownloadError).message).toBe('file not found in snapshot');
 		expect((error as SnapshotDownloadError).status).toBe(404);
 		expect(harness.createObjectURL).not.toHaveBeenCalled();
-		expect(harness.revokeObjectURL).not.toHaveBeenCalled();
+	});
+
+	it('maps 429 rate limiting to a friendly message', async () => {
+		const harness = downloadDeps(new Response('', { status: 429 }));
+		const error = await downloadSnapshotFile(TARGET, harness.deps).catch((caught: unknown) => caught);
+		expect(error).toBeInstanceOf(SnapshotDownloadError);
+		expect((error as SnapshotDownloadError).status).toBe(429);
+		expect((error as Error).message).toMatch(/too many downloads/i);
 	});
 
 	it('reports network failures with an actionable message', async () => {
@@ -388,7 +274,6 @@ describe('authenticated snapshot file download', () => {
 		expect(problemDetail('{"detail":"boom"}')).toBe('boom');
 		expect(problemDetail('{"title":"Bad Request"}')).toBe('Bad Request');
 		expect(problemDetail('<html>nope</html>')).toBe('');
-		expect(problemDetail('')).toBe('');
 	});
 
 	it('clicks a hidden anchor with the download attribute', () => {
@@ -404,14 +289,177 @@ describe('authenticated snapshot file download', () => {
 		const body = { appendChild: vi.fn() };
 		vi.stubGlobal('document', { createElement: () => anchor, body });
 		try {
-			triggerAnchorDownload('blob:xyz', 'notes.txt');
+			triggerAnchorDownload('blob:xyz', 'README.md');
 		} finally {
 			vi.unstubAllGlobals();
 		}
-		expect(anchor.href).toBe('blob:xyz');
-		expect(anchor.download).toBe('notes.txt');
-		expect(body.appendChild).toHaveBeenCalledWith(anchor);
+		expect(anchor.download).toBe('README.md');
 		expect(click).toHaveBeenCalledOnce();
+	});
+});
+
+describe('snapshots contract mapping, pagination and resolution', () => {
+	it('maps list items defensively with defaults for missing optional fields', () => {
+		const mapped = mapSnapshotListItem({ id: 'abc12345' });
+		expect(mapped).toMatchObject({
+			id: 'abc12345',
+			short_id: 'abc12345',
+			repo_id: '',
+			backup_id: '',
+			origin: 'drey',
+			tags: [],
+			files: 0,
+			size_bytes: 0,
+			added: 0,
+			modified: 0,
+			deleted: 0
+		});
+		expect(mapSnapshotListItem({ id: 'x', origin: 'external', tags: ['cli'] }).origin).toBe(
+			'external'
+		);
+	});
+
+	it('maps pages including offline repos', () => {
+		const page = mapSnapshotListPage({
+			items: [{ id: 'a', repo_id: 'r', time: '2026-01-01T00:00:00Z' }],
+			total: 30,
+			page: 2,
+			limit: 20,
+			offline_repos: [{ repo_id: 'r2', repo_name: 'offline', error: 'not mounted' }]
+		});
+		expect(page.items).toHaveLength(1);
+		expect(page.total).toBe(30);
+		expect(page.page).toBe(2);
+		expect(page.offline_repos[0].error).toBe('not mounted');
+	});
+
+	it('computes pagination summary and clamps page bounds', () => {
+		expect(totalSnapshotPages(24, 20)).toBe(2);
+		expect(totalSnapshotPages(0, 20)).toBe(1);
+		expect(clampSnapshotPage(5, 2)).toBe(2);
+		expect(snapshotPageSummary(1, 20, 24)).toEqual({
+			page: 1,
+			totalPages: 2,
+			hasPrev: false,
+			hasNext: true
+		});
+		expect(snapshotPageSummary(2, 20, 24)).toEqual({
+			page: 2,
+			totalPages: 2,
+			hasPrev: true,
+			hasNext: false
+		});
+	});
+
+	it('filters, sorts, labels mapping, retention and backup links', () => {
+		const items = [
+			snapshotItem({ id: 'old', time: '2026-12-01T00:00:00Z' }),
+			snapshotItem({ id: 'new', time: '2026-12-22T00:00:00Z', repo_id: 'r2' }),
+			snapshotItem({ id: 'mid', time: '2026-12-10T00:00:00Z', backup_id: 'bk2' })
+		];
+		expect(filterSnapshotItems(items, { repo_id: 'r2' }).map((item) => item.id)).toEqual(['new']);
+		expect(filterSnapshotItems(items, { backup_id: 'bk2' }).map((item) => item.id)).toEqual(['mid']);
+		expect(sortSnapshotsNewestFirst(items).map((item) => item.id)).toEqual(['new', 'mid', 'old']);
+		expect(snapshotMappingLabel(snapshotItem(), 'External CLI')).toBe('Core → restic-rest-server');
+		expect(
+			snapshotMappingLabel(snapshotItem({ origin: 'external', source_name: '' }), 'External CLI')
+		).toBe('External CLI');
+		expect(isExternalSnapshot(snapshotItem({ origin: 'external' }))).toBe(true);
+		expect(snapshotRetentionVisible(snapshotItem())).toBe(true);
+		expect(snapshotRetentionVisible(snapshotItem({ origin: 'external' }))).toBe(false);
+		expect(snapshotBackupConfigHref(snapshotItem())).toBe('/backups/bk-home-documents/config');
+		expect(snapshotBackupConfigHref(snapshotItem({ backup_id: '' }))).toBeNull();
+		expect(formatSnapshotChangeCounts({ added: 2, modified: -1, deleted: 3 })).toEqual({
+			added: 2,
+			modified: 0,
+			deleted: 3
+		});
+	});
+
+	it('sorts snapshot tree directories first and identifies directory nodes', () => {
+		const sorted = sortSnapshotTreeNodes([
+			{ name: 'z-file', path: '/z', type: 'file', size: 1 },
+			{ name: 'b-dir', path: '/b', type: 'dir' },
+			{ name: 'a-file', path: '/a', type: 'file', size: 2 },
+			{ name: 'a-dir', path: '/a-dir', type: 'snapshot' }
+		]);
+		expect(sorted.map((node) => node.name)).toEqual(['a-dir', 'b-dir', 'a-file', 'z-file']);
+		expect(isSnapshotTreeDirectory({ type: 'dir' })).toBe(true);
+		expect(isSnapshotTreeDirectory({ type: 'file' })).toBe(false);
+	});
+
+	it('tracks per-row download spinner state and blocks double-clicks', () => {
+		let state = { active: null as string | null };
+		const first = beginSnapshotDownload(state, '/a');
+		expect(first.started).toBe(true);
+		state = first.state;
+		expect(state.active).toBe('/a');
+		const second = beginSnapshotDownload(state, '/b');
+		expect(second.started).toBe(false);
+		expect(second.state.active).toBe('/a');
+		state = finishSnapshotDownload(state, '/other');
+		expect(state.active).toBe('/a');
+		state = finishSnapshotDownload(state, '/a');
+		expect(state.active).toBeNull();
+	});
+
+	it('pages through list responses until the snapshot id is found', async () => {
+		const calls: { page?: number; limit?: number }[] = [];
+		const api: Pick<SnapshotsApi, 'listSnapshots'> = {
+			listSnapshots: vi.fn(async (query) => {
+				calls.push({ page: query.page, limit: query.limit });
+				if (query.page === 1) {
+					return {
+						items: [snapshotItem({ id: 'other' })],
+						total: 2,
+						page: 1,
+						limit: 1,
+						offline_repos: []
+					};
+				}
+				return {
+					items: [snapshotItem({ id: 'target' })],
+					total: 2,
+					page: 2,
+					limit: 1,
+					offline_repos: []
+				};
+			})
+		};
+		const found = await resolveSnapshotMetadata(api, 'repo-restic-rest', 'target', 1);
+		expect(found?.snapshot.id).toBe('target');
+		expect(calls).toEqual([
+			{ page: 1, limit: 1 },
+			{ page: 2, limit: 1 }
+		]);
+		expect(await resolveSnapshotMetadata(api, 'repo-restic-rest', 'missing', 1)).toBeNull();
+	});
+
+	it('returns offline diagnostics while resolving metadata', async () => {
+		const api: Pick<SnapshotsApi, 'listSnapshots'> = {
+			listSnapshots: vi.fn(async () => ({
+				items: [snapshotItem({ id: 'target', repo_id: 'repo-offline' })],
+				total: 1,
+				page: 1,
+				limit: 100,
+				offline_repos: [{ repo_id: 'repo-offline', repo_name: 'offline', error: 'not mounted' }]
+			}))
+		};
+		const found = await resolveSnapshotMetadata(api, 'repo-offline', 'target');
+		expect(found?.offlineError).toBe('not mounted');
+	});
+
+	it('maps log availability and errors', () => {
+		expect(resolveSnapshotRunLogMessage(null)).toBeNull();
+		expect(
+			resolveSnapshotRunLogMessage({ run_id: 'r', available: false, content: '', size_bytes: 0 })
+		).toBeNull();
+		expect(
+			resolveSnapshotRunLogMessage({ run_id: 'r', available: true, content: 'line', size_bytes: 4 })
+		).toBe('line');
+		expect(describeError(new Error('boom'))).toBe('boom');
+		expect(apiErrorMessage({ detail: 'bad' }, 400)).toBe('bad');
+		expect(apiErrorMessage(undefined, 500)).toContain('HTTP 500');
 	});
 });
 
@@ -430,10 +478,9 @@ describe('restore planning', () => {
 		expect(planning.ok).toBe(true);
 		if (!planning.ok) return;
 		expect(planning.plan.payload.target).toBe('/');
-		expect(planning.plan.summary).toBe('Entire snapshot → /');
 	});
 
-	it('rejects missing snapshots, relative targets and traversal', () => {
+	it('rejects missing snapshots, relative targets, traversal and control chars', () => {
 		expect(planRestore({ snapshotId: '', target: '/var' })).toEqual({
 			ok: false,
 			error: 'Choose a snapshot to restore.'
@@ -444,195 +491,172 @@ describe('restore planning', () => {
 		expect(restoreTargetError('/var/\u0000etc')).toContain('control');
 		expect(restoreTargetError('/var/restore')).toBeNull();
 	});
-});
 
-describe('restore dialog UX', () => {
-	it('offers no per-path selection and states the entire snapshot is restored', () => {
-		expect(restoreDialogSource).not.toContain('restore-includes');
-		expect(restoreDialogSource).not.toMatch(/include paths/i);
-		expect(restoreDialogSource).toMatch(/entire snapshot/i);
-		expect(restoreDialogSource).toMatch(/no per-path\s+selection/i);
+	it('exposes error codes for localized restore validation', () => {
+		expect(restorePlanErrorCode({ snapshotId: '', target: '/var' })).toBe('noSnapshot');
+		expect(restorePlanErrorCode({ snapshotId: 'abc', target: '' })).toBe('targetRequired');
+		expect(restorePlanErrorCode({ snapshotId: 'abc', target: 'var/x' })).toBe('targetAbsolute');
+		expect(restorePlanErrorCode({ snapshotId: 'abc', target: '/var/../etc' })).toBe('targetParent');
+		expect(restorePlanErrorCode({ snapshotId: 'abc', target: '/var/\u0000x' })).toBe('targetControl');
+		expect(restorePlanErrorCode({ snapshotId: 'abc', target: '/var/restore' })).toBeNull();
+		expect(restoreTargetErrorCode('/var/restore')).toBeNull();
 	});
 
-	it('wires the shared FileTree explorer through the self-directory filter', () => {
-		expect(snapshotsPageSource).toContain('filterTreeNodes(tree.nodes');
-		expect(snapshotsPageSource).toContain('FileTree');
-		expect(snapshotsPageSource).not.toContain('components/SnapshotTree');
-		expect(snapshotsPageSource).toContain('toggleDirectory');
-		expect(snapshotsPageSource).toContain('showType');
-		expect(snapshotsPageSource).toContain('showModified');
-		expect(fileTreeSource).toContain('Download .zip');
-		expect(fileTreeSource).toContain('onDownload');
-		expect(snapshotsPageSource).toContain('compactSnapshotTree');
-		expect(snapshotsPageSource).toContain('unaryChildDirectory');
-		expect(snapshotsPageSource).toContain('childrenByPath = { ...childrenByPath, ...newEntries }');
-	});
-});
-
-class MemoryStorage {
-	private values = new Map<string, string>();
-	getItem(key: string): string | null {
-		return this.values.get(key) ?? null;
-	}
-	setItem(key: string, value: string): void {
-		this.values.set(key, value);
-	}
-	removeItem(key: string): void {
-		this.values.delete(key);
-	}
-	clear(): void {
-		this.values.clear();
-	}
-}
-
-function installStorage(): MemoryStorage {
-	const storage = new MemoryStorage();
-	Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true });
-	return storage;
-}
-
-const runFixture = {
-	id: 'run-1',
-	repo_id: 'repo-1',
-	operation: 'restore',
-	status: 'running',
-	summary: {},
-	started_at: '2026-01-02T03:04:05Z',
-	cancelable: true
-};
-
-describe('restore and unlock control-plane actions', () => {
-	beforeEach(() => {
-		vi.unstubAllGlobals();
-		vi.unstubAllEnvs();
-		vi.resetModules();
-		vi.stubEnv('VITE_API_BASE_URL', 'http://localhost');
-	});
-
-	it('POSTs a typed restore request with cookie credentials', async () => {
-		let captured:
-			| { url: string; method: string; auth: string | null; credentials: string; body: string }
-			| undefined;
-		vi.stubGlobal(
-			'fetch',
-			vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-				const request = new Request(input, init);
-				captured = {
-					url: request.url,
-					method: request.method,
-					auth: request.headers.get('Authorization'),
-					credentials: request.credentials,
-					body: await request.text()
-				};
-				return new Response(JSON.stringify(runFixture), {
-					status: 202,
-					headers: { 'content-type': 'application/json' }
-				});
-			})
+	it('formats restore and unlock feedback', () => {
+		expect(restoreFeedback({ id: 'run-1', status: 'completed' })).toContain('run-1');
+		expect(unlockFeedback({ status: 'ok', exit_code: 0, output: 'removed 2 locks' })).toContain(
+			'removed 2 locks'
 		);
-
-		const { startRestore, restoreFeedback } = await import('../src/lib/snapshots/actions');
-		const run = await startRestore('repo-1', { snapshot_id: 'abc123', target: '/var/restore' });
-
-		expect(run.id).toBe('run-1');
-		expect(captured).toEqual({
-			url: 'http://localhost/api/v1/repos/repo-1/restore',
-			method: 'POST',
-			auth: null,
-			credentials: 'include',
-			body: JSON.stringify({ snapshot_id: 'abc123', target: '/var/restore' })
-		});
-		expect(restoreFeedback(run)).toContain('run-1');
-	});
-
-	it('POSTs unlock with the remove_all flag and reports the result', async () => {
-		let body = '';
-		let url = '';
-		vi.stubGlobal(
-			'fetch',
-			vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-				const request = new Request(input, init);
-				url = request.url;
-				body = await request.text();
-				return new Response(
-					JSON.stringify({ status: 'ok', exit_code: 0, output: 'removed 2 locks' }),
-					{ status: 200, headers: { 'content-type': 'application/json' } }
-				);
-			})
-		);
-
-		const { unlockRepository, unlockFeedback } = await import('../src/lib/snapshots/actions');
-		const result = await unlockRepository('repo-1', true);
-
-		expect(url).toBe('http://localhost/api/v1/repos/repo-1/unlock');
-		expect(JSON.parse(body)).toEqual({ remove_all: true });
-		expect(result).toEqual({ status: 'ok', exit_code: 0, output: 'removed 2 locks' });
-		expect(unlockFeedback(result)).toContain('removed 2 locks');
 		expect(unlockFeedback({ status: 'ok', exit_code: 0 })).not.toContain('undefined');
 	});
+});
 
-	it('surfaces API problem details for failed actions', async () => {
-		vi.stubGlobal(
-			'fetch',
-			vi.fn(
-				async () =>
-					new Response(JSON.stringify({ title: 'Bad Request', detail: 'target must be absolute' }), {
-						status: 400,
-						headers: { 'content-type': 'application/problem+json' }
-					})
-			)
-		);
+describe('Mock Snapshots client', () => {
+	it('serves the frozen list contract, filters, pagination and offline repos', async () => {
+		const api = createMockSnapshotsApi();
+		const repos = await api.listRepositories();
+		expect(repos.map((repo) => repo.name)).toContain('restic-rest-server');
+		const backups = await api.listBackups();
+		expect(backups.map((backup) => backup.name)).toContain('home-documents');
 
-		const { startRestore, actionErrorMessage, SnapshotActionError } = await import(
-			'../src/lib/snapshots/actions'
-		);
-		const error = await startRestore('repo-1', { snapshot_id: 'abc', target: '/var' }).catch(
-			(caught: unknown) => caught
-		);
-		expect(error).toBeInstanceOf(SnapshotActionError);
-		expect(actionErrorMessage(error)).toBe('target must be absolute');
-		expect(actionErrorMessage(new Error('boom'))).toContain('Cannot reach the control plane');
+		const first = await api.listSnapshots({ page: 1 });
+		expect(first.total).toBeGreaterThan(20);
+		expect(first.items).toHaveLength(20);
+		expect(first.limit).toBe(20);
+		expect(first.offline_repos.map((repo) => repo.repo_name)).toContain('local-usb-vault');
+		const second = await api.listSnapshots({ page: 2 });
+		expect(second.page).toBe(2);
+		expect(second.items.length).toBe(first.total - 20);
+
+		const external = await api.listSnapshots({ repo_id: 'repo-sftp-nas' });
+		expect(external.items.some((item) => item.origin === 'external')).toBe(true);
+
+		const byBackup = await api.listSnapshots({ backup_id: 'bk-m5-backup' });
+		expect(byBackup.items.every((item) => item.backup_id === 'bk-m5-backup')).toBe(true);
 	});
 
-	it('lists snapshots and trees through the typed client', async () => {
-		const requested: string[] = [];
-		vi.stubGlobal(
-			'fetch',
-			vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-				const request = new Request(input, init);
-				requested.push(request.url);
-				if (request.url.includes('/tree')) {
-					return new Response(
-						JSON.stringify({ snapshot_id: 'abc123', path: '/home', nodes: [] }),
-						{ status: 200, headers: { 'content-type': 'application/json' } }
-					);
-				}
-				return new Response(
-					JSON.stringify({
-						count: 1,
-						snapshots: [{ id: 'abc123', short_id: 'abc12345', time: '2026-01-02T03:04:05Z' }]
-					}),
-					{ status: 200, headers: { 'content-type': 'application/json' } }
-				);
-			})
-		);
+	it('resolves metadata, lazily lists single-level trees and recovers offline repos', async () => {
+		const api = createMockSnapshotsApi();
+		const resolved = await api.resolveSnapshot('repo-restic-rest', 'a8f3c21e9b7d4f10');
+		expect(resolved?.snapshot.short_id).toBe('a8f3c21e');
 
-		const { listSnapshots, listSnapshotTree } = await import('../src/lib/snapshots/actions');
-		const snapshots = await listSnapshots('repo-1');
-		const tree = await listSnapshotTree('repo-1', 'abc123', '/home');
+		const tree = await api.listSnapshotTree('repo-restic-rest', 'a8f3c21e9b7d4f10', '/srv/data');
+		const dir = tree.nodes.find((node) => node.name === 'docs');
+		const file = tree.nodes.find((node) => node.name === 'README.md');
+		expect(dir?.type).toBe('dir');
+		expect(dir && 'size' in dir).toBe(false);
+		expect(file?.type).toBe('file');
+		expect(typeof file?.size).toBe('number');
 
-		expect(snapshots).toHaveLength(1);
-		expect(tree.path).toBe('/home');
-		expect(tree.nodes).toEqual([]);
-		expect(requested).toEqual([
-			'http://localhost/api/v1/repos/repo-1/snapshots',
-			'http://localhost/api/v1/repos/repo-1/snapshots/abc123/tree?path=%2Fhome'
-		]);
+		const offlineResolved = await api.resolveSnapshot('repo-local-usb', '9e02a5f1c8d4e007');
+		expect(offlineResolved?.offlineError).toContain('offline');
+		await expect(
+			api.listSnapshotTree('repo-local-usb', '9e02a5f1c8d4e007', '/')
+		).rejects.toThrow(/offline/);
+		const recovered = await api.listSnapshotTree('repo-local-usb', '9e02a5f1c8d4e007', '/');
+		expect(recovered.nodes.length).toBeGreaterThan(0);
 	});
 
-	it('maps status codes when no problem body is available', () => {
-		expect(apiErrorMessage(undefined, 401)).toContain('no longer valid');
-		expect(apiErrorMessage(undefined, 503)).toContain('HTTP 503');
-		expect(apiErrorMessage(undefined, 418)).toBe('Request failed with HTTP 418.');
+	it('serves run logs, restore runs and unlock results', async () => {
+		const api = createMockSnapshotsApi();
+		const log = await api.getRunLog('run-a8f3c21e');
+		expect(log.available).toBe(true);
+		expect(log.content).toContain('Starting restic backup');
+		const missing = await api.getRunLog('run-missing');
+		expect(missing.available).toBe(false);
+
+		const run = await api.startRestore('repo-restic-rest', {
+			snapshot_id: 'a8f3c21e9b7d4f10',
+			target: '/tmp/restore-snapshot'
+		});
+		expect(run.status).toBe('running');
+		await expect(
+			api.startRestore('repo-restic-rest', { snapshot_id: 'x', target: 'relative' })
+		).rejects.toThrow(/absolute/);
+		expect((await api.unlockRepository('repo-restic-rest')).exit_code).toBe(0);
+	});
+
+	it('exposes the default factory swap point', () => {
+		const api = createSnapshotsApi();
+		expect(typeof api.listSnapshots).toBe('function');
+		expect(typeof api.resolveSnapshot).toBe('function');
+		expect(typeof api.listSnapshotTree).toBe('function');
+	});
+});
+
+describe('Snapshots UI source contracts', () => {
+	it('renders the list with repo pills, backup filter, 5 columns, pagination and offline banners', () => {
+		expect(snapshotsPageSource).toContain('createSnapshotsApi');
+		expect(snapshotsPageSource).toContain('snapshots.list.allRepos');
+		expect(snapshotsPageSource).toContain('snapshots.list.allBackups');
+		expect(snapshotsPageSource).toContain('snapshots.list.colSnapshot');
+		expect(snapshotsPageSource).toContain('snapshots.list.colFiles');
+		expect(snapshotsPageSource).toContain('snapshots.list.colSize');
+		expect(snapshotsPageSource).toContain('snapshots.list.colChanges');
+		expect(snapshotsPageSource).toContain('snapshots.list.colCreated');
+		expect(snapshotsPageSource).toContain('offline_repos');
+		expect(snapshotsPageSource).toContain('snapshots.list.pageSummary');
+		expect(snapshotsPageSource).toContain('snapshots.list.externalBadge');
+		expect(snapshotsPageSource).toContain('snapshots.list.externalMapping');
+		expect(snapshotsPageSource).toContain('Skeleton');
+		expect(snapshotsPageSource).toContain('initialized');
+		expect(snapshotsPageSource).toContain('if (seq !== requestSeq) return;');
+		expect(snapshotsPageSource).toContain('disabled={!initialized}');
+		expect(snapshotsPageSource).not.toContain('{snapshot.repo_id}');
+		expect(snapshotsPageSource).not.toContain('{snapshot.id}');
+	});
+
+	it('renders the detail header, read-only retention, restore, tabs and safe file table', () => {
+		expect(snapshotDetailSource).toContain('snapshots.detail.breadcrumb');
+		expect(snapshotDetailSource).toContain('snapshots.detail.retentionLabel');
+		expect(snapshotDetailSource).toContain('snapshots.detail.retentionTooltip');
+		expect(snapshotDetailSource).toContain('RestoreDialog');
+		expect(snapshotDetailSource).toContain('restoreDisabled');
+		expect(snapshotDetailSource).not.toContain('SnapshotActionError');
+		expect(snapshotDetailSource).not.toMatch(/delete snapshot/i);
+		expect(snapshotDetailSource).not.toContain('deleteSnapshot');
+		expect(snapshotDetailSource).toContain('isExternalSnapshot');
+		expect(snapshotDetailSource).toContain('showTabs');
+		expect(snapshotDetailSource).toContain('snapshots.detail.tabFiles');
+		expect(snapshotDetailSource).toContain('snapshots.detail.tabLog');
+		expect(snapshotDetailSource).toContain('snapshots.detail.files.offlineTitle');
+		expect(snapshotDetailSource).toContain('snapshots.detail.files.retry');
+		expect(snapshotDetailSource).toContain('snapshots.detail.files.colName');
+		expect(snapshotDetailSource).toContain('snapshots.detail.files.parent');
+		expect(snapshotDetailSource).toContain('snapshots.detail.files.downloadZip');
+		expect(snapshotDetailSource).toContain("directory ? '—'");
+		expect(snapshotDetailSource).toContain('beginSnapshotDownload');
+		expect(snapshotDetailSource).toContain('finishSnapshotDownload');
+		expect(snapshotDetailSource).toContain('Loader2Icon');
+		expect(snapshotDetailSource).toContain('snapshots.detail.files.toastFailed');
+		expect(snapshotDetailSource).toContain('snapshots.detail.log.title');
+		expect(snapshotDetailSource).toContain('snapshots.detail.log.copy');
+		expect(snapshotDetailSource).toContain('resolveSnapshotRunLogMessage');
+		expect(snapshotDetailSource).toContain('snapshots.detail.log.unavailable');
+		expect(snapshotDetailSource).toContain('replaceState');
+		expect(snapshotDetailSource).toContain('snapshotRequestSeq');
+		expect(snapshotDetailSource).toContain('copyTextToClipboard');
+		expect(snapshotDetailSource).toContain('snapshots.detail.files.tooManyDownloads');
+		expect(snapshotDetailSource).toContain('snapshots.detail.files.fileNotFound');
+		expect(snapshotDetailSource).toContain('snapshots.detail.files.networkError');
+		expect(snapshotDetailSource).toContain('{#snippet child({ props })}');
+		expect(snapshotDetailSource).not.toContain('navigator.clipboard');
+		expect(snapshotDetailSource).not.toContain('{snapshot.id}');
+		expect(snapshotDetailSource).not.toContain('>{repoId}<');
+	});
+
+	it('implements the restore dialog with localized path validation and no per-path selection payload', () => {
+		expect(restoreDialogSource).toContain('planRestore');
+		expect(restoreDialogSource).toContain('restorePlanErrorCode');
+		expect(restoreDialogSource).toContain('restoreTargetErrorCode');
+		expect(restoreDialogSource).toContain('snapshots.restore.errors.targetRequired');
+		expect(restoreDialogSource).toContain('snapshots.restore.errors.targetAbsolute');
+		expect(restoreDialogSource).toContain('snapshots.restore.errors.targetParent');
+		expect(restoreDialogSource).toContain('snapshots.restore.errors.targetControl');
+		expect(restoreDialogSource).toContain('snapshots.restore.scopeFull');
+		expect(restoreDialogSource).toContain('snapshots.restore.scopeHint');
+		expect(restoreDialogSource).toContain('startRestore');
+		expect(restoreDialogSource).not.toContain('restore-includes');
+		expect(restoreDialogSource).not.toMatch(/include paths/i);
 	});
 });

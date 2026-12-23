@@ -1,44 +1,130 @@
 import type { components } from '$lib/api/schema';
 
-export type Repository = components['schemas']['RepositoryResponse'];
-export type RepoToken = components['schemas']['TokenResponse'];
-export type CreateRepositoryRequest = components['schemas']['CreateRepositoryRequest'];
-export type UpdateRepositoryRequest = components['schemas']['UpdateRepositoryRequest'];
-export type CreateTokenRequest = components['schemas']['CreateTokenRequest'];
-export type ValidateRepositoryPathRequest = components['schemas']['ValidateRepositoryPathRequest'];
-export type ValidateRepositoryPathResponse = components['schemas']['ValidateRepositoryPathResponse'];
+type SchemaRepository = components['schemas']['RepositoryResponse'];
+type SchemaToken = components['schemas']['TokenResponse'];
+type SchemaValidatePathRequest = components['schemas']['ValidateRepositoryPathRequest'];
+type SchemaValidatePathResponse = components['schemas']['ValidateRepositoryPathResponse'];
 
 export type RepositoryType = 'local' | 'rest';
 export type RepositoryOrigin = 'init' | 'attach';
+export type RepositoryLastStatus = 'never_checked' | 'healthy' | 'unreachable';
 
-/** The API always returns this value instead of the stored repository password. */
-export const MASKED_PASSWORD = '***';
-
-export interface RepositoryFormValues {
-	name: string;
-	type: RepositoryType;
-	location: string;
-	origin: RepositoryOrigin;
-	password: string;
-	managedBy: string;
+export interface Repository extends Omit<SchemaRepository, 'type' | 'origin'> {
+	type: RepositoryType | string;
+	origin: RepositoryOrigin | string;
+	rest_auth_enabled?: boolean;
+	rest_username?: string;
+	used_bytes?: number;
+	snapshot_count?: number;
+	last_status?: RepositoryLastStatus;
+	last_error?: string;
+	last_checked_at?: string | null;
 }
 
+export interface RepoToken extends Omit<SchemaToken, 'masked'> {
+	masked: string;
+	last_used_at?: string;
+}
+
+export interface CreateRepositoryRequest {
+	name: string;
+	type: RepositoryType | string;
+	location: string;
+	origin: RepositoryOrigin | string;
+	password: string;
+	managed_by?: string;
+	rest_auth_enabled?: boolean;
+	rest_username?: string;
+	rest_password?: string;
+}
+
+export interface UpdateRepositoryRequest {
+	name?: string;
+	location?: string;
+	password?: string;
+	managed_by?: string;
+	rest_auth_enabled?: boolean;
+	rest_username?: string;
+	rest_password?: string;
+}
+
+export type ValidateRepositoryPathRequest = SchemaValidatePathRequest;
+export type ValidateRepositoryPathResponse = SchemaValidatePathResponse;
+
 export interface TokenCreation {
-	/** Token metadata safe for the list and for keeping in component state. */
 	token: RepoToken;
 	/** Plaintext exists only in this return value and is never stored in state. */
 	plaintext: string;
 }
 
+export interface RepoBackupRef {
+	id: string;
+	name: string;
+	status?: string;
+	repo_id: string;
+}
+
+export interface AgentGrantRef {
+	id: string;
+	agent_id: string;
+	agent_name?: string;
+	repo_id: string;
+	permission: string;
+}
+
+export interface RepositoryRunSummary {
+	id: string;
+	status: string;
+	exit_code?: number;
+	error?: string;
+	operation?: string;
+	started_at?: string;
+	finished_at?: string;
+	cancelable?: boolean;
+}
+
+export interface RepositoryRunLog {
+	run_id: string;
+	available: boolean;
+	content: string;
+	size_bytes: number;
+}
+
+export interface RepositoryUnlockResult {
+	status: string;
+	exit_code: number;
+	output?: string;
+}
+
 export interface RepositoryApi {
 	listRepositories(): Promise<Repository[]>;
+	getRepository(id: string): Promise<Repository>;
+	getDefaultRepoDir(): Promise<string>;
 	createRepository(input: CreateRepositoryRequest): Promise<Repository>;
 	updateRepository(id: string, input: UpdateRepositoryRequest): Promise<Repository>;
 	deleteRepository(id: string): Promise<void>;
 	listTokens(repoId: string): Promise<RepoToken[]>;
-	createToken(repoId: string, input: CreateTokenRequest): Promise<TokenCreation>;
+	createToken(repoId: string, input: { name: string }): Promise<TokenCreation>;
 	revokeToken(repoId: string, tokenId: string): Promise<void>;
 	validatePath(input: ValidateRepositoryPathRequest): Promise<ValidateRepositoryPathResponse>;
+	checkRepository(repoId: string, subset?: string): Promise<RepositoryRunSummary>;
+	unlockRepository(repoId: string, removeAll?: boolean): Promise<RepositoryUnlockResult>;
+	getMaintenanceLog(repoId: string): Promise<RepositoryRunLog>;
+	listBackups(repoId?: string): Promise<RepoBackupRef[]>;
+	listGrants(repoId: string): Promise<AgentGrantRef[]>;
+}
+
+export const MASKED_PASSWORD = '***';
+export const DEFAULT_REPO_DIR = '/var/lib/drey/restic-repos';
+
+export class RepositoryApiError extends Error {
+	readonly status: number;
+
+	constructor(message: string, status = 0) {
+		super(message);
+		this.name = 'RepositoryApiError';
+		this.status = status;
+	}
 }
 
 export interface RepositoriesState {
@@ -70,34 +156,58 @@ export function createRepositoriesState(): RepositoriesState {
 export function describeError(error: unknown): string {
 	if (typeof error === 'string' && error.trim() !== '') return error;
 	if (error instanceof Error && error.message.trim() !== '') return error.message;
+	if (error && typeof error === 'object') {
+		const problem = error as { detail?: unknown; title?: unknown };
+		if (typeof problem.detail === 'string' && problem.detail.trim()) return problem.detail;
+		if (typeof problem.title === 'string' && problem.title.trim()) return problem.title;
+	}
 	return 'The request failed. Check the connection and try again.';
+}
+
+/** Normalizes optional frozen-contract fields with explicit defaults. */
+export function normalizeRepository(repository: Repository): Repository {
+	return {
+		...repository,
+		rest_auth_enabled: Boolean(repository.rest_auth_enabled),
+		rest_username: repository.rest_username ?? '',
+		used_bytes: repository.used_bytes ?? 0,
+		snapshot_count: repository.snapshot_count ?? 0,
+		last_status: repository.last_status ?? 'never_checked',
+		last_error: repository.last_error ?? '',
+		last_checked_at: repository.last_checked_at ?? null
+	};
 }
 
 /** Defensive masking: never trust the API not to return a password. */
 export function sanitizeRepository(repository: Repository): Repository {
-	return { ...repository, password: MASKED_PASSWORD };
+	return { ...normalizeRepository(repository), password: MASKED_PASSWORD };
 }
 
-/**
- * Keep only token display metadata. The optional plaintext `token` field must
- * never end up in reactive state, storage, or a persisted cache.
- */
+/** Keep only token display metadata; strips any one-time plaintext. */
 export function sanitizeToken(token: RepoToken): RepoToken {
-	return {
+	const safe: RepoToken = {
 		id: token.id,
 		repo_id: token.repo_id,
 		name: token.name,
 		prefix: token.prefix,
 		fingerprint: token.fingerprint,
 		masked: token.masked,
-		append_only: token.append_only,
+		append_only: true,
 		created_at: token.created_at,
 		revoked_at: token.revoked_at
 	};
+	if (typeof token.last_used_at === 'string' && token.last_used_at.trim() !== '') {
+		safe.last_used_at = token.last_used_at;
+	}
+	return safe;
 }
 
-export function tokenMasked(token: RepoToken): string {
-	return token.masked || (token.prefix ? `${token.prefix}…` : MASKED_PASSWORD);
+export function tokenMasked(token: Pick<RepoToken, 'masked' | 'prefix'>): string {
+	return token.masked || (token.prefix ? `${token.prefix}••••` : MASKED_PASSWORD);
+}
+
+export function activeTokens(tokens: readonly RepoToken[]): RepoToken[] {
+	return tokens.filter((token) => !token.revoked_at);
 }
 
 export function selectedRepository(state: RepositoriesState): Repository | undefined {
@@ -108,7 +218,7 @@ function sortRepositories(repositories: Repository[]): Repository[] {
 	return [...repositories].sort((left, right) => left.name.localeCompare(right.name));
 }
 
-/** Builds the locked init path from the control plane default repo directory. */
+/** Builds a default local init path from the server repo directory. */
 export function defaultInitLocation(defaultRepoDir: string, name: string): string {
 	const dir = defaultRepoDir.trim().replace(/\/+$/, '');
 	const folder = name.trim().replace(/^\/+/, '');
@@ -124,10 +234,14 @@ export function suggestRepositoryNameFromPath(path: string): string {
 	return base === '.' || base === '..' ? '' : base;
 }
 
-/** Generates a high-entropy password suitable for a restic repository. */
-export function generateStrongPassword(length = 28): string {
-	const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%*-_+=';
-	const size = Math.max(16, Math.min(96, Math.trunc(length)));
+/** Generates a high-entropy password (default 20 chars, mixed classes). */
+export function generateStrongPassword(length = 20): string {
+	const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+	const lower = 'abcdefghijkmnopqrstuvwxyz';
+	const digits = '23456789';
+	const symbols = '!@#$%^&*-_+=';
+	const all = upper + lower + digits + symbols;
+	const size = Math.max(8, Math.min(96, Math.trunc(length)));
 	const random = new Uint32Array(size);
 	if (typeof globalThis.crypto?.getRandomValues === 'function') {
 		globalThis.crypto.getRandomValues(random);
@@ -136,14 +250,224 @@ export function generateStrongPassword(length = 28): string {
 			random[index] = Math.floor(Math.random() * 0xffffffff);
 		}
 	}
-	let password = '';
-	for (const value of random) password += alphabet[value % alphabet.length];
-	return password;
+	const chars = [
+		upper[random[0] % upper.length],
+		lower[random[1] % lower.length],
+		digits[random[2] % digits.length],
+		symbols[random[3] % symbols.length]
+	];
+	for (let index = 4; index < size; index += 1) {
+		chars.push(all[random[index] % all.length]);
+	}
+	for (let index = chars.length - 1; index > 0; index -= 1) {
+		const swap = random[index] % (index + 1);
+		[chars[index], chars[swap]] = [chars[swap], chars[index]];
+	}
+	return chars.join('');
 }
 
-export function toCreateRepositoryRequest(form: RepositoryFormValues): CreateRepositoryRequest {
-	const managedBy = form.managedBy.trim();
+export interface RepositoryDraft {
+	name: string;
+	type: RepositoryType;
+	origin: RepositoryOrigin;
+	location: string;
+	customPath: boolean;
+	password: string;
+	confirmPassword: string;
+	restAuthEnabled: boolean;
+	restUsername: string;
+	restPassword: string;
+	managedBy: string;
+}
+
+export interface RepositoryFormValues {
+	name: string;
+	type: RepositoryType;
+	location: string;
+	origin: RepositoryOrigin;
+	password: string;
+	managedBy: string;
+	restAuthEnabled?: boolean;
+	restUsername?: string;
+	restPassword?: string;
+}
+
+export function emptyRepositoryDraft(): RepositoryDraft {
 	return {
+		name: '',
+		type: 'local',
+		origin: 'init',
+		location: '',
+		customPath: false,
+		password: '',
+		confirmPassword: '',
+		restAuthEnabled: false,
+		restUsername: '',
+		restPassword: '',
+		managedBy: 'ui'
+	};
+}
+
+export function repositoryToDraft(repository: Repository): RepositoryDraft {
+	const normalized = normalizeRepository(repository);
+	return {
+		name: normalized.name,
+		type: normalized.type === 'rest' ? 'rest' : 'local',
+		origin: normalized.origin === 'attach' ? 'attach' : 'init',
+		location: normalized.location,
+		customPath: true,
+		password: '',
+		confirmPassword: '',
+		restAuthEnabled: Boolean(normalized.rest_auth_enabled),
+		restUsername: normalized.rest_username ?? '',
+		restPassword: '',
+		managedBy: normalized.managed_by ?? 'ui'
+	};
+}
+
+export function cloneRepositoryDraft(draft: RepositoryDraft): RepositoryDraft {
+	return { ...draft };
+}
+
+export function isRepositoryDraftDirty(draft: RepositoryDraft, initial: RepositoryDraft): boolean {
+	return (
+		draft.name !== initial.name ||
+		draft.type !== initial.type ||
+		draft.origin !== initial.origin ||
+		draft.location !== initial.location ||
+		draft.customPath !== initial.customPath ||
+		draft.password !== initial.password ||
+		draft.confirmPassword !== initial.confirmPassword ||
+		draft.restAuthEnabled !== initial.restAuthEnabled ||
+		draft.restUsername !== initial.restUsername ||
+		draft.restPassword !== initial.restPassword ||
+		draft.managedBy !== initial.managedBy
+	);
+}
+
+export type RepositoryNameCode = 'required' | 'duplicate' | null;
+
+export function validateRepositoryName(
+	name: string,
+	repositories: readonly Pick<Repository, 'id' | 'name'>[],
+	selfId?: string | null
+): RepositoryNameCode {
+	const trimmed = name.trim();
+	if (!trimmed) return 'required';
+	const duplicate = repositories.some(
+		(repo) =>
+			repo.id !== selfId && repo.name.trim().toLowerCase() === trimmed.toLowerCase()
+	);
+	return duplicate ? 'duplicate' : null;
+}
+
+export function locationHasEmbeddedCredentials(location: string): boolean {
+	const trimmed = location.trim();
+	const restMatch = /^rest:(https?:\/\/)([^/]+)/i.exec(trimmed);
+	const httpMatch = /^(https?:\/\/)([^/]+)/i.exec(trimmed);
+	const authority = (restMatch?.[2] ?? httpMatch?.[2] ?? '').trim();
+	return authority.includes('@');
+}
+
+export interface PathValidationState {
+	loading: boolean;
+	error: boolean;
+	result: ValidateRepositoryPathResponse | null;
+}
+
+export type RepositoryDraftHint =
+	| 'nameRequired'
+	| 'nameDuplicate'
+	| 'locationRequired'
+	| 'locationCredentials'
+	| 'validating'
+	| 'pathInvalid'
+	| 'authIncomplete'
+	| 'passwordRequired'
+	| 'passwordMismatch'
+	| 'ready';
+
+export interface RepositoryDraftValidation {
+	valid: boolean;
+	hint: RepositoryDraftHint;
+	restAuthError: string | null;
+	passwordError: string | null;
+}
+
+export function isPathValidForOrigin(
+	result: ValidateRepositoryPathResponse | null,
+	origin: RepositoryOrigin
+): boolean {
+	if (!result) return true;
+	return origin === 'init' ? Boolean(result.valid_for_init) : Boolean(result.valid_for_attach);
+}
+
+export function validateRepositoryDraft(
+	draft: RepositoryDraft,
+	options: {
+		mode: 'new' | 'config';
+		repositories: readonly Pick<Repository, 'id' | 'name'>[];
+		selfId?: string | null;
+		path?: PathValidationState;
+	}
+): RepositoryDraftValidation {
+	const isNew = options.mode === 'new';
+	const nameCode = validateRepositoryName(draft.name, options.repositories, options.selfId);
+	const pathState = options.path ?? { loading: false, error: false, result: null };
+	const restAuthIncomplete =
+		draft.type === 'rest' &&
+		draft.restAuthEnabled &&
+		(!draft.restUsername.trim() || (isNew && !draft.restPassword.trim()));
+	const passwordError = isNew
+		? !draft.password.trim()
+			? 'required'
+			: draft.password !== draft.confirmPassword
+				? 'mismatch'
+				: null
+		: draft.password !== draft.confirmPassword
+			? 'mismatch'
+			: null;
+	if (nameCode === 'required') {
+		return { valid: false, hint: 'nameRequired', restAuthError: null, passwordError };
+	}
+	if (nameCode === 'duplicate') {
+		return { valid: false, hint: 'nameDuplicate', restAuthError: null, passwordError };
+	}
+	if (!draft.location.trim()) {
+		return { valid: false, hint: 'locationRequired', restAuthError: null, passwordError };
+	}
+	if (draft.type === 'rest' && locationHasEmbeddedCredentials(draft.location)) {
+		return { valid: false, hint: 'locationCredentials', restAuthError: null, passwordError };
+	}
+	if (isNew && draft.type === 'local') {
+		if (pathState.loading) {
+			return { valid: false, hint: 'validating', restAuthError: null, passwordError };
+		}
+		if (pathState.error) {
+			return { valid: false, hint: 'pathInvalid', restAuthError: null, passwordError };
+		}
+		if (pathState.result && !isPathValidForOrigin(pathState.result, draft.origin)) {
+			return { valid: false, hint: 'pathInvalid', restAuthError: null, passwordError };
+		}
+	}
+	if (restAuthIncomplete) {
+		return { valid: false, hint: 'authIncomplete', restAuthError: 'auth', passwordError };
+	}
+	if (passwordError === 'required') {
+		return { valid: false, hint: 'passwordRequired', restAuthError: null, passwordError };
+	}
+	if (passwordError === 'mismatch') {
+		return { valid: false, hint: 'passwordMismatch', restAuthError: null, passwordError };
+	}
+	return { valid: true, hint: 'ready', restAuthError: null, passwordError: null };
+}
+
+export function toCreateRepositoryRequest(
+	form: RepositoryFormValues | RepositoryDraft
+): CreateRepositoryRequest {
+	const managedBy = form.managedBy.trim();
+	const restAuthEnabled = Boolean(form.restAuthEnabled);
+	const request: CreateRepositoryRequest = {
 		name: form.name.trim(),
 		type: form.type,
 		location: form.location.trim(),
@@ -151,24 +475,139 @@ export function toCreateRepositoryRequest(form: RepositoryFormValues): CreateRep
 		password: form.password,
 		...(managedBy ? { managed_by: managedBy } : {})
 	};
+	if (form.type === 'rest') {
+		request.rest_auth_enabled = restAuthEnabled;
+		if (restAuthEnabled) {
+			request.rest_username = (form.restUsername ?? '').trim();
+			if (form.restPassword?.trim()) request.rest_password = form.restPassword;
+		}
+	}
+	return request;
 }
 
-export function toUpdateRepositoryRequest(form: RepositoryFormValues): UpdateRepositoryRequest {
+export function toUpdateRepositoryRequest(
+	form: RepositoryFormValues | RepositoryDraft
+): UpdateRepositoryRequest {
 	const managedBy = form.managedBy.trim();
-	return {
+	const request: UpdateRepositoryRequest = {
 		name: form.name.trim(),
-		location: form.location.trim(),
 		...(managedBy ? { managed_by: managedBy } : {}),
-		// An empty password field means "keep the current password".
 		...(form.password.trim() !== '' ? { password: form.password } : {})
 	};
+	// Local repository location is immutable after creation (locked in UI).
+	if (form.type !== 'local') {
+		request.location = form.location.trim();
+	}
+	if (form.type === 'rest') {
+		const restAuthEnabled = Boolean(form.restAuthEnabled);
+		request.rest_auth_enabled = restAuthEnabled;
+		if (restAuthEnabled) {
+			request.rest_username = (form.restUsername ?? '').trim();
+			if (form.restPassword?.trim()) request.rest_password = form.restPassword;
+		}
+	}
+	return request;
+}
+
+function formatYamlScalar(value: string): string {
+	const trimmed = value.trim();
+	if (!trimmed) return "''";
+	if (/^[A-Za-z0-9_./:-]+$/.test(trimmed)) return trimmed;
+	return `'${trimmed.replace(/'/g, "''")}'`;
+}
+
+/** Read-only canonical Repository YAML preview; passwords are always masked. */
+export function repositoryToCanonicalYaml(
+	draft: Pick<
+		RepositoryDraft,
+		'name' | 'type' | 'location' | 'restAuthEnabled' | 'restUsername'
+	>
+): string {
+	const name = draft.name.trim() || 'untitled-repo';
+	const location = draft.location.trim() || DEFAULT_REPO_DIR;
+	const lines = [
+		'version: 1',
+		'repositories:',
+		`  - name: ${formatYamlScalar(name)}`,
+		`    type: ${draft.type}`,
+		`    location: ${formatYamlScalar(location)}`
+	];
+	if (draft.type === 'rest' && draft.restAuthEnabled) {
+		lines.push('    auth:');
+		lines.push(`      username: ${formatYamlScalar(draft.restUsername.trim() || 'drey-sync')}`);
+		lines.push('      password: "REPLACE_WITH_PASSWORD"');
+	}
+	lines.push('    password: "REPLACE_WITH_PASSWORD"');
+	return `${lines.join('\n')}\n`;
+}
+
+export function resticCliSnippet(repoName: string, fullToken: string, origin = ''): string {
+	const fallback = 'https://drey.local';
+	const normalized = origin.trim() && origin.trim() !== 'null' && !origin.trim().startsWith('file:')
+		? origin.trim().replace(/\/+$/, '')
+		: fallback;
+	return [
+		`export RESTIC_REPOSITORY="rest:${normalized}/rest/${repoName}/"`,
+		`export RESTIC_REST_USERNAME="drey"`,
+		`export RESTIC_REST_PASSWORD="${fullToken}"`,
+		`export RESTIC_PASSWORD="<your-repo-password>"`
+	].join('\n');
+}
+
+/** Derives the dynamic delete cascade warning payload for a repository. */
+/** Deletion is blocked whenever any Backup still references the repository. */
+export function canDeleteRepository(linkedBackupCount: number): boolean {
+	return linkedBackupCount <= 0;
+}
+
+export function isDeleteConfirmBlocked(options: {
+	matches: boolean;
+	busy: boolean;
+	loadingCascade: boolean;
+	linkedBackupCount: number;
+}): boolean {
+	return (
+		options.busy ||
+		options.loadingCascade ||
+		!options.matches ||
+		!canDeleteRepository(options.linkedBackupCount)
+	);
+}
+
+export function deriveDeleteCascade(
+	tokens: readonly RepoToken[],
+	grants: readonly AgentGrantRef[],
+	repoId?: string
+): { tokens: RepoToken[]; grants: AgentGrantRef[] } {
+	return {
+		tokens: activeTokens(tokens).filter((token) => !repoId || token.repo_id === repoId),
+		grants: grants.filter((grant) => !repoId || grant.repo_id === repoId)
+	};
+}
+
+export function cascadeTokenNames(cascade: { tokens: readonly RepoToken[] }): string[] {
+	return cascade.tokens.map((token) => token.name);
+}
+
+export function cascadeGrantNames(cascade: { grants: readonly AgentGrantRef[] }): string[] {
+	return cascade.grants.map((grant) => grant.agent_name?.trim() || grant.agent_id);
+}
+
+export function repositoryLastStatusLabelKey(status: RepositoryLastStatus | undefined): string {
+	if (status === 'healthy') return 'repositories.status.healthy';
+	if (status === 'unreachable') return 'repositories.status.unreachable';
+	return 'repositories.status.neverChecked';
 }
 
 export async function loadRepositories(state: RepositoriesState, api: RepositoryApi): Promise<void> {
 	state.loading = true;
 	state.error = null;
 	try {
-		const repositories = sortRepositories((await api.listRepositories()).map(sanitizeRepository));
+		const repositories = sortRepositories(
+			(await api.listRepositories()).map((repository) =>
+				sanitizeRepository(normalizeRepository(repository))
+			)
+		);
 		state.repositories = repositories;
 		const stillSelected = repositories.some((repository) => repository.id === state.selectedId);
 		if (stillSelected && state.selectedId) {
@@ -186,7 +625,11 @@ export async function loadRepositories(state: RepositoriesState, api: Repository
 	}
 }
 
-export async function selectRepository(state: RepositoriesState, api: RepositoryApi, id: string): Promise<void> {
+export async function selectRepository(
+	state: RepositoriesState,
+	api: RepositoryApi,
+	id: string
+): Promise<void> {
 	if (state.selectedId === id) return;
 	state.selectedId = id;
 	state.tokens = [];
@@ -219,12 +662,14 @@ export async function loadTokens(
 export async function createRepository(
 	state: RepositoriesState,
 	api: RepositoryApi,
-	form: RepositoryFormValues
+	form: RepositoryFormValues | RepositoryDraft
 ): Promise<Repository | null> {
 	state.mutating = true;
 	state.error = null;
 	try {
-		const created = sanitizeRepository(await api.createRepository(toCreateRepositoryRequest(form)));
+		const created = sanitizeRepository(
+			normalizeRepository(await api.createRepository(toCreateRepositoryRequest(form)))
+		);
 		state.repositories = sortRepositories([...state.repositories, created]);
 		state.selectedId = created.id;
 		state.tokens = [];
@@ -242,7 +687,7 @@ export async function createRepository(
 export async function updateRepository(
 	state: RepositoriesState,
 	api: RepositoryApi,
-	form: RepositoryFormValues,
+	form: RepositoryFormValues | RepositoryDraft,
 	repositoryId = state.selectedId
 ): Promise<Repository | null> {
 	if (!repositoryId) {
@@ -253,10 +698,14 @@ export async function updateRepository(
 	state.error = null;
 	try {
 		const updated = sanitizeRepository(
-			await api.updateRepository(repositoryId, toUpdateRepositoryRequest(form))
+			normalizeRepository(
+				await api.updateRepository(repositoryId, toUpdateRepositoryRequest(form))
+			)
 		);
 		state.repositories = sortRepositories(
-			state.repositories.map((repository) => (repository.id === repositoryId ? updated : repository))
+			state.repositories.map((repository) =>
+				repository.id === repositoryId ? updated : repository
+			)
 		);
 		return updated;
 	} catch (error) {
@@ -280,7 +729,9 @@ export async function deleteRepository(
 	state.error = null;
 	try {
 		await api.deleteRepository(repositoryId);
-		state.repositories = state.repositories.filter((repository) => repository.id !== repositoryId);
+		state.repositories = state.repositories.filter(
+			(repository) => repository.id !== repositoryId
+		);
 		if (state.selectedId === repositoryId) {
 			state.selectedId = state.repositories[0]?.id ?? null;
 			state.tokens = [];
@@ -299,7 +750,7 @@ export async function deleteRepository(
 export async function createToken(
 	state: RepositoriesState,
 	api: RepositoryApi,
-	input: { name: string; appendOnly: boolean }
+	input: { name: string }
 ): Promise<TokenCreation | null> {
 	const repoId = state.selectedId;
 	if (!repoId) {
@@ -309,10 +760,7 @@ export async function createToken(
 	state.tokenMutating = true;
 	state.tokensError = null;
 	try {
-		const created = await api.createToken(repoId, {
-			name: input.name.trim(),
-			append_only: input.appendOnly
-		});
+		const created = await api.createToken(repoId, { name: input.name.trim() });
 		const safeToken = sanitizeToken(created.token);
 		state.tokens = [safeToken, ...state.tokens.filter((token) => token.id !== safeToken.id)];
 		return { token: safeToken, plaintext: created.plaintext };

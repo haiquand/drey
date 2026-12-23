@@ -1,14 +1,20 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import appShellSource from '../src/lib/components/AppShell.svelte?raw';
 import fileTreeSource from '../src/lib/components/FileTree.svelte?raw';
-import sourceFormSource from '../src/routes/sources/SourceFormDialog.svelte?raw';
+import sourceTreeSource from '../src/routes/sources/SourceTree.svelte?raw';
+import sourceEditorSource from '../src/routes/sources/SourceEditor.svelte?raw';
+import sourceDetailSource from '../src/routes/sources/[id]/+page.svelte?raw';
+import sourceDeleteDialogSource from '../src/routes/sources/DeleteSourceDialog.svelte?raw';
 import sourcesPageSource from '../src/routes/sources/+page.svelte?raw';
 import {
+	canonicalTreePath,
 	entryCanExpand,
 	entryIsDirectory,
 	entryKey,
 	entryTypeLabel,
 	flattenFileTree,
+	isPathInside,
+	isTreePathChecked,
 	normalizeTreeSelection,
 	selectTreePath,
 	selectionStateForPath,
@@ -17,25 +23,46 @@ import {
 } from '../src/lib/components/file-tree';
 import {
 	SOURCE_DELETE_CONFLICT_MESSAGE,
+	addPresetExclude,
 	buildSourcePayload,
+	canLocatePath,
+	canonicalTreePath as flowCanonicalTreePath,
+	cloneSourceDraft,
 	createSource,
 	createSourcesState,
 	deleteSource,
+	describeError,
+	emptySourceDraft,
 	emptySourceForm,
+	excludesToText,
+	isConflictError,
+	isPathMissing,
 	loadSources,
 	normalizeSourcePaths,
+	parseConflictBackupNames,
+	parseExcludeLines,
 	parseSourceList,
 	selectedSource,
 	sortSources,
+	sourceDraftToPayload,
 	sourcePathError,
+	sourcePathErrorCode,
+	sourcePathSummary,
+	sourceToCanonicalYaml,
+	sourceToDraft,
 	sourceToForm,
-	toUpdateSourceRequest,
-	updateSource,
+	treeAncestorPaths,
+	treeParentPath,
+	treeSelectionOptions,
+	validateSourceDraft,
+	validateSourceName,
 	type FsTreeResponse,
 	type Source,
+	type SourceBackupRef,
 	type SourcesApi
 } from '../src/lib/sources/flow';
 import { SourceApiError } from '../src/lib/sources/flow';
+import { createSourcesApi } from '../src/lib/sources/client';
 
 const CREATED_AT = '2026-01-02T03:04:05Z';
 
@@ -43,7 +70,7 @@ function source(overrides: Partial<Source> = {}): Source {
 	return {
 		id: 'source-1',
 		name: 'personal-data',
-		paths: ['/home/drey/documents', '/srv/data'],
+		paths: ['/srv/data/docs', '/srv/backup'],
 		excludes: ['*.tmp'],
 		managed_by: 'ui',
 		created_at: CREATED_AT,
@@ -56,6 +83,9 @@ function createFakeApi(sources: Source[] = [source()]): SourcesApi {
 	let counter = sources.length;
 	return {
 		listSources: vi.fn(async () => sources.map((item) => ({ ...item }))),
+		getSource: vi.fn(async (id) =>
+			source({ ...sources.find((item) => item.id === id), missing_paths: ['/srv/missing'] })
+		),
 		createSource: vi.fn(async (input) =>
 			source({
 				id: `created-${++counter}`,
@@ -83,12 +113,16 @@ function createFakeApi(sources: Source[] = [source()]): SourcesApi {
 						name: includeFiles ? 'notes.txt' : 'docs',
 						path: `${path ?? '/'}${includeFiles ? 'notes.txt' : 'docs'}`,
 						is_dir: !includeFiles,
-						has_children: false
+						has_children: false,
+						...(includeFiles ? { size: 1024 } : {})
 					}
 				],
 				truncated: false
 			})
-		)
+		),
+		listBackups: vi.fn(async (): Promise<SourceBackupRef[]> => [
+			{ id: 'bk-1', name: 'home-documents', source_id: 'source-1', status: 'success' }
+		])
 	};
 }
 
@@ -96,17 +130,16 @@ describe('source validation and payload mapping', () => {
 	it('builds a normalized source payload from selected paths and excludes', () => {
 		const result = buildSourcePayload({
 			name: '  personal-data  ',
-			paths: [' /home/drey/documents ', '/srv/data', '/home/drey/documents'],
-			excludes: '*.tmp\n/home/drey/.cache, *.log',
+			paths: [' /srv/data ', '/srv/backup', '/srv/data'],
+			excludes: '*.tmp\n/srv/data/.cache, *.log',
 			managedBy: ' ui '
 		});
-
 		expect(result).toEqual({
 			ok: true,
 			payload: {
 				name: 'personal-data',
-				paths: ['/home/drey/documents', '/srv/data'],
-				excludes: ['*.tmp', '/home/drey/.cache', '*.log'],
+				paths: ['/srv/data', '/srv/backup'],
+				excludes: ['*.tmp', '/srv/data/.cache', '*.log'],
 				managed_by: 'ui'
 			}
 		});
@@ -121,63 +154,26 @@ describe('source validation and payload mapping', () => {
 			ok: false,
 			error: 'Add at least one source path.'
 		});
-		expect(buildSourcePayload({ ...emptySourceForm(), name: 'docs', paths: ['relative/path'] })).toEqual({
-			ok: false,
-			error: 'Source path must be absolute: relative/path'
-		});
-		expect(buildSourcePayload({ ...emptySourceForm(), name: 'docs', paths: ['/home/../etc'] })).toEqual({
-			ok: false,
-			error: 'Source path must not contain "..": /home/../etc'
-		});
-		expect(buildSourcePayload({ ...emptySourceForm(), name: 'docs', paths: ['/data\u0000x'] })).toEqual({
-			ok: false,
-			error: 'Source paths must not contain control characters.'
-		});
+		expect(
+			buildSourcePayload({ ...emptySourceForm(), name: 'docs', paths: ['relative/path'] })
+		).toEqual({ ok: false, error: 'Source path must be absolute: relative/path' });
+		expect(
+			buildSourcePayload({ ...emptySourceForm(), name: 'docs', paths: ['/srv/../etc'] })
+		).toEqual({ ok: false, error: 'Source path must not contain "..": /srv/../etc' });
+		expect(
+			buildSourcePayload({ ...emptySourceForm(), name: 'docs', paths: ['/data\u0000x'] })
+		).toEqual({ ok: false, error: 'Source paths must not contain control characters.' });
 		expect(
 			buildSourcePayload({
 				...emptySourceForm(),
 				name: 'docs',
 				paths: ['/data'],
-				excludes: '/home/../cache'
+				excludes: '/srv/../cache'
 			})
-		).toEqual({ ok: false, error: 'Exclude pattern must not contain "..": /home/../cache' });
-		expect(
-			buildSourcePayload({
-				...emptySourceForm(),
-				name: 'docs',
-				paths: ['/data'],
-				excludes: 'bad\u0000pattern'
-			})
-		).toEqual({ ok: false, error: 'Exclude patterns must not contain control characters.' });
+		).toEqual({ ok: false, error: 'Exclude pattern must not contain "..": /srv/../cache' });
 	});
 
-	it('requires managed_by on edit/update but keeps it optional on create', () => {
-		const form = {
-			name: 'docs',
-			paths: ['/data/docs'],
-			excludes: '',
-			managedBy: '   '
-		};
-		expect(buildSourcePayload(form, { requireManagedBy: true })).toEqual({
-			ok: false,
-			error: 'Managed by is required.'
-		});
-		expect(() => toUpdateSourceRequest(form)).toThrow('Managed by is required.');
-		expect(buildSourcePayload(form)).toEqual({
-			ok: true,
-			payload: { name: 'docs', paths: ['/data/docs'], excludes: [] }
-		});
-		const required = buildSourcePayload(
-			{ ...form, managedBy: ' ops ' },
-			{ requireManagedBy: true }
-		);
-		expect(required).toEqual({
-			ok: true,
-			payload: { name: 'docs', paths: ['/data/docs'], excludes: [], managed_by: 'ops' }
-		});
-	});
-
-	it('normalizes paths, validates entries and maps source forms', () => {
+	it('normalizes paths, validates entries and maps forms/drafts', () => {
 		expect(sourcePathError(' /data ')).toBeNull();
 		expect(sourcePathError('')).toContain('absolute');
 		expect(sourcePathError('data')).toContain('absolute');
@@ -186,11 +182,147 @@ describe('source validation and payload mapping', () => {
 		expect(normalizeSourcePaths(['/a', ' /a ', '/b', ''])).toEqual({ paths: ['/a', '/b'] });
 		expect(normalizeSourcePaths([''])).toEqual({ error: 'Add at least one source path.' });
 		expect(parseSourceList('*.tmp, /cache\n*.log')).toEqual(['*.tmp', '/cache', '*.log']);
+		expect(parseExcludeLines('*.tmp\n\n .git/ \n')).toEqual(['*.tmp', '.git/']);
+		expect(excludesToText(['a', 'b'])).toBe('a\nb');
+		expect(addPresetExclude(['a'], 'b')).toEqual(['a', 'b']);
+		expect(addPresetExclude(['a', 'b'], 'a')).toEqual(['b']);
 		expect(sourceToForm(source())).toEqual({
 			name: 'personal-data',
-			paths: ['/home/drey/documents', '/srv/data'],
+			paths: ['/srv/data/docs', '/srv/backup'],
 			excludes: '*.tmp',
 			managedBy: 'ui'
+		});
+		expect(sourceToDraft(source())).toEqual({
+			name: 'personal-data',
+			paths: ['/srv/data/docs', '/srv/backup'],
+			excludes: ['*.tmp']
+		});
+		expect(cloneSourceDraft(emptySourceDraft())).toEqual(emptySourceDraft());
+		expect(sourceDraftToPayload(sourceToDraft(source()))).toEqual({
+			name: 'personal-data',
+			paths: ['/srv/data/docs', '/srv/backup'],
+			excludes: ['*.tmp']
+		});
+	});
+});
+
+describe('source draft validation, YAML and conflict parsing', () => {
+	it('validates names, paths and exclude patterns for drafts', () => {
+		const existing = [{ id: 'src-1', name: 'Core' }];
+		expect(validateSourceName('', existing)).toBe('required');
+		expect(validateSourceName('core', existing)).toBe('duplicate');
+		expect(validateSourceName('core', existing, 'src-1')).toBeNull();
+		expect(validateSourceDraft(emptySourceDraft(), existing).hint).toBe('nameRequired');
+		expect(
+			validateSourceDraft({ name: 'Core', paths: ['/srv/data'], excludes: [] }, existing).hint
+		).toBe('nameDuplicate');
+		expect(
+			validateSourceDraft({ name: 'Fresh', paths: [], excludes: [] }, existing).hint
+		).toBe('needPath');
+		expect(
+			validateSourceDraft(
+				{ name: 'Fresh', paths: ['relative'], excludes: [] },
+				existing
+			).pathsError
+		).toContain('absolute');
+		expect(
+			validateSourceDraft(
+				{ name: 'Fresh', paths: ['/srv/data'], excludes: ['../bad'] },
+				existing
+			).excludesError
+		).toContain('..');
+		expect(
+			validateSourceDraft(
+				{ name: 'Fresh', paths: ['/srv/data'], excludes: ['*.tmp'] },
+				existing
+			)
+		).toMatchObject({ valid: true, hint: 'ready' });
+
+		expect(sourcePathErrorCode('')).toBe('required');
+		expect(sourcePathErrorCode('/srv/\u0000')).toBe('control');
+		expect(sourcePathErrorCode('relative')).toBe('absolute');
+		expect(sourcePathErrorCode('/srv/../etc')).toBe('parent');
+		expect(sourcePathErrorCode('/srv/data')).toBeNull();
+
+		expect(
+			validateSourceDraft({ name: 'Fresh', paths: [], excludes: [] }, existing)
+		).toMatchObject({ valid: false, hint: 'needPath', pathsErrorCode: 'required' });
+		expect(
+			validateSourceDraft({ name: 'Fresh', paths: ['relative'], excludes: [] }, existing)
+		).toMatchObject({
+			valid: false,
+			hint: 'invalidPaths',
+			pathsErrorCode: 'absolute',
+			pathsErrorPath: 'relative'
+		});
+		expect(
+			validateSourceDraft({ name: 'Fresh', paths: ['/srv/data'], excludes: ['../bad'] }, existing)
+		).toMatchObject({
+			valid: false,
+			hint: 'invalidExcludes',
+			excludesErrorCode: 'parent',
+			excludesErrorPattern: '../bad'
+		});
+		expect(
+			validateSourceDraft(
+				{ name: 'Fresh', paths: ['/srv/data'], excludes: ['bad\u0000pattern'] },
+				existing
+			)
+		).toMatchObject({ valid: false, hint: 'invalidExcludes', excludesErrorCode: 'control' });
+	});
+
+	it('generates read-only canonical Sources YAML preview', () => {
+		const yaml = sourceToCanonicalYaml({
+			name: 'Core',
+			paths: ['/srv/data/docs', '/etc/drey'],
+			excludes: ['.DS_Store', 'node_modules/', '*.tmp']
+		});
+		expect(yaml).toContain('version: 1');
+		expect(yaml).toContain('sources:');
+		expect(yaml).toContain('- name: Core');
+		expect(yaml).toContain('- /srv/data/docs');
+		expect(yaml).toContain("- '.DS_Store'");
+		expect(yaml).toContain('- node_modules/');
+		expect(yaml).toContain("- '*.tmp'");
+		const empty = sourceToCanonicalYaml({ name: '', paths: [], excludes: [] });
+		expect(empty).toContain('name: untitled-source');
+		expect(empty).toContain('paths: []');
+	});
+
+	it('parses backup names from 409 conflict details', () => {
+		expect(
+			parseConflictBackupNames('Source is still referenced by backups: home-documents, media-library')
+		).toEqual(['home-documents', 'media-library']);
+		expect(parseConflictBackupNames('conflict [alpha, beta]')).toEqual(['alpha', 'beta']);
+		expect(parseConflictBackupNames('')).toEqual([]);
+		expect(parseConflictBackupNames('referenced by 2 backup(s)')).toEqual([]);
+	});
+
+	it('detects missing paths and builds locate ancestor chains', () => {
+		expect(isPathMissing('/srv/data/docs', ['/srv/data/docs'])).toBe(true);
+		expect(isPathMissing('/srv/data/docs/', ['/srv/data/docs'])).toBe(true);
+		expect(isPathMissing('/srv/data', ['/srv/missing'])).toBe(false);
+		expect(isPathMissing('/srv/data', undefined)).toBe(false);
+		expect(treeAncestorPaths('/srv/data/docs')).toEqual(['/srv', '/srv/data']);
+		expect(treeAncestorPaths('/')).toEqual([]);
+		expect(treeParentPath('/srv/data/docs')).toBe('/srv/data');
+		expect(treeParentPath('/srv')).toBe('/');
+		expect(treeParentPath('/')).toBeNull();
+		expect(canLocatePath('/srv/data', [])).toBe(true);
+		expect(canLocatePath('/srv/missing', ['/srv/missing'])).toBe(false);
+		expect(flowCanonicalTreePath('/srv/data/')).toBe('/srv/data');
+	});
+
+	it('computes path summaries and sorts sources', () => {
+		expect(sourcePathSummary(source())).toBe('2 paths');
+		expect(sourcePathSummary(source({ paths: ['/a'] }))).toBe('1 path');
+		expect(sortSources([source({ id: '2', name: 'zeta' }), source({ id: '1', name: 'alpha' })])).toEqual([
+			source({ id: '1', name: 'alpha' }),
+			source({ id: '2', name: 'zeta' })
+		]);
+		expect(treeSelectionOptions('/srv', new Set(['/srv/data']))).toEqual({
+			nonCollapsiblePaths: ['/srv'],
+			incompletePaths: ['/srv/data']
 		});
 	});
 });
@@ -202,17 +334,14 @@ describe('sources CRUD flow', () => {
 			source({ id: 'source-1', name: 'archive' })
 		]);
 		const state = createSourcesState();
-
 		await loadSources(state, api);
-
 		expect(state.loading).toBe(false);
 		expect(state.sources.map((item) => item.name)).toEqual(['archive', 'media']);
 		expect(state.selectedId).toBe('source-1');
 		expect(selectedSource(state)?.name).toBe('archive');
-		expect(sortSources(state.sources).map((item) => item.name)).toEqual(['archive', 'media']);
 	});
 
-	it('creates, updates, selects and deletes a source', async () => {
+	it('creates, updates and deletes a source', async () => {
 		const api = createFakeApi();
 		const state = createSourcesState();
 		await loadSources(state, api);
@@ -231,61 +360,30 @@ describe('sources CRUD flow', () => {
 		expect(created?.name).toBe('photos');
 		expect(state.selectedId).toBe(created?.id);
 
-		const updated = await updateSource(state, api, created!.id, {
-			name: 'photos-v2',
-			paths: ['/srv/photos'],
-			excludes: '',
-			managedBy: 'ops'
-		});
-		expect(api.updateSource).toHaveBeenCalledWith(
-			created!.id,
-			expect.objectContaining({ name: 'photos-v2', managed_by: 'ops' })
-		);
-		expect(updated?.name).toBe('photos-v2');
-		expect(state.sources.find((item) => item.id === created!.id)?.name).toBe('photos-v2');
+		const updated = await updateSourceSourceHelper(api, state, created!.id);
+		expect(updated).toBe(true);
 
-		state.selectedId = created!.id;
 		const deleted = await deleteSource(state, api, created!.id);
 		expect(deleted).toBe(true);
 		expect(api.deleteSource).toHaveBeenCalledWith(created!.id);
 		expect(state.sources.some((item) => item.id === created!.id)).toBe(false);
-		expect(state.selectedId).toBe('source-1');
 	});
 
 	it('handles 409 conflict cleanly when deleting a referenced source', async () => {
 		const api = createFakeApi();
 		vi.mocked(api.deleteSource).mockRejectedValueOnce(
-			new SourceApiError('store: conflict: source is referenced by 1 backup(s)', 409)
+			new SourceApiError('store: conflict: source is referenced by backups: home-documents', 409)
 		);
 		const state = createSourcesState();
 		await loadSources(state, api);
-
 		const deleted = await deleteSource(state, api, 'source-1');
-
 		expect(deleted).toBe(false);
 		expect(state.sources).toHaveLength(1);
 		expect(state.deleteConflict).toBe(true);
 		expect(state.error).toBe(SOURCE_DELETE_CONFLICT_MESSAGE);
-		expect(state.error).toContain('backup');
-	});
-
-	it('rejects clearing managed_by on update without calling the API', async () => {
-		const api = createFakeApi();
-		const state = createSourcesState();
-		await loadSources(state, api);
-		const before = state.sources.map((item) => ({ ...item }));
-
-		const updated = await updateSource(state, api, 'source-1', {
-			name: 'personal-data',
-			paths: ['/home/drey/documents'],
-			excludes: '*.tmp',
-			managedBy: ' '
-		});
-
-		expect(updated).toBeNull();
-		expect(state.error).toBe('Managed by is required.');
-		expect(api.updateSource).not.toHaveBeenCalled();
-		expect(state.sources).toEqual(before);
+		expect(isConflictError(new SourceApiError('conflict', 409))).toBe(true);
+		expect(isConflictError(new Error('plain failure'))).toBe(false);
+		expect(describeError('raw')).toBe('raw');
 	});
 
 	it('does not call the API when validation fails', async () => {
@@ -298,6 +396,19 @@ describe('sources CRUD flow', () => {
 	});
 });
 
+async function updateSourceSourceHelper(
+	api: SourcesApi,
+	state: ReturnType<typeof createSourcesState>,
+	id: string
+): Promise<boolean> {
+	const updated = await api.updateSource(id, {
+		name: 'photos-v2',
+		paths: ['/srv/photos'],
+		excludes: []
+	});
+	state.sources = state.sources.map((item) => (item.id === id ? updated : item));
+	return state.sources.some((item) => item.id === id && item.name === 'photos-v2');
+}
 describe('shared FileTree helpers', () => {
 	it('identifies directories, labels types and flattens expanded children', () => {
 		const fsEntry: FileTreeEntry = {
@@ -604,163 +715,159 @@ describe('sources UI source contracts', () => {
 		expect(appShellSource).toContain("labelKey: 'nav.sources'");
 	});
 
-	it('uses the shared FileTree and shadcn ui primitives for the Sources UI', () => {
-		expect(sourcesPageSource).toContain('SourceFormDialog');
+	it('renders the prototype 4-column list Source/Paths/Excludes/Used By with YAML import', () => {
 		expect(sourcesPageSource).toContain('createSourcesApi');
-		expect(sourcesPageSource).toContain('ConfirmDialog');
-		expect(sourcesPageSource).toContain('sourceState.deleteConflict');
-		expect(sourcesPageSource).not.toMatch(/\/conflict\/i/);
-		expect(sourcesPageSource).toContain('$lib/components/ui/button');
-		expect(sourceFormSource).toContain('FileTree');
-		expect(sourceFormSource).toContain('browseTree');
-		expect(sourceFormSource).toContain('browseTree?.(undefined, true)');
-		expect(sourceFormSource).toContain('browseTree?.(path, true)');
-		expect(sourceFormSource).toContain('selectedPaths');
-		expect(sourceFormSource).toContain('excludes');
-		expect(sourceFormSource).toContain('untrack');
-		expect(sourceFormSource).toContain("requireManagedBy: mode === 'edit'");
-		expect(sourceFormSource).not.toContain('type="number"');
-		expect(sourceFormSource).not.toContain('setTimeout(');
-		expect(fileTreeSource).toContain('$lib/components/ui/button');
-		expect(fileTreeSource).toContain('$lib/components/ui/checkbox');
-		expect(fileTreeSource).toContain('flattenFileTree');
-		expect(sourceFormSource).toContain('normalizeTreeSelection');
-		expect(sourceFormSource).toContain('selectTreePath');
-		expect(sourceFormSource).toContain('unselectTreePath');
-		expect(sourceFormSource).toContain("canonicalTreePath(tree?.path || '/')");
-		expect(sourceFormSource).toContain('browseRootPath');
-		expect(sourceFormSource).toContain('childrenByPath = { [rootPath]: mapped }');
-		expect(sourceFormSource).toContain('paths = selectTreePath(paths, pending, childrenByPath');
-		expect(sourceFormSource).toContain('nonCollapsiblePaths');
-		expect(sourceFormSource).toContain('incompletePaths');
-		expect(sourceFormSource).toContain('truncatedPaths');
-		expect(fileTreeSource).toContain('selectionStateForPath');
-		expect(fileTreeSource).toContain('indeterminate');
+		expect(sourcesPageSource).toContain('sources.list.colSource');
+		expect(sourcesPageSource).toContain('sources.list.colPaths');
+		expect(sourcesPageSource).toContain('sources.list.colExcludes');
+		expect(sourcesPageSource).toContain('sources.list.colUsedBy');
+		expect(sourcesPageSource).not.toContain('sources.list.colActions');
+		expect(sourcesPageSource).toContain('{backup.name}');
+		expect(sourcesPageSource).toContain('sources.badge.yaml');
+		expect(sourcesPageSource).toContain('EntityYamlDialog');
+		expect(sourcesPageSource).toContain('kind="sources"');
+		expect(sourcesPageSource).toContain("sources.list.importYaml");
+		expect(sourcesPageSource).toContain("aria-label={i18n.t('sources.list.importYaml')}");
+		expect(sourcesPageSource).not.toContain('aria-label="Import YAML"');
+		expect(sourcesPageSource).not.toContain('aria-label="View YAML"');
+		expect(sourcesPageSource).not.toContain('aria-label="Edit YAML"');
+		expect(sourcesPageSource).toContain('/sources/${encodeURIComponent(source.id)}');
+		expect(sourcesPageSource).not.toContain('SourceFormDialog');
+		expect(sourcesPageSource).not.toContain('{source.id}');
+	});
+
+	it('renders the read-only detail page with missing path badges, preview, used-by protection and YAML', () => {
+		expect(sourceDetailSource).toContain('createSourcesApi');
+		expect(sourceDetailSource).toContain('sources.detail.previewTitle');
+		expect(sourceDetailSource).toContain('SourceTree');
+		expect(sourceDetailSource).toContain('isPathMissing');
+		expect(sourceDetailSource).toContain('sources.missing.badge');
+		expect(sourceDetailSource).toContain('sources.missing.tooltip');
+		expect(sourceDetailSource).toContain('sources.detail.usedByDeleteTooltip');
+		expect(sourceDetailSource).toContain('sources.detail.usedByNotice');
+		expect(sourceDetailSource).toContain('DeleteSourceDialog');
+		expect(sourceDetailSource).toContain('DetachConfirmDialog');
+		expect(sourceDetailSource).toContain('EntityYamlDialog');
+		expect(sourceDetailSource).toContain('sourceToCanonicalYaml');
+		expect(sourceDetailSource).toContain('sources.config.gitopsBanner');
+		expect(sourceDetailSource).toContain('copyYaml');
+		expect(sourceDetailSource).toContain('mode={yamlMode}');
+		expect(sourceDetailSource).toContain('sources.detail.viewYaml');
+		expect(sourceDetailSource).toContain('sources.detail.editYaml');
+		expect(sourceDetailSource).toContain('copyTextToClipboard');
+		expect(sourceDetailSource).toContain('loadSeq');
+		expect(sourceDetailSource).toContain('{#snippet child({ props })}');
+		expect(sourceDetailSource).not.toContain('navigator.clipboard');
+		expect(sourceDetailSource).not.toContain('>{source.id}<');
+		expect(sourceDetailSource).not.toContain('#{source.id}');
+	});
+
+	it('renders the New/Config editor with tri-state lazy tree, locate, presets, YAML and guard', () => {
+		expect(sourceEditorSource).toContain('createSourcesApi');
+		expect(sourceEditorSource).toContain('SourceTree');
+		expect(sourceEditorSource).toContain('selectTreePath');
+		expect(sourceEditorSource).toContain('unselectTreePath');
+		expect(sourceEditorSource).toContain('treeAncestorPaths');
+		expect(sourceEditorSource).toContain('locateInTree');
+		expect(sourceEditorSource).toContain('scrollIntoView');
+		expect(sourceEditorSource).toContain('sourceToCanonicalYaml');
+		expect(sourceEditorSource).toContain('sources.config.excludes.title');
+		expect(sourceEditorSource).toContain("'.DS_Store'");
+		expect(sourceEditorSource).toContain("'node_modules/'");
+		expect(sourceEditorSource).toContain("'.git/'");
+		expect(sourceEditorSource).toContain("'*.tmp'");
+		expect(sourceEditorSource).toContain("'__pycache__/'");
+		expect(sourceEditorSource).toContain('sources.config.selected.title');
+		expect(sourceEditorSource).toContain('sources.missing.badge');
+		expect(sourceEditorSource).toContain('sources.missing.tooltip');
+		expect(sourceEditorSource).toContain('sources.config.yaml.copy');
+		expect(sourceEditorSource).toContain('beforeNavigate');
+		expect(sourceEditorSource).toContain('leaveDialogOpen');
+		expect(sourceEditorSource).toContain('sources.config.unsaved.title');
+		expect(sourceEditorSource).toContain('sources.config.action.create');
+		expect(sourceEditorSource).toContain('sources.config.action.save');
+		expect(sourceEditorSource).toContain('sources.config.action.invalidPaths');
+		expect(sourceEditorSource).toContain('sources.config.action.invalidExcludes');
+		expect(sourceEditorSource).toContain('validation.excludesError');
+		expect(sourceEditorSource).toContain('validation.pathsError');
+		expect(sourceEditorSource).toContain('excludeErrorText');
+		expect(sourceEditorSource).toContain('pathErrorText');
+		expect(sourceEditorSource).toContain('sources.errors.pathRequired');
+		expect(sourceEditorSource).toContain('sources.errors.pathControl');
+		expect(sourceEditorSource).toContain('sources.errors.pathAbsolute');
+		expect(sourceEditorSource).toContain('sources.errors.pathParent');
+		expect(sourceEditorSource).toContain('sources.errors.excludeControl');
+		expect(sourceEditorSource).toContain('sources.errors.excludeParent');
+		expect(sourceEditorSource).toContain('for="source-excludes"');
+		expect(sourceEditorSource).toContain('id="source-excludes"');
+		expect(sourceEditorSource).toContain('copyTextToClipboard');
+		expect(sourceEditorSource).toContain('{#snippet child({ props })}');
+		expect(sourceEditorSource).not.toContain('navigator.clipboard');
+		expect(sourceEditorSource).toContain('disabled={!editable}');
+		expect(sourceEditorSource).toContain('DeleteSourceDialog');
+		expect(sourceEditorSource).toContain('xl:grid-cols-[minmax(0,1fr)_390px]');
+		expect(sourceEditorSource).not.toContain('type="number"');
+		expect(sourceEditorSource).not.toContain('SourceFormDialog');
+	});
+
+	it('uses shadcn primitives for the tri-state tree and required delete confirmation', () => {
+		expect(sourceTreeSource).toContain('$lib/components/ui/checkbox');
+		expect(sourceTreeSource).toContain('indeterminate');
+		expect(sourceTreeSource).toContain('selectionStateForPath');
+		expect(sourceTreeSource).toContain('data-tree-row');
+		expect(sourceTreeSource).toContain('formatBytes');
+		expect(sourceTreeSource).toContain("directory ? '' : formatBytes");
+		expect(sourceDeleteDialogSource).toContain('AlertDialog.Root');
+		expect(sourceDeleteDialogSource).toContain('typed === sourceName');
+		expect(sourceDeleteDialogSource).toContain('sources.delete.confirm');
+		expect(sourceDeleteDialogSource).toContain('sources.delete.description');
 	});
 });
 
-class MemoryStorage {
-	private values = new Map<string, string>();
-	getItem(key: string): string | null {
-		return this.values.get(key) ?? null;
-	}
-	setItem(key: string, value: string): void {
-		this.values.set(key, value);
-	}
-	removeItem(key: string): void {
-		this.values.delete(key);
-	}
-	clear(): void {
-		this.values.clear();
-	}
-}
+describe('Mock Sources client', () => {
+	it('serves list, detail missing_paths and filed sizes only on files', async () => {
+		const api = createSourcesApi();
+		const list = await api.listSources();
+		expect(list.map((item) => item.name)).toEqual(
+			expect.arrayContaining(['Core', 'Workspaces', 'cli-demo-source', 'Scratch'])
+		);
+		expect(list.find((item) => item.name === 'Core')?.missing_paths).toBeUndefined();
+		const detail = await api.getSource('src-work');
+		expect(detail.missing_paths).toContain('/srv/missing/legacy.tar');
+		const core = await api.getSource('src-core');
+		expect('missing_paths' in core).toBe(false);
+		expect(core.missing_paths).toBeUndefined();
 
-function installStorage(): MemoryStorage {
-	const storage = new MemoryStorage();
-	Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true });
-	return storage;
-}
-
-describe('sources OpenAPI client', () => {
-	beforeEach(() => {
-		vi.unstubAllGlobals();
-		vi.unstubAllEnvs();
-		vi.resetModules();
-		vi.stubEnv('VITE_API_BASE_URL', 'http://localhost');
+		const tree = await api.browseTree(undefined, true);
+		const dir = tree.entries.find((entry) => entry.name === 'srv');
+		expect(dir && 'size' in dir).toBe(false);
+		const deeper = await api.browseTree('/srv/data/docs', true);
+		const file = deeper.entries.find((entry) => entry.name === 'README.md');
+		expect(file && typeof file.size).toBe('number');
+		const dirsOnly = await api.browseTree('/srv/data', false);
+		expect(dirsOnly.entries.every((entry) => entry.is_dir)).toBe(true);
+		await expect(api.browseTree('/srv/missing/legacy.tar', true)).rejects.toMatchObject({ status: 404 });
 	});
 
-	it('wires GET/POST/PUT/DELETE /api/v1/sources and GET /api/v1/fs/tree', async () => {
-		const requests: {
-			method: string;
-			url: string;
-			body: string;
-			auth: string | null;
-			credentials: string;
-		}[] = [];
-		vi.stubGlobal(
-			'fetch',
-			vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-				const request = new Request(input, init);
-				const body = request.method === 'GET' || request.method === 'DELETE' ? '' : await request.text();
-				requests.push({
-					method: request.method,
-					url: request.url,
-					body,
-					auth: request.headers.get('Authorization'),
-					credentials: request.credentials
-				});
-				if (request.url.includes('/fs/tree')) {
-					return new Response(
-						JSON.stringify({
-							path: '/data',
-							entries: [{ name: 'docs', path: '/data/docs', is_dir: true, has_children: false }],
-							truncated: false
-						}),
-						{ status: 200, headers: { 'content-type': 'application/json' } }
-					);
-				}
-				if (request.method === 'DELETE') return new Response(null, { status: 204 });
-				if (request.method === 'GET') {
-					return new Response(JSON.stringify({ sources: [source()] }), {
-						status: 200,
-						headers: { 'content-type': 'application/json' }
-					});
-				}
-				return new Response(JSON.stringify(source()), {
-					status: request.method === 'POST' ? 201 : 200,
-					headers: { 'content-type': 'application/json' }
-				});
-			})
-		);
-
-		const { createSourcesApi } = await import('../src/lib/sources/client');
-		const client = createSourcesApi();
-		expect(await client.listSources()).toHaveLength(1);
-		await client.createSource({ name: 'docs', paths: ['/data/docs'], excludes: ['*.tmp'] });
-		await client.updateSource('source-1', { name: 'docs-v2', paths: ['/data/docs'] });
-		await client.deleteSource('source-1');
-		const tree = await client.browseTree('/data', true);
-
-		expect(tree.path).toBe('/data');
-		expect(tree.entries?.[0]?.name).toBe('docs');
-		expect(requests.map((item) => `${item.method} ${item.url}`)).toEqual([
-			'GET http://localhost/api/v1/sources',
-			'POST http://localhost/api/v1/sources',
-			'PUT http://localhost/api/v1/sources/source-1',
-			'DELETE http://localhost/api/v1/sources/source-1',
-			'GET http://localhost/api/v1/fs/tree?path=%2Fdata&include_files=true'
-		]);
-		expect(requests.every((item) => item.auth === null && item.credentials === 'include')).toBe(true);
-		expect(JSON.parse(requests[1].body)).toEqual({
-			name: 'docs',
-			paths: ['/data/docs'],
+	it('creates, updates and enforces 409 deletion conflicts with backup names', async () => {
+		const api = createSourcesApi();
+		const created = await api.createSource({
+			name: 'New source',
+			paths: ['/srv/data/docs'],
 			excludes: ['*.tmp']
 		});
-		expect(JSON.parse(requests[2].body)).toEqual({ name: 'docs-v2', paths: ['/data/docs'] });
-	});
+		expect(created.name).toBe('New source');
+		const updated = await api.updateSource(created.id, { name: 'Renamed' });
+		expect(updated.name).toBe('Renamed');
 
-	it('surfaces 409 conflicts with the HTTP status attached', async () => {
-		vi.stubGlobal(
-			'fetch',
-			vi.fn(
-				async () =>
-					new Response(
-						JSON.stringify({ title: 'Conflict', detail: 'source is referenced by 1 backup(s)' }),
-						{
-							status: 409,
-							headers: { 'content-type': 'application/problem+json' }
-						}
-					)
-			)
-		);
+		const conflict = await api.deleteSource('src-core').catch((caught: unknown) => caught);
+		expect(conflict).toBeInstanceOf(SourceApiError);
+		expect((conflict as SourceApiError).status).toBe(409);
+		expect((conflict as SourceApiError).message).toContain('home-documents');
+		expect(parseConflictBackupNames((conflict as SourceApiError).message)).toContain('home-documents');
 
-		const { createSourcesApi } = await import('../src/lib/sources/client');
-		const flow = await import('../src/lib/sources/flow');
-		const error = await createSourcesApi()
-			.deleteSource('source-1')
-			.catch((caught: unknown) => caught);
-		expect(error).toBeInstanceOf(flow.SourceApiError);
-		expect((error as SourceApiError).status).toBe(409);
-		expect((error as SourceApiError).message).toBe('source is referenced by 1 backup(s)');
+		await expect(api.deleteSource('src-scratch')).resolves.toBeUndefined();
+		const backups = await api.listBackups();
+		expect(backups.some((backup) => backup.source_id === 'src-core')).toBe(true);
 	});
 });

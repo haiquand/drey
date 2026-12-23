@@ -73,6 +73,7 @@ async function downloadErrorMessage(response: Response): Promise<string> {
 	if (response.status === 401) return 'Your session is no longer valid. Sign in again.';
 	if (response.status === 400) return 'The control plane rejected the file path.';
 	if (response.status === 404) return 'That snapshot or file no longer exists.';
+	if (response.status === 429) return 'Too many downloads in a short time. Wait a moment and try again.';
 	if (response.status >= 500) return `The control plane returned HTTP ${response.status}.`;
 	return `Download failed with HTTP ${response.status}.`;
 }
