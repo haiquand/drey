@@ -36,6 +36,9 @@ type OwnerAccount struct {
 type CreateOwnerAccountParams struct {
 	Username     string
 	PasswordHash string
+	// Preferences optionally seeds owner_account.preferences_json atomically
+	// with account creation. Nil persists the documented defaults.
+	Preferences *OwnerPreferences
 }
 
 // UpdateOwnerAccountParams applies the non-nil fields to the owner account.
@@ -73,10 +76,28 @@ func (s *Store) CreateOwnerAccount(ctx context.Context, params CreateOwnerAccoun
 	if err != nil {
 		return nil, err
 	}
+	prefs := DefaultOwnerPreferences()
+	if params.Preferences != nil {
+		normalized, err := NormalizeOwnerPreferences(*params.Preferences)
+		if err != nil {
+			return nil, err
+		}
+		prefs = normalized
+	}
+	encodedPrefs, err := marshalOwnerPreferencesEnvelope("", "1", prefs)
+	if err != nil {
+		return nil, err
+	}
 	now := formatTextTimestamp(s.now())
-	if _, err := s.db.ExecContext(ctx, `INSERT INTO owner_account (`+ownerAccountColumns+`)
-		VALUES (1, ?, ?, ?, ?)`, username, passwordHash, now, now); err != nil {
-		return nil, fmt.Errorf("store: create owner account: %w", classifyError(err))
+	if err := s.inTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO owner_account
+			(id, username, password_hash, created_at, updated_at, preferences_json)
+			VALUES (1, ?, ?, ?, ?, ?)`, username, passwordHash, now, now, encodedPrefs); err != nil {
+			return fmt.Errorf("store: create owner account: %w", classifyError(err))
+		}
+		return nil
+	}); err != nil {
+		return nil, err
 	}
 	return s.GetOwnerAccount(ctx)
 }

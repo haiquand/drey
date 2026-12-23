@@ -398,7 +398,7 @@ func (p *docParser) parseSingleEntityRoot(root *yaml.Node, kind EntityKind) (*Bu
 }
 
 func (p *docParser) parseBundleRoot(root *yaml.Node) (*Bundle, error) {
-	top, _, err := p.mapping(root, "bundle", "version", "repositories", "sources", "backups", "hooks", "jobs")
+	top, _, err := p.mapping(root, "bundle", "version", "description", "repositories", "sources", "backups", "hooks", "jobs")
 	if err != nil {
 		return nil, err
 	}
@@ -415,6 +415,16 @@ func (p *docParser) parseBundleRoot(root *yaml.Node) (*Bundle, error) {
 		return nil, p.invalid(versionNode, "version must be %d (got %d)", BundleYAMLSchemaVersion, version)
 	}
 	bundle.Version = version
+	if node, ok := top["description"]; ok {
+		description, err := p.nodeString(node, "bundle.description")
+		if err != nil {
+			return nil, err
+		}
+		if hasControlChars(description) {
+			return nil, p.invalid(node, "bundle.description must not contain control characters")
+		}
+		bundle.Description = strings.TrimSpace(description)
+	}
 
 	if node, ok := top["repositories"]; ok {
 		items, err := p.sequenceItems(node, "repositories")

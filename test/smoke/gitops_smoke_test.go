@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -577,7 +578,8 @@ hooks:
 		if created.ID == "" || created.Name != gitopsSmokeSyncName {
 			t.Fatal("created sync is missing id/name")
 		}
-		if !created.HasWebhookSecret || created.WebhookSecret == "" || !strings.Contains(created.WebhookURL, "/hooks/generic/sync/"+created.ID) {
+		if !created.HasWebhookSecret || created.WebhookSecret == "" ||
+			!strings.Contains(created.WebhookURL, "/hooks/generic/sync/"+url.PathEscape(created.Name)) {
 			t.Fatal("created sync is missing one-time webhook URL/secret")
 		}
 		webhookSecret = created.WebhookSecret
@@ -832,8 +834,8 @@ hooks:
 			}
 		}
 		wantHookURL := fmt.Sprintf("https://hooks.example.test/%s-v2", gitopsSmokeHookName)
-		if hookURLField == nil || hookURLField.Secret || hookURLField.New != wantHookURL {
-			t.Fatalf("SOPS hook http.url field not readable: %+v (all fields: %+v)", hookURLField, hookPlanItem.Fields)
+		if hookURLField == nil || hookURLField.Secret || hookURLField.New != "https://hooks.example.test" {
+			t.Fatalf("SOPS hook http.url field not readable at host level: %+v (all fields: %+v)", hookURLField, hookPlanItem.Fields)
 		}
 		if hookSecretField == nil || !hookSecretField.Secret || hookSecretField.Old != "***" || hookSecretField.New != "***" {
 			t.Fatalf("SOPS hook http.secret field not masked: %+v (all fields: %+v)", hookSecretField, hookPlanItem.Fields)
@@ -1028,42 +1030,53 @@ hooks:
 			}
 		}
 
-		// Detach resets managed_by to ui, writes entity.detach audit and makes
-		// the entity editable through the regular UI API.
+		// Detach endpoints are retired (404/405).
 		detachRes := server.api(t, http.MethodPost, "/api/v1/sources/"+sourceID+"/detach", nil)
-		gitopsSmokeRequireStatus(t, detachRes, http.StatusOK)
-		var detached gitopsSmokeSource
-		gitopsSmokeDecode(t, detachRes, &detached)
-		if detached.ID != sourceID || detached.Name != gitopsSmokeSourceName ||
-			detached.ManagedBy != "ui" || len(detached.Paths) != 1 ||
-			detached.Paths[0] != updatedSourceDir {
-			t.Fatal("detached source did not reset managed_by to ui")
+		if detachRes.Status != http.StatusNotFound && detachRes.Status != http.StatusMethodNotAllowed {
+			t.Fatalf("retired detach route status = %d, want 404/405", detachRes.Status)
 		}
-		detachAuditsRes := server.api(t, http.MethodGet, "/api/v1/audits?action=entity.detach&limit=100", nil)
-		gitopsSmokeRequireStatus(t, detachAuditsRes, http.StatusOK)
-		var detachAudits gitopsSmokeAuditList
-		gitopsSmokeDecode(t, detachAuditsRes, &detachAudits)
-		foundDetachAudit := false
-		for _, entry := range detachAudits.Audits {
-			if entry.Action == "entity.detach" && entry.ResourceType == "source" && entry.ResourceID == sourceID &&
-				entry.Detail["managed_by"] == "ui" && entry.Detail["previous_managed_by"] == own {
-				foundDetachAudit = true
+
+		// Deleting the sync cascades its owned DB rows without touching the
+		// restic repository on disk or the UI-managed conflict source.
+		deleteRes := server.api(t, http.MethodDelete, "/api/v1/syncs/"+created.ID, nil)
+		gitopsSmokeRequireStatus(t, deleteRes, http.StatusNoContent)
+		var reposFinal gitopsSmokeRepoList
+		gitopsSmokeGetList(t, server, "/api/v1/repos", &reposFinal)
+		if len(reposFinal.Repositories) != 0 {
+			t.Fatal("sync delete cascade left owned repository behind")
+		}
+		var sourcesFinal gitopsSmokeSourceList
+		gitopsSmokeGetList(t, server, "/api/v1/sources", &sourcesFinal)
+		foundUISource := false
+		for _, item := range sourcesFinal.Sources {
+			if item.Name == gitopsSmokeConflictName && item.ManagedBy == "ui" {
+				foundUISource = true
+			}
+			if item.Name == gitopsSmokeSourceName {
+				t.Fatal("sync delete cascade left owned source behind")
 			}
 		}
-		if !foundDetachAudit {
-			t.Fatal("entity.detach audit record is missing")
+		if !foundUISource {
+			t.Fatal("sync delete cascade removed external UI source")
 		}
-		finalPath := filepath.Join(workRoot, "source-ui-editable")
-		editRes := server.api(t, http.MethodPut, "/api/v1/sources/"+sourceID, map[string]any{
-			"paths":    []string{finalPath},
-			"excludes": []string{"*.log"},
-		})
-		gitopsSmokeRequireStatus(t, editRes, http.StatusOK)
-		var edited gitopsSmokeSource
-		gitopsSmokeDecode(t, editRes, &edited)
-		if edited.ManagedBy != "ui" || len(edited.Paths) != 1 || edited.Paths[0] != finalPath ||
-			len(edited.Excludes) != 1 || edited.Excludes[0] != "*.log" {
-			t.Fatal("detached source is not editable via the UI API")
+		var backupsFinal gitopsSmokeBackupList
+		gitopsSmokeGetList(t, server, "/api/v1/backups", &backupsFinal)
+		if len(backupsFinal.Backups) != 0 {
+			t.Fatal("sync delete cascade left owned backup behind")
+		}
+		var jobsFinal gitopsSmokeJobList
+		gitopsSmokeGetList(t, server, "/api/v1/jobs", &jobsFinal)
+		if len(jobsFinal.Jobs) != 0 {
+			t.Fatal("sync delete cascade left owned job behind")
+		}
+		var hooksFinal gitopsSmokeHookList
+		gitopsSmokeGetList(t, server, "/api/v1/hooks", &hooksFinal)
+		if len(hooksFinal.Hooks) != 0 {
+			t.Fatal("sync delete cascade left owned hook behind")
+		}
+		finalDisk := gitopsSmokeSnapshotDir(t, repoDir)
+		if !reflect.DeepEqual(beforeDisk, finalDisk) {
+			t.Fatal("sync delete cascade removed or changed restic data on disk")
 		}
 
 		if usedRealSOPS {

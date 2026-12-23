@@ -507,3 +507,24 @@ func TestRedactionNeverLeaksCredentials(t *testing.T) {
 		t.Fatal("Validate() error = nil, want malformed payload error")
 	}
 }
+
+func TestRunDispatchPayloadRedactsExternalRESTAuth(t *testing.T) {
+	payload := RunDispatchPayload{
+		RunID: "run-1", Operation: "backup", RepoURL: "rest:https://example.com/repo",
+		ResticPassword: "repo-password", RestUsername: "basic-user", RestPassword: "basic-password",
+		Sources: []string{"/data"},
+	}
+	if err := payload.Validate(); err != nil {
+		t.Fatalf("Validate() error = %v", err)
+	}
+	for _, rendered := range []string{payload.String(), payload.GoString()} {
+		if strings.Contains(rendered, "basic-password") || strings.Contains(rendered, "repo-password") {
+			t.Fatalf("dispatch rendering leaked credentials: %s", rendered)
+		}
+	}
+	partial := payload
+	partial.RestPassword = ""
+	if err := partial.Validate(); err == nil {
+		t.Fatal("Validate() accepted partial external REST auth")
+	}
+}

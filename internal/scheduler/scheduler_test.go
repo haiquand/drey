@@ -1022,3 +1022,31 @@ func TestGlobalPauseSkipsNonGitBackupsAndJobsButNotGitOps(t *testing.T) {
 		t.Fatalf("triggered jobs after resume = %+v, want ui job", got)
 	}
 }
+
+func TestStrayTestTickEnvWithoutExplicitOptionHasNoEffect(t *testing.T) {
+	t.Setenv("DREY_SCHEDULER_TEST_TICK_INTERVAL", "1ms")
+	s, err := New(newFakeStore(), &fakeTrigger{})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	if s.testTickInterval != 0 {
+		t.Fatalf("New() honored stray tick env without explicit option: %v", s.testTickInterval)
+	}
+	spec, err := fiveFieldParser.Parse("* * * * *")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	next := locatedSchedule{base: spec, loc: time.UTC, testTick: s.testTickInterval}.Next(now)
+	wantNext := time.Date(2026, 1, 2, 3, 5, 0, 0, time.UTC)
+	if !next.Equal(wantNext) {
+		t.Fatalf("Next() with stray env = %v, want %v", next, wantNext)
+	}
+	opted, err := New(newFakeStore(), &fakeTrigger{}, WithTestTickInterval(2*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if opted.testTickInterval != 2*time.Second {
+		t.Fatalf("WithTestTickInterval() = %v, want 2s", opted.testTickInterval)
+	}
+}

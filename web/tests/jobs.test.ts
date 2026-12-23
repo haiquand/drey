@@ -99,6 +99,7 @@ function run(overrides: Partial<JobRun> = {}): JobRun {
 	return {
 		id: 'run-1',
 		job_id: 'proc-1',
+		run_number: 1,
 		trigger: 'manual',
 		status: 'waiting_approval',
 		started_at: CREATED_AT,

@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 )
@@ -891,11 +892,24 @@ func sanitizeSecrets(text string, secrets ...string) string {
 	if text == "" {
 		return text
 	}
-	out := text
+	// Replace longest secrets first after de-duplication so a shorter secret
+	// that is a prefix/substring of a longer one cannot leave fragments of the
+	// longer value behind in logs or events.
+	unique := make([]string, 0, len(secrets))
+	seen := make(map[string]struct{}, len(secrets))
 	for _, secret := range secrets {
 		if secret == "" {
 			continue
 		}
+		if _, ok := seen[secret]; ok {
+			continue
+		}
+		seen[secret] = struct{}{}
+		unique = append(unique, secret)
+	}
+	sort.SliceStable(unique, func(i, j int) bool { return len(unique[i]) > len(unique[j]) })
+	out := text
+	for _, secret := range unique {
 		out = strings.ReplaceAll(out, secret, "***")
 	}
 	return out

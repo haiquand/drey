@@ -60,6 +60,11 @@ func TestOpenAPISpec(t *testing.T) {
 		"/api/v1/auth/password":                          {"post"},
 		"/api/v1/auth/tokens":                            {"get", "post"},
 		"/api/v1/auth/tokens/{id}":                       {"delete"},
+		"/api/v1/auth/preferences":                       {"get", "put"},
+		"/api/v1/settings/system":                        {"get", "put"},
+		"/api/v1/settings/notifications":                 {"get", "put"},
+		"/api/v1/settings/notifications/test":            {"post"},
+		"/api/v1/settings/sops-key":                      {"get", "put", "delete"},
 		"/api/v1/backups/pause-all":                      {"post"},
 		"/api/v1/backups/resume-all":                     {"post"},
 		"/api/v1/state":                                  {"get"},
@@ -109,11 +114,6 @@ func TestOpenAPISpec(t *testing.T) {
 		"/api/v1/syncs/{id}/apply":                       {"post"},
 		"/api/v1/syncs/{id}/audits":                      {"get"},
 		"/api/v1/audits":                                 {"get"},
-		"/api/v1/repos/{repoID}/detach":                  {"post"},
-		"/api/v1/sources/{id}/detach":                    {"post"},
-		"/api/v1/backups/{backupID}/detach":              {"post"},
-		"/api/v1/hooks/{id}/detach":                      {"post"},
-		"/api/v1/jobs/{id}/detach":                       {"post"},
 	}
 	for path, methods := range wantOperations {
 		item, ok := paths[path].(map[string]any)

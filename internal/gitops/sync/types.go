@@ -93,6 +93,8 @@ type SyncPlan struct {
 	SyncID          string     `json:"sync_id"`
 	SyncName        string     `json:"sync_name"`
 	ManagedBy       string     `json:"managed_by"`
+	Description     string     `json:"description,omitempty"`
+	AggregatedYAML  string     `json:"aggregated_yaml,omitempty"`
 	CommitSHA       string     `json:"commit_sha"`
 	GeneratedAt     time.Time  `json:"generated_at"`
 	Items           []PlanItem `json:"items"`
@@ -134,6 +136,11 @@ type ApplyRequest struct {
 	Trigger           string
 	Actor             string
 	AutoApply         bool
+
+	// clearQueuedOnStart is set by the coalesced queued-webhook worker so
+	// webhooks coalesced before this apply begins are not mistaken for
+	// webhooks arriving while the apply is converging.
+	clearQueuedOnStart bool
 }
 
 // ApplyResult summarizes an Apply call.

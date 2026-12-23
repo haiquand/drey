@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -343,84 +342,102 @@ func TestGlobalNotificationSettingsAPIAndDispatch(t *testing.T) {
 	}))
 	defer target.Close()
 
-	var dispatcher *hooks.Dispatcher
 	env := newTestEnv(t, func(cfg *Config) {
-		dispatcher = hooks.NewDispatcher(cfg.Store,
-			hooks.WithAllowedHosts(hooks.AllowedHostsLoopback),
-			hooks.WithTimeout(2*time.Second),
-			hooks.WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
-		)
-		cfg.Hooks = dispatcher
+		cfg.HookAllowedHosts = hooks.AllowedHostsLoopback
 	})
-	t.Cleanup(func() { _ = dispatcher.Close() })
-
-	hookRes := env.request(http.MethodPost, "/api/v1/hooks", map[string]any{
-		"name": "ops-alert", "type": "http", "enabled": true,
-		"config": map[string]any{
-			"url": target.URL, "method": "POST",
-			"headers":       map[string]any{"Content-Type": "application/json"},
-			"body_template": `{"run_id":"{{run_id}}","status":"{{status}}","msg":"{{error_msg}}"}`,
-		},
-	})
-	if hookRes.Code != http.StatusCreated {
-		t.Fatalf("create hook status = %d: %s", hookRes.Code, hookRes.Body.String())
-	}
-	var hook hookResponse
-	decodeBody(t, hookRes, &hook)
 
 	if bad := env.request(http.MethodPut, "/api/v1/settings/notifications", map[string]any{
-		"on_warning": []string{"missing-hook"},
+		"enabled": true, "url": "ftp://example.com/hook",
 	}); bad.Code != http.StatusBadRequest {
-		t.Fatalf("unknown notification target status = %d, want 400", bad.Code)
+		t.Fatalf("invalid URL notification settings status = %d, want 400", bad.Code)
 	}
+	if bad := env.request(http.MethodPut, "/api/v1/settings/notifications", map[string]any{
+		"enabled": true, "url": target.URL, "events": []string{"on_success"},
+	}); bad.Code != http.StatusBadRequest {
+		t.Fatalf("unknown event status = %d, want 400", bad.Code)
+	}
+	if bad := env.request(http.MethodPut, "/api/v1/settings/notifications", map[string]any{
+		"enabled": true, "url": target.URL, "events": []string{},
+	}); bad.Code != http.StatusBadRequest {
+		t.Fatalf("empty events enabled status = %d, want 400", bad.Code)
+	}
+	const webhookSecret = "notification-webhook-secret-2026"
 	put := env.request(http.MethodPut, "/api/v1/settings/notifications", map[string]any{
-		"on_warning": []string{hook.ID}, "on_error": []string{hook.ID},
+		"enabled": true, "url": target.URL, "events": []string{"on_error"}, "secret": webhookSecret,
 	})
 	if put.Code != http.StatusOK {
 		t.Fatalf("put notification settings status = %d: %s", put.Code, put.Body.String())
 	}
-	var settings globalNotificationHooksResponse
+	if strings.Contains(put.Body.String(), webhookSecret) {
+		t.Fatalf("put notification settings leaked secret: %s", put.Body.String())
+	}
+	var settings notificationSettingsResponse
 	decodeBody(t, put, &settings)
-	if len(settings.OnWarning) != 1 || settings.OnWarning[0] != hook.ID ||
-		len(settings.OnError) != 1 || settings.OnError[0] != hook.ID {
+	if !settings.Enabled || settings.URL != target.URL || !settings.HasSecret ||
+		len(settings.Events) != 1 || settings.Events[0] != "on_error" {
 		t.Fatalf("put settings = %+v", settings)
 	}
 	get := env.request(http.MethodGet, "/api/v1/settings/notifications", nil)
 	if get.Code != http.StatusOK {
 		t.Fatalf("get notification settings status = %d", get.Code)
 	}
-	var got globalNotificationHooksResponse
+	var got notificationSettingsResponse
 	decodeBody(t, get, &got)
-	if len(got.OnWarning) != 1 || got.OnWarning[0] != hook.ID || len(got.OnError) != 1 || got.OnError[0] != hook.ID {
+	if !got.Enabled || got.URL != target.URL || !got.HasSecret || len(got.Events) != 1 || got.Events[0] != "on_error" {
 		t.Fatalf("get settings = %+v", got)
 	}
+	if strings.Contains(get.Body.String(), webhookSecret) {
+		t.Fatal("get notification settings leaked secret")
+	}
 
-	// Test endpoint reuses hook SSRF validation + TestHook.
-	testSend := env.request(http.MethodPost, "/api/v1/settings/notifications/test", map[string]any{
-		"trigger": "on_warning",
+	// Omitted secret preserves the stored one.
+	preserve := env.request(http.MethodPut, "/api/v1/settings/notifications", map[string]any{
+		"enabled": true, "url": target.URL, "events": []string{"on_error"},
 	})
+	if preserve.Code != http.StatusOK {
+		t.Fatalf("preserve secret put status = %d", preserve.Code)
+	}
+	var preserved notificationSettingsResponse
+	decodeBody(t, preserve, &preserved)
+	if !preserved.HasSecret {
+		t.Fatal("omitted secret cleared stored notification secret")
+	}
+
+	// Test endpoint sends a real outbound POST and records last_test state.
+	testSend := env.request(http.MethodPost, "/api/v1/settings/notifications/test", nil)
 	if testSend.Code != http.StatusOK {
 		t.Fatalf("notification test status = %d: %s", testSend.Code, testSend.Body.String())
 	}
-	var testBody notificationTestResponse
+	var testBody notificationTestResultResponse
 	decodeBody(t, testSend, &testBody)
-	if testBody.Tested != 1 || len(testBody.Results) != 1 || testBody.Results[0].HookID != hook.ID {
+	if !testBody.OK || testBody.StatusCode != http.StatusNoContent {
 		t.Fatalf("notification test response = %+v", testBody)
 	}
-	capture.wait(t, 1)
+	if strings.Contains(testSend.Body.String(), webhookSecret) {
+		t.Fatal("notification test response leaked secret")
+	}
+	requests := capture.wait(t, 1)
+	if got := requests[0].Header.Get("Authorization"); got != "Bearer "+webhookSecret {
+		t.Fatalf("notification Authorization = %q", got)
+	}
+	if !strings.Contains(requests[0].Body, `"event":"on_error"`) {
+		t.Fatalf("notification test body = %q", requests[0].Body)
+	}
+	afterTest := env.request(http.MethodGet, "/api/v1/settings/notifications", nil)
+	decodeBody(t, afterTest, &got)
+	if got.LastTestAt == nil || got.LastTestOK == nil || !*got.LastTestOK {
+		t.Fatalf("last_test state = %+v", got)
+	}
 
-	// Warning run finalization dispatches on_warning best-effort.
+	// Failed run finalization dispatches the built-in on_error webhook with the
+	// backup failure payload and updates last_delivery_at.
 	repo := env.createRepositoryViaStore("notify-repo", "/srv/restic/notify", "pw")
 	backup := env.createBackupViaStore("notify-backup", repo, t.TempDir())
 	env.restic.mu.Lock()
 	env.restic.backupFn = func(_ context.Context, _ core.Repository, opts core.BackupOptions) (*core.BackupResult, error) {
-		return &core.BackupResult{
-			CommandResult: core.CommandResult{
-				RunID: opts.RunID, Operation: core.OperationBackup,
-				Status: core.StatusCompletedWithWarnings, ExitCode: 3, Output: "warned",
-			},
-			SnapshotID: "snap-warning",
-		}, nil
+		return &core.BackupResult{CommandResult: core.CommandResult{
+			RunID: opts.RunID, Operation: core.OperationBackup, Status: core.StatusFailed, ExitCode: 1,
+		}}, fmt.Errorf("backup failed deliberately")
 	}
 	env.restic.mu.Unlock()
 	start := env.request(http.MethodPost, "/api/v1/backups/"+backup.ID+"/backup", nil)
@@ -429,41 +446,42 @@ func TestGlobalNotificationSettingsAPIAndDispatch(t *testing.T) {
 	}
 	var accepted runResponse
 	decodeBody(t, start, &accepted)
-	run := env.waitForRunStatus(accepted.ID, store.RunStatusCompletedWithWarnings, 5*time.Second)
+	run := env.waitForRunStatus(accepted.ID, store.RunStatusFailed, 5*time.Second)
 	notifications := capture.wait(t, 2)
 	last := notifications[len(notifications)-1]
-	if !strings.Contains(last.Body, run.ID) || !strings.Contains(last.Body, "completed_with_warnings") {
-		t.Fatalf("warning notification body = %q", last.Body)
+	if !strings.Contains(last.Body, `"event":"backup.failed"`) ||
+		!strings.Contains(last.Body, `"backup":"notify-backup"`) ||
+		!strings.Contains(last.Body, `"repository":"notify-repo"`) {
+		t.Fatalf("failure notification body = %q", last.Body)
 	}
 	if strings.Contains(last.Body, "pw") && strings.Contains(last.Body, "restic") {
 		t.Fatalf("notification body unexpectedly exposed config: %q", last.Body)
 	}
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		after := env.request(http.MethodGet, "/api/v1/settings/notifications", nil)
+		decodeBody(t, after, &got)
+		if got.LastDeliveryAt != nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("last_delivery_at not updated for run %s", run.ID)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 func TestNotificationDispatchFailureDoesNotAffectRunOutcome(t *testing.T) {
-	// Point hook at a host that passes validation but refuses connections.
-	var dispatcher *hooks.Dispatcher
 	env := newTestEnv(t, func(cfg *Config) {
-		dispatcher = hooks.NewDispatcher(cfg.Store,
-			hooks.WithAllowedHosts(hooks.AllowedHostsLoopback),
-			hooks.WithTimeout(100*time.Millisecond),
-			hooks.WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
-		)
-		cfg.Hooks = dispatcher
+		cfg.HookAllowedHosts = hooks.AllowedHostsLoopback
 	})
-	t.Cleanup(func() { _ = dispatcher.Close() })
 	closed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
-	url := closed.URL
+	closedURL := closed.URL
 	closed.Close()
-	hookRes := env.request(http.MethodPost, "/api/v1/hooks", map[string]any{
-		"name": "dead-alert", "type": "http", "enabled": true, "config": map[string]any{"url": url, "method": "POST"},
-	})
-	var hook hookResponse
-	decodeBody(t, hookRes, &hook)
 	if put := env.request(http.MethodPut, "/api/v1/settings/notifications", map[string]any{
-		"on_error": []string{hook.ID},
+		"enabled": true, "url": closedURL, "events": []string{"on_error"},
 	}); put.Code != http.StatusOK {
-		t.Fatalf("put notifications status = %d", put.Code)
+		t.Fatalf("put notifications status = %d: %s", put.Code, put.Body.String())
 	}
 	repo := env.createRepositoryViaStore("notify-fail-repo", "/srv/restic/notify-fail", "pw")
 	backup := env.createBackupViaStore("notify-fail-backup", repo, t.TempDir())
@@ -517,12 +535,26 @@ steps:
 		t.Fatal("imported job id is empty")
 	}
 	rawHooks, _ := json.Marshal(created.Hooks)
-	if !strings.Contains(string(rawHooks), "https://hooks.example.com/inline") {
-		t.Fatalf("stored job hooks lost inline definition: %s", rawHooks)
+	if !strings.Contains(string(rawHooks), "https://hooks.example.com") {
+		t.Fatalf("job response lost sanitized inline definition: %s", rawHooks)
+	}
+	if strings.Contains(string(rawHooks), "/inline") || strings.Contains(string(rawHooks), "/step") {
+		t.Fatalf("job response exposed inline URL path/query tokens: %s", rawHooks)
 	}
 	rawDef, _ := json.Marshal(created.Definition)
-	if !strings.Contains(string(rawDef), "https://hooks.example.com/step") {
-		t.Fatalf("stored job definition lost inline http step: %s", rawDef)
+	if !strings.Contains(string(rawDef), "https://hooks.example.com") ||
+		strings.Contains(string(rawDef), "/inline") || strings.Contains(string(rawDef), "/step") {
+		t.Fatalf("job definition response not URL-sanitized: %s", rawDef)
+	}
+	stored, err := env.store.GetJob(context.Background(), created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawStoredHooks, _ := json.Marshal(stored.Hooks)
+	rawStoredDef, _ := json.Marshal(stored.Definition)
+	if !strings.Contains(string(rawStoredHooks), "https://hooks.example.com/inline") ||
+		!strings.Contains(string(rawStoredDef), "https://hooks.example.com/step") {
+		t.Fatalf("stored inline definitions did not preserve original URLs: hooks=%s def=%s", rawStoredHooks, rawStoredDef)
 	}
 	render := env.request(http.MethodGet, "/api/v1/jobs/"+created.ID+"/yaml", nil)
 	if render.Code != http.StatusOK {
@@ -532,10 +564,11 @@ steps:
 		YAML string `json:"yaml"`
 	}
 	decodeBody(t, render, &rendered)
-	if !strings.Contains(rendered.YAML, "https://hooks.example.com/inline") ||
-		!strings.Contains(rendered.YAML, "https://hooks.example.com/step") ||
+	if !strings.Contains(rendered.YAML, "https://hooks.example.com") ||
+		strings.Contains(rendered.YAML, "https://hooks.example.com/inline") ||
+		strings.Contains(rendered.YAML, "https://hooks.example.com/step") ||
 		strings.Count(rendered.YAML, "http:") < 2 {
-		t.Fatalf("rendered job YAML lost inline definitions:\n%s", rendered.YAML)
+		t.Fatalf("rendered job YAML not sanitized or lost inline definitions:\n%s", rendered.YAML)
 	}
 }
 
@@ -671,14 +704,16 @@ steps:
 		t.Fatalf("job yaml status = %d: %s", render.Code, render.Body.String())
 	}
 	if strings.Contains(render.Body.String(), resolvedSecret) ||
-		!strings.Contains(render.Body.String(), "secret: env://DREY_SECRET_INLINE_API") {
-		t.Fatalf("job YAML render must preserve env ref and never resolved value: %s", render.Body.String())
+		strings.Contains(render.Body.String(), "env://DREY_SECRET_INLINE_API") ||
+		strings.Contains(render.Body.String(), "/inline") ||
+		strings.Contains(render.Body.String(), "/step") {
+		t.Fatalf("job YAML render leaked inline secret ref or URL path/query: %s", render.Body.String())
 	}
 	var rendered jobYAMLResponse
 	decodeBody(t, render, &rendered)
-	putYAML := env.request(http.MethodPut, "/api/v1/jobs/"+created.ID+"/yaml", map[string]any{"yaml": rendered.YAML})
+	putYAML := env.request(http.MethodPut, "/api/v1/jobs/"+created.ID+"/yaml", map[string]any{"yaml": yamlDoc})
 	if putYAML.Code != http.StatusOK {
-		t.Fatalf("PUT rendered job yaml status = %d: %s", putYAML.Code, putYAML.Body.String())
+		t.Fatalf("PUT job yaml status = %d: %s", putYAML.Code, putYAML.Body.String())
 	}
 	storedAfter, err := env.store.GetJob(context.Background(), created.ID)
 	if err != nil {
@@ -709,31 +744,29 @@ steps:
 
 func TestNotificationSettingsPUTValidatesHookConfig(t *testing.T) {
 	env := newTestEnv(t)
-	bad, err := env.store.CreateHook(context.Background(), store.CreateHookParams{
-		Name: "invalid-config-hook", Type: store.HookTypeHTTP,
-		Config: map[string]any{"url": "ftp://example.com/hook", "method": "POST"}, Enabled: true,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	put := env.request(http.MethodPut, "/api/v1/settings/notifications", map[string]any{
-		"on_warning": []string{bad.ID},
+		"enabled": true, "url": "ftp://example.com/hook",
 	})
 	if put.Code != http.StatusBadRequest {
-		t.Fatalf("PUT notifications invalid hook config status = %d, want 400: %s", put.Code, put.Body.String())
-	}
-	metadataHook, err := env.store.CreateHook(context.Background(), store.CreateHookParams{
-		Name: "metadata-config-hook", Type: store.HookTypeHTTP,
-		Config: map[string]any{"url": "http://169.254.169.254/latest/meta-data", "method": "GET"}, Enabled: true,
-	})
-	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("PUT notifications ftp URL status = %d, want 400: %s", put.Code, put.Body.String())
 	}
 	blocked := env.request(http.MethodPut, "/api/v1/settings/notifications", map[string]any{
-		"on_warning": []string{metadataHook.ID},
+		"enabled": true, "url": "http://169.254.169.254/latest/meta-data",
 	})
 	if blocked.Code != http.StatusBadRequest {
-		t.Fatalf("PUT notifications metadata-IP hook status = %d, want 400: %s", blocked.Code, blocked.Body.String())
+		t.Fatalf("PUT notifications metadata-IP status = %d, want 400: %s", blocked.Code, blocked.Body.String())
+	}
+	credURL := env.request(http.MethodPut, "/api/v1/settings/notifications", map[string]any{
+		"enabled": true, "url": "https://user:pass@example.com/hook",
+	})
+	if credURL.Code != http.StatusBadRequest {
+		t.Fatalf("PUT notifications credentials URL status = %d, want 400: %s", credURL.Code, credURL.Body.String())
+	}
+	noURL := env.request(http.MethodPut, "/api/v1/settings/notifications", map[string]any{
+		"enabled": true, "url": "",
+	})
+	if noURL.Code != http.StatusBadRequest {
+		t.Fatalf("PUT notifications enabled without URL status = %d, want 400: %s", noURL.Code, noURL.Body.String())
 	}
 }
 

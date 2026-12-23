@@ -40,6 +40,7 @@ function state(overrides: Partial<StateResponse> = {}): StateResponse {
 			{
 				id: 'job-run-1',
 				job_id: 'job-1',
+				run_number: 1,
 				trigger: 'schedule',
 				status: 'waiting_approval',
 				started_at: CREATED_AT,

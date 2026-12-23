@@ -155,11 +155,21 @@ func scrubPlanSecrets(plan *SyncPlan, red *redactor) {
 	if plan == nil || red == nil {
 		return
 	}
+	plan.Description = red.scrub(plan.Description)
 	for i := range plan.Items {
 		plan.Items[i].Reason = red.scrub(plan.Items[i].Reason)
 		for j := range plan.Items[i].Fields {
-			plan.Items[i].Fields[j].Old = scrubAnyValue(plan.Items[i].Fields[j].Old, red)
-			plan.Items[i].Fields[j].New = scrubAnyValue(plan.Items[i].Fields[j].New, red)
+			field := &plan.Items[i].Fields[j]
+			field.Old = scrubAnyValue(field.Old, red)
+			field.New = scrubAnyValue(field.New, red)
+			if field.Field == "http.url" {
+				if text, ok := field.Old.(string); ok && text != "" {
+					field.Old = sanitizeAggregatedURL(text)
+				}
+				if text, ok := field.New.(string); ok && text != "" {
+					field.New = sanitizeAggregatedURL(text)
+				}
+			}
 		}
 	}
 }
@@ -183,6 +193,22 @@ func scrubAnyValue(value any, red *redactor) any {
 	case map[string]any:
 		out := make(map[string]any, len(typed))
 		for key, item := range typed {
+			if key == "http" {
+				if httpMap, ok := item.(map[string]any); ok {
+					httpCopy := make(map[string]any, len(httpMap))
+					for hk, hv := range httpMap {
+						if hk == "url" {
+							if rawURL, ok := hv.(string); ok {
+								httpCopy[hk] = sanitizeAggregatedURL(rawURL)
+								continue
+							}
+						}
+						httpCopy[hk] = scrubAnyValue(hv, red)
+					}
+					out[key] = httpCopy
+					continue
+				}
+			}
 			out[key] = scrubAnyValue(item, red)
 		}
 		return out

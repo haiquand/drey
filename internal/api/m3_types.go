@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 
@@ -76,6 +77,18 @@ type updateJobRequest struct {
 	ManagedBy  *string          `json:"managed_by,omitempty"`
 }
 
+func sanitizeInlineHTTPURL(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+		return ""
+	}
+	return parsed.Scheme + "://" + parsed.Host
+}
+
 func redactInlineHTTPSecrets(value any) any {
 	switch typed := value.(type) {
 	case map[string]any:
@@ -89,6 +102,12 @@ func redactInlineHTTPSecrets(value any) any {
 						if hk == "secret" {
 							continue
 						}
+						if hk == "url" {
+							if rawURL, ok := hv.(string); ok {
+								httpCopy[hk] = sanitizeInlineHTTPURL(rawURL)
+								continue
+							}
+						}
 						httpCopy[hk] = redactInlineHTTPSecrets(hv)
 					}
 					out[key] = httpCopy
@@ -97,6 +116,10 @@ func redactInlineHTTPSecrets(value any) any {
 					httpCopy := make(map[string]any, len(httpMap))
 					for hk, hv := range httpMap {
 						if hk == "secret" {
+							continue
+						}
+						if hk == "url" {
+							httpCopy[hk] = sanitizeInlineHTTPURL(hv)
 							continue
 						}
 						httpCopy[hk] = hv
@@ -119,6 +142,13 @@ func redactInlineHTTPSecrets(value any) any {
 	case map[string]string:
 		out := make(map[string]string, len(typed))
 		for key, item := range typed {
+			if key == "secret" {
+				continue
+			}
+			if key == "url" {
+				out[key] = sanitizeInlineHTTPURL(item)
+				continue
+			}
 			out[key] = item
 		}
 		return out
@@ -149,6 +179,7 @@ type jobRunResponse struct {
 	ID         string                `json:"id"`
 	JobID      *string               `json:"job_id,omitempty"`
 	ScheduleID *string               `json:"schedule_id,omitempty"`
+	RunNumber  int                   `json:"run_number"`
 	Trigger    string                `json:"trigger"`
 	Status     string                `json:"status"`
 	ErrorMsg   string                `json:"error_msg,omitempty"`

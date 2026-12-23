@@ -36,7 +36,10 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"os"
 	"runtime"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -47,6 +50,7 @@ import (
 
 	"github.com/haiquand/drey/internal/agenthub"
 	"github.com/haiquand/drey/internal/core"
+	"github.com/haiquand/drey/internal/hooks"
 	"github.com/haiquand/drey/internal/store"
 )
 
@@ -156,6 +160,13 @@ type Config struct {
 	// SnapshotRefreshInterval enables the low-frequency silent background
 	// refresh of cached repository snapshot lists. Zero disables it (tests).
 	SnapshotRefreshInterval time.Duration
+	// MaxConcurrentBackupsEnv carries the parsed DREY_MAX_CONCURRENT_BACKUPS
+	// override. Non-nil locks the limit to *value and disables UI changes.
+	MaxConcurrentBackupsEnv *int
+	// ResticVersion is the startup-probed restic version string.
+	ResticVersion string
+	// HookAllowedHosts is the effective DREY_HOOK_ALLOWED_HOSTS policy.
+	HookAllowedHosts hooks.AllowedHosts
 }
 
 // Server is the control plane handler.
@@ -192,6 +203,12 @@ type Server struct {
 	authMu               sync.Mutex
 	logger               *slog.Logger
 	shutdownTimeout      time.Duration
+	backupLimiter        *core.BackupLimiter
+	maxConcurrentEnv     *int
+	resticVersion        string
+	startedAt            time.Time
+	hookAllowedHosts     hooks.AllowedHosts
+	notificationHooks    *hooks.Dispatcher
 
 	routerOnce sync.Once
 	router     http.Handler
@@ -238,8 +255,52 @@ func New(cfg Config) (*Server, error) {
 			return nil, fmt.Errorf("api: invalid trusted proxy prefix %q", prefix.String())
 		}
 	}
+	if cfg.MaxConcurrentBackupsEnv == nil {
+		if raw := strings.TrimSpace(os.Getenv("DREY_MAX_CONCURRENT_BACKUPS")); raw != "" {
+			value, parseErr := strconv.Atoi(raw)
+			if parseErr != nil || value < store.MinMaxConcurrentBackups || value > store.MaxMaxConcurrentBackups {
+				return nil, fmt.Errorf("DREY_MAX_CONCURRENT_BACKUPS must be an integer between %d and %d, got %q",
+					store.MinMaxConcurrentBackups, store.MaxMaxConcurrentBackups, raw)
+			}
+			cfg.MaxConcurrentBackupsEnv = &value
+		}
+	}
 	baseCtx, cancel := context.WithCancel(context.Background())
 	setupHash := hashSetupToken(cfg.SetupToken)
+	resticVersion := strings.TrimSpace(cfg.ResticVersion)
+	if resticVersion == "" {
+		resticVersion = "unknown"
+	}
+	hookMode := cfg.HookAllowedHosts
+	if hookMode != hooks.AllowedHostsExternal && hookMode != hooks.AllowedHostsLoopback {
+		if provider, ok := cfg.Hooks.(interface{ AllowedHosts() hooks.AllowedHosts }); ok {
+			if provided := provider.AllowedHosts(); provided == hooks.AllowedHostsLoopback || provided == hooks.AllowedHostsExternal {
+				hookMode = provided
+			}
+		}
+	}
+	if hookMode != hooks.AllowedHostsExternal && hookMode != hooks.AllowedHostsLoopback {
+		if envMode, ok := hooks.AllowedHostsFromEnv(nil); ok {
+			hookMode = envMode
+		} else {
+			hookMode = hooks.AllowedHostsExternal
+		}
+	}
+	limiterLimit := 0
+	if cfg.MaxConcurrentBackupsEnv != nil {
+		limiterLimit = *cfg.MaxConcurrentBackupsEnv
+	} else {
+		storedLimit, limitErr := cfg.Store.GetMaxConcurrentBackups(context.Background())
+		if limitErr != nil {
+			return nil, fmt.Errorf("api: load max concurrent backups: %w", limitErr)
+		}
+		limiterLimit = storedLimit
+	}
+	var maxConcurrentEnv *int
+	if cfg.MaxConcurrentBackupsEnv != nil {
+		value := *cfg.MaxConcurrentBackupsEnv
+		maxConcurrentEnv = &value
+	}
 	srv := &Server{
 		store:                cfg.Store,
 		restic:               cfg.Restic,
@@ -272,9 +333,18 @@ func New(cfg Config) (*Server, error) {
 		loginLimiter:         newLoginRateLimiter(loginRateLimit, loginRateWindow),
 		logger:               cfg.Logger,
 		shutdownTimeout:      cfg.ShutdownTimeout,
-		baseCtx:              baseCtx,
-		cancelAll:            cancel,
-		cancels:              make(map[string]context.CancelFunc),
+		backupLimiter:        core.NewBackupLimiter(limiterLimit),
+		maxConcurrentEnv:     maxConcurrentEnv,
+		resticVersion:        resticVersion,
+		startedAt:            time.Now(),
+		hookAllowedHosts:     hookMode,
+		notificationHooks: hooks.NewDispatcher(nil,
+			hooks.WithAllowedHosts(hookMode),
+			hooks.WithTimeout(10*time.Second),
+			hooks.WithLogger(cfg.Logger)),
+		baseCtx:   baseCtx,
+		cancelAll: cancel,
+		cancels:   make(map[string]context.CancelFunc),
 	}
 	if cfg.SnapshotRefreshInterval > 0 {
 		srv.wg.Add(1)
@@ -368,6 +438,8 @@ func (s *Server) buildRouter() http.Handler {
 	s.registerRunLogOperations(s.humaAPI)
 	s.registerBackupPauseOperations(s.humaAPI)
 	s.registerNotificationOperations(s.humaAPI)
+	s.registerSystemSettingsOperations(s.humaAPI)
+	s.registerSopsKeyOperations(s.humaAPI)
 	s.registerOperations(s.humaAPI)
 	s.registerAllSnapshotsOperation(s.humaAPI)
 	s.registerCheckOperation(s.humaAPI)
@@ -380,7 +452,6 @@ func (s *Server) buildRouter() http.Handler {
 	s.registerGitProviderOperations(s.humaAPI)
 	s.registerSyncOperations(s.humaAPI)
 	s.registerAuditOperations(s.humaAPI)
-	s.registerDetachOperations(s.humaAPI)
 	return r
 }
 
@@ -415,6 +486,12 @@ func (s *Server) Close() {
 	for _, cancel := range cancels {
 		cancel()
 	}
+	if closer, ok := s.gitSyncs.(interface{ Close() error }); ok {
+		_ = closer.Close()
+	}
+	if s.notificationHooks != nil {
+		_ = s.notificationHooks.Close()
+	}
 
 	done := make(chan struct{})
 	go func() {
@@ -430,6 +507,9 @@ func (s *Server) Close() {
 
 // Events returns the run event bus used by this server.
 func (s *Server) Events() *core.EventBus { return s.events }
+
+// BackupLimiter returns the shared global backup concurrency limiter.
+func (s *Server) BackupLimiter() *core.BackupLimiter { return s.backupLimiter }
 
 // SnapshotCache returns the per-repository snapshot cache used by the server.
 func (s *Server) SnapshotCache() *core.SnapshotCache { return s.snapshotCache }
@@ -504,12 +584,26 @@ func writeStoreError(w http.ResponseWriter, err error) {
 // or persists (restic stderr, run error messages, summary JSON) as defence in
 // depth: a plaintext password must never leave this package.
 func sanitizeSecret(text string, secrets ...[]byte) string {
-	out := text
+	// Replace longest secrets first after de-duplication so a shorter secret
+	// that is a prefix/substring of a longer one cannot leave fragments of the
+	// longer value behind in logs, errors or persisted summaries.
+	unique := make([]string, 0, len(secrets))
+	seen := make(map[string]struct{}, len(secrets))
 	for _, value := range secrets {
 		if len(value) == 0 {
 			continue
 		}
-		out = strings.ReplaceAll(out, string(value), maskedPassword)
+		secret := string(value)
+		if _, ok := seen[secret]; ok {
+			continue
+		}
+		seen[secret] = struct{}{}
+		unique = append(unique, secret)
+	}
+	sort.SliceStable(unique, func(i, j int) bool { return len(unique[i]) > len(unique[j]) })
+	out := text
+	for _, secret := range unique {
+		out = strings.ReplaceAll(out, secret, maskedPassword)
 	}
 	return out
 }

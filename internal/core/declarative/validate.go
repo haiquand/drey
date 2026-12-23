@@ -13,15 +13,16 @@ import (
 // Validation tuning mirrors internal/hooks without importing that package
 // (which pulls net/http through its dispatcher).
 const (
-	hookMethodGet     = "GET"
-	hookMethodPost    = "POST"
-	hookMethodPut     = "PUT"
-	hookDefaultMethod = hookMethodPost
-	hookDefaultHeader = "Authorization"
-	hookDefaultPrefix = "Bearer "
-	hookMaxBodySize   = 64 << 10
-	hookMaxHeaders    = 32
-	maxLocationLength = 4096
+	hookMethodGet        = "GET"
+	hookMethodPost       = "POST"
+	hookMethodPut        = "PUT"
+	hookDefaultMethod    = hookMethodPost
+	hookDefaultHeader    = "Authorization"
+	hookDefaultPrefix    = "Bearer "
+	hookMaxBodySize      = 64 << 10
+	hookMaxHeaders       = 32
+	maxLocationLength    = 4096
+	maxDescriptionLength = 4096
 )
 
 // ValidateBundle validates a Bundle using the default M3.9 secret resolver and
@@ -54,6 +55,12 @@ func ValidateBundleWithOptions(ctx context.Context, bundle *Bundle, opts Validat
 	if prepared.Version != BundleYAMLSchemaVersion {
 		return fmt.Errorf("%w: version must be %d (got %d)", ErrInvalidBundle, BundleYAMLSchemaVersion, prepared.Version)
 	}
+	if hasControlChars(prepared.Description) {
+		return fmt.Errorf("%w: description must not contain control characters", ErrInvalidBundle)
+	}
+	if len(prepared.Description) > maxDescriptionLength {
+		return fmt.Errorf("%w: description must be at most %d characters", ErrInvalidBundle, maxDescriptionLength)
+	}
 	if err := validateEntities(ctx, prepared, resolver); err != nil {
 		return err
 	}
@@ -74,6 +81,7 @@ func prepareBundle(bundle *Bundle) (*Bundle, error) {
 	}
 	out := &Bundle{
 		Version:      bundle.Version,
+		Description:  strings.TrimSpace(bundle.Description),
 		Repositories: cloneRepositories(bundle.Repositories),
 		Sources:      cloneSources(bundle.Sources),
 		Backups:      cloneBackups(bundle.Backups),

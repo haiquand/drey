@@ -27,6 +27,8 @@ var (
 	ErrTokenInvalid = errors.New("store: invalid token")
 	// ErrTokenRevoked reports a well-formed token that has been revoked.
 	ErrTokenRevoked = errors.New("store: token revoked")
+	// ErrTokenExpired reports a personal access token past its expires_at.
+	ErrTokenExpired = errors.New("store: token expired")
 )
 
 // dummyTokenHash is compared against for unknown tokens so verification costs
@@ -227,16 +229,23 @@ func generateRepoToken() (generatedToken, error) {
 }
 
 func generatePrefixedToken(scheme string) (generatedToken, error) {
+	return generatePrefixedTokenWithPrefixLen(scheme, tokenPrefixLen)
+}
+
+func generatePrefixedTokenWithPrefixLen(scheme string, prefixLen int) (generatedToken, error) {
 	random := make([]byte, tokenRandomBytes)
 	if _, err := rand.Read(random); err != nil {
 		return generatedToken{}, fmt.Errorf("store: generate token: %w", err)
 	}
 	plaintext := scheme + base64.RawURLEncoding.EncodeToString(random)
+	if prefixLen <= 0 || prefixLen > len(plaintext) {
+		prefixLen = tokenPrefixLen
+	}
 	sum := sha256.Sum256([]byte(plaintext))
 	hash := hex.EncodeToString(sum[:])
 	return generatedToken{
 		plaintext:   plaintext,
-		prefix:      plaintext[:tokenPrefixLen],
+		prefix:      plaintext[:prefixLen],
 		fingerprint: hash[:tokenFingerprintLen],
 		hash:        hash,
 	}, nil

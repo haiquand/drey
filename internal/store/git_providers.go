@@ -82,7 +82,7 @@ func normalizeGitProviderAuthType(value GitSyncAuthType) (GitSyncAuthType, error
 		return GitSyncAuthNone, nil
 	}
 	if !value.valid() {
-		return "", fmt.Errorf("%w: git provider auth_type %q must be %q or %q",
+		return "", fmt.Errorf("%w: only Token (PAT) authentication is supported; git provider auth_type %q must be %q or %q",
 			ErrInvalid, string(value), GitSyncAuthNone, GitSyncAuthToken)
 	}
 	return value, nil
@@ -244,6 +244,17 @@ func (s *Store) UpdateGitProvider(ctx context.Context, id string, params UpdateG
 		return nil, err
 	}
 	return updated, nil
+}
+
+// CountGitSyncsByProvider returns how many git_syncs rows reference providerID.
+func (s *Store) CountGitSyncsByProvider(ctx context.Context, providerID string) (int, error) {
+	providerID = strings.TrimSpace(providerID)
+	var count int
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM git_syncs WHERE provider_id = ?`, providerID).Scan(&count); err != nil {
+		return 0, fmt.Errorf("store: count syncs for git provider %q: %w", providerID, classifyError(err))
+	}
+	return count, nil
 }
 
 // DeleteGitProvider removes a provider. A provider still referenced by a

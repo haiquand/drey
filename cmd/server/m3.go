@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"log/slog"
 	"net/netip"
+	"net/url"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -81,6 +83,10 @@ func newM3DependenciesWithGitOpsSecurity(st *store.Store, runner *core.Runner, b
 }
 
 func newM3DependenciesWithGitOpsSecurityAndProxies(st *store.Store, runner *core.Runner, bus *core.EventBus, restHandler interface{ InvalidateRepository(string) }, setupToken, repoDir string, allowInitNonemptyDir bool, logger *slog.Logger, hub *agenthub.Hub, snapshotCache *core.SnapshotCache, dataDir, publicURL string, hookAllowedHosts hooks.AllowedHosts, trustedProxies []netip.Prefix, browseRoots ...string) (*m3Dependencies, error) {
+	return newM3DependenciesWithRuntimeConfig(st, runner, bus, restHandler, setupToken, repoDir, allowInitNonemptyDir, logger, hub, snapshotCache, dataDir, publicURL, hookAllowedHosts, trustedProxies, "", nil, 0, browseRoots...)
+}
+
+func newM3DependenciesWithRuntimeConfig(st *store.Store, runner *core.Runner, bus *core.EventBus, restHandler interface{ InvalidateRepository(string) }, setupToken, repoDir string, allowInitNonemptyDir bool, logger *slog.Logger, hub *agenthub.Hub, snapshotCache *core.SnapshotCache, dataDir, publicURL string, hookAllowedHosts hooks.AllowedHosts, trustedProxies []netip.Prefix, resticVersion string, maxConcurrentEnv *int, schedulerTestTick time.Duration, browseRoots ...string) (*m3Dependencies, error) {
 	if snapshotCache == nil {
 		snapshotCache = core.NewSnapshotCache(core.DefaultSnapshotCacheTTL, time.Now)
 	}
@@ -110,7 +116,11 @@ func newM3DependenciesWithGitOpsSecurityAndProxies(st *store.Store, runner *core
 		Hooks:     &jobHookAdapter{st: st, dispatcher: dispatcher, logger: logger, failureSink: hookFailureSink},
 	})
 	runtime := newJobRuntime(st, engine, approvals)
-	sched, err := scheduler.New(st, runtime, scheduler.WithLogger(logger))
+	schedOpts := []scheduler.Option{scheduler.WithLogger(logger)}
+	if schedulerTestTick > 0 {
+		schedOpts = append(schedOpts, scheduler.WithTestTickInterval(schedulerTestTick))
+	}
+	sched, err := scheduler.New(st, runtime, schedOpts...)
 	if err != nil {
 		_ = dispatcher.Close()
 		return nil, err
@@ -174,12 +184,29 @@ func newM3DependenciesWithGitOpsSecurityAndProxies(st *store.Store, runner *core
 		TrustedProxies:          trustedProxies,
 		Logger:                  logger,
 		SnapshotRefreshInterval: api.DefaultSnapshotRefreshInterval,
+		MaxConcurrentBackupsEnv: maxConcurrentEnv,
+		ResticVersion:           resticVersion,
+		HookAllowedHosts:        hookAllowedHosts,
 	})
 	if err != nil {
 		_ = dispatcher.Close()
 		return nil, err
 	}
 	runtime.backupStarter = apiServer
+	if apiServer.BackupLimiter() != nil {
+		localStepRunner.limiter = apiServer.BackupLimiter()
+		if remoteRunner != nil {
+			remoteRunner.limiter = apiServer.BackupLimiter()
+		}
+	}
+	runtime.onJobRunFinalized = func(run *store.JobRun) {
+		if apiServer == nil || run == nil {
+			return
+		}
+		notifyCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		apiServer.NotifyJobRunOutcome(notifyCtx, run)
+		cancel()
+	}
 	notifyFinalized := func(run *store.Run) {
 		if apiServer == nil || run == nil {
 			return
@@ -216,6 +243,7 @@ type remoteJobStepRunner struct {
 	st             *store.Store
 	hub            *agenthub.Hub
 	snapshotCache  *core.SnapshotCache
+	limiter        *core.BackupLimiter
 	logger         *slog.Logger
 	onRunFinalized func(*store.Run)
 }
@@ -259,6 +287,11 @@ func (r *remoteJobStepRunner) RunStep(ctx context.Context, invocation job.StepIn
 		err := errors.New("job: backup has no sources to back up")
 		return job.StepResult{Status: job.StepFailed, Error: err.Error(), Err: err}, err
 	}
+	releaseSlot, acquireErr := acquireBackupSlot(ctx, r.limiter)
+	if acquireErr != nil {
+		return job.StepResult{Status: job.StepCanceled, Error: "run canceled", Err: acquireErr}, acquireErr
+	}
+	defer releaseSlot()
 	legacyRun, err := r.st.CreateRun(ctx, store.CreateRunParams{
 		BackupID:  &backup.ID,
 		RepoID:    backup.RepoID,
@@ -371,10 +404,11 @@ func versionString() string { return version.Version }
 // jobRuntime adapts the pure job engine to API/scheduler calls and
 // owns the cancel registry for active job runs.
 type jobRuntime struct {
-	st            *store.Store
-	engine        *job.Engine
-	approvals     *job.ApprovalManager
-	backupStarter backupRunStarter
+	st                *store.Store
+	engine            *job.Engine
+	approvals         *job.ApprovalManager
+	backupStarter     backupRunStarter
+	onJobRunFinalized func(*store.JobRun)
 
 	baseCtx context.Context
 	cancel  context.CancelFunc
@@ -431,6 +465,11 @@ func (r *jobRuntime) StartJobRun(ctx context.Context, run *store.JobRun, proc *s
 			_, _ = r.st.FinishJobRun(context.Background(), run.ID, store.FinishJobRunParams{
 				Status: status, ErrorMsg: message,
 			})
+		}
+		if r.onJobRunFinalized != nil {
+			if stored, getErr := r.st.GetJobRun(context.Background(), run.ID); getErr == nil {
+				r.onJobRunFinalized(stored)
+			}
 		}
 	}()
 	return nil
@@ -739,19 +778,18 @@ func (a *jobHookAdapter) Dispatch(ctx context.Context, event job.HookEvent) erro
 		if item.Inline.Enabled != nil && !*item.Inline.Enabled {
 			continue
 		}
-		name := strings.TrimSpace(item.Inline.Name)
-		if name == "" {
-			name = "inline"
-		}
+		name := inlineHookDisplayName(item.Inline.Name, item.Inline.HTTP)
 		cfg, secret, err := inlineHookRuntimeConfig(ctx, item.Inline.HTTP)
 		if err != nil {
-			a.recordInlineFailure(trigger, name, event, err)
-			errs = append(errs, err)
+			safeErr := sanitizeInlineHookError(err, item.Inline.HTTP.URL)
+			a.recordInlineFailure(trigger, name, event, safeErr)
+			errs = append(errs, safeErr)
 			continue
 		}
 		if err := a.dispatcher.DispatchConfig(ctx, trigger, name, cfg, secret, payload); err != nil {
-			a.recordInlineFailure(trigger, name, event, err)
-			errs = append(errs, err)
+			safeErr := sanitizeInlineHookError(err, item.Inline.HTTP.URL)
+			a.recordInlineFailure(trigger, name, event, safeErr)
+			errs = append(errs, safeErr)
 		}
 	}
 	if len(namedIDs) > 0 {
@@ -790,6 +828,59 @@ func (a *jobHookAdapter) recordInlineFailure(trigger hooks.Trigger, name string,
 	}
 }
 
+func inlineHookDisplayName(name string, http job.HookHTTP) string {
+	if trimmed := strings.TrimSpace(name); trimmed != "" {
+		return trimmed
+	}
+	method := strings.ToUpper(strings.TrimSpace(http.Method))
+	if method == "" {
+		method = "POST"
+	}
+	host := ""
+	if parsed, err := url.Parse(strings.TrimSpace(http.URL)); err == nil {
+		host = parsed.Host
+	}
+	if host == "" {
+		return method
+	}
+	return method + " " + host
+}
+
+func sanitizeInlineHookURL(raw string) string {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+		return ""
+	}
+	return parsed.Scheme + "://" + parsed.Host
+}
+
+func sanitizeInlineHookError(err error, rawURL string) error {
+	if err == nil {
+		return nil
+	}
+	message := err.Error()
+	if rawURL != "" {
+		safeURL := sanitizeInlineHookURL(rawURL)
+		message = strings.ReplaceAll(message, rawURL, safeURL)
+		if parsed, parseErr := url.Parse(rawURL); parseErr == nil {
+			if parsed.Path != "" && parsed.Path != "/" {
+				message = strings.ReplaceAll(message, parsed.Path, "***")
+			}
+			if parsed.RawQuery != "" {
+				message = strings.ReplaceAll(message, parsed.RawQuery, "***")
+			}
+		}
+	}
+	return errors.New(message)
+}
+
+func acquireBackupSlot(ctx context.Context, limiter *core.BackupLimiter) (func(), error) {
+	if limiter == nil {
+		return func() {}, nil
+	}
+	return limiter.Acquire(ctx)
+}
+
 func hookTriggerFor(trigger job.HookTrigger) (hooks.Trigger, bool) {
 	switch trigger {
 	case job.HookOnStart:
@@ -807,6 +898,7 @@ type jobStepRunner struct {
 	st             *store.Store
 	runner         *core.Runner
 	snapshotCache  *core.SnapshotCache
+	limiter        *core.BackupLimiter
 	hooks          *hooks.Dispatcher
 	logger         *slog.Logger
 	dataDir        string
@@ -839,10 +931,29 @@ func (r *jobStepRunner) log() *slog.Logger {
 }
 
 func sanitizeJobSecrets(text string, secrets ...[]byte) string {
+	return replaceSecretsLongestFirst(text, secrets...)
+}
+
+// replaceSecretsLongestFirst de-duplicates and replaces the longest secrets
+// first so a shorter secret that is a substring of a longer one cannot leave
+// fragments of the longer value behind.
+func replaceSecretsLongestFirst(text string, secrets ...[]byte) string {
+	unique := make([]string, 0, len(secrets))
+	seen := make(map[string]struct{}, len(secrets))
 	for _, secret := range secrets {
-		if len(secret) > 0 {
-			text = strings.ReplaceAll(text, string(secret), "***")
+		if len(secret) == 0 {
+			continue
 		}
+		value := string(secret)
+		if _, ok := seen[value]; ok {
+			continue
+		}
+		seen[value] = struct{}{}
+		unique = append(unique, value)
+	}
+	sort.SliceStable(unique, func(i, j int) bool { return len(unique[i]) > len(unique[j]) })
+	for _, secret := range unique {
+		text = strings.ReplaceAll(text, secret, "***")
 	}
 	return text
 }
@@ -858,11 +969,13 @@ func persistJobRunLog(st *store.Store, logger *slog.Logger, runID, backupID, con
 	if content == "" {
 		return
 	}
+	byteSecrets := make([][]byte, 0, len(secrets))
 	for _, secret := range secrets {
 		if secret != "" {
-			content = strings.ReplaceAll(content, secret, "***")
+			byteSecrets = append(byteSecrets, []byte(secret))
 		}
 	}
+	content = replaceSecretsLongestFirst(content, byteSecrets...)
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -966,6 +1079,11 @@ func (r *jobStepRunner) RunStep(ctx context.Context, invocation job.StepInvocati
 		if err := r.validateBackupSourcesNotSelf(repo, opts.Paths); err != nil {
 			return job.StepResult{Status: job.StepFailed, Error: err.Error(), Err: err}, err
 		}
+		releaseSlot, acquireErr := acquireBackupSlot(ctx, r.limiter)
+		if acquireErr != nil {
+			return job.StepResult{Status: job.StepCanceled, Error: "run canceled", Err: acquireErr}, acquireErr
+		}
+		defer releaseSlot()
 		var legacyBackupID *string
 		if backup != nil {
 			legacyBackupID = &backup.ID
@@ -1077,7 +1195,8 @@ func (r *jobStepRunner) RunStep(ctx context.Context, invocation job.StepInvocati
 		}
 		cfg, secret, err := inlineHookRuntimeConfig(ctx, httpSpec)
 		if err != nil {
-			return job.StepResult{Status: job.StepFailed, Error: err.Error(), Err: err}, err
+			safeErr := sanitizeInlineHookError(err, httpSpec.URL)
+			return job.StepResult{Status: job.StepFailed, Error: safeErr.Error(), Err: safeErr}, safeErr
 		}
 		if r.hooks == nil {
 			err := errors.New("job: hook dispatcher is not configured")
@@ -1089,7 +1208,8 @@ func (r *jobStepRunner) RunStep(ctx context.Context, invocation job.StepInvocati
 			Status:  string(job.StepRunning),
 		})
 		if err != nil {
-			return job.StepResult{Status: job.StepFailed, Error: err.Error(), Err: err}, err
+			safeErr := sanitizeInlineHookError(err, httpSpec.URL)
+			return job.StepResult{Status: job.StepFailed, Error: safeErr.Error(), Err: safeErr}, safeErr
 		}
 		return job.StepResult{
 			Status: job.StepCompleted,

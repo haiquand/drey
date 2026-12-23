@@ -96,6 +96,18 @@ func WithClock(now func() time.Time) Option {
 	}
 }
 
+// WithTestTickInterval is a test-only option that makes every registered cron
+// schedule advance by interval on Next() instead of evaluating the real
+// crontab gap. Production callers must not pass it; cmd/server wires it only
+// under the explicit DREY_TEST_MODE=1 guard for black-box smoke tests.
+func WithTestTickInterval(interval time.Duration) Option {
+	return func(s *Scheduler) {
+		if interval > 0 {
+			s.testTickInterval = interval
+		}
+	}
+}
+
 // WithQueuePollInterval sets how often a queued activation re-checks whether
 // the previous run has finished. It exists mainly for deterministic tests.
 func WithQueuePollInterval(interval time.Duration) Option {
@@ -172,12 +184,13 @@ type entry struct {
 // Scheduler registers enabled embedded schedules with a cron engine and fires
 // them.
 type Scheduler struct {
-	store      Store
-	trigger    Trigger
-	logger     *slog.Logger
-	now        func() time.Time
-	queuePoll  time.Duration
-	pausedFlag atomic.Bool
+	store            Store
+	trigger          Trigger
+	logger           *slog.Logger
+	now              func() time.Time
+	queuePoll        time.Duration
+	testTickInterval time.Duration
+	pausedFlag       atomic.Bool
 
 	mu      sync.Mutex
 	started bool
@@ -265,7 +278,7 @@ func (s *Scheduler) Start(ctx context.Context) error {
 			continue
 		}
 		s.addEntryLocked(normalized, spec, loc)
-		nextRuns[normalized.key()] = locatedSchedule{base: spec, loc: loc}.Next(now)
+		nextRuns[normalized.key()] = locatedSchedule{base: spec, loc: loc, testTick: s.testTickInterval}.Next(now)
 		prepared[normalized.key()] = normalized
 	}
 	engine := s.cron
@@ -366,7 +379,7 @@ func (s *Scheduler) Reload(ctx context.Context) error {
 		}
 		key := normalized.key()
 		desired[key] = struct{}{}
-		nextRuns[key] = locatedSchedule{base: spec, loc: loc}.Next(now)
+		nextRuns[key] = locatedSchedule{base: spec, loc: loc, testTick: s.testTickInterval}.Next(now)
 		prepared[key] = normalized
 
 		existing := s.entries[key]
@@ -441,7 +454,7 @@ func (s *Scheduler) loadTargets(ctx context.Context) ([]target, error) {
 func (s *Scheduler) addEntryLocked(t target, spec cron.Schedule, loc *time.Location) *entry {
 	e := &entry{target: t, spec: spec, loc: loc}
 	e.cronID = s.cron.Schedule(
-		locatedSchedule{base: spec, loc: loc},
+		locatedSchedule{base: spec, loc: loc, testTick: s.testTickInterval},
 		cron.FuncJob(func() { s.fire(e) }),
 	)
 	s.entries[t.key()] = e
@@ -621,7 +634,7 @@ func (s *Scheduler) launch(e *entry, ctx context.Context) {
 	s.mu.Unlock()
 
 	now := s.now()
-	next := locatedSchedule{base: e.spec, loc: e.loc}.Next(now)
+	next := locatedSchedule{base: e.spec, loc: e.loc, testTick: s.testTickInterval}.Next(now)
 	if err := s.triggerTarget(ctx, target); err != nil {
 		s.logger.Error("scheduler: trigger failed",
 			"kind", target.kind.String(), "id", target.id(), "name", target.name(), "error", err)
@@ -726,12 +739,18 @@ func (s *Scheduler) activeRun(ctx context.Context, target target) (string, bool,
 // This is equivalent to running the job on a cron.Cron configured with
 // cron.WithLocation(loc), but lets one engine host schedules in many zones.
 type locatedSchedule struct {
-	base cron.Schedule
-	loc  *time.Location
+	base     cron.Schedule
+	loc      *time.Location
+	testTick time.Duration
 }
 
-// Next implements cron.Schedule.
+// Next implements cron.Schedule. When the test-only tick interval is
+// configured, schedules advance by that interval instead of the real crontab
+// gap; otherwise the expression is evaluated in the schedule's timezone.
 func (l locatedSchedule) Next(t time.Time) time.Time {
+	if l.testTick > 0 {
+		return t.Add(l.testTick)
+	}
 	return l.base.Next(t.In(l.loc))
 }
 

@@ -167,7 +167,7 @@ func TestGitSyncCRUDWebhookSecretRotateAndRenameRejection(t *testing.T) {
 	if len(created.WebhookSecret) < 64 {
 		t.Fatalf("webhook secret length = %d, want high entropy", len(created.WebhookSecret))
 	}
-	if !strings.Contains(created.WebhookURL, "/hooks/generic/sync/"+created.ID) ||
+	if !strings.Contains(created.WebhookURL, "/hooks/generic/sync/"+created.Name) ||
 		!strings.HasPrefix(created.WebhookURL, "https://drey.example.com") {
 		t.Fatalf("webhook_url = %q", created.WebhookURL)
 	}
@@ -473,8 +473,8 @@ func TestEntityDetachAndGitManagedReadOnlyLock(t *testing.T) {
 				t.Fatalf("%s status = %d, want 409: %s", tc.label, rec.Code, rec.Body.String())
 			}
 			body := strings.ToLower(rec.Body.String())
-			if !strings.Contains(body, "prod") || !strings.Contains(body, "detach") || !strings.Contains(body, "git") {
-				t.Fatalf("%s conflict message lacks owning sync/detach guidance: %s", tc.label, rec.Body.String())
+			if !strings.Contains(body, "prod") || !strings.Contains(body, "read-only") || !strings.Contains(body, "git") {
+				t.Fatalf("%s conflict message lacks owning sync/read-only guidance: %s", tc.label, rec.Body.String())
 			}
 		})
 	}
@@ -491,50 +491,32 @@ func TestEntityDetachAndGitManagedReadOnlyLock(t *testing.T) {
 	}
 	for _, tc := range detaches {
 		rec := env.request(http.MethodPost, tc.path, nil)
-		if rec.Code != http.StatusOK {
-			t.Fatalf("POST %s status = %d: %s", tc.path, rec.Code, rec.Body.String())
-		}
-		var generic map[string]any
-		decodeBody(t, rec, &generic)
-		if generic["managed_by"] != "ui" {
-			t.Fatalf("detach response managed_by = %v, want ui: %s", generic["managed_by"], rec.Body.String())
+		if rec.Code != http.StatusNotFound && rec.Code != http.StatusMethodNotAllowed {
+			t.Fatalf("POST %s status = %d, want route removed (404/405): %s", tc.path, rec.Code, rec.Body.String())
 		}
 	}
-	if got, _ := env.store.GetRepository(ctx, repo.ID); got.ManagedBy != "ui" {
-		t.Fatalf("repo managed_by = %q, want ui", got.ManagedBy)
+	if got, _ := env.store.GetRepository(ctx, repo.ID); got.ManagedBy != "git:prod" {
+		t.Fatalf("repo managed_by = %q, want git:prod", got.ManagedBy)
 	}
-	if got, _ := env.store.GetSource(ctx, source.ID); got.ManagedBy != "ui" {
-		t.Fatalf("source managed_by = %q, want ui", got.ManagedBy)
+	if got, _ := env.store.GetSource(ctx, source.ID); got.ManagedBy != "git:prod" {
+		t.Fatalf("source managed_by = %q, want git:prod", got.ManagedBy)
 	}
-	if got, _ := env.store.GetBackup(ctx, backup.ID); got.ManagedBy != "ui" {
-		t.Fatalf("backup managed_by = %q, want ui", got.ManagedBy)
+	if got, _ := env.store.GetBackup(ctx, backup.ID); got.ManagedBy != "git:prod" {
+		t.Fatalf("backup managed_by = %q, want git:prod", got.ManagedBy)
 	}
-	if got, _ := env.store.GetHook(ctx, hook.ID); got.ManagedBy != "ui" {
-		t.Fatalf("hook managed_by = %q, want ui", got.ManagedBy)
+	if got, _ := env.store.GetHook(ctx, hook.ID); got.ManagedBy != "git:prod" {
+		t.Fatalf("hook managed_by = %q, want git:prod", got.ManagedBy)
 	}
-	if got, _ := env.store.GetJob(ctx, job.ID); got.ManagedBy != "ui" {
-		t.Fatalf("job managed_by = %q, want ui", got.ManagedBy)
+	if got, _ := env.store.GetJob(ctx, job.ID); got.ManagedBy != "git:prod" {
+		t.Fatalf("job managed_by = %q, want git:prod", got.ManagedBy)
 	}
-	// After detach the UI update is allowed.
-	if rec := env.request(http.MethodPatch, "/api/v1/repos/"+repo.ID, map[string]any{"name": repo.Name + "-renamed"}); rec.Code != http.StatusOK {
-		t.Fatalf("update after detach status = %d: %s", rec.Code, rec.Body.String())
+	// Git-managed entities remain read-only for UI writes after detach removal.
+	if rec := env.request(http.MethodPatch, "/api/v1/repos/"+repo.ID, map[string]any{"name": repo.Name + "-renamed"}); rec.Code != http.StatusConflict {
+		t.Fatalf("update after removed detach status = %d, want 409: %s", rec.Code, rec.Body.String())
 	}
-
 	audits, err := env.store.ListAudits(ctx, store.AuditFilter{Action: "entity.detach", Limit: 20})
-	if err != nil || len(audits) != 5 {
-		t.Fatalf("entity.detach audits = %+v, %v", audits, err)
-	}
-	seen := map[string]bool{}
-	for _, audit := range audits {
-		seen[audit.ResourceType] = true
-		if audit.Actor != "admin" || audit.Status != store.AuditStatusSucceeded {
-			t.Fatalf("unexpected detach audit = %+v", audit)
-		}
-	}
-	for _, kind := range []string{"repository", "source", "backup", "hook", "job"} {
-		if !seen[kind] {
-			t.Fatalf("missing detach audit for %s", kind)
-		}
+	if err != nil || len(audits) != 0 {
+		t.Fatalf("entity.detach audits = %+v, %v, want none", audits, err)
 	}
 }
 

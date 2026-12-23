@@ -22,6 +22,7 @@ type ownerAPITokenResponse struct {
 	Masked      string     `json:"masked"`
 	LastUsedAt  *time.Time `json:"last_used_at,omitempty"`
 	RevokedAt   *time.Time `json:"revoked_at,omitempty"`
+	ExpiresAt   *time.Time `json:"expires_at,omitempty"`
 	CreatedAt   time.Time  `json:"created_at"`
 	Token       string     `json:"token,omitempty"`
 }
@@ -35,7 +36,8 @@ type ownerAPITokenListOutput struct{ Body ownerAPITokenListResponse }
 type ownerAPITokenOutput struct{ Body ownerAPITokenResponse }
 
 type createOwnerAPITokenRequest struct {
-	Name string `json:"name"`
+	Name          string `json:"name"`
+	ExpiresInDays *int   `json:"expires_in_days,omitempty"`
 }
 
 type createOwnerAPITokenInput struct {
@@ -55,6 +57,7 @@ func toOwnerAPITokenResponse(token *store.OwnerAPIToken) ownerAPITokenResponse {
 		Masked:      token.Masked(),
 		LastUsedAt:  token.LastUsedAt,
 		RevokedAt:   token.RevokedAt,
+		ExpiresAt:   token.ExpiresAt,
 		CreatedAt:   token.CreatedAt,
 	}
 }
@@ -130,15 +133,31 @@ func (s *Server) createOwnerAPIToken(ctx context.Context, in *createOwnerAPIToke
 	if name == "" {
 		return nil, huma.Error400BadRequest("name must not be empty")
 	}
-	token, plaintext, err := s.store.CreateOwnerAPIToken(ctx, name)
+	var expiresAt *time.Time
+	if in.Body.ExpiresInDays != nil {
+		days := *in.Body.ExpiresInDays
+		if days == 0 {
+			expiresAt = nil
+		} else if days < 1 || days > 3650 {
+			return nil, huma.Error400BadRequest("expires_in_days must be 0 (never) or between 1 and 3650")
+		} else {
+			value := time.Now().UTC().Add(time.Duration(days) * 24 * time.Hour)
+			expiresAt = &value
+		}
+	}
+	token, plaintext, err := s.store.CreateOwnerAPITokenWithExpiry(ctx, name, expiresAt)
 	if err != nil {
 		return nil, apiError(err)
 	}
-	s.recordAdminAudit(ctx, "api_token.create", "owner_api_token", token.ID, token.Name, map[string]any{
+	auditDetail := map[string]any{
 		"name":        token.Name,
 		"prefix":      token.TokenPrefix,
 		"fingerprint": token.TokenFingerprint,
-	})
+	}
+	if token.ExpiresAt != nil {
+		auditDetail["expires_at"] = token.ExpiresAt.UTC().Format(time.RFC3339)
+	}
+	s.recordAdminAudit(ctx, "api_token.create", "owner_api_token", token.ID, token.Name, auditDetail)
 	response := toOwnerAPITokenResponse(token)
 	response.Token = plaintext
 	return &ownerAPITokenOutput{Body: response}, nil

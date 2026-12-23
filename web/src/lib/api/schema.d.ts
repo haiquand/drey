@@ -160,6 +160,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/auth/preferences": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get owner UI preferences */
+        get: operations["getOwnerPreferences"];
+        /** Replace owner UI preferences */
+        put: operations["updateOwnerPreferences"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/auth/setup": {
         parameters: {
             query?: never;
@@ -335,23 +353,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/backups/{backupID}/detach": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Detach a backup from GitOps management (managed_by=ui) */
-        post: operations["detachBackup"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v1/backups/{id}/yaml": {
         parameters: {
             query?: never;
@@ -490,23 +491,6 @@ export interface paths {
         post?: never;
         /** Delete a hook */
         delete: operations["deleteHook"];
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/hooks/{id}/detach": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Detach a hook from GitOps management (managed_by=ui) */
-        post: operations["detachHook"];
-        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -703,23 +687,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/jobs/{id}/detach": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Detach a job from GitOps management (managed_by=ui) */
-        post: operations["detachJob"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v1/jobs/{id}/run": {
         parameters: {
             query?: never;
@@ -855,23 +822,6 @@ export interface paths {
         put?: never;
         /** Quick-check repository integrity (restic check --read-data-subset=10%) */
         post: operations["checkRepository"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/repos/{repoID}/detach": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Detach a repository from GitOps management (managed_by=ui) */
-        post: operations["detachRepository"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1059,9 +1009,9 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get global warning/error notification hook targets */
+        /** Get built-in global notification webhook settings */
         get: operations["getNotificationSettings"];
-        /** Update global warning/error notification hook targets */
+        /** Update built-in global notification webhook settings */
         put: operations["updateNotificationSettings"];
         post?: never;
         delete?: never;
@@ -1079,8 +1029,45 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Send a test delivery through configured notification hooks */
+        /** Send a real test delivery through the built-in notification webhook */
         post: operations["testNotificationSettings"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/sops-key": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get SOPS age private key status */
+        get: operations["getSopsKeySettings"];
+        /** Store a SOPS age private key (never returned) */
+        put: operations["updateSopsKeySettings"];
+        post?: never;
+        /** Delete the stored SOPS age private key */
+        delete: operations["deleteSopsKeySettings"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/system": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get runtime system settings */
+        get: operations["getSystemSettings"];
+        /** Update runtime system settings */
+        put: operations["updateSystemSettings"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1153,23 +1140,6 @@ export interface paths {
         post?: never;
         /** Delete a backup source */
         delete: operations["deleteSource"];
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/sources/{id}/detach": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Detach a source from GitOps management (managed_by=ui) */
-        post: operations["detachSource"];
-        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -1581,6 +1551,7 @@ export interface components {
              */
             readonly $schema?: string;
             password: string;
+            preferences?: components["schemas"]["PreferencesRequest"];
             setup_token?: string;
             username: string;
         };
@@ -1747,6 +1718,8 @@ export interface components {
             provider_id?: string;
             repo_url: string;
             scan_paths?: string[] | null;
+            sops_enabled?: boolean;
+            webhook_enabled?: boolean;
         };
         CreateHookRequest: {
             /**
@@ -1789,6 +1762,8 @@ export interface components {
              * @example https://example.com/CreateOwnerAPITokenRequest.json
              */
             readonly $schema?: string;
+            /** Format: int64 */
+            expires_in_days?: number;
             name: string;
         };
         CreateRepositoryRequest: {
@@ -1988,6 +1963,8 @@ export interface components {
             provider_type: string;
             /** Format: date-time */
             updated_at: string;
+            /** Format: int64 */
+            used_by_count: number;
         };
         GitSyncListResponse: {
             /**
@@ -2005,12 +1982,15 @@ export interface components {
              * @example https://example.com/GitSyncResponse.json
              */
             readonly $schema?: string;
+            applying: boolean;
+            applying_commit_sha?: string;
             auth_type: string;
             auto_apply: boolean;
             auto_apply_deletes: boolean;
             branch: string;
             /** Format: date-time */
             created_at: string;
+            description?: string;
             enabled: boolean;
             has_auth_secret: boolean;
             has_webhook_secret: boolean;
@@ -2025,34 +2005,17 @@ export interface components {
             /** Format: int64 */
             poll_interval_sec: number;
             provider_id?: string;
+            /** Format: int64 */
+            queued_webhooks?: number;
+            remote_head_sha: string;
             repo_url: string;
             scan_paths: string[] | null;
+            sops_enabled: boolean;
             /** Format: date-time */
             updated_at: string;
+            webhook_enabled: boolean;
             webhook_secret?: string;
             webhook_url: string;
-        };
-        GlobalNotificationHooksRequest: {
-            /**
-             * Format: uri
-             * @description A URL to the JSON Schema for this object.
-             * @example https://example.com/GlobalNotificationHooksRequest.json
-             */
-            readonly $schema?: string;
-            /** @description Hook ids dispatched on failed run outcomes */
-            on_error?: string[] | null;
-            /** @description Hook ids dispatched on warning run outcomes */
-            on_warning?: string[] | null;
-        };
-        GlobalNotificationHooksResponse: {
-            /**
-             * Format: uri
-             * @description A URL to the JSON Schema for this object.
-             * @example https://example.com/GlobalNotificationHooksResponse.json
-             */
-            readonly $schema?: string;
-            on_error: string[] | null;
-            on_warning: string[] | null;
         };
         GrantListResponse: {
             /**
@@ -2182,6 +2145,8 @@ export interface components {
             finished_at?: string;
             id: string;
             job_id?: string;
+            /** Format: int64 */
+            run_number: number;
             schedule_id?: string;
             /** Format: date-time */
             started_at: string;
@@ -2248,36 +2213,36 @@ export interface components {
             readonly $schema?: string;
             yaml: string;
         };
-        NotificationTestRequest: {
+        NotificationSettingsResponse: {
             /**
              * Format: uri
              * @description A URL to the JSON Schema for this object.
-             * @example https://example.com/NotificationTestRequest.json
+             * @example https://example.com/NotificationSettingsResponse.json
              */
             readonly $schema?: string;
-            /** @description Specific hook id to test (skips configured targets) */
-            hook_id?: string;
-            /** @description Trigger to test: on_warning or on_error (default both) */
-            trigger?: string;
+            enabled: boolean;
+            events: string[] | null;
+            has_secret: boolean;
+            /** Format: date-time */
+            last_delivery_at?: string;
+            /** Format: date-time */
+            last_test_at?: string;
+            last_test_ok?: boolean;
+            url: string;
         };
-        NotificationTestResponse: {
+        NotificationTestResultResponse: {
             /**
              * Format: uri
              * @description A URL to the JSON Schema for this object.
-             * @example https://example.com/NotificationTestResponse.json
+             * @example https://example.com/NotificationTestResultResponse.json
              */
             readonly $schema?: string;
-            results: components["schemas"]["NotificationTestResult"][] | null;
-            /** Format: int64 */
-            tested: number;
-        };
-        NotificationTestResult: {
             /** Format: int64 */
             duration_ms: number;
-            hook_id: string;
+            error?: string;
+            ok: boolean;
             /** Format: int64 */
             status_code: number;
-            trigger: string;
         };
         OfflineRepoResponse: {
             error: string;
@@ -2302,6 +2267,8 @@ export interface components {
             readonly $schema?: string;
             /** Format: date-time */
             created_at: string;
+            /** Format: date-time */
+            expires_at?: string;
             fingerprint: string;
             id: string;
             /** Format: date-time */
@@ -2364,6 +2331,32 @@ export interface components {
             files?: components["schemas"]["YamlFileRequest"][] | null;
             /** @description Bundle or single-entity YAML document */
             yaml?: string;
+        };
+        PreferencesDocument: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/PreferencesDocument.json
+             */
+            readonly $schema?: string;
+            language: string;
+            theme: string;
+            time_display: string;
+            time_format: string;
+            timezone: string;
+        };
+        PreferencesRequest: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/PreferencesRequest.json
+             */
+            readonly $schema?: string;
+            language?: string;
+            theme?: string;
+            time_display?: string;
+            time_format?: string;
+            timezone?: string;
         };
         RejectJobStepInputBody: {
             /**
@@ -2550,6 +2543,19 @@ export interface components {
             path?: string;
             snapshot_id: string;
         };
+        SopsKeyResponse: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/SopsKeyResponse.json
+             */
+            readonly $schema?: string;
+            configured: boolean;
+            env_var?: string;
+            source: string;
+            /** Format: date-time */
+            updated_at?: string;
+        };
         SourceListResponse: {
             /**
              * Format: uri
@@ -2643,8 +2649,10 @@ export interface components {
              * @example https://example.com/SyncPlan.json
              */
             readonly $schema?: string;
+            aggregated_yaml?: string;
             commit_sha: string;
             counts: components["schemas"]["PlanCounts"];
+            description?: string;
             /** Format: date-time */
             generated_at: string;
             has_conflicts: boolean;
@@ -2654,6 +2662,22 @@ export interface components {
             managed_by: string;
             sync_id: string;
             sync_name: string;
+        };
+        SystemSettingsResponse: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/SystemSettingsResponse.json
+             */
+            readonly $schema?: string;
+            build_commit: string;
+            default_overlap: string;
+            /** Format: int64 */
+            max_concurrent_backups: number;
+            max_concurrent_backups_env_locked: boolean;
+            restic_version: string;
+            /** Format: int64 */
+            uptime_seconds: number;
         };
         TokenListResponse: {
             /**
@@ -2799,6 +2823,8 @@ export interface components {
             provider_id?: string;
             repo_url?: string;
             scan_paths?: string[];
+            sops_enabled?: boolean;
+            webhook_enabled?: boolean;
         };
         UpdateHookRequest: {
             /**
@@ -2844,6 +2870,18 @@ export interface components {
             /** @description Job YAML document (schema version 1) */
             yaml: string;
         };
+        UpdateNotificationSettingsRequest: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/UpdateNotificationSettingsRequest.json
+             */
+            readonly $schema?: string;
+            enabled: boolean;
+            events?: string[];
+            secret?: string;
+            url: string;
+        };
         UpdateRepositoryRequest: {
             /**
              * Format: uri
@@ -2859,6 +2897,15 @@ export interface components {
             rest_password?: string;
             rest_username?: string;
         };
+        UpdateSopsKeyRequest: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/UpdateSopsKeyRequest.json
+             */
+            readonly $schema?: string;
+            private_key: string;
+        };
         UpdateSourceRequest: {
             /**
              * Format: uri
@@ -2870,6 +2917,17 @@ export interface components {
             managed_by?: string;
             name?: string;
             paths?: string[];
+        };
+        UpdateSystemSettingsRequest: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/UpdateSystemSettingsRequest.json
+             */
+            readonly $schema?: string;
+            default_overlap?: string;
+            /** Format: int64 */
+            max_concurrent_backups?: number;
         };
         UpsertGrantRequest: {
             /**
@@ -3383,6 +3441,68 @@ export interface operations {
             };
         };
     };
+    getOwnerPreferences: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PreferencesDocument"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    updateOwnerPreferences: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PreferencesRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PreferencesDocument"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     setupOwner: {
         parameters: {
             query?: never;
@@ -3844,38 +3964,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RunResponse"];
-                };
-            };
-            /** @description Error */
-            default: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ErrorModel"];
-                };
-            };
-        };
-    };
-    detachBackup: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                /** @description Backup id */
-                backupID: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["BackupResponse"];
                 };
             };
             /** @description Error */
@@ -4365,38 +4453,6 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
-            };
-            /** @description Error */
-            default: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ErrorModel"];
-                };
-            };
-        };
-    };
-    detachHook: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                /** @description Hook id */
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HookResponse"];
-                };
             };
             /** @description Error */
             default: {
@@ -4913,38 +4969,6 @@ export interface operations {
             };
         };
     };
-    detachJob: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                /** @description Job id */
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["JobResponse"];
-                };
-            };
-            /** @description Error */
-            default: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ErrorModel"];
-                };
-            };
-        };
-    };
     runJob: {
         parameters: {
             query?: never;
@@ -5375,38 +5399,6 @@ export interface operations {
             };
         };
     };
-    detachRepository: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                /** @description Repository id */
-                repoID: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["RepositoryResponse"];
-                };
-            };
-            /** @description Error */
-            default: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ErrorModel"];
-                };
-            };
-        };
-    };
     startRestore: {
         parameters: {
             query?: never;
@@ -5797,7 +5789,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["GlobalNotificationHooksResponse"];
+                    "application/json": components["schemas"]["NotificationSettingsResponse"];
                 };
             };
             /** @description Error */
@@ -5820,7 +5812,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["GlobalNotificationHooksRequest"];
+                "application/json": components["schemas"]["UpdateNotificationSettingsRequest"];
             };
         };
         responses: {
@@ -5830,7 +5822,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["GlobalNotificationHooksResponse"];
+                    "application/json": components["schemas"]["NotificationSettingsResponse"];
                 };
             };
             /** @description Error */
@@ -5851,9 +5843,67 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationTestResultResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    getSopsKeySettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SopsKeyResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    updateSopsKeySettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["NotificationTestRequest"];
+                "application/json": components["schemas"]["UpdateSopsKeyRequest"];
             };
         };
         responses: {
@@ -5863,7 +5913,96 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["NotificationTestResponse"];
+                    "application/json": components["schemas"]["SopsKeyResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    deleteSopsKeySettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    getSystemSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SystemSettingsResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    updateSystemSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateSystemSettingsRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SystemSettingsResponse"];
                 };
             };
             /** @description Error */
@@ -6096,38 +6235,6 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
-            };
-            /** @description Error */
-            default: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ErrorModel"];
-                };
-            };
-        };
-    };
-    detachSource: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                /** @description Source id */
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SourceResponse"];
-                };
             };
             /** @description Error */
             default: {
