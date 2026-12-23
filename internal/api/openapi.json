@@ -522,6 +522,9 @@
           "password": {
             "type": "string"
           },
+          "preferences": {
+            "$ref": "#/components/schemas/PreferencesRequest"
+          },
           "setup_token": {
             "type": "string"
           },
@@ -981,6 +984,12 @@
               "array",
               "null"
             ]
+          },
+          "sops_enabled": {
+            "type": "boolean"
+          },
+          "webhook_enabled": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -1079,6 +1088,10 @@
             "format": "uri",
             "readOnly": true,
             "type": "string"
+          },
+          "expires_in_days": {
+            "format": "int64",
+            "type": "integer"
           },
           "name": {
             "type": "string"
@@ -1597,6 +1610,10 @@
           "updated_at": {
             "format": "date-time",
             "type": "string"
+          },
+          "used_by_count": {
+            "format": "int64",
+            "type": "integer"
           }
         },
         "required": [
@@ -1606,6 +1623,7 @@
           "base_url",
           "auth_type",
           "has_auth_secret",
+          "used_by_count",
           "created_at",
           "updated_at"
         ],
@@ -1650,6 +1668,12 @@
             "readOnly": true,
             "type": "string"
           },
+          "applying": {
+            "type": "boolean"
+          },
+          "applying_commit_sha": {
+            "type": "string"
+          },
           "auth_type": {
             "type": "string"
           },
@@ -1664,6 +1688,9 @@
           },
           "created_at": {
             "format": "date-time",
+            "type": "string"
+          },
+          "description": {
             "type": "string"
           },
           "enabled": {
@@ -1702,6 +1729,13 @@
           "provider_id": {
             "type": "string"
           },
+          "queued_webhooks": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "remote_head_sha": {
+            "type": "string"
+          },
           "repo_url": {
             "type": "string"
           },
@@ -1714,9 +1748,15 @@
               "null"
             ]
           },
+          "sops_enabled": {
+            "type": "boolean"
+          },
           "updated_at": {
             "format": "date-time",
             "type": "string"
+          },
+          "webhook_enabled": {
+            "type": "boolean"
           },
           "webhook_secret": {
             "type": "string"
@@ -1734,88 +1774,20 @@
           "auth_type",
           "has_auth_secret",
           "has_webhook_secret",
+          "webhook_enabled",
           "poll_interval_sec",
           "auto_apply",
           "auto_apply_deletes",
           "enabled",
+          "sops_enabled",
           "last_commit_sha",
+          "remote_head_sha",
           "last_status",
           "last_error",
           "webhook_url",
+          "applying",
           "created_at",
           "updated_at"
-        ],
-        "type": "object"
-      },
-      "GlobalNotificationHooksRequest": {
-        "additionalProperties": false,
-        "properties": {
-          "$schema": {
-            "description": "A URL to the JSON Schema for this object.",
-            "examples": [
-              "https://example.com/GlobalNotificationHooksRequest.json"
-            ],
-            "format": "uri",
-            "readOnly": true,
-            "type": "string"
-          },
-          "on_error": {
-            "description": "Hook ids dispatched on failed run outcomes",
-            "items": {
-              "type": "string"
-            },
-            "type": [
-              "array",
-              "null"
-            ]
-          },
-          "on_warning": {
-            "description": "Hook ids dispatched on warning run outcomes",
-            "items": {
-              "type": "string"
-            },
-            "type": [
-              "array",
-              "null"
-            ]
-          }
-        },
-        "type": "object"
-      },
-      "GlobalNotificationHooksResponse": {
-        "additionalProperties": false,
-        "properties": {
-          "$schema": {
-            "description": "A URL to the JSON Schema for this object.",
-            "examples": [
-              "https://example.com/GlobalNotificationHooksResponse.json"
-            ],
-            "format": "uri",
-            "readOnly": true,
-            "type": "string"
-          },
-          "on_error": {
-            "items": {
-              "type": "string"
-            },
-            "type": [
-              "array",
-              "null"
-            ]
-          },
-          "on_warning": {
-            "items": {
-              "type": "string"
-            },
-            "type": [
-              "array",
-              "null"
-            ]
-          }
-        },
-        "required": [
-          "on_warning",
-          "on_error"
         ],
         "type": "object"
       },
@@ -2151,6 +2123,10 @@
           "job_id": {
             "type": "string"
           },
+          "run_number": {
+            "format": "int64",
+            "type": "integer"
+          },
           "schedule_id": {
             "type": "string"
           },
@@ -2185,6 +2161,7 @@
         },
         "required": [
           "id",
+          "run_number",
           "trigger",
           "status",
           "warnings",
@@ -2337,82 +2314,85 @@
         ],
         "type": "object"
       },
-      "NotificationTestRequest": {
+      "NotificationSettingsResponse": {
         "additionalProperties": false,
         "properties": {
           "$schema": {
             "description": "A URL to the JSON Schema for this object.",
             "examples": [
-              "https://example.com/NotificationTestRequest.json"
+              "https://example.com/NotificationSettingsResponse.json"
             ],
             "format": "uri",
             "readOnly": true,
             "type": "string"
           },
-          "hook_id": {
-            "description": "Specific hook id to test (skips configured targets)",
-            "type": "string"
+          "enabled": {
+            "type": "boolean"
           },
-          "trigger": {
-            "description": "Trigger to test: on_warning or on_error (default both)",
-            "type": "string"
-          }
-        },
-        "type": "object"
-      },
-      "NotificationTestResponse": {
-        "additionalProperties": false,
-        "properties": {
-          "$schema": {
-            "description": "A URL to the JSON Schema for this object.",
-            "examples": [
-              "https://example.com/NotificationTestResponse.json"
-            ],
-            "format": "uri",
-            "readOnly": true,
-            "type": "string"
-          },
-          "results": {
+          "events": {
             "items": {
-              "$ref": "#/components/schemas/NotificationTestResult"
+              "type": "string"
             },
             "type": [
               "array",
               "null"
             ]
           },
-          "tested": {
-            "format": "int64",
-            "type": "integer"
+          "has_secret": {
+            "type": "boolean"
+          },
+          "last_delivery_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "last_test_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "last_test_ok": {
+            "type": "boolean"
+          },
+          "url": {
+            "type": "string"
           }
         },
         "required": [
-          "tested",
-          "results"
+          "enabled",
+          "url",
+          "has_secret",
+          "events"
         ],
         "type": "object"
       },
-      "NotificationTestResult": {
+      "NotificationTestResultResponse": {
         "additionalProperties": false,
         "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/NotificationTestResultResponse.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
           "duration_ms": {
             "format": "int64",
             "type": "integer"
           },
-          "hook_id": {
+          "error": {
             "type": "string"
+          },
+          "ok": {
+            "type": "boolean"
           },
           "status_code": {
             "format": "int64",
             "type": "integer"
-          },
-          "trigger": {
-            "type": "string"
           }
         },
         "required": [
-          "trigger",
-          "hook_id",
+          "ok",
           "status_code",
           "duration_ms"
         ],
@@ -2478,6 +2458,10 @@
             "type": "string"
           },
           "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "expires_at": {
             "format": "date-time",
             "type": "string"
           },
@@ -2663,6 +2647,73 @@
           },
           "yaml": {
             "description": "Bundle or single-entity YAML document",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "PreferencesDocument": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/PreferencesDocument.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "language": {
+            "type": "string"
+          },
+          "theme": {
+            "type": "string"
+          },
+          "time_display": {
+            "type": "string"
+          },
+          "time_format": {
+            "type": "string"
+          },
+          "timezone": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "language",
+          "theme",
+          "time_display",
+          "time_format",
+          "timezone"
+        ],
+        "type": "object"
+      },
+      "PreferencesRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/PreferencesRequest.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "language": {
+            "type": "string"
+          },
+          "theme": {
+            "type": "string"
+          },
+          "time_display": {
+            "type": "string"
+          },
+          "time_format": {
+            "type": "string"
+          },
+          "timezone": {
             "type": "string"
           }
         },
@@ -3201,6 +3252,38 @@
         ],
         "type": "object"
       },
+      "SopsKeyResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/SopsKeyResponse.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "configured": {
+            "type": "boolean"
+          },
+          "env_var": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "configured",
+          "source"
+        ],
+        "type": "object"
+      },
       "SourceListResponse": {
         "additionalProperties": false,
         "properties": {
@@ -3528,11 +3611,17 @@
             "readOnly": true,
             "type": "string"
           },
+          "aggregated_yaml": {
+            "type": "string"
+          },
           "commit_sha": {
             "type": "string"
           },
           "counts": {
             "$ref": "#/components/schemas/PlanCounts"
+          },
+          "description": {
+            "type": "string"
           },
           "generated_at": {
             "format": "date-time",
@@ -3577,6 +3666,49 @@
           "has_conflicts",
           "has_deletes",
           "has_repo_warnings"
+        ],
+        "type": "object"
+      },
+      "SystemSettingsResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/SystemSettingsResponse.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "build_commit": {
+            "type": "string"
+          },
+          "default_overlap": {
+            "type": "string"
+          },
+          "max_concurrent_backups": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "max_concurrent_backups_env_locked": {
+            "type": "boolean"
+          },
+          "restic_version": {
+            "type": "string"
+          },
+          "uptime_seconds": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "max_concurrent_backups",
+          "max_concurrent_backups_env_locked",
+          "default_overlap",
+          "restic_version",
+          "build_commit",
+          "uptime_seconds"
         ],
         "type": "object"
       },
@@ -3939,6 +4071,12 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "sops_enabled": {
+            "type": "boolean"
+          },
+          "webhook_enabled": {
+            "type": "boolean"
           }
         },
         "type": "object"
@@ -4034,6 +4172,40 @@
         ],
         "type": "object"
       },
+      "UpdateNotificationSettingsRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/UpdateNotificationSettingsRequest.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "events": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "secret": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "enabled",
+          "url"
+        ],
+        "type": "object"
+      },
       "UpdateRepositoryRequest": {
         "additionalProperties": false,
         "properties": {
@@ -4070,6 +4242,27 @@
         },
         "type": "object"
       },
+      "UpdateSopsKeyRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/UpdateSopsKeyRequest.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "private_key": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "private_key"
+        ],
+        "type": "object"
+      },
       "UpdateSourceRequest": {
         "additionalProperties": false,
         "properties": {
@@ -4099,6 +4292,28 @@
               "type": "string"
             },
             "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "UpdateSystemSettingsRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/UpdateSystemSettingsRequest.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "default_overlap": {
+            "type": "string"
+          },
+          "max_concurrent_backups": {
+            "format": "int64",
+            "type": "integer"
           }
         },
         "type": "object"
@@ -5006,6 +5221,76 @@
         ]
       }
     },
+    "/api/v1/auth/preferences": {
+      "get": {
+        "operationId": "getOwnerPreferences",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreferencesDocument"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Get owner UI preferences",
+        "tags": [
+          "auth"
+        ]
+      },
+      "put": {
+        "operationId": "updateOwnerPreferences",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PreferencesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreferencesDocument"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Replace owner UI preferences",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
     "/api/v1/auth/setup": {
       "post": {
         "operationId": "setupOwner",
@@ -5584,49 +5869,6 @@
         "summary": "Start an asynchronous backup run",
         "tags": [
           "runs"
-        ]
-      }
-    },
-    "/api/v1/backups/{backupID}/detach": {
-      "post": {
-        "operationId": "detachBackup",
-        "parameters": [
-          {
-            "description": "Backup id",
-            "in": "path",
-            "name": "backupID",
-            "required": true,
-            "schema": {
-              "description": "Backup id",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/BackupResponse"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "default": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorModel"
-                }
-              }
-            },
-            "description": "Error"
-          }
-        },
-        "summary": "Detach a backup from GitOps management (managed_by=ui)",
-        "tags": [
-          "backups"
         ]
       }
     },
@@ -6253,49 +6495,6 @@
           }
         },
         "summary": "Update a hook",
-        "tags": [
-          "hooks"
-        ]
-      }
-    },
-    "/api/v1/hooks/{id}/detach": {
-      "post": {
-        "operationId": "detachHook",
-        "parameters": [
-          {
-            "description": "Hook id",
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "description": "Hook id",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HookResponse"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "default": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorModel"
-                }
-              }
-            },
-            "description": "Error"
-          }
-        },
-        "summary": "Detach a hook from GitOps management (managed_by=ui)",
         "tags": [
           "hooks"
         ]
@@ -7005,49 +7204,6 @@
         ]
       }
     },
-    "/api/v1/jobs/{id}/detach": {
-      "post": {
-        "operationId": "detachJob",
-        "parameters": [
-          {
-            "description": "Job id",
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "description": "Job id",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/JobResponse"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "default": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorModel"
-                }
-              }
-            },
-            "description": "Error"
-          }
-        },
-        "summary": "Detach a job from GitOps management (managed_by=ui)",
-        "tags": [
-          "jobs"
-        ]
-      }
-    },
     "/api/v1/jobs/{id}/run": {
       "post": {
         "operationId": "runJob",
@@ -7615,49 +7771,6 @@
         ]
       }
     },
-    "/api/v1/repos/{repoID}/detach": {
-      "post": {
-        "operationId": "detachRepository",
-        "parameters": [
-          {
-            "description": "Repository id",
-            "in": "path",
-            "name": "repoID",
-            "required": true,
-            "schema": {
-              "description": "Repository id",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/RepositoryResponse"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "default": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorModel"
-                }
-              }
-            },
-            "description": "Error"
-          }
-        },
-        "summary": "Detach a repository from GitOps management (managed_by=ui)",
-        "tags": [
-          "repositories"
-        ]
-      }
-    },
     "/api/v1/repos/{repoID}/restore": {
       "post": {
         "operationId": "startRestore",
@@ -8221,7 +8334,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/GlobalNotificationHooksResponse"
+                  "$ref": "#/components/schemas/NotificationSettingsResponse"
                 }
               }
             },
@@ -8238,7 +8351,7 @@
             "description": "Error"
           }
         },
-        "summary": "Get global warning/error notification hook targets",
+        "summary": "Get built-in global notification webhook settings",
         "tags": [
           "settings"
         ]
@@ -8249,7 +8362,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/GlobalNotificationHooksRequest"
+                "$ref": "#/components/schemas/UpdateNotificationSettingsRequest"
               }
             }
           },
@@ -8260,7 +8373,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/GlobalNotificationHooksResponse"
+                  "$ref": "#/components/schemas/NotificationSettingsResponse"
                 }
               }
             },
@@ -8277,7 +8390,7 @@
             "description": "Error"
           }
         },
-        "summary": "Update global warning/error notification hook targets",
+        "summary": "Update built-in global notification webhook settings",
         "tags": [
           "settings"
         ]
@@ -8286,22 +8399,12 @@
     "/api/v1/settings/notifications/test": {
       "post": {
         "operationId": "testNotificationSettings",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/NotificationTestRequest"
-              }
-            }
-          },
-          "required": true
-        },
         "responses": {
           "200": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/NotificationTestResponse"
+                  "$ref": "#/components/schemas/NotificationTestResultResponse"
                 }
               }
             },
@@ -8318,7 +8421,169 @@
             "description": "Error"
           }
         },
-        "summary": "Send a test delivery through configured notification hooks",
+        "summary": "Send a real test delivery through the built-in notification webhook",
+        "tags": [
+          "settings"
+        ]
+      }
+    },
+    "/api/v1/settings/sops-key": {
+      "delete": {
+        "operationId": "deleteSopsKeySettings",
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Delete the stored SOPS age private key",
+        "tags": [
+          "settings"
+        ]
+      },
+      "get": {
+        "operationId": "getSopsKeySettings",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SopsKeyResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Get SOPS age private key status",
+        "tags": [
+          "settings"
+        ]
+      },
+      "put": {
+        "operationId": "updateSopsKeySettings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateSopsKeyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SopsKeyResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Store a SOPS age private key (never returned)",
+        "tags": [
+          "settings"
+        ]
+      }
+    },
+    "/api/v1/settings/system": {
+      "get": {
+        "operationId": "getSystemSettings",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SystemSettingsResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Get runtime system settings",
+        "tags": [
+          "settings"
+        ]
+      },
+      "put": {
+        "operationId": "updateSystemSettings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateSystemSettingsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SystemSettingsResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Update runtime system settings",
         "tags": [
           "settings"
         ]
@@ -8632,49 +8897,6 @@
           }
         },
         "summary": "Update a backup source",
-        "tags": [
-          "sources"
-        ]
-      }
-    },
-    "/api/v1/sources/{id}/detach": {
-      "post": {
-        "operationId": "detachSource",
-        "parameters": [
-          {
-            "description": "Source id",
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "description": "Source id",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SourceResponse"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "default": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorModel"
-                }
-              }
-            },
-            "description": "Error"
-          }
-        },
-        "summary": "Detach a source from GitOps management (managed_by=ui)",
         "tags": [
           "sources"
         ]

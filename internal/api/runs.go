@@ -56,10 +56,26 @@ func toRunResponse(run *store.Run, cancelable bool) runResponse {
 }
 
 // runBackup executes the restic backup and persists its outcome.
+func (s *Server) acquireBackupSlot(ctx context.Context) (func(), error) {
+	if s.backupLimiter == nil {
+		return func() {}, nil
+	}
+	return s.backupLimiter.Acquire(ctx)
+}
+
 func (s *Server) runBackup(ctx context.Context, cancel context.CancelFunc, runID string, repository *store.Repository, password, restSecret []byte, target core.Repository, backup *store.Backup) {
 	defer s.wg.Done()
 	defer cancel()
 	defer s.unregisterRun(runID)
+	releaseSlot, acquireErr := s.acquireBackupSlot(ctx)
+	if acquireErr != nil {
+		_, _ = s.finishRun(context.Background(), runID, store.FinishRunParams{
+			Status:   store.RunStatusCanceled,
+			ErrorMsg: "run canceled",
+		})
+		return
+	}
+	defer releaseSlot()
 
 	result, runErr := s.executeBackup(ctx, runID, repository, target, password, restSecret, backup)
 	// Unregister before persisting the terminal status so observers that see a
@@ -88,6 +104,15 @@ func (s *Server) runRemoteBackup(ctx context.Context, cancel context.CancelFunc,
 	defer s.wg.Done()
 	defer cancel()
 	defer s.unregisterRun(runID)
+	releaseSlot, acquireErr := s.acquireBackupSlot(ctx)
+	if acquireErr != nil {
+		_, _ = s.finishRun(context.Background(), runID, store.FinishRunParams{
+			Status:   store.RunStatusCanceled,
+			ErrorMsg: "run canceled",
+		})
+		return
+	}
+	defer releaseSlot()
 	if s.agents == nil {
 		_, _ = s.finishRun(context.Background(), runID, store.FinishRunParams{
 			Status:   store.RunStatusFailed,

@@ -41,28 +41,43 @@ var (
 )
 
 type gitSyncResponse struct {
-	ID               string     `json:"id"`
-	Name             string     `json:"name"`
-	RepoURL          string     `json:"repo_url"`
-	Branch           string     `json:"branch"`
-	ScanPaths        []string   `json:"scan_paths"`
-	AuthType         string     `json:"auth_type"`
-	HasAuthSecret    bool       `json:"has_auth_secret"`
-	HasWebhookSecret bool       `json:"has_webhook_secret"`
-	ProviderID       string     `json:"provider_id,omitempty"`
-	PollIntervalSec  int        `json:"poll_interval_sec"`
-	AutoApply        bool       `json:"auto_apply"`
-	AutoApplyDeletes bool       `json:"auto_apply_deletes"`
-	Enabled          bool       `json:"enabled"`
-	LastCommitSHA    string     `json:"last_commit_sha"`
-	LastStatus       string     `json:"last_status"`
-	LastError        string     `json:"last_error"`
-	LastPlan         any        `json:"last_plan,omitempty"`
-	LastSyncedAt     *time.Time `json:"last_synced_at,omitempty"`
-	WebhookURL       string     `json:"webhook_url"`
-	WebhookSecret    string     `json:"webhook_secret,omitempty"`
-	CreatedAt        time.Time  `json:"created_at"`
-	UpdatedAt        time.Time  `json:"updated_at"`
+	ID                string     `json:"id"`
+	Name              string     `json:"name"`
+	Description       string     `json:"description,omitempty"`
+	RepoURL           string     `json:"repo_url"`
+	Branch            string     `json:"branch"`
+	ScanPaths         []string   `json:"scan_paths"`
+	AuthType          string     `json:"auth_type"`
+	HasAuthSecret     bool       `json:"has_auth_secret"`
+	HasWebhookSecret  bool       `json:"has_webhook_secret"`
+	WebhookEnabled    bool       `json:"webhook_enabled"`
+	ProviderID        string     `json:"provider_id,omitempty"`
+	PollIntervalSec   int        `json:"poll_interval_sec"`
+	AutoApply         bool       `json:"auto_apply"`
+	AutoApplyDeletes  bool       `json:"auto_apply_deletes"`
+	Enabled           bool       `json:"enabled"`
+	SopsEnabled       bool       `json:"sops_enabled"`
+	LastCommitSHA     string     `json:"last_commit_sha"`
+	RemoteHeadSHA     string     `json:"remote_head_sha"`
+	LastStatus        string     `json:"last_status"`
+	LastError         string     `json:"last_error"`
+	LastPlan          any        `json:"last_plan,omitempty"`
+	LastSyncedAt      *time.Time `json:"last_synced_at,omitempty"`
+	WebhookURL        string     `json:"webhook_url"`
+	WebhookSecret     string     `json:"webhook_secret,omitempty"`
+	Applying          bool       `json:"applying"`
+	ApplyingCommitSHA string     `json:"applying_commit_sha,omitempty"`
+	QueuedWebhooks    int        `json:"queued_webhooks,omitempty"`
+	CreatedAt         time.Time  `json:"created_at"`
+	UpdatedAt         time.Time  `json:"updated_at"`
+}
+
+// gitSyncApplyState is the optional capability exposed by *sync.Engine for
+// applying lock / webhook queue coordination.
+type gitSyncApplyState interface {
+	Applying(syncID string) (bool, string)
+	TryQueueWebhook(syncID string) (bool, int)
+	QueuedWebhookCount(syncID string) int
 }
 
 type gitSyncListResponse struct {
@@ -86,6 +101,8 @@ type createGitSyncRequest struct {
 	AutoApply        bool     `json:"auto_apply,omitempty"`
 	AutoApplyDeletes bool     `json:"auto_apply_deletes,omitempty"`
 	Enabled          *bool    `json:"enabled,omitempty"`
+	WebhookEnabled   *bool    `json:"webhook_enabled,omitempty"`
+	SopsEnabled      *bool    `json:"sops_enabled,omitempty"`
 }
 
 type updateGitSyncRequest struct {
@@ -100,6 +117,8 @@ type updateGitSyncRequest struct {
 	AutoApply        *bool     `json:"auto_apply,omitempty"`
 	AutoApplyDeletes *bool     `json:"auto_apply_deletes,omitempty"`
 	Enabled          *bool     `json:"enabled,omitempty"`
+	WebhookEnabled   *bool     `json:"webhook_enabled,omitempty"`
+	SopsEnabled      *bool     `json:"sops_enabled,omitempty"`
 }
 
 type createGitSyncInput struct{ Body createGitSyncRequest }
@@ -195,15 +214,30 @@ func (s *Server) registerSyncOperations(api huma.API) {
 	}, s.listSyncAudits)
 }
 
-func (s *Server) webhookURL(syncID string) string {
-	path := "/hooks/generic/sync/" + url.PathEscape(strings.TrimSpace(syncID))
+func (s *Server) webhookURL(providerType, syncName string) string {
+	provider := strings.TrimSpace(providerType)
+	if provider == "" {
+		provider = string(store.GitProviderGeneric)
+	}
+	path := "/hooks/" + provider + "/sync/" + url.PathEscape(strings.TrimSpace(syncName))
 	if s.publicURL != "" {
 		return s.publicURL + path
 	}
 	return path
 }
 
-func (s *Server) toGitSyncResponse(cfg *store.GitSync) gitSyncResponse {
+func (s *Server) syncProviderType(ctx context.Context, cfg *store.GitSync) string {
+	if cfg == nil || strings.TrimSpace(cfg.ProviderID) == "" {
+		return string(store.GitProviderGeneric)
+	}
+	provider, err := s.store.GetGitProviderByID(ctx, cfg.ProviderID)
+	if err != nil || provider == nil || strings.TrimSpace(string(provider.ProviderType)) == "" {
+		return string(store.GitProviderGeneric)
+	}
+	return string(provider.ProviderType)
+}
+
+func (s *Server) toGitSyncResponse(ctx context.Context, cfg *store.GitSync) gitSyncResponse {
 	scanPaths := cfg.ScanPaths
 	if scanPaths == nil {
 		scanPaths = []string{}
@@ -217,16 +251,19 @@ func (s *Server) toGitSyncResponse(cfg *store.GitSync) gitSyncResponse {
 		AuthType:         string(cfg.AuthType),
 		HasAuthSecret:    cfg.HasAuthSecret,
 		HasWebhookSecret: cfg.HasWebhookSecret,
+		WebhookEnabled:   cfg.WebhookEnabled,
 		ProviderID:       cfg.ProviderID,
 		PollIntervalSec:  cfg.PollIntervalSec,
 		AutoApply:        cfg.AutoApply,
 		AutoApplyDeletes: cfg.AutoApplyDeletes,
 		Enabled:          cfg.Enabled,
+		SopsEnabled:      cfg.SopsEnabled,
 		LastCommitSHA:    cfg.LastCommitSHA,
+		RemoteHeadSHA:    cfg.RemoteHeadSHA,
 		LastStatus:       cfg.LastStatus,
 		LastError:        cfg.LastError,
 		LastSyncedAt:     cfg.LastSyncedAt,
-		WebhookURL:       s.webhookURL(cfg.ID),
+		WebhookURL:       s.webhookURL(s.syncProviderType(ctx, cfg), cfg.Name),
 		CreatedAt:        cfg.CreatedAt,
 		UpdatedAt:        cfg.UpdatedAt,
 	}
@@ -234,9 +271,25 @@ func (s *Server) toGitSyncResponse(cfg *store.GitSync) gitSyncResponse {
 		var decoded any
 		if err := json.Unmarshal(cfg.LastPlan, &decoded); err == nil {
 			resp.LastPlan = decoded
+			if planMap, ok := decoded.(map[string]any); ok {
+				if description, ok := planMap["description"].(string); ok {
+					resp.Description = description
+				}
+			}
 		}
 	}
+	if state, ok := s.gitSyncs.(gitSyncApplyState); ok && state != nil {
+		resp.Applying, resp.ApplyingCommitSHA = state.Applying(cfg.ID)
+		resp.QueuedWebhooks = state.QueuedWebhookCount(cfg.ID)
+	}
 	return resp
+}
+
+func (s *Server) gitSyncApplying(ctx context.Context, syncID string) (bool, string) {
+	if state, ok := s.gitSyncs.(gitSyncApplyState); ok && state != nil {
+		return state.Applying(syncID)
+	}
+	return false, ""
 }
 
 func (s *Server) notifySyncReload(ctx context.Context) {
@@ -257,6 +310,7 @@ func apiGitSyncError(err error) error {
 	case errors.Is(err, store.ErrInvalid), errors.Is(err, gitopssync.ErrValidation):
 		return huma.Error400BadRequest(err.Error())
 	case errors.Is(err, store.ErrConflict),
+		errors.Is(err, gitopssync.ErrApplyInProgress),
 		errors.Is(err, gitopssync.ErrCommitMismatch),
 		errors.Is(err, gitopssync.ErrPlanHasConflicts),
 		errors.Is(err, gitopssync.ErrDeleteConfirmationRequired),
@@ -276,7 +330,7 @@ func (s *Server) listGitSyncs(ctx context.Context, _ *struct{}) (*gitSyncListOut
 	}
 	out := make([]gitSyncResponse, 0, len(syncs))
 	for i := range syncs {
-		out = append(out, s.toGitSyncResponse(&syncs[i]))
+		out = append(out, s.toGitSyncResponse(ctx, &syncs[i]))
 	}
 	return &gitSyncListOutput{Body: gitSyncListResponse{Syncs: out}}, nil
 }
@@ -286,7 +340,7 @@ func (s *Server) getGitSync(ctx context.Context, in *gitSyncIDInput) (*gitSyncOu
 	if err != nil {
 		return nil, apiError(err)
 	}
-	return &gitSyncOutput{Body: s.toGitSyncResponse(cfg)}, nil
+	return &gitSyncOutput{Body: s.toGitSyncResponse(ctx, cfg)}, nil
 }
 
 const defaultGitSyncBranch = "main"
@@ -309,7 +363,7 @@ func validateGitSyncBranch(raw string) (string, error) {
 
 func validateGitSyncAuthType(authType store.GitSyncAuthType) error {
 	if authType != store.GitSyncAuthNone && authType != store.GitSyncAuthToken {
-		return huma.Error400BadRequest(`auth_type must be "none" or "token"`)
+		return huma.Error400BadRequest(`only Token (PAT) authentication is supported; auth_type must be "none" or "token"`)
 	}
 	return nil
 }
@@ -389,6 +443,10 @@ func (s *Server) createGitSync(ctx context.Context, in *createGitSyncInput) (*gi
 	if authType == store.GitSyncAuthToken {
 		authBytes = []byte(authSecret)
 	}
+	sopsEnabled := false
+	if in.Body.SopsEnabled != nil {
+		sopsEnabled = *in.Body.SopsEnabled
+	}
 	created, err := s.store.CreateGitSync(ctx, store.CreateGitSyncParams{
 		Name:             in.Body.Name,
 		RepoURL:          repoURL,
@@ -397,7 +455,9 @@ func (s *Server) createGitSync(ctx context.Context, in *createGitSyncInput) (*gi
 		AuthType:         authType,
 		AuthSecret:       authBytes,
 		WebhookSecret:    []byte(webhookSecret),
+		WebhookEnabled:   in.Body.WebhookEnabled,
 		ProviderID:       providerID,
+		SopsEnabled:      sopsEnabled,
 		PollIntervalSec:  in.Body.PollIntervalSec,
 		AutoApply:        in.Body.AutoApply,
 		AutoApplyDeletes: in.Body.AutoApplyDeletes,
@@ -419,12 +479,15 @@ func (s *Server) createGitSync(ctx context.Context, in *createGitSyncInput) (*gi
 		"enabled":            created.Enabled,
 	})
 	s.notifySyncReload(ctx)
-	response := s.toGitSyncResponse(created)
+	response := s.toGitSyncResponse(ctx, created)
 	response.WebhookSecret = webhookSecret
 	return &gitSyncOutput{Body: response}, nil
 }
 
 func (s *Server) updateGitSync(ctx context.Context, in *updateGitSyncInput) (*gitSyncOutput, error) {
+	if applying, _ := s.gitSyncApplying(ctx, in.ID); applying {
+		return nil, huma.Error409Conflict("git sync apply is in progress; retry after it completes")
+	}
 	current, err := s.store.GetGitSyncByID(ctx, in.ID)
 	if err != nil {
 		return nil, apiError(err)
@@ -587,6 +650,17 @@ func (s *Server) updateGitSync(ctx context.Context, in *updateGitSyncInput) (*gi
 		params.Enabled = in.Body.Enabled
 		changed = append(changed, "enabled")
 	}
+	if in.Body.WebhookEnabled != nil {
+		params.WebhookEnabled = in.Body.WebhookEnabled
+		changed = append(changed, "webhook_enabled")
+	}
+	if in.Body.SopsEnabled != nil {
+		params.SopsEnabled = in.Body.SopsEnabled
+		changed = append(changed, "sops_enabled")
+		if *in.Body.SopsEnabled != current.SopsEnabled {
+			configChanged = true
+		}
+	}
 	if configChanged {
 		empty := ""
 		idle := store.GitSyncStatusIdle
@@ -609,21 +683,42 @@ func (s *Server) updateGitSync(ctx context.Context, in *updateGitSyncInput) (*gi
 		"enabled":            updated.Enabled,
 	})
 	s.notifySyncReload(ctx)
-	return &gitSyncOutput{Body: s.toGitSyncResponse(updated)}, nil
+	return &gitSyncOutput{Body: s.toGitSyncResponse(ctx, updated)}, nil
 }
 
 func (s *Server) deleteGitSync(ctx context.Context, in *gitSyncIDInput) (*deleteOutput, error) {
+	if applying, _ := s.gitSyncApplying(ctx, in.ID); applying {
+		return nil, huma.Error409Conflict("git sync apply is in progress; retry after it completes")
+	}
 	current, err := s.store.GetGitSyncByID(ctx, in.ID)
 	if err != nil {
 		return nil, apiError(err)
 	}
-	if s.syncCleanup != nil {
-		if err := s.syncCleanup.Cleanup(current.ID); err != nil {
-			return nil, huma.Error500InternalServerError("cannot remove git sync workspace")
+	own := "git:" + current.Name
+	ownedRepos := make([]store.Repository, 0)
+	if repositories, listErr := s.store.ListRepositories(ctx); listErr == nil {
+		for i := range repositories {
+			if repositories[i].ManagedBy == own {
+				ownedRepos = append(ownedRepos, repositories[i])
+			}
 		}
+	} else {
+		return nil, apiError(listErr)
 	}
-	if err := s.store.DeleteGitSync(ctx, current.ID); err != nil {
+	if err := s.store.DeleteGitSyncCascade(ctx, current.ID); err != nil {
+		if errors.Is(err, store.ErrConflict) {
+			return nil, huma.Error409Conflict(err.Error())
+		}
 		return nil, apiError(err)
+	}
+	for i := range ownedRepos {
+		s.invalidateRepo(ownedRepos[i].Name)
+		s.invalidateSnapshots(ownedRepos[i].ID)
+	}
+	if s.syncCleanup != nil {
+		if cleanupErr := s.syncCleanup.Cleanup(current.ID); cleanupErr != nil {
+			s.logger.Warn("remove git sync workspace failed after DB delete", "sync_id", current.ID, "error", cleanupErr)
+		}
 	}
 	s.recordAdminAudit(ctx, "sync.delete", "git_sync", current.ID, current.Name, map[string]any{
 		"name": current.Name,
@@ -648,7 +743,7 @@ func (s *Server) rotateGitSyncWebhookSecret(ctx context.Context, in *gitSyncIDIn
 		"has_webhook_secret": updated.HasWebhookSecret,
 		"rotated":            true,
 	})
-	response := s.toGitSyncResponse(updated)
+	response := s.toGitSyncResponse(ctx, updated)
 	response.WebhookSecret = webhookSecret
 	return &gitSyncOutput{Body: response}, nil
 }

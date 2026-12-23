@@ -484,6 +484,14 @@ func (s *Server) importBackupYAML(ctx context.Context, in *entityYAMLBodyInput) 
 	if err != nil {
 		return nil, err
 	}
+	schedule := schedulePointerFromOn(spec.On)
+	explicitOverlap := ""
+	if spec.On != nil {
+		explicitOverlap = spec.On.Overlap
+	}
+	if err := s.applyDefaultOverlapPolicy(ctx, schedule, explicitOverlap); err != nil {
+		return nil, err
+	}
 	created, err := s.store.CreateBackup(ctx, store.CreateBackupParams{
 		Name:      spec.Name,
 		RepoID:    params.repoID,
@@ -493,7 +501,7 @@ func (s *Server) importBackupYAML(ctx context.Context, in *entityYAMLBodyInput) 
 		Excludes:  params.excludes,
 		Tags:      spec.Tags,
 		Retention: retentionMap(spec.Retention),
-		Schedule:  schedulePointerFromOn(spec.On),
+		Schedule:  schedule,
 	})
 	if err != nil {
 		return nil, apiError(err)
@@ -522,6 +530,14 @@ func (s *Server) updateBackupYAML(ctx context.Context, in *entityYAMLIDInput) (*
 	name := spec.Name
 	tags := append([]string{}, spec.Tags...)
 	retention := retentionMap(spec.Retention)
+	schedule := schedulePointerFromOn(spec.On)
+	explicitOverlap := ""
+	if spec.On != nil {
+		explicitOverlap = spec.On.Overlap
+	}
+	if err := s.applyDefaultOverlapPolicy(ctx, schedule, explicitOverlap); err != nil {
+		return nil, err
+	}
 	updated, err := s.store.UpdateBackup(ctx, in.ID, store.UpdateBackupParams{
 		Name:      &name,
 		RepoID:    &params.repoID,
@@ -531,7 +547,7 @@ func (s *Server) updateBackupYAML(ctx context.Context, in *entityYAMLIDInput) (*
 		Excludes:  &params.excludes,
 		Tags:      &tags,
 		Retention: &retention,
-		Schedule:  schedulePointerFromOn(spec.On),
+		Schedule:  schedule,
 	})
 	if err != nil {
 		return nil, apiError(err)

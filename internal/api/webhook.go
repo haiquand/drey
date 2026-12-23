@@ -34,7 +34,8 @@ type webhookResponse struct {
 	Status       string                  `json:"status"`
 	SyncID       string                  `json:"sync_id"`
 	SyncName     string                  `json:"sync_name,omitempty"`
-	Triggered    bool                    `json:"triggered"`
+	Triggered    bool                    `json:"triggered,omitempty"`
+	Queued       bool                    `json:"queued,omitempty"`
 	Deduplicated bool                    `json:"deduplicated,omitempty"`
 	Skipped      bool                    `json:"skipped,omitempty"`
 	Reason       string                  `json:"reason,omitempty"`
@@ -108,7 +109,7 @@ func (c *webhookDeliveryCache) seenOrAdd(provider, syncID, deliveryID string, no
 
 func normalizeWebhookProvider(raw string) (string, bool) {
 	switch provider := strings.ToLower(strings.TrimSpace(raw)); provider {
-	case "github", "gitea", "gitlab", "generic":
+	case "github", "gitea", "forgejo", "gitlab", "generic":
 		return provider, true
 	default:
 		return "", false
@@ -139,10 +140,12 @@ func webhookDeliveryID(provider string, header http.Header) string {
 		candidates = []string{"X-GitHub-Delivery"}
 	case "gitea":
 		candidates = []string{"X-Gitea-Delivery"}
+	case "forgejo":
+		candidates = []string{"X-Forgejo-Delivery", "X-Gitea-Delivery"}
 	case "gitlab":
 		candidates = []string{"X-Gitlab-Event-UUID"}
 	default:
-		candidates = []string{"X-Drey-Delivery", "X-GitHub-Delivery", "X-Gitea-Delivery", "X-Gitlab-Event-UUID"}
+		candidates = []string{"X-Drey-Delivery", "X-GitHub-Delivery", "X-Gitea-Delivery", "X-Forgejo-Delivery", "X-Gitlab-Event-UUID"}
 	}
 	for _, name := range candidates {
 		if value := strings.TrimSpace(header.Get(name)); value != "" {
@@ -174,7 +177,7 @@ func verifySHA256HMAC(signature string, body, secret []byte) bool {
 
 func hasWebhookCredential(provider string, header http.Header) bool {
 	switch provider {
-	case "github", "gitea":
+	case "github", "gitea", "forgejo":
 		return strings.TrimSpace(header.Get("X-Hub-Signature-256")) != ""
 	case "gitlab":
 		return strings.TrimSpace(header.Get("X-Gitlab-Token")) != ""
@@ -188,7 +191,7 @@ func hasWebhookCredential(provider string, header http.Header) bool {
 
 func verifyWebhookCredential(provider string, header http.Header, body, secret []byte) bool {
 	switch provider {
-	case "github", "gitea":
+	case "github", "gitea", "forgejo":
 		return verifySHA256HMAC(header.Get("X-Hub-Signature-256"), body, secret)
 	case "gitlab":
 		provided := strings.TrimSpace(header.Get("X-Gitlab-Token"))
@@ -259,6 +262,10 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		return
+	}
+	if !cfg.WebhookEnabled {
+		writeError(w, http.StatusNotFound, "not_found", "webhook is disabled for this sync")
 		return
 	}
 	if !cfg.Enabled || !cfg.HasWebhookSecret {
@@ -339,6 +346,17 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 	if s.gitSyncs == nil {
 		writeError(w, http.StatusServiceUnavailable, "sync_unavailable", "GitOps sync engine is not configured")
 		return
+	}
+	if state, ok := s.gitSyncs.(gitSyncApplyState); ok && state != nil {
+		if queued, _ := state.TryQueueWebhook(cfg.ID); queued {
+			writeJSON(w, http.StatusAccepted, webhookResponse{
+				Status:   "queued",
+				SyncID:   cfg.ID,
+				SyncName: cfg.Name,
+				Queued:   true,
+			})
+			return
+		}
 	}
 	trigger := store.AuditTriggerWebhook
 	actor := "webhook:" + provider

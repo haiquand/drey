@@ -142,44 +142,24 @@ export function createSyncsApi(): SyncsApi {
 			return data.audits ?? [];
 		},
 
-		async detachRepository(id: string): Promise<void> {
-			ensureOk(
-				await api.POST('/api/v1/repos/{repoID}/detach', {
-					params: { path: { repoID: id } }
-				})
-			);
+		async detachRepository(_id: string): Promise<void> {
+			throw new Error('Detach is no longer supported; edit the resource in Git or delete the sync.');
 		},
 
-		async detachSource(id: string): Promise<void> {
-			ensureOk(
-				await api.POST('/api/v1/sources/{id}/detach', {
-					params: { path: { id } }
-				})
-			);
+		async detachSource(_id: string): Promise<void> {
+			throw new Error('Detach is no longer supported; edit the resource in Git or delete the sync.');
 		},
 
-		async detachBackup(id: string): Promise<void> {
-			ensureOk(
-				await api.POST('/api/v1/backups/{backupID}/detach', {
-					params: { path: { backupID: id } }
-				})
-			);
+		async detachBackup(_id: string): Promise<void> {
+			throw new Error('Detach is no longer supported; edit the resource in Git or delete the sync.');
 		},
 
-		async detachHook(id: string): Promise<void> {
-			ensureOk(
-				await api.POST('/api/v1/hooks/{id}/detach', {
-					params: { path: { id } }
-				})
-			);
+		async detachHook(_id: string): Promise<void> {
+			throw new Error('Detach is no longer supported; edit the resource in Git or delete the sync.');
 		},
 
-		async detachJob(id: string): Promise<void> {
-			ensureOk(
-				await api.POST('/api/v1/jobs/{id}/detach', {
-					params: { path: { id } }
-				})
-			);
+		async detachJob(_id: string): Promise<void> {
+			throw new Error('Detach is no longer supported; edit the resource in Git or delete the sync.');
 		},
 
 		async detachEntity(kind: DetachEntityKind, id: string): Promise<void> {

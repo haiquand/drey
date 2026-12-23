@@ -155,6 +155,7 @@ func scrubPlanSecrets(plan *SyncPlan, red *redactor) {
 	if plan == nil || red == nil {
 		return
 	}
+	plan.Description = red.scrub(plan.Description)
 	for i := range plan.Items {
 		plan.Items[i].Reason = red.scrub(plan.Items[i].Reason)
 		for j := range plan.Items[i].Fields {

@@ -620,6 +620,18 @@ func (s *Server) getBackup(ctx context.Context, in *backupIDInput) (*backupOutpu
 	return &backupOutput{Body: toBackupResponse(backup)}, nil
 }
 
+func (s *Server) applyDefaultOverlapPolicy(ctx context.Context, schedule *store.Schedule, explicit string) error {
+	if schedule == nil || !schedule.Active() || strings.TrimSpace(explicit) != "" {
+		return nil
+	}
+	policy, err := s.store.GetDefaultOverlapPolicy(ctx)
+	if err != nil {
+		return apiError(err)
+	}
+	schedule.OverlapPolicy = policy
+	return nil
+}
+
 func (s *Server) createBackup(ctx context.Context, in *createBackupInput) (*backupOutput, error) {
 	managedBy, err := validateUICreateManagedBy(in.Body.ManagedBy)
 	if err != nil {
@@ -669,6 +681,11 @@ func (s *Server) createBackup(ctx context.Context, in *createBackupInput) (*back
 	schedule, err := scheduleFromRequest("backup", in.Body.Schedule)
 	if err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
+	}
+	if in.Body.Schedule != nil {
+		if err := s.applyDefaultOverlapPolicy(ctx, schedule, in.Body.Schedule.OverlapPolicy); err != nil {
+			return nil, err
+		}
 	}
 	backup, err := s.store.CreateBackup(ctx, store.CreateBackupParams{
 		Name:      name,
@@ -764,6 +781,9 @@ func (s *Server) updateBackup(ctx context.Context, in *updateBackupInput) (*back
 		schedule, err := scheduleFromRequest("backup", mergeScheduleRequest(current.Schedule, in.Body.Schedule))
 		if err != nil {
 			return nil, huma.Error400BadRequest(err.Error())
+		}
+		if err := s.applyDefaultOverlapPolicy(ctx, schedule, in.Body.Schedule.OverlapPolicy); err != nil {
+			return nil, err
 		}
 		params.Schedule = schedule
 	}

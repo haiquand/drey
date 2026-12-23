@@ -615,6 +615,14 @@ func (s *Server) applyDeclarativeYAML(ctx context.Context, in *applyYAMLInput) (
 		if err != nil {
 			return nil, err
 		}
+		backupSchedule := schedulePointerFromOn(spec.On)
+		explicitOverlap := ""
+		if spec.On != nil {
+			explicitOverlap = spec.On.Overlap
+		}
+		if err := s.applyDefaultOverlapPolicy(ctx, backupSchedule, explicitOverlap); err != nil {
+			return nil, err
+		}
 		existing, err := s.store.GetBackupByName(ctx, spec.Name)
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			return nil, apiError(err)
@@ -623,7 +631,7 @@ func (s *Server) applyDeclarativeYAML(ctx context.Context, in *applyYAMLInput) (
 			if _, err := s.store.CreateBackup(ctx, store.CreateBackupParams{
 				Name: spec.Name, RepoID: params.repoID, SourceID: params.sourceID,
 				AgentID: params.agentID, Sources: params.sources, Excludes: params.excludes, Tags: spec.Tags,
-				Retention: retentionMap(spec.Retention), Schedule: schedulePointerFromOn(spec.On),
+				Retention: retentionMap(spec.Retention), Schedule: backupSchedule,
 			}); err != nil {
 				return nil, apiError(err)
 			}
@@ -636,7 +644,7 @@ func (s *Server) applyDeclarativeYAML(ctx context.Context, in *applyYAMLInput) (
 		if _, err := s.store.UpdateBackup(ctx, existing.ID, store.UpdateBackupParams{
 			Name: &name, RepoID: &params.repoID, SourceID: &params.sourceID,
 			AgentID: &params.agentID, Sources: &params.sources, Excludes: &params.excludes, Tags: &tags,
-			Retention: &retention, Schedule: schedulePointerFromOn(spec.On),
+			Retention: &retention, Schedule: backupSchedule,
 		}); err != nil {
 			return nil, apiError(err)
 		}

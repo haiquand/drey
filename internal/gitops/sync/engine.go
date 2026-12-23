@@ -54,6 +54,8 @@ type Engine struct {
 
 	locksMu stdsync.Mutex
 	locks   map[string]*stdsync.Mutex
+
+	applies applyCoordinator
 }
 
 // Option customises an Engine.

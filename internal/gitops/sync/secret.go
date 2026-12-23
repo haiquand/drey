@@ -3,6 +3,7 @@ package sync
 import (
 	"context"
 	"regexp"
+	"sort"
 	"strings"
 	stdsync "sync"
 
@@ -38,6 +39,7 @@ func (r *redactor) scrub(message string) string {
 	r.mu.Lock()
 	secrets := append([]string(nil), r.secrets...)
 	r.mu.Unlock()
+	sort.SliceStable(secrets, func(i, j int) bool { return len(secrets[i]) > len(secrets[j]) })
 	sanitized := message
 	for _, secret := range secrets {
 		if secret != "" {

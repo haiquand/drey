@@ -1209,6 +1209,7 @@ jobs:
 	writePlain("one")
 	sha1 := env.gitRepo.commit(t, map[string]string{"secret-bundle.yaml": encryptedSOPS})
 	cfg := env.createSync("prod", nil)
+	t.Setenv("SOPS_AGE_KEY", "AGE-SECRET-KEY-1-FAKE-SOPS-TEST")
 	engine := env.newEngine(WithSopsOptions(sops.Options{SopsBinary: script}))
 
 	checkNoLeak := func(plan *SyncPlan, secrets []string) {
@@ -1399,6 +1400,7 @@ jobs:
 		"secret-bundle.yaml": "sops:\n  version: 3.8.1\n  age:\n    - recipient: age1test\n",
 	})
 	cfg := env.createSync("prod", nil)
+	t.Setenv("SOPS_AGE_KEY", "AGE-SECRET-KEY-1-FAKE-SOPS-TEST")
 	engine := env.newEngine(WithSopsOptions(sops.Options{SopsBinary: script}))
 
 	_, err := engine.Plan(env.ctx, cfg.ID)
@@ -1477,6 +1479,7 @@ jobs:
 				"secret-bundle.yaml": "sops:\n  version: 3.8.1\n  age:\n    - recipient: age1test\n",
 			})
 			cfg := env.createSync("prod", nil)
+			t.Setenv("SOPS_AGE_KEY", "AGE-SECRET-KEY-1-FAKE-SOPS-TEST")
 			engine := env.newEngine(WithSopsOptions(sops.Options{SopsBinary: script}))
 
 			_, err := engine.Plan(env.ctx, cfg.ID)
@@ -1561,6 +1564,7 @@ backups:
 		"20-plain.yaml": plainBundle,
 	})
 	cfg := env.createSync("prod", nil)
+	t.Setenv("SOPS_AGE_KEY", "AGE-SECRET-KEY-1-FAKE-SOPS-TEST")
 	engine := env.newEngine(
 		WithSopsOptions(sops.Options{SopsBinary: script}),
 		WithAllowInitNonEmptyDir(true),
@@ -1729,6 +1733,7 @@ hooks:
 	}
 	env.gitRepo.commit(t, map[string]string{"secret-bundle.yaml": encryptedSOPS})
 	cfg := env.createSync("sops-readable", nil)
+	t.Setenv("SOPS_AGE_KEY", "AGE-SECRET-KEY-1-FAKE-SOPS-TEST")
 	engine := env.newEngine(WithSopsOptions(sops.Options{SopsBinary: script}))
 	plan, err := engine.Plan(env.ctx, cfg.ID)
 	if err != nil {
@@ -1915,6 +1920,7 @@ jobs:
 	}
 	env.gitRepo.commit(t, map[string]string{"secret-bundle.yaml": encryptedSOPS})
 	cfg := env.createSync("sops-inline", nil)
+	t.Setenv("SOPS_AGE_KEY", "AGE-SECRET-KEY-1-FAKE-SOPS-TEST")
 	engine := env.newEngine(WithSopsOptions(sops.Options{SopsBinary: script}))
 	_, err := engine.Plan(env.ctx, cfg.ID)
 	if err == nil {

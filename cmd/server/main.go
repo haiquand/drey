@@ -23,6 +23,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strconv"
@@ -87,6 +88,7 @@ type config struct {
 	trustedProxies       []netip.Prefix
 	hookAllowedHosts     hooks.AllowedHosts
 	hookAllowedHostWarn  string
+	maxConcurrentEnv     *int
 }
 
 func loadConfig(args []string, getenv func(string) string) (config, error) {
@@ -132,6 +134,11 @@ func loadConfig(args []string, getenv func(string) string) (config, error) {
 		return config{}, err
 	}
 	cfg.trustedProxies = trustedProxies
+	maxConcurrentEnv, err := parseMaxConcurrentBackupsEnv(getenv("DREY_MAX_CONCURRENT_BACKUPS"))
+	if err != nil {
+		return config{}, err
+	}
+	cfg.maxConcurrentEnv = maxConcurrentEnv
 	if raw := strings.TrimSpace(getenv(hooks.EnvAllowedHosts)); raw != "" {
 		mode, ok := hooks.ParseAllowedHosts(raw)
 		cfg.hookAllowedHosts = mode
@@ -192,6 +199,26 @@ func loadConfig(args []string, getenv func(string) string) (config, error) {
 	}
 	cfg.publicURL = publicURL
 	return cfg, nil
+}
+
+// probeResticVersion runs `restic version` once at startup with a bounded
+// timeout and returns a safe fallback when unavailable. It never blocks HTTP.
+func probeResticVersion(parent context.Context, resticPath string) string {
+	bin := strings.TrimSpace(resticPath)
+	if bin == "" {
+		return "unknown"
+	}
+	ctx, cancel := context.WithTimeout(parent, 3*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, bin, "version").Output()
+	if err != nil {
+		return "unknown"
+	}
+	firstLine := strings.TrimSpace(strings.SplitN(string(out), "\n", 2)[0])
+	if firstLine == "" {
+		return "unknown"
+	}
+	return firstLine
 }
 
 // normalizePublicURL validates the optional base URL advertised to remote
@@ -285,6 +312,18 @@ func parseBrowseRoots(raw string) []string {
 		}
 	}
 	return roots
+}
+
+func parseMaxConcurrentBackupsEnv(raw string) (*int, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, nil
+	}
+	value, err := strconv.Atoi(trimmed)
+	if err != nil || value < 1 || value > 16 {
+		return nil, fmt.Errorf("DREY_MAX_CONCURRENT_BACKUPS must be an integer between 1 and 16, got %q", raw)
+	}
+	return &value, nil
 }
 
 func parseBoolEnv(name, raw string) (bool, error) {
@@ -399,6 +438,10 @@ func runServer(ctx context.Context, args []string, getenv func(string) string, o
 		return err
 	}
 
+	// Probe restic version once at startup (bounded timeout, cached; never
+	// blocks HTTP requests).
+	resticVersion := probeResticVersion(ctx, cfg.resticPath)
+
 	// Optional first-run setup gate. Only whether it is configured is logged,
 	// never the token itself.
 	setupToken, err := api.LoadSetupTokenFromEnv(getenv)
@@ -445,7 +488,7 @@ func runServer(ctx context.Context, args []string, getenv func(string) string, o
 		return err
 	}
 	defer hub.Close()
-	deps, err := newM3DependenciesWithGitOpsSecurityAndProxies(st, runner, bus, restHandler, setupToken, cfg.repoDir, cfg.allowInitNonemptyDir, logger, hub, snapshotCache, cfg.dataDir, cfg.publicURL, cfg.hookAllowedHosts, cfg.trustedProxies, cfg.browseRoots...)
+	deps, err := newM3DependenciesWithRuntimeConfig(st, runner, bus, restHandler, setupToken, cfg.repoDir, cfg.allowInitNonemptyDir, logger, hub, snapshotCache, cfg.dataDir, cfg.publicURL, cfg.hookAllowedHosts, cfg.trustedProxies, resticVersion, cfg.maxConcurrentEnv, cfg.browseRoots...)
 	if err != nil {
 		return err
 	}

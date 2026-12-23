@@ -194,7 +194,7 @@ export function gitSyncOwnerName(managedBy: string | null | undefined): string {
 
 export function gitManagedTitle(managedBy: string | null | undefined): string {
 	const owner = gitSyncOwnerName(managedBy) || 'unknown';
-	return `Managed by Git sync ${owner} (read-only). Detach to UI or edit in Git to change it.`;
+	return `Managed by Git sync ${owner} (read-only). Edit in Git or delete the sync to change it.`;
 }
 
 export interface StatusMeta {
