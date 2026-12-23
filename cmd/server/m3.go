@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/netip"
 	"strings"
 	"sync"
 	"time"
@@ -76,6 +77,10 @@ func newM3DependenciesWithGitOps(st *store.Store, runner *core.Runner, bus *core
 }
 
 func newM3DependenciesWithGitOpsSecurity(st *store.Store, runner *core.Runner, bus *core.EventBus, restHandler interface{ InvalidateRepository(string) }, setupToken, repoDir string, allowInitNonemptyDir bool, logger *slog.Logger, hub *agenthub.Hub, snapshotCache *core.SnapshotCache, dataDir, publicURL string, hookAllowedHosts hooks.AllowedHosts, browseRoots ...string) (*m3Dependencies, error) {
+	return newM3DependenciesWithGitOpsSecurityAndProxies(st, runner, bus, restHandler, setupToken, repoDir, allowInitNonemptyDir, logger, hub, snapshotCache, dataDir, publicURL, hookAllowedHosts, nil, browseRoots...)
+}
+
+func newM3DependenciesWithGitOpsSecurityAndProxies(st *store.Store, runner *core.Runner, bus *core.EventBus, restHandler interface{ InvalidateRepository(string) }, setupToken, repoDir string, allowInitNonemptyDir bool, logger *slog.Logger, hub *agenthub.Hub, snapshotCache *core.SnapshotCache, dataDir, publicURL string, hookAllowedHosts hooks.AllowedHosts, trustedProxies []netip.Prefix, browseRoots ...string) (*m3Dependencies, error) {
 	if snapshotCache == nil {
 		snapshotCache = core.NewSnapshotCache(core.DefaultSnapshotCacheTTL, time.Now)
 	}
@@ -166,6 +171,7 @@ func newM3DependenciesWithGitOpsSecurity(st *store.Store, runner *core.Runner, b
 		BrowseRoots:          browseRoots,
 		Version:              versionString(),
 		SetupToken:           setupToken,
+		TrustedProxies:       trustedProxies,
 		Logger:               logger,
 	})
 	if err != nil {

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestSessionCookieFlagsAndSecureTransport(t *testing.T) {
@@ -26,38 +27,90 @@ func TestSessionCookieFlagsAndSecureTransport(t *testing.T) {
 		t.Fatalf("plain HTTP setup cookie = %+v", cookie)
 	}
 
-	// X-Forwarded-Proto: https marks the cookie Secure.
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login",
-		strings.NewReader(`{"username":"owner","password":"owner-password-123"}`))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Forwarded-Proto", "https")
-	rec := httptest.NewRecorder()
-	env.server.Router().ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("https proxied login status = %d: %s", rec.Code, rec.Body.String())
-	}
-	secureCookie := rec.Result().Cookies()[0]
-	if !secureCookie.Secure {
-		t.Fatalf("X-Forwarded-Proto https cookie not Secure: %+v", secureCookie)
+	loginWith := func(remoteAddr, forwardedProto string, tlsState *tls.ConnectionState) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login",
+			strings.NewReader(`{"username":"owner","password":"owner-password-123"}`))
+		req.Header.Set("Content-Type", "application/json")
+		if forwardedProto != "" {
+			req.Header.Set("X-Forwarded-Proto", forwardedProto)
+		}
+		if remoteAddr != "" {
+			req.RemoteAddr = remoteAddr
+		}
+		req.TLS = tlsState
+		rec := httptest.NewRecorder()
+		env.server.Router().ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("login status = %d: %s", rec.Code, rec.Body.String())
+		}
+		return rec
 	}
 
-	// Direct TLS also marks the cookie Secure.
-	req = httptest.NewRequest(http.MethodPost, "/api/v1/auth/login",
-		strings.NewReader(`{"username":"owner","password":"owner-password-123"}`))
-	req.Header.Set("Content-Type", "application/json")
-	req.TLS = &tls.ConnectionState{}
-	rec = httptest.NewRecorder()
-	env.server.Router().ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("TLS login status = %d: %s", rec.Code, rec.Body.String())
+	// X-Forwarded-Proto: https from a loopback proxy (the default trusted peer)
+	// marks the cookie Secure.
+	loopback := loginWith("127.0.0.1:4321", "https", nil)
+	if !loopback.Result().Cookies()[0].Secure {
+		t.Fatalf("loopback X-Forwarded-Proto https cookie not Secure: %+v", loopback.Result().Cookies()[0])
 	}
-	if !rec.Result().Cookies()[0].Secure {
-		t.Fatalf("TLS login cookie not Secure: %+v", rec.Result().Cookies()[0])
+	ipv6Loopback := loginWith("[::1]:4321", "https", nil)
+	if !ipv6Loopback.Result().Cookies()[0].Secure {
+		t.Fatalf("IPv6 loopback X-Forwarded-Proto https cookie not Secure: %+v", ipv6Loopback.Result().Cookies()[0])
+	}
+
+	// The same header from an untrusted peer must NOT mark the cookie Secure.
+	untrusted := loginWith("203.0.113.9:4321", "https", nil)
+	if untrusted.Result().Cookies()[0].Secure {
+		t.Fatalf("untrusted X-Forwarded-Proto https cookie was Secure: %+v", untrusted.Result().Cookies()[0])
+	}
+
+	// Direct TLS always marks the cookie Secure, even from an untrusted peer.
+	directTLS := loginWith("203.0.113.9:4321", "", &tls.ConnectionState{})
+	if !directTLS.Result().Cookies()[0].Secure {
+		t.Fatalf("TLS login cookie not Secure: %+v", directTLS.Result().Cookies()[0])
+	}
+}
+
+func TestTrustedProxyCIDRControlsXFP(t *testing.T) {
+	proxies, err := ParseTrustedProxies("10.20.0.0/16, 192.0.2.10")
+	if err != nil {
+		t.Fatalf("ParseTrustedProxies() error = %v", err)
+	}
+	env := newTestEnv(t, func(cfg *Config) { cfg.TrustedProxies = proxies })
+	env.initializeOwner(t)
+
+	loginFrom := func(remoteAddr string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login",
+			strings.NewReader(`{"username":"owner","password":"owner-password-123"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Forwarded-Proto", "https")
+		req.RemoteAddr = remoteAddr
+		rec := httptest.NewRecorder()
+		env.server.Router().ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("login from %s status = %d: %s", remoteAddr, rec.Code, rec.Body.String())
+		}
+		return rec
+	}
+
+	if !loginFrom("10.20.1.5:4321").Result().Cookies()[0].Secure {
+		t.Fatal("configured CIDR proxy XFP did not yield Secure cookie")
+	}
+	if !loginFrom("192.0.2.10:4321").Result().Cookies()[0].Secure {
+		t.Fatal("configured single-IP proxy XFP did not yield Secure cookie")
+	}
+	if loginFrom("10.21.1.5:4321").Result().Cookies()[0].Secure {
+		t.Fatal("unlisted peer XFP unexpectedly yielded Secure cookie")
+	}
+	// Once DREY_TRUSTED_PROXIES is configured, loopback is not implicitly trusted.
+	if loginFrom("127.0.0.1:4321").Result().Cookies()[0].Secure {
+		t.Fatal("loopback XFP was trusted after explicit proxy configuration")
 	}
 }
 
 func TestSetupTokenGate(t *testing.T) {
-	env := newTestEnv(t, func(cfg *Config) { cfg.SetupToken = "setup-gate-secret" })
+	env := newTestEnv(t, func(cfg *Config) { cfg.SetupToken = "setup-gate-secret-2026" })
 
 	status := env.request(http.MethodGet, "/api/v1/auth/status", nil)
 	var st authStatusResponse
@@ -73,13 +126,13 @@ func TestSetupTokenGate(t *testing.T) {
 		t.Fatalf("setup without setup_token status = %d, want 403", missing.Code)
 	}
 	wrong := env.request(http.MethodPost, "/api/v1/auth/setup", map[string]any{
-		"username": "owner", "password": "owner-password-123", "setup_token": "wrong",
+		"username": "owner", "password": "owner-password-123", "setup_token": "wrong-setup-token-2026",
 	})
 	if wrong.Code != http.StatusForbidden {
 		t.Fatalf("setup with wrong setup_token status = %d, want 403", wrong.Code)
 	}
 	ok := env.request(http.MethodPost, "/api/v1/auth/setup", map[string]any{
-		"username": "owner", "password": "owner-password-123", "setup_token": "setup-gate-secret",
+		"username": "owner", "password": "owner-password-123", "setup_token": "setup-gate-secret-2026",
 	})
 	if ok.Code != http.StatusOK {
 		t.Fatalf("setup with setup_token status = %d: %s", ok.Code, ok.Body.String())
@@ -358,7 +411,8 @@ func TestOwnerAPITokenCRUDAuthAndLastUsed(t *testing.T) {
 	if len(revokedBody.Tokens) != 1 || revokedBody.Tokens[0].RevokedAt == nil {
 		t.Fatalf("revoked_at not persisted: %+v", revokedBody.Tokens)
 	}
-	// A PAT can also manage tokens itself.
+	// PATs are admin credentials for normal APIs but cannot administer tokens
+	// themselves: token CRUD requires a cookie session and returns 403.
 	second := env.requestWithCookie(http.MethodPost, "/api/v1/auth/tokens", ownerToken, map[string]any{"name": "automation"})
 	if second.Code != http.StatusCreated {
 		t.Fatalf("create second token status = %d: %s", second.Code, second.Body.String())
@@ -368,12 +422,263 @@ func TestOwnerAPITokenCRUDAuthAndLastUsed(t *testing.T) {
 	patCreate := env.requestWithHeaders(http.MethodPost, "/api/v1/auth/tokens", map[string]any{"name": "via-pat"}, map[string]string{
 		"Authorization": "Bearer " + secondToken.Token,
 	})
-	if patCreate.Code != http.StatusCreated {
-		t.Fatalf("PAT create token status = %d: %s", patCreate.Code, patCreate.Body.String())
+	if patCreate.Code != http.StatusForbidden {
+		t.Fatalf("PAT create token status = %d, want 403: %s", patCreate.Code, patCreate.Body.String())
+	}
+	if !strings.Contains(patCreate.Body.String(), "cookie_session_required") {
+		t.Fatalf("PAT create token body = %s, want cookie_session_required code", patCreate.Body.String())
 	}
 	patList := env.requestWithToken(http.MethodGet, "/api/v1/auth/tokens", secondToken.Token)
-	if patList.Code != http.StatusOK {
-		t.Fatalf("PAT token list status = %d: %s", patList.Code, patList.Body.String())
+	if patList.Code != http.StatusForbidden {
+		t.Fatalf("PAT token list status = %d, want 403: %s", patList.Code, patList.Body.String())
+	}
+	patRevoke := env.requestWithHeaders(http.MethodDelete, "/api/v1/auth/tokens/"+secondToken.ID, nil, map[string]string{
+		"Authorization": "Bearer " + secondToken.Token,
+	})
+	if patRevoke.Code != http.StatusForbidden {
+		t.Fatalf("PAT revoke token status = %d, want 403: %s", patRevoke.Code, patRevoke.Body.String())
+	}
+	// The token survived the rejected PAT revoke and still works for normal APIs.
+	if rec := env.requestWithToken(http.MethodGet, "/api/v1/state", secondToken.Token); rec.Code != http.StatusOK {
+		t.Fatalf("PAT normal API auth status = %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// A Bearer session token is also not sufficient for admin-of-admin routes.
+	bearerList := env.requestWithToken(http.MethodGet, "/api/v1/auth/tokens", ownerToken)
+	if bearerList.Code != http.StatusForbidden {
+		t.Fatalf("bearer session token list status = %d, want 403: %s", bearerList.Code, bearerList.Body.String())
+	}
+	bearerCreate := env.requestWithHeaders(http.MethodPost, "/api/v1/auth/tokens", map[string]any{"name": "via-bearer"}, map[string]string{
+		"Authorization": "Bearer " + ownerToken,
+	})
+	if bearerCreate.Code != http.StatusForbidden {
+		t.Fatalf("bearer session token create status = %d, want 403: %s", bearerCreate.Code, bearerCreate.Body.String())
+	}
+	bearerRevoke := env.requestWithHeaders(http.MethodDelete, "/api/v1/auth/tokens/"+secondToken.ID, nil, map[string]string{
+		"Authorization": "Bearer " + ownerToken,
+	})
+	if bearerRevoke.Code != http.StatusForbidden {
+		t.Fatalf("bearer session token revoke status = %d, want 403: %s", bearerRevoke.Code, bearerRevoke.Body.String())
+	}
+	// Mixed PAT + cookie request is still PAT-authenticated and rejected.
+	mixedCreate := env.requestWithHeaders(http.MethodPost, "/api/v1/auth/tokens", map[string]any{"name": "mixed"}, map[string]string{
+		"Authorization": "Bearer " + secondToken.Token,
+		"Cookie":        SessionCookieName + "=" + ownerToken,
+	})
+	if mixedCreate.Code != http.StatusForbidden {
+		t.Fatalf("mixed PAT+cookie create token status = %d, want 403: %s", mixedCreate.Code, mixedCreate.Body.String())
+	}
+	// Only cookie-session creation persists a new token.
+	cookieCreate := env.requestWithCookie(http.MethodPost, "/api/v1/auth/tokens", ownerToken, map[string]any{"name": "via-cookie"})
+	if cookieCreate.Code != http.StatusCreated {
+		t.Fatalf("cookie create token status = %d: %s", cookieCreate.Code, cookieCreate.Body.String())
+	}
+}
+
+func TestLoginIPRateLimitParallelBurstStopsAtLimit(t *testing.T) {
+	env := newTestEnv(t)
+	env.initializeOwner(t)
+
+	const burst = loginRateLimit + 12
+	const ip = "203.0.113.40"
+	start := make(chan struct{})
+	codes := make([]int, burst)
+	var wg sync.WaitGroup
+	for i := 0; i < burst; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-start
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login",
+				strings.NewReader(`{"username":"owner","password":"wrong-password"}`))
+			req.Header.Set("Content-Type", "application/json")
+			req.RemoteAddr = ip + ":4321"
+			rec := httptest.NewRecorder()
+			env.server.Router().ServeHTTP(rec, req)
+			codes[idx] = rec.Code
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	unauthorized, limited := 0, 0
+	for _, code := range codes {
+		switch code {
+		case http.StatusUnauthorized:
+			unauthorized++
+		case http.StatusTooManyRequests:
+			limited++
+		default:
+			t.Fatalf("unexpected burst status %d", code)
+		}
+	}
+	if unauthorized != loginRateLimit || limited != burst-loginRateLimit {
+		t.Fatalf("burst statuses: 401=%d 429=%d, want 401=%d 429=%d", unauthorized, limited, loginRateLimit, burst-loginRateLimit)
+	}
+	if got := limiterFailureCount(env.server.loginLimiter, ip); got != loginRateLimit {
+		t.Fatalf("recorded failures = %d, want %d", got, loginRateLimit)
+	}
+	// Subsequent attempts, even with the correct password, are rate-limited.
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login",
+		strings.NewReader(`{"username":"owner","password":"owner-password-123"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.RemoteAddr = ip + ":4321"
+	rec := httptest.NewRecorder()
+	env.server.Router().ServeHTTP(rec, req)
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("subsequent login status = %d, want 429", rec.Code)
+	}
+}
+
+func TestSetupIPRateLimitParallelBurstStopsAtLimit(t *testing.T) {
+	env := newTestEnv(t, func(cfg *Config) { cfg.SetupToken = "setup-gate-secret-2026" })
+	const burst = loginRateLimit + 12
+	const ip = "203.0.113.41"
+	start := make(chan struct{})
+	codes := make([]int, burst)
+	var wg sync.WaitGroup
+	for i := 0; i < burst; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-start
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/setup",
+				strings.NewReader(`{"username":"owner","password":"owner-password-123","setup_token":"wrong-setup-token-2026"}`))
+			req.Header.Set("Content-Type", "application/json")
+			req.RemoteAddr = ip + ":4321"
+			rec := httptest.NewRecorder()
+			env.server.Router().ServeHTTP(rec, req)
+			codes[idx] = rec.Code
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	forbidden, limited := 0, 0
+	for _, code := range codes {
+		switch code {
+		case http.StatusForbidden:
+			forbidden++
+		case http.StatusTooManyRequests:
+			limited++
+		default:
+			t.Fatalf("unexpected burst status %d", code)
+		}
+	}
+	if forbidden != loginRateLimit || limited != burst-loginRateLimit {
+		t.Fatalf("burst statuses: 403=%d 429=%d, want 403=%d 429=%d", forbidden, limited, loginRateLimit, burst-loginRateLimit)
+	}
+	if got := limiterFailureCount(env.server.loginLimiter, ip); got != loginRateLimit {
+		t.Fatalf("recorded failures = %d, want %d", got, loginRateLimit)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/setup",
+		strings.NewReader(`{"username":"owner","password":"owner-password-123","setup_token":"setup-gate-secret-2026"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.RemoteAddr = ip + ":4321"
+	rec := httptest.NewRecorder()
+	env.server.Router().ServeHTTP(rec, req)
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("subsequent setup status = %d, want 429", rec.Code)
+	}
+}
+
+func limiterFailureCount(l *loginRateLimiter, key string) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.attempts[key])
+}
+
+func TestPasswordChangeCookieOnlyAndPATSurvives(t *testing.T) {
+	env := newTestEnv(t)
+	ownerToken := env.initializeOwner(t)
+
+	created := env.requestWithCookie(http.MethodPost, "/api/v1/auth/tokens", ownerToken, map[string]any{"name": "lifetime"})
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create token status = %d: %s", created.Code, created.Body.String())
+	}
+	var pat ownerAPITokenResponse
+	decodeBody(t, created, &pat)
+
+	change := map[string]any{
+		"current_password": "owner-password-123",
+		"new_password":     "new-owner-password-456",
+	}
+	// PAT and Bearer session credentials get 403, not 401.
+	if rec := env.requestWithHeaders(http.MethodPost, "/api/v1/auth/password", change, map[string]string{
+		"Authorization": "Bearer " + pat.Token,
+	}); rec.Code != http.StatusForbidden {
+		t.Fatalf("PAT password change status = %d, want 403: %s", rec.Code, rec.Body.String())
+	}
+	if rec := env.requestWithHeaders(http.MethodPost, "/api/v1/auth/password", change, map[string]string{
+		"Authorization": "Bearer " + ownerToken,
+	}); rec.Code != http.StatusForbidden {
+		t.Fatalf("bearer session password change status = %d, want 403: %s", rec.Code, rec.Body.String())
+	}
+	if rec := env.requestWithHeaders(http.MethodPost, "/api/v1/auth/password", change, map[string]string{
+		"Authorization": "Bearer " + pat.Token,
+		"Cookie":        SessionCookieName + "=" + ownerToken,
+	}); rec.Code != http.StatusForbidden {
+		t.Fatalf("mixed PAT+cookie password change status = %d, want 403: %s", rec.Code, rec.Body.String())
+	}
+	// Password is unchanged after the rejected attempts.
+	if rec := env.request(http.MethodPost, "/api/v1/auth/login", map[string]any{
+		"username": "owner", "password": "owner-password-123",
+	}); rec.Code != http.StatusOK {
+		t.Fatalf("old password login after rejected changes status = %d", rec.Code)
+	}
+
+	changed := env.requestWithCookie(http.MethodPost, "/api/v1/auth/password", ownerToken, change)
+	if changed.Code != http.StatusOK {
+		t.Fatalf("cookie password change status = %d: %s", changed.Code, changed.Body.String())
+	}
+	// Sessions are revoked, but the personal API token is a lifetime credential.
+	if rec := env.requestWithCookie(http.MethodGet, "/api/v1/state", ownerToken, nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("cookie session after password change status = %d, want 401", rec.Code)
+	}
+	if rec := env.requestWithToken(http.MethodGet, "/api/v1/state", pat.Token); rec.Code != http.StatusOK {
+		t.Fatalf("PAT after password change status = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestLegacyPATPreOwnerCreatedAtRejected(t *testing.T) {
+	clock := time.Date(2026, 11, 1, 10, 0, 0, 0, time.UTC)
+	env := newTestEnvWithStore(t, newTestStoreWithClock(t, func() time.Time { return clock }))
+	ctx := context.Background()
+
+	legacy, legacyPlain, err := env.store.CreateOwnerAPIToken(ctx, "legacy")
+	if err != nil {
+		t.Fatalf("CreateOwnerAPIToken(legacy) error = %v", err)
+	}
+	clock = clock.Add(time.Minute)
+	ownerToken := env.initializeOwner(t)
+	// Created at the exact same timestamp as the owner account: allowed.
+	if _, boundaryPlain, err := env.store.CreateOwnerAPIToken(ctx, "boundary"); err != nil {
+		t.Fatalf("CreateOwnerAPIToken(boundary) error = %v", err)
+	} else if rec := env.requestWithToken(http.MethodGet, "/api/v1/state", boundaryPlain); rec.Code != http.StatusOK {
+		t.Fatalf("boundary PAT status = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	clock = clock.Add(time.Minute)
+	_, afterPlain, err := env.store.CreateOwnerAPIToken(ctx, "after")
+	if err != nil {
+		t.Fatalf("CreateOwnerAPIToken(after) error = %v", err)
+	}
+	if rec := env.requestWithToken(http.MethodGet, "/api/v1/state", afterPlain); rec.Code != http.StatusOK {
+		t.Fatalf("post-owner PAT status = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	// Legacy token minted before owner creation is rejected and lazily revoked.
+	if rec := env.requestWithToken(http.MethodGet, "/api/v1/state", legacyPlain); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("legacy PAT status = %d, want 401: %s", rec.Code, rec.Body.String())
+	}
+	revoked, err := env.store.GetOwnerAPIToken(ctx, legacy.ID)
+	if err != nil {
+		t.Fatalf("GetOwnerAPIToken(legacy) error = %v", err)
+	}
+	if revoked.RevokedAt == nil {
+		t.Fatal("legacy PAT was not lazily marked revoked")
+	}
+	// Cookie session still works normally.
+	if rec := env.requestWithCookie(http.MethodGet, "/api/v1/state", ownerToken, nil); rec.Code != http.StatusOK {
+		t.Fatalf("cookie session status = %d, want 200", rec.Code)
 	}
 }
 
@@ -430,7 +735,7 @@ func TestPreInitTokenRoutesAndSetupTokenGate(t *testing.T) {
 	})
 
 	t.Run("DREY_SETUP_TOKEN gates non-public API before setup", func(t *testing.T) {
-		env := newTestEnv(t, func(cfg *Config) { cfg.SetupToken = "setup-gate-secret" })
+		env := newTestEnv(t, func(cfg *Config) { cfg.SetupToken = "setup-gate-secret-2026" })
 		for _, tc := range []struct {
 			method, path string
 			body         any
@@ -458,7 +763,7 @@ func TestPreInitTokenRoutesAndSetupTokenGate(t *testing.T) {
 }
 
 func TestSetupIPRateLimit(t *testing.T) {
-	env := newTestEnv(t, func(cfg *Config) { cfg.SetupToken = "setup-gate-secret" })
+	env := newTestEnv(t, func(cfg *Config) { cfg.SetupToken = "setup-gate-secret-2026" })
 	attempt := func(ip, token string) int {
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/setup",
 			strings.NewReader(`{"username":"owner","password":"owner-password-123","setup_token":"`+token+`"}`))
@@ -473,10 +778,10 @@ func TestSetupIPRateLimit(t *testing.T) {
 			t.Fatalf("failed setup attempt %d status = %d, want 403", i, code)
 		}
 	}
-	if code := attempt("203.0.113.20", "setup-gate-secret"); code != http.StatusTooManyRequests {
+	if code := attempt("203.0.113.20", "setup-gate-secret-2026"); code != http.StatusTooManyRequests {
 		t.Fatalf("rate-limited setup status = %d, want 429", code)
 	}
-	if code := attempt("203.0.113.21", "setup-gate-secret"); code != http.StatusOK {
+	if code := attempt("203.0.113.21", "setup-gate-secret-2026"); code != http.StatusOK {
 		t.Fatalf("other IP setup status = %d, want 200", code)
 	}
 }

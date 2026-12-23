@@ -62,9 +62,11 @@ func toOwnerAPITokenResponse(token *store.OwnerAPIToken) ownerAPITokenResponse {
 // requireInitializedOwnerAuth is a defense-in-depth check for every token CRUD
 // handler: the middleware already gates these routes, but the handlers must
 // never mint/revoke a durable credential without an authenticated owner.
+// Token CRUD is admin-of-admin: it requires a real cookie session. Personal
+// access tokens and Bearer session tokens are rejected with 403.
 func (s *Server) requireInitializedOwnerAuth(ctx context.Context) error {
-	if !requestAuthFrom(ctx).Authenticated {
-		return huma.Error401Unauthorized("authentication required")
+	if err := requireCookieSessionAuth(ctx); err != nil {
+		return err
 	}
 	initialized, err := s.store.IsOwnerInitialized(ctx)
 	if err != nil {

@@ -278,7 +278,7 @@ func TestM61SetupTokenAndOwnerAPITokenSmoke(t *testing.T) {
 	}, nil)
 	requireStatus(t, missing, http.StatusForbidden)
 	wrong := m61Request(t, server, http.MethodPost, "/api/v1/auth/setup", map[string]any{
-		"username": "owner", "password": ownerPassword, "setup_token": "wrong-token",
+		"username": "owner", "password": ownerPassword, "setup_token": "wrong-setup-token-2026",
 	}, nil)
 	requireStatus(t, wrong, http.StatusForbidden)
 	setup := m61Request(t, server, http.MethodPost, "/api/v1/auth/setup", map[string]any{
@@ -322,6 +322,12 @@ func TestM61SetupTokenAndOwnerAPITokenSmoke(t *testing.T) {
 		"Authorization": "Bearer " + token.Token,
 	})
 	requireStatus(t, patAuth, http.StatusOK)
+
+	// PATs cannot administer tokens; that requires a cookie session.
+	patListDenied := m61Request(t, server, http.MethodGet, "/api/v1/auth/tokens", nil, map[string]string{
+		"Authorization": "Bearer " + token.Token,
+	})
+	requireStatus(t, patListDenied, http.StatusForbidden)
 
 	revoked := m61Request(t, server, http.MethodDelete, "/api/v1/auth/tokens/"+token.ID, nil, map[string]string{
 		"Cookie": "drey_session=" + cookie.Value,
