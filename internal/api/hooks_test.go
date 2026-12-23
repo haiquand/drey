@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/haiquand/drey/internal/hooks"
+	"github.com/haiquand/drey/internal/store"
 )
 
 func TestStatelessHookTestEndpointDispatchesAndPersistsNothing(t *testing.T) {
@@ -207,5 +208,83 @@ func TestStatelessHookTestEndpointValidationAndSecretRedaction(t *testing.T) {
 	}
 	if len(hooksList) != 0 {
 		t.Fatalf("validation requests persisted %d hook rows", len(hooksList))
+	}
+}
+
+func TestDeleteHookPrunesGlobalNotificationTargets(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	created := func(name string) *store.Hook {
+		t.Helper()
+		hook, err := env.store.CreateHook(ctx, store.CreateHookParams{
+			Name: name, Type: store.HookTypeHTTP, Enabled: true,
+			Config: map[string]any{"url": "https://hooks.example/" + name, "method": "POST"},
+		})
+		if err != nil {
+			t.Fatalf("CreateHook(%q) error = %v", name, err)
+		}
+		return hook
+	}
+	deleted := created("delete-me")
+	kept := created("keep-me")
+
+	if _, err := env.store.SetGlobalNotificationHooks(ctx, store.GlobalNotificationHooks{
+		OnWarning: []string{deleted.ID, kept.ID},
+		OnError:   []string{kept.ID, deleted.ID},
+	}); err != nil {
+		t.Fatalf("SetGlobalNotificationHooks() error = %v", err)
+	}
+
+	rec := env.request(http.MethodDelete, "/api/v1/hooks/"+deleted.ID, nil)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("delete hook status = %d: %s", rec.Code, rec.Body.String())
+	}
+	if rec := env.request(http.MethodGet, "/api/v1/hooks/"+deleted.ID, nil); rec.Code != http.StatusNotFound {
+		t.Fatalf("get deleted hook status = %d, want 404", rec.Code)
+	}
+	cfg, err := env.store.GetGlobalNotificationHooks(ctx)
+	if err != nil {
+		t.Fatalf("GetGlobalNotificationHooks() error = %v", err)
+	}
+	if len(cfg.OnWarning) != 1 || cfg.OnWarning[0] != kept.ID ||
+		len(cfg.OnError) != 1 || cfg.OnError[0] != kept.ID {
+		t.Fatalf("notification settings after delete = %+v, want only %s", cfg, kept.ID)
+	}
+
+	// Missing hooks keep the 404 behavior and do not mutate settings.
+	rec = env.request(http.MethodDelete, "/api/v1/hooks/"+deleted.ID, nil)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("delete missing hook status = %d, want 404: %s", rec.Code, rec.Body.String())
+	}
+	after, err := env.store.GetGlobalNotificationHooks(ctx)
+	if err != nil {
+		t.Fatalf("GetGlobalNotificationHooks() after missing delete error = %v", err)
+	}
+	if len(after.OnWarning) != 1 || after.OnWarning[0] != kept.ID ||
+		len(after.OnError) != 1 || after.OnError[0] != kept.ID {
+		t.Fatalf("missing delete mutated notification settings: %+v", after)
+	}
+}
+
+func TestDeleteHookFailsClosedOnCorruptNotificationSettings(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	hook, err := env.store.CreateHook(ctx, store.CreateHookParams{
+		Name: "corrupt-settings-hook", Type: store.HookTypeHTTP, Enabled: true,
+		Config: map[string]any{"url": "https://hooks.example/corrupt", "method": "POST"},
+	})
+	if err != nil {
+		t.Fatalf("CreateHook() error = %v", err)
+	}
+	if _, err := env.store.SetAppSetting(ctx, store.SettingGlobalNotificationHooks, "{corrupt"); err != nil {
+		t.Fatalf("SetAppSetting() error = %v", err)
+	}
+
+	rec := env.request(http.MethodDelete, "/api/v1/hooks/"+hook.ID, nil)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("delete hook with corrupt settings status = %d, want 500: %s", rec.Code, rec.Body.String())
+	}
+	if _, err := env.store.GetHook(ctx, hook.ID); err != nil {
+		t.Fatalf("hook deleted despite corrupt settings: %v", err)
 	}
 }

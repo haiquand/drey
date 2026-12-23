@@ -79,10 +79,11 @@ func newM3DependenciesWithGitOpsSecurity(st *store.Store, runner *core.Runner, b
 	if snapshotCache == nil {
 		snapshotCache = core.NewSnapshotCache(core.DefaultSnapshotCacheTTL, time.Now)
 	}
+	hookFailureSink := recordHookFailure(st, bus, logger)
 	dispatcher := hooks.NewDispatcher(st,
 		hooks.WithLogger(logger),
 		hooks.WithAllowedHosts(hookAllowedHosts),
-		hooks.WithAuditSink(recordHookFailure(st, bus, logger)),
+		hooks.WithAuditSink(hookFailureSink),
 	)
 	state := &jobStateAdapter{st: st}
 	approvals := job.NewApprovalManager(job.ApprovalManagerConfig{Events: bus, State: &approvalStateAdapter{st: st}})
@@ -101,7 +102,7 @@ func newM3DependenciesWithGitOpsSecurity(st *store.Store, runner *core.Runner, b
 		Runner:    stepRunner,
 		State:     state,
 		Approvals: approvals,
-		Hooks:     &jobHookAdapter{st: st, dispatcher: dispatcher, logger: logger},
+		Hooks:     &jobHookAdapter{st: st, dispatcher: dispatcher, logger: logger, failureSink: hookFailureSink},
 	})
 	runtime := newJobRuntime(st, engine, approvals)
 	sched, err := scheduler.New(st, runtime, scheduler.WithLogger(logger))
@@ -652,9 +653,10 @@ func (a *approvalStateAdapter) MarkApprovalOutcome(ctx context.Context, request 
 }
 
 type jobHookAdapter struct {
-	st         *store.Store
-	dispatcher *hooks.Dispatcher
-	logger     *slog.Logger
+	st          *store.Store
+	dispatcher  *hooks.Dispatcher
+	logger      *slog.Logger
+	failureSink func(hooks.Event)
 }
 
 func inlineHookRuntimeConfig(ctx context.Context, http job.HookHTTP) (hooks.Config, []byte, error) {
@@ -715,16 +717,18 @@ func (a *jobHookAdapter) Dispatch(ctx context.Context, event job.HookEvent) erro
 		if item.Inline.Enabled != nil && !*item.Inline.Enabled {
 			continue
 		}
-		cfg, secret, err := inlineHookRuntimeConfig(ctx, item.Inline.HTTP)
-		if err != nil {
-			errs = append(errs, err)
-			continue
-		}
 		name := strings.TrimSpace(item.Inline.Name)
 		if name == "" {
 			name = "inline"
 		}
+		cfg, secret, err := inlineHookRuntimeConfig(ctx, item.Inline.HTTP)
+		if err != nil {
+			a.recordInlineFailure(trigger, name, event, err)
+			errs = append(errs, err)
+			continue
+		}
 		if err := a.dispatcher.DispatchConfig(ctx, trigger, name, cfg, secret, payload); err != nil {
+			a.recordInlineFailure(trigger, name, event, err)
 			errs = append(errs, err)
 		}
 	}
@@ -734,6 +738,34 @@ func (a *jobHookAdapter) Dispatch(ctx context.Context, event job.HookEvent) erro
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// recordInlineFailure routes inline hook config/resolve errors through the same
+// warning sink as async dispatcher failures so they are persisted on the job
+// run and published as run warnings instead of being silently dropped by
+// StartJobRun.
+func (a *jobHookAdapter) recordInlineFailure(trigger hooks.Trigger, name string, event job.HookEvent, err error) {
+	if err == nil {
+		return
+	}
+	wrapped := fmt.Errorf("inline hook %q: %w", name, err)
+	failure := hooks.Event{
+		Time:     time.Now().UTC(),
+		HookID:   "inline",
+		HookName: name,
+		Trigger:  trigger,
+		RunID:    event.RunID,
+		Status:   string(event.Status),
+		Err:      wrapped,
+	}
+	if a.failureSink != nil {
+		a.failureSink(failure)
+		return
+	}
+	if a.logger != nil {
+		a.logger.Warn("inline hook failed",
+			"hook_name", name, "trigger", string(trigger), "run_id", event.RunID, "error", wrapped)
+	}
 }
 
 func hookTriggerFor(trigger job.HookTrigger) (hooks.Trigger, bool) {

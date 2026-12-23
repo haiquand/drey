@@ -311,20 +311,79 @@ func int64FromJSON(value any) int64 {
 
 // MarkInterruptedRuns marks every run still in running state as interrupted and
 // returns how many rows were updated. It is meant to run at startup to recover
-// from a crash; calling it again is a no-op.
+// from a crash; calling it again is a no-op. The backups summary cache is
+// refreshed in the same transaction using the same started_at guard as
+// FinishRun, so older interrupted runs never clobber a newer run summary.
 func (s *Store) MarkInterruptedRuns(ctx context.Context) (int64, error) {
-	result, err := s.db.ExecContext(ctx, `UPDATE runs
-		SET status = ?, finished_at = ?,
-			error_msg = CASE WHEN length(trim(error_msg)) = 0 THEN ? ELSE error_msg END
-		WHERE status = ?`,
-		string(RunStatusInterrupted), s.nowMillis(), interruptedMessage, string(RunStatusRunning),
-	)
+	var affected int64
+	finishedAt := s.nowMillis()
+	err := s.inTx(ctx, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, `SELECT id, backup_id, snapshot_id, summary_json, started_at
+			FROM runs WHERE status = ? ORDER BY started_at, id`, string(RunStatusRunning))
+		if err != nil {
+			return fmt.Errorf("store: list running runs: %w", classifyError(err))
+		}
+		type runningRun struct {
+			id         string
+			backupID   sql.NullString
+			snapshotID string
+			summary    string
+			startedAt  int64
+		}
+		var running []runningRun
+		for rows.Next() {
+			var run runningRun
+			if err := rows.Scan(&run.id, &run.backupID, &run.snapshotID, &run.summary, &run.startedAt); err != nil {
+				rows.Close()
+				return fmt.Errorf("store: scan running run: %w", err)
+			}
+			running = append(running, run)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return fmt.Errorf("store: list running runs: %w", err)
+		}
+		if err := rows.Close(); err != nil {
+			return fmt.Errorf("store: list running runs: %w", err)
+		}
+		if len(running) == 0 {
+			return nil
+		}
+		result, err := tx.ExecContext(ctx, `UPDATE runs
+			SET status = ?, finished_at = ?,
+				error_msg = CASE WHEN length(trim(error_msg)) = 0 THEN ? ELSE error_msg END
+			WHERE status = ?`,
+			string(RunStatusInterrupted), finishedAt, interruptedMessage, string(RunStatusRunning),
+		)
+		if err != nil {
+			return fmt.Errorf("store: mark interrupted runs: %w", classifyError(err))
+		}
+		affected, err = result.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("store: mark interrupted runs: %w", err)
+		}
+		for _, run := range running {
+			if !run.backupID.Valid {
+				continue
+			}
+			snapshotID := strings.TrimSpace(run.snapshotID)
+			snapshotSize := int64(0)
+			if snapshotID != "" {
+				snapshotSize = summarySnapshotSize(run.summary)
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE backups
+				SET last_run_id = ?, last_run_status = ?, last_snapshot_id = ?, last_snapshot_size = ?, last_run_at = ?
+				WHERE id = ? AND (last_run_at IS NULL OR last_run_at <= ?)`,
+				run.id, string(RunStatusInterrupted), snapshotID, snapshotSize, run.startedAt,
+				run.backupID.String, run.startedAt,
+			); err != nil {
+				return fmt.Errorf("store: update backup summary for interrupted run %q: %w", run.id, classifyError(err))
+			}
+		}
+		return nil
+	})
 	if err != nil {
-		return 0, fmt.Errorf("store: mark interrupted runs: %w", classifyError(err))
-	}
-	affected, err := result.RowsAffected()
-	if err != nil {
-		return 0, fmt.Errorf("store: mark interrupted runs: %w", err)
+		return 0, err
 	}
 	return affected, nil
 }

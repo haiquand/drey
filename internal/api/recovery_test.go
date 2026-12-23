@@ -100,3 +100,99 @@ func TestRecoverRunsIsAvailableThroughStartupPath(t *testing.T) {
 		t.Fatalf("status = %q, want interrupted", body.Status)
 	}
 }
+
+func TestRecoverRunsRefreshesBackupSummary(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := t.Context()
+	repository := env.createRepositoryViaStore("recovery-summary", "/srv/restic/recovery-summary", "p")
+	backup := env.createBackupViaStore("recovery-summary-backup", repository)
+	startedAt := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
+	run, err := env.store.CreateRun(ctx, store.CreateRunParams{
+		RepoID: repository.ID, BackupID: &backup.ID, Operation: "backup", StartedAt: startedAt,
+	})
+	if err != nil {
+		t.Fatalf("CreateRun() error = %v", err)
+	}
+
+	recovered, err := RecoverRuns(ctx, env.store, nil)
+	if err != nil {
+		t.Fatalf("RecoverRuns() error = %v", err)
+	}
+	if recovered != 1 {
+		t.Fatalf("recovered = %d, want 1", recovered)
+	}
+	gotRun, err := env.store.GetRun(ctx, run.ID)
+	if err != nil || gotRun.Status != store.RunStatusInterrupted {
+		t.Fatalf("run after recovery = %+v, %v, want interrupted", gotRun, err)
+	}
+	gotBackup, err := env.store.GetBackup(ctx, backup.ID)
+	if err != nil {
+		t.Fatalf("GetBackup() error = %v", err)
+	}
+	if gotBackup.LastRunID != run.ID || gotBackup.LastRunStatus != string(store.RunStatusInterrupted) {
+		t.Fatalf("backup summary = id=%q status=%q, want id=%q status=interrupted",
+			gotBackup.LastRunID, gotBackup.LastRunStatus, run.ID)
+	}
+	if gotBackup.LastRunAt == nil || !gotBackup.LastRunAt.Equal(startedAt) {
+		t.Fatalf("backup last_run_at = %v, want %v", gotBackup.LastRunAt, startedAt)
+	}
+	if gotBackup.LastSnapshotID != "" || gotBackup.LastSnapshotSize != 0 {
+		t.Fatalf("backup snapshot cache = id=%q size=%d, want empty/0", gotBackup.LastSnapshotID, gotBackup.LastSnapshotSize)
+	}
+}
+
+func TestRecoverRunsOlderInterruptedDoesNotClobberNewerSummary(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := t.Context()
+	repository := env.createRepositoryViaStore("recovery-newer", "/srv/restic/recovery-newer", "p")
+	backup := env.createBackupViaStore("recovery-newer-backup", repository)
+	base := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
+
+	newerStarted := base.Add(2 * time.Hour)
+	newer, err := env.store.CreateRun(ctx, store.CreateRunParams{
+		RepoID: repository.ID, BackupID: &backup.ID, Operation: "backup", StartedAt: newerStarted,
+	})
+	if err != nil {
+		t.Fatalf("CreateRun(newer) error = %v", err)
+	}
+	if _, err := env.store.FinishRun(ctx, newer.ID, store.FinishRunParams{
+		Status: store.RunStatusCompleted, SnapshotID: "snap-newer",
+		Summary: []byte(`{"total_bytes_processed":42}`),
+	}); err != nil {
+		t.Fatalf("FinishRun(newer) error = %v", err)
+	}
+
+	olderStarted := base.Add(time.Hour)
+	older, err := env.store.CreateRun(ctx, store.CreateRunParams{
+		RepoID: repository.ID, BackupID: &backup.ID, Operation: "backup", StartedAt: olderStarted,
+	})
+	if err != nil {
+		t.Fatalf("CreateRun(older) error = %v", err)
+	}
+	recovered, err := RecoverRuns(ctx, env.store, nil)
+	if err != nil {
+		t.Fatalf("RecoverRuns() error = %v", err)
+	}
+	if recovered != 1 {
+		t.Fatalf("recovered = %d, want 1", recovered)
+	}
+	gotOlder, err := env.store.GetRun(ctx, older.ID)
+	if err != nil || gotOlder.Status != store.RunStatusInterrupted {
+		t.Fatalf("older run after recovery = %+v, %v, want interrupted", gotOlder, err)
+	}
+	gotBackup, err := env.store.GetBackup(ctx, backup.ID)
+	if err != nil {
+		t.Fatalf("GetBackup() error = %v", err)
+	}
+	if gotBackup.LastRunID != newer.ID || gotBackup.LastRunStatus != string(store.RunStatusCompleted) {
+		t.Fatalf("backup summary = id=%q status=%q, want newer id=%q status=completed",
+			gotBackup.LastRunID, gotBackup.LastRunStatus, newer.ID)
+	}
+	if gotBackup.LastSnapshotID != "snap-newer" || gotBackup.LastSnapshotSize != 42 {
+		t.Fatalf("backup snapshot cache = id=%q size=%d, want snap-newer/42",
+			gotBackup.LastSnapshotID, gotBackup.LastSnapshotSize)
+	}
+	if gotBackup.LastRunAt == nil || !gotBackup.LastRunAt.Equal(newerStarted) {
+		t.Fatalf("backup last_run_at = %v, want %v", gotBackup.LastRunAt, newerStarted)
+	}
+}

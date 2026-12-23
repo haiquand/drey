@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -79,4 +80,51 @@ func (s *Store) SetGlobalNotificationHooks(ctx context.Context, hooks GlobalNoti
 		return nil, err
 	}
 	return &normalized, nil
+}
+
+// pruneHookFromNotificationSettingsTx removes hookID from both notification
+// target lists inside tx. A missing setting is a no-op; corrupt JSON returns an
+// error so the caller's transaction (hook deletion) rolls back instead of
+// silently losing notification configuration.
+func (s *Store) pruneHookFromNotificationSettingsTx(ctx context.Context, tx *sql.Tx, hookID string) error {
+	var raw string
+	err := tx.QueryRowContext(ctx,
+		`SELECT value FROM app_settings WHERE key = ?`, SettingGlobalNotificationHooks).Scan(&raw)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil
+	case err != nil:
+		return fmt.Errorf("store: load app setting %s: %w", SettingGlobalNotificationHooks, classifyError(err))
+	}
+	var hooks GlobalNotificationHooks
+	if err := json.Unmarshal([]byte(raw), &hooks); err != nil {
+		return fmt.Errorf("store: app setting %s is not valid JSON: %w", SettingGlobalNotificationHooks, err)
+	}
+	onWarning, warned := removeNotificationHookID(hooks.OnWarning, hookID)
+	onError, errored := removeNotificationHookID(hooks.OnError, hookID)
+	if !warned && !errored {
+		return nil
+	}
+	encoded, err := json.Marshal(GlobalNotificationHooks{OnWarning: onWarning, OnError: onError})
+	if err != nil {
+		return fmt.Errorf("store: encode app setting %s: %w", SettingGlobalNotificationHooks, err)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE app_settings SET value = ?, updated_at = ? WHERE key = ?`,
+		string(encoded), formatTextTimestamp(s.now()), SettingGlobalNotificationHooks); err != nil {
+		return fmt.Errorf("store: update app setting %s: %w", SettingGlobalNotificationHooks, classifyError(err))
+	}
+	return nil
+}
+
+func removeNotificationHookID(ids []string, hookID string) ([]string, bool) {
+	out := make([]string, 0, len(ids))
+	removed := false
+	for _, candidate := range ids {
+		if strings.TrimSpace(candidate) == hookID {
+			removed = true
+			continue
+		}
+		out = append(out, candidate)
+	}
+	return out, removed
 }
