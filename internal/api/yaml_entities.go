@@ -303,7 +303,7 @@ func (s *Server) updateRepositoryYAML(ctx context.Context, in *entityYAMLIDInput
 	if repoType != existing.Type {
 		return nil, huma.Error400BadRequest("repository type cannot be changed")
 	}
-	if existing.Type == store.RepoTypeLocal && location != existing.Location {
+	if existing.Type == store.RepoTypeLocal && localRepositoryLocationChanged(existing.Location, location) {
 		return nil, huma.Error400BadRequest("local repository location cannot be changed")
 	}
 	restAuth, err := resolveRepositoryRestAuth(ctx, spec, repoType, existing)
@@ -943,6 +943,9 @@ func (s *Server) probeRepositoryOnboarding(ctx context.Context, spec declarative
 	if existing != nil && repoType != existing.Type {
 		return nil, huma.Error400BadRequest("repository type cannot be changed")
 	}
+	if existing != nil && existing.Type == store.RepoTypeLocal && localRepositoryLocationChanged(existing.Location, location) {
+		return nil, huma.Error400BadRequest("local repository location cannot be changed")
+	}
 	onboarding := &repositoryOnboarding{spec: spec, repoType: repoType, location: location, existing: existing}
 	restAuth, err := resolveRepositoryRestAuth(ctx, spec, repoType, existing)
 	if err != nil {
@@ -1075,6 +1078,9 @@ func (s *Server) materializeRepository(ctx context.Context, onboarding *reposito
 	}
 	if onboarding.existing.Type != onboarding.repoType {
 		return nil, huma.Error400BadRequest("repository type cannot be changed")
+	}
+	if onboarding.existing.Type == store.RepoTypeLocal && localRepositoryLocationChanged(onboarding.existing.Location, onboarding.location) {
+		return nil, huma.Error400BadRequest("local repository location cannot be changed")
 	}
 	name := spec.Name
 	params := store.UpdateRepositoryParams{Name: &name, Location: &onboarding.location}

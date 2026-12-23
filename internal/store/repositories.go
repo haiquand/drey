@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -168,8 +169,17 @@ func (s *Store) UpdateRepository(ctx context.Context, id string, params UpdateRe
 			}
 		}
 		if params.Location != nil {
-			if repository.Location, err = validateText("repository location", *params.Location); err != nil {
+			location, err := validateText("repository location", *params.Location)
+			if err != nil {
 				return err
+			}
+			if repository.Type == RepoTypeLocal {
+				if normalizeLocalRepositoryLocation(repository.Location) != normalizeLocalRepositoryLocation(location) {
+					return fmt.Errorf("%w: local repository location cannot be changed", ErrInvalid)
+				}
+				// Identical normalized local location is a no-op; keep the stored value.
+			} else {
+				repository.Location = location
 			}
 		}
 		if params.ManagedBy != nil {
@@ -369,6 +379,10 @@ func scanRepositoryRow(row scanner) (*Repository, error) {
 	repository.CreatedAt = toTime(createdAt)
 	repository.UpdatedAt = toTime(updatedAt)
 	return &repository, nil
+}
+
+func normalizeLocalRepositoryLocation(location string) string {
+	return filepath.Clean(strings.TrimSpace(location))
 }
 
 func nullableTextTimestamp(t *time.Time) any {

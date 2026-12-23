@@ -472,7 +472,7 @@ func (s *Server) updateRepository(ctx context.Context, in *updateRepositoryInput
 			return nil, huma.Error400BadRequest(err.Error())
 		}
 		if current.Type == store.RepoTypeLocal {
-			if location != current.Location {
+			if localRepositoryLocationChanged(current.Location, location) {
 				return nil, huma.Error400BadRequest("local repository location cannot be changed")
 			}
 		} else {

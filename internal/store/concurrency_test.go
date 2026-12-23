@@ -88,7 +88,9 @@ func TestConcurrentReadsAndWrites(t *testing.T) {
 				}); err != nil {
 					record(err)
 				}
-				location := fmt.Sprintf("/srv/restic/concurrent-%d-%d", w, i)
+				// Local locations are immutable; keep the same normalized location
+				// while rotating the password so the update still takes the write lock.
+				location := fmt.Sprintf("/srv/restic/concurrent-%d", w)
 				if _, err := s.UpdateRepository(ctx, ownRepo.ID, UpdateRepositoryParams{
 					Location: &location,
 					Password: []byte(fmt.Sprintf("rotated-password-%d-%d", w, i)),
@@ -217,9 +219,9 @@ func TestConcurrentReadsAndWrites(t *testing.T) {
 			continue
 		}
 		writer := strings.TrimPrefix(repo.Name, "concurrent-repo-")
-		want := fmt.Sprintf("/srv/restic/concurrent-%s-%d", writer, iterations-1)
+		want := fmt.Sprintf("/srv/restic/concurrent-%s", writer)
 		if repo.Location != want {
-			t.Fatalf("repository %q location = %q, want %q (last update)", repo.Name, repo.Location, want)
+			t.Fatalf("repository %q location = %q, want %q (unchanged)", repo.Name, repo.Location, want)
 		}
 	}
 }
