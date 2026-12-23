@@ -291,6 +291,10 @@ jobs:
 		expect(plan.counts.conflict).toBe(0);
 		await expect(page.getByText('bundle.yaml:', { exact: false })).toHaveCount(0);
 		await expect(applyButton).toBeEnabled();
+		const plannedPill = page.locator('[data-commit-state="planned"]').first();
+		await expect(plannedPill).toBeVisible();
+		await expect(plannedPill).toContainText(`planned: ${plan.commit_sha.slice(0, 7)}`);
+		await expect(page.locator('[data-commit-state="applied"]')).toHaveCount(0);
 
 		// Apply plan confirmation dialog -> green toast -> Managed Resources visible.
 		await page.getByRole('button', { name: 'Apply plan', exact: true }).click();
@@ -311,6 +315,9 @@ jobs:
 		await expect(applyDialog).toBeHidden();
 		await expect(page.getByText('Plan Diff', { exact: true })).toHaveCount(0);
 		await expect(page.getByText('Managed Resources', { exact: true })).toBeVisible();
+		const appliedPill = page.locator('[data-commit-state="applied"]').first();
+		await expect(appliedPill).toBeVisible();
+		await expect(appliedPill).toContainText(shortCommit);
 		for (const name of [repoName, sourceName, backupName]) {
 			await expect(page.getByText(name, { exact: true }).first()).toBeVisible();
 		}

@@ -24,6 +24,7 @@ import repositoryDetailSource from '../src/routes/repositories/[id]/+page.svelte
 import hooksPageSource from '../src/routes/hooks/+page.svelte?raw';
 import jobsPageSource from '../src/routes/jobs/+page.svelte?raw';
 import jobDetailSource from '../src/routes/jobs/[id]/+page.svelte?raw';
+import { translate } from '../src/lib/i18n/index.svelte';
 import {
 	applySync,
 	auditCommitSha,
@@ -368,24 +369,81 @@ describe('diff grouping, M5 #6 redaction and M5 #7/#8 helpers', () => {
 		expect(isSopsError('')).toBe(false);
 	});
 
-	it('computes all four commit pill states with short SHA inputs', () => {
-		const base = sync({ last_status: 'succeeded' });
-		expect(commitPillState(sync({ applying: true, applying_commit_sha: '11111112222' }))).toEqual({
-			kind: 'applying',
-			appliedSha: base.last_commit_sha,
-			applyingSha: '11111112222'
+	it('computes commit pill states against the real backend contract', () => {
+		const sha = 'abcdef1234567890';
+		// Backend persists last_commit_sha == plan.commit_sha on every plan,
+		// including pending_approval. It must render as planned, never applied.
+		const pending = sync({
+			last_status: 'pending_approval',
+			last_commit_sha: sha,
+			remote_head_sha: sha
 		});
-		expect(
-			commitPillState(sync({ last_status: 'succeeded', remote_head_sha: 'fedcba9876543210' }))
-		).toMatchObject({ kind: 'outside_head', remoteHeadSha: 'fedcba9876543210' });
+		expect(commitPillState(pending, plan({ commit_sha: sha }))).toEqual({
+			kind: 'planned',
+			appliedSha: '',
+			plannedSha: sha
+		});
+		expect(commitPillState(pending)).toEqual({
+			kind: 'planned',
+			appliedSha: '',
+			plannedSha: sha
+		});
+		// Failed apply/refusal keeps the unapplied plan and must not claim applied.
 		expect(
 			commitPillState(
-				sync({ last_commit_sha: '111111111111' }),
+				sync({ last_status: 'failed', last_commit_sha: sha, remote_head_sha: sha }),
+				plan({ commit_sha: sha })
+			)
+		).toEqual({ kind: 'planned', appliedSha: '', plannedSha: sha });
+		// Applying wins over every other state.
+		expect(
+			commitPillState(
+				sync({
+					applying: true,
+					applying_commit_sha: '11111112222',
+					last_status: 'pending_approval',
+					last_commit_sha: sha
+				})
+			)
+		).toEqual({ kind: 'applying', appliedSha: sha, applyingSha: '11111112222' });
+		// Succeeded/noop with matching commit is truly applied.
+		expect(
+			commitPillState(
+				sync({ last_status: 'succeeded', last_commit_sha: sha, remote_head_sha: sha }),
+				plan({ commit_sha: sha })
+			)
+		).toEqual({ kind: 'applied', appliedSha: sha });
+		expect(
+			commitPillState(
+				sync({ last_status: 'noop', last_commit_sha: sha, remote_head_sha: sha }),
+				plan({ commit_sha: sha, items: [] })
+			)
+		).toEqual({ kind: 'applied', appliedSha: sha });
+		// Outside-head is only for synced states where remote head genuinely differs.
+		expect(
+			commitPillState(
+				sync({
+					last_status: 'succeeded',
+					last_commit_sha: sha,
+					remote_head_sha: 'fedcba9876543210'
+				})
+			)
+		).toEqual({
+			kind: 'outside_head',
+			appliedSha: sha,
+			remoteHeadSha: 'fedcba9876543210'
+		});
+		// Legacy/future backend shape with a distinct prior applied SHA.
+		expect(
+			commitPillState(
+				sync({ last_status: 'pending_approval', last_commit_sha: '111111111111' }),
 				plan({ commit_sha: '222222222222' })
 			)
 		).toMatchObject({ kind: 'planned', appliedSha: '111111111111', plannedSha: '222222222222' });
-		expect(commitPillState(base, plan({ commit_sha: 'abcdef1234567890' }))).toMatchObject({
-			kind: 'applied'
+		// Idle without a commit renders no applied SHA.
+		expect(commitPillState(sync({ last_status: 'idle', last_commit_sha: '' }))).toEqual({
+			kind: 'applied',
+			appliedSha: ''
 		});
 	});
 
@@ -407,6 +465,7 @@ describe('apply confirmation gating', () => {
 		const state = evaluateApplyConfirmation(conflicted, { confirmDeletes: true });
 		expect(state.blockedByConflicts).toBe(true);
 		expect(state.ready).toBe(false);
+		expect(state.reasonCodes).toEqual([{ code: 'conflicts' }]);
 		expect(canApplyPlan(conflicted, { confirmDeletes: true })).toBe(false);
 	});
 
@@ -416,6 +475,8 @@ describe('apply confirmation gating', () => {
 			items: [item({ action: 'delete', name: 'old-repo' })]
 		});
 		expect(planDeleteItems(deletePlan).map((entry) => entry.name)).toEqual(['old-repo']);
+		const blocked = evaluateApplyConfirmation(deletePlan);
+		expect(blocked.reasonCodes).toEqual([{ code: 'confirmDeletes' }]);
 		expect(canApplyPlan(deletePlan)).toBe(false);
 		expect(canApplyPlan(deletePlan, { confirmDeletes: false })).toBe(false);
 		expect(canApplyPlan(deletePlan, { confirmDeletes: true })).toBe(true);
@@ -441,6 +502,14 @@ describe('apply confirmation gating', () => {
 			]
 		});
 		expect(requiredRepoConfirmNames(warningPlan)).toEqual(['warn-a', 'warn-b']);
+		expect(evaluateApplyConfirmation(warningPlan).reasonCodes).toEqual([
+			{ code: 'missingRepoNames', names: ['warn-a', 'warn-b'] }
+		]);
+		expect(
+			evaluateApplyConfirmation(warningPlan, {
+				confirmRepoNames: { 'warn-a': 'warn-a' }
+			}).reasonCodes
+		).toEqual([{ code: 'missingRepoNames', names: ['warn-b'] }]);
 		expect(canApplyPlan(warningPlan, { confirmRepoNames: { 'warn-a': 'warn-a' } })).toBe(false);
 		expect(
 			canApplyPlan(warningPlan, {
@@ -476,8 +545,25 @@ describe('apply confirmation gating', () => {
 		expect(requiredRepoConfirmNames(warningPlan)).toEqual([]);
 		expect(state.unresolvedRepoWarnings).toBe(true);
 		expect(state.ready).toBe(false);
+		expect(state.reasonCodes).toEqual([{ code: 'unresolvedRepoWarnings' }]);
 		expect(canApplyPlan(warningPlan, { confirmDeletes: true })).toBe(false);
 		expect(state.reasons.join(' ')).toContain('repository warnings');
+	});
+
+	it('returns structured reason codes and localized zh-CN copy for apply blockers', () => {
+		const noPlan = evaluateApplyConfirmation(null);
+		expect(noPlan.reasonCodes).toEqual([{ code: 'runPlan' }]);
+		expect(translate('en', 'gitops.apply.reasons.runPlan')).toBe('Run a plan before applying.');
+		expect(translate('zh-CN', 'gitops.apply.reasons.runPlan')).not.toBe(
+			translate('en', 'gitops.apply.reasons.runPlan')
+		);
+		expect(
+			translate('zh-CN', 'gitops.apply.reasons.missingRepoNames', { names: 'repo-a, repo-b' })
+		).toContain('repo-a, repo-b');
+		expect(translate('zh-CN', 'gitops.apply.reasons.confirmDeletes')).toContain('删除项');
+		expect(translate('zh-CN', 'gitops.apply.reasons.conflicts')).toContain('冲突');
+		expect(translate('zh-CN', 'gitops.apply.reasons.unresolvedRepoWarnings')).toContain('仓库警告');
+		expect(translate('zh-CN', 'gitops.commit.none')).toBe('暂无提交');
 	});
 });
 
@@ -796,6 +882,8 @@ describe('GitOps UI source contracts', () => {
 		expect(commitPillSource).toContain('planned');
 		expect(commitPillSource).toContain('shortCommitSha');
 		expect(commitPillSource).toContain('Loader2Icon');
+		expect(commitPillSource).toContain('gitops.commit.planned');
+		expect(commitPillSource).toContain('gitops.commit.none');
 	});
 
 	it('renders Mode A detail with applying lock polling, managed resources, plan diff and audit history', () => {
@@ -815,6 +903,11 @@ describe('GitOps UI source contracts', () => {
 		expect(managedResourcesSource).toContain('gitops.detail.managedTitle');
 		expect(syncDetailSource).toContain('gitops.detail.planTitle');
 		expect(syncDetailSource).not.toContain('{sync.id}');
+		expect(syncDetailSource).toContain('{#key sync.id}');
+		expect(syncDetailSource).toContain('applyOpen = false');
+		expect(syncDetailSource).toContain('deleteOpen = false');
+		expect(syncDetailSource).toContain('yamlOpen = false');
+		expect(syncDetailSource).toContain('untrack');
 		expect(planDiffItemSource).toContain('planItemLocation');
 		expect(planDiffItemSource).toContain('planItemConflictOwner');
 		expect(planDiffItemSource).toContain('sanitizeFieldDiff');
@@ -841,6 +934,10 @@ describe('GitOps UI source contracts', () => {
 		expect(applyDialogSource).toContain('gitops.apply.repoMismatch');
 		expect(applyDialogSource).toContain('plan?.commit_sha');
 		expect(applyDialogSource).toContain('shortCommitSha');
+		expect(applyDialogSource).toContain('readiness.reasonCodes');
+		expect(applyDialogSource).toContain('reasonText');
+		expect(applyDialogSource).toContain('gitops.apply.reasons.missingRepoNames');
+		expect(applyDialogSource).not.toContain('readiness.reasons');
 		expect(aggregatedYamlDialogSource).toContain('CodeBlock');
 		expect(aggregatedYamlDialogSource).toContain('yaml');
 	});
@@ -856,6 +953,11 @@ describe('GitOps UI source contracts', () => {
 		expect(webhooksCardSource).toContain('secretInfo = null');
 		expect(webhooksCardSource).toContain('hideSecret');
 		expect(webhooksCardSource).toContain('copyTextToClipboard');
+		expect(webhooksCardSource).toContain('sync.id');
+		expect(webhooksCardSource).toContain('lastSyncId');
+		expect(webhooksCardSource).toContain('untrack');
+		expect(webhooksCardSource).toContain('rotateError = null');
+		expect(webhooksCardSource).toContain('rotateOpen = false');
 	});
 
 	it('requires exact sync name deletion and displays persistent 409 conflict details', () => {
@@ -881,6 +983,7 @@ describe('GitOps UI source contracts', () => {
 		expect(syncFormSource).toContain('settings?tab=credentials');
 		expect(syncFormSource).toContain('backdrop-blur');
 		expect(syncFormSource).toContain('WebhookSecretDialog');
+		expect(syncFormSource).toContain('sanitizeSync(await api.getSync(syncId))');
 		expect(syncFormSource).toContain('type={showPat ? \'text\' : \'password\'}');
 		expect(syncFormSource).not.toContain('localStorage');
 		expect(syncFormSource).not.toContain('console.log');

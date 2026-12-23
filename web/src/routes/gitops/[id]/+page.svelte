@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
 	import { toast } from 'svelte-sonner';
@@ -121,8 +122,16 @@
 
 	$effect(() => {
 		const id = syncId;
-		if (id && id !== loadedId) {
+		if (id && id !== untrack(() => loadedId)) {
 			loadedId = id;
+			untrack(() => {
+				applyOpen = false;
+				deleteOpen = false;
+				yamlOpen = false;
+				refreshing = false;
+				applyBusy = false;
+				deleting = false;
+			});
 			void loadDetail(id);
 		}
 	});
@@ -140,6 +149,12 @@
 		loading = true;
 		notFound = false;
 		error = null;
+		sync = null;
+		audits = [];
+		auditsError = null;
+		repositories = [];
+		sources = [];
+		backups = [];
 		const [syncResult, repoResult, sourceResult, backupResult, auditResult] =
 			await Promise.allSettled([
 				api.getSync(id),
@@ -656,12 +671,14 @@
 			{/if}
 		{/if}
 
-		<WebhooksCard
-			{sync}
-			disabled={isApplying || deleting}
-			onToggle={toggleWebhook}
-			onRotate={rotateSecret}
-		/>
+		{#key sync.id}
+			<WebhooksCard
+				{sync}
+				disabled={isApplying || deleting}
+				onToggle={toggleWebhook}
+				onRotate={rotateSecret}
+			/>
+		{/key}
 
 		<SyncAuditHistory {audits} loading={auditsLoading} error={auditsError} />
 	</div>

@@ -29,6 +29,7 @@
 		emptySyncForm,
 		isNotFoundError,
 		isSyncFormDirty,
+		sanitizeSync,
 		syncNameConflict,
 		syncToForm,
 		updateSync,
@@ -180,7 +181,7 @@
 			let loadedSync: GitSync | null = null;
 			if (mode === 'config') {
 				try {
-					loadedSync = await api.getSync(syncId);
+					loadedSync = sanitizeSync(await api.getSync(syncId));
 				} catch (caught) {
 					if (isNotFoundError(caught)) {
 						notFound = true;

@@ -1275,6 +1275,12 @@ export const en = {
 	'gitops.secret.copiedUrl': 'Webhook URL copied.',
 	'gitops.secret.copiedSecret': 'Webhook secret copied.',
 	'gitops.secret.copyFailed': 'Could not copy to clipboard.',
+	'gitops.commit.none': 'No commit yet',
+	'gitops.apply.reasons.runPlan': 'Run a plan before applying.',
+	'gitops.apply.reasons.conflicts': 'Resolve conflict items before applying.',
+	'gitops.apply.reasons.confirmDeletes': 'Confirm all delete items before applying.',
+	'gitops.apply.reasons.missingRepoNames': 'Confirm repository name(s): {names}.',
+	'gitops.apply.reasons.unresolvedRepoWarnings': 'Plan reports repository warnings without matching confirmation items; re-run the plan or resolve the warnings before applying.',
 } as const;
 
 export type MessageKey = keyof typeof en;

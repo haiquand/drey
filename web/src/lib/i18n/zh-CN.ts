@@ -1271,4 +1271,10 @@ export const zhCN: Record<MessageKey, string> = {
 	'gitops.secret.copiedUrl': '已复制 Webhook URL。',
 	'gitops.secret.copiedSecret': '已复制 Webhook 密钥。',
 	'gitops.secret.copyFailed': '复制到剪贴板失败。',
+	'gitops.commit.none': '暂无提交',
+	'gitops.apply.reasons.runPlan': '应用前请先生成计划。',
+	'gitops.apply.reasons.conflicts': '请先解决冲突项再应用。',
+	'gitops.apply.reasons.confirmDeletes': '请先确认所有删除项再应用。',
+	'gitops.apply.reasons.missingRepoNames': '请确认仓库名称：{names}。',
+	'gitops.apply.reasons.unresolvedRepoWarnings': '计划包含仓库警告但缺少对应确认项；请重新刷新计划或先解决警告后再应用。',
 };

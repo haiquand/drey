@@ -87,8 +87,10 @@
 		data-commit-state="planned"
 	>
 		<GitCommitHorizontalIcon class="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
-		<span>{i18n.t('gitops.commit.applied', { sha: shortCommitSha(state.appliedSha) })}</span>
-		<span class="text-muted-foreground" aria-hidden="true">→</span>
+		{#if state.appliedSha && state.appliedSha !== state.plannedSha}
+			<span>{i18n.t('gitops.commit.applied', { sha: shortCommitSha(state.appliedSha) })}</span>
+			<span class="text-muted-foreground" aria-hidden="true">→</span>
+		{/if}
 		<span
 			class={cn(
 				'font-semibold',
@@ -106,12 +108,14 @@
 			'inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border border-border bg-muted/50 px-2.5 py-0.5 font-mono text-[11px] font-medium text-foreground',
 			className
 		)}
-		title={i18n.t('gitops.commit.applied', { sha: shortCommitSha(state.appliedSha) })}
+		title={state.appliedSha
+			? i18n.t('gitops.commit.applied', { sha: shortCommitSha(state.appliedSha) })
+			: i18n.t('gitops.commit.none')}
 		data-commit-state="applied"
 	>
 		<GitCommitHorizontalIcon class="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
 		<span>
-			{prefix
+			{state.appliedSha && prefix
 				? i18n.t('gitops.commit.applied', { sha: shortCommitSha(state.appliedSha) })
 				: shortCommitSha(state.appliedSha)}
 		</span>

@@ -15,6 +15,7 @@
 		requiredRepoConfirmNames,
 		shortCommitSha,
 		type ApplyGitSyncRequest,
+		type ApplyReason,
 		type SyncPlan
 	} from '$lib/syncs/flow';
 
@@ -79,6 +80,23 @@
 	function setRepoName(name: string, value: string): void {
 		confirmRepoNames = { ...confirmRepoNames, [name]: value };
 		error = null;
+	}
+
+	function reasonText(reason: ApplyReason): string {
+		switch (reason.code) {
+			case 'runPlan':
+				return i18n.t('gitops.apply.reasons.runPlan');
+			case 'conflicts':
+				return i18n.t('gitops.apply.reasons.conflicts');
+			case 'confirmDeletes':
+				return i18n.t('gitops.apply.reasons.confirmDeletes');
+			case 'missingRepoNames':
+				return i18n.t('gitops.apply.reasons.missingRepoNames', {
+					names: (reason.names ?? []).join(', ')
+				});
+			case 'unresolvedRepoWarnings':
+				return i18n.t('gitops.apply.reasons.unresolvedRepoWarnings');
+		}
 	}
 
 	async function submit(): Promise<void> {
@@ -231,10 +249,10 @@
 				</div>
 			{/if}
 
-			{#if !readiness.ready && readiness.reasons.length > 0}
+			{#if !readiness.ready && readiness.reasonCodes.length > 0}
 				<ul class="list-disc space-y-1 pl-5 text-[11px] text-muted-foreground">
-					{#each readiness.reasons as reason (reason)}
-						<li>{reason}</li>
+					{#each readiness.reasonCodes as reason, index (`${reason.code}:${index}`)}
+						<li>{reasonText(reason)}</li>
 					{/each}
 				</ul>
 			{/if}

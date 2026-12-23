@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onDestroy } from 'svelte';
+	import { onDestroy, untrack } from 'svelte';
 	import { toast } from 'svelte-sonner';
 	import CopyIcon from '@lucide/svelte/icons/copy';
 	import ChevronDownIcon from '@lucide/svelte/icons/chevron-down';
@@ -29,6 +29,20 @@
 	let rotating = $state(false);
 	let rotateError = $state<string | null>(null);
 	let secretInfo = $state<WebhookSecretInfo | null>(null);
+	let lastSyncId = '';
+
+	$effect(() => {
+		const id = sync.id;
+		if (id === untrack(() => lastSyncId)) return;
+		lastSyncId = id;
+		untrack(() => {
+			secretInfo = null;
+			rotateError = null;
+			rotateOpen = false;
+			rotating = false;
+			toggling = false;
+		});
+	});
 
 	onDestroy(() => {
 		secretInfo = null;

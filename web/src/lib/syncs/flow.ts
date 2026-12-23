@@ -132,6 +132,18 @@ export interface ApplyConfirmationInput {
 	confirmRepoNames?: Record<string, string> | string[] | null;
 }
 
+export type ApplyReasonCode =
+	| 'runPlan'
+	| 'conflicts'
+	| 'confirmDeletes'
+	| 'missingRepoNames'
+	| 'unresolvedRepoWarnings';
+
+export interface ApplyReason {
+	code: ApplyReasonCode;
+	names?: string[];
+}
+
 export interface ApplyConfirmationState {
 	ready: boolean;
 	blockedByConflicts: boolean;
@@ -142,6 +154,7 @@ export interface ApplyConfirmationState {
 	confirmedRepoNames: string[];
 	missingRepoNames: string[];
 	unresolvedRepoWarnings: boolean;
+	reasonCodes: ApplyReason[];
 	reasons: string[];
 }
 
@@ -515,24 +528,43 @@ export function commitPillState(
 	plan?: SyncPlan | null
 ): CommitPillState {
 	if (!sync) return { kind: 'applied', appliedSha: '' };
-	const appliedSha = (sync.last_commit_sha ?? '').trim();
+	const commitSha = (sync.last_commit_sha ?? '').trim();
 	if (sync.applying) {
 		return {
 			kind: 'applying',
-			appliedSha,
-			applyingSha: (sync.applying_commit_sha ?? '').trim() || appliedSha
+			appliedSha: commitSha,
+			applyingSha: (sync.applying_commit_sha ?? '').trim() || commitSha
 		};
 	}
 	const status = (sync.last_status ?? '').trim().toLowerCase();
-	const remoteHead = (sync.remote_head_sha ?? '').trim();
-	if ((status === 'succeeded' || status === 'noop') && remoteHead && remoteHead !== appliedSha) {
-		return { kind: 'outside_head', appliedSha, remoteHeadSha: remoteHead };
+	const plannedSha = (plan?.commit_sha ?? '').trim();
+
+	// Plan and apply persist LastCommitSHA == RemoteHeadSHA == plan commit.
+	// Pending approval and failed plans are not applied yet: surface the
+	// planned commit explicitly and never label it as applied.
+	if (status === 'pending_approval' || status === 'failed') {
+		const pendingSha = plannedSha || commitSha;
+		if (!pendingSha) return { kind: 'applied', appliedSha: '' };
+		const priorApplied =
+			plannedSha && commitSha && plannedSha !== commitSha ? commitSha : '';
+		return {
+			kind: 'planned',
+			appliedSha: priorApplied,
+			plannedSha: pendingSha
+		};
 	}
-	const planned = (plan?.commit_sha ?? '').trim();
-	if (planned && appliedSha && planned !== appliedSha) {
-		return { kind: 'planned', appliedSha, plannedSha: planned };
+
+	if (status === 'succeeded' || status === 'noop') {
+		const remoteHead = (sync.remote_head_sha ?? '').trim();
+		if (commitSha && remoteHead && remoteHead !== commitSha) {
+			return { kind: 'outside_head', appliedSha: commitSha, remoteHeadSha: remoteHead };
+		}
+		return { kind: 'applied', appliedSha: commitSha };
 	}
-	return { kind: 'applied', appliedSha };
+
+	// idle / unknown: no pending plan is implied; only surface an applied SHA
+	// when the backend actually recorded one.
+	return { kind: 'applied', appliedSha: commitSha };
 }
 
 export function formatDiffValue(value: unknown, secret = false): string {
@@ -600,16 +632,26 @@ export function evaluateApplyConfirmation(
 	const missingRepoNames = requiredRepoNames.filter(
 		(name) => !confirmedRepoNames.includes(name)
 	);
+	const reasonCodes: ApplyReason[] = [];
 	const reasons: string[] = [];
-	if (!plan) reasons.push('Run a plan before applying.');
-	if (blockedByConflicts) reasons.push('Resolve conflict items before applying.');
+	if (!plan) {
+		reasonCodes.push({ code: 'runPlan' });
+		reasons.push('Run a plan before applying.');
+	}
+	if (blockedByConflicts) {
+		reasonCodes.push({ code: 'conflicts' });
+		reasons.push('Resolve conflict items before applying.');
+	}
 	if (deleteConfirmationRequired && !deleteConfirmed) {
+		reasonCodes.push({ code: 'confirmDeletes' });
 		reasons.push('Confirm delete items before applying.');
 	}
 	if (missingRepoNames.length > 0) {
+		reasonCodes.push({ code: 'missingRepoNames', names: [...missingRepoNames] });
 		reasons.push(`Confirm repository name(s): ${missingRepoNames.join(', ')}.`);
 	}
 	if (unresolvedRepoWarnings) {
+		reasonCodes.push({ code: 'unresolvedRepoWarnings' });
 		reasons.push(
 			'Plan reports repository warnings without matching confirmation items; re-run the plan or resolve the warnings before applying.'
 		);
@@ -629,6 +671,7 @@ export function evaluateApplyConfirmation(
 		confirmedRepoNames,
 		missingRepoNames,
 		unresolvedRepoWarnings,
+		reasonCodes,
 		reasons
 	};
 }
