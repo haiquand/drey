@@ -308,7 +308,7 @@ describe('Backups V3 source contracts', () => {
 		expect(backupsPageSource).toContain('backups.list.failedAt');
 		expect(backupsPageSource).toContain('formatScheduleShort');
 		expect(backupsPageSource).toContain('retentionShortSummary');
-		expect(backupsPageSource).toContain('formatExactTooltip');
+		expect(backupsPageSource).toContain('preferences.formatTooltip');
 		expect(backupsPageSource).toContain('href={`/backups/${encodeURIComponent(backup.id)}`}');
 		expect(backupsPageSource).not.toContain('tabindex={0}');
 		expect(backupsPageSource).toContain('resolveBackupDisplayStatus');

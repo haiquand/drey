@@ -24,6 +24,7 @@
 	import {
 		describeError,
 		isPathMissing,
+		previewToggleAction,
 		sourceToCanonicalYaml,
 		type FsTreeEntry,
 		type Source,
@@ -135,6 +136,7 @@
 			});
 		childrenByPath = {};
 		expandedPaths = new Set();
+		treeLoadingPath = null;
 		treeError = null;
 	}
 
@@ -151,13 +153,17 @@
 	async function togglePreview(entry: FileTreeEntry): Promise<void> {
 		const seq = ++previewSeq;
 		const path = canonicalTreePath(entry.path || entry.name);
-		if (expandedPaths.has(path)) {
+		const action = previewToggleAction(path, expandedPaths, childrenByPath);
+		if (action === 'collapse') {
+			// Invalidate any in-flight lazy load so its stale finally cannot own the spinner.
+			treeLoadingPath = null;
 			const next = new Set(expandedPaths);
 			next.delete(path);
 			expandedPaths = next;
 			return;
 		}
-		if (childrenByPath[path] !== undefined) {
+		if (action === 'expand') {
+			treeLoadingPath = null;
 			expandedPaths = new Set([...expandedPaths, path]);
 			return;
 		}
@@ -174,7 +180,7 @@
 		} catch (caught) {
 			if (seq === previewSeq) treeError = describeError(caught);
 		} finally {
-			if (seq === previewSeq) treeLoadingPath = null;
+			if (seq === previewSeq && treeLoadingPath === path) treeLoadingPath = null;
 		}
 	}
 

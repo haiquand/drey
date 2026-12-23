@@ -41,10 +41,13 @@ import {
 	mapSnapshotListItem,
 	mapSnapshotListPage,
 	planRestore,
+	restoreErrorFeedback,
+	SnapshotApiError,
 	resolveSnapshotMetadata,
 	resolveSnapshotRunLogMessage,
 	restoreFeedback,
 	restorePlanErrorCode,
+	sanitizeRestoreDetail,
 	restoreTargetError,
 	restoreTargetErrorCode,
 	snapshotBackupConfigHref,
@@ -508,6 +511,55 @@ describe('restore planning', () => {
 			'removed 2 locks'
 		);
 		expect(unlockFeedback({ status: 'ok', exit_code: 0 })).not.toContain('undefined');
+	});
+});
+
+describe('restore error feedback (#169)', () => {
+	const translate = (key: string, params?: Record<string, string | number>) => {
+		const templates: Record<string, string> = {
+			'snapshots.restore.failed': 'Could not start the restore task.',
+			'snapshots.restore.errors.sessionExpired': 'session expired',
+			'snapshots.restore.errors.notFound': 'not found',
+			'snapshots.restore.errors.serverError': 'server error HTTP {status}',
+			'snapshots.restore.errors.conflict': 'conflict',
+			'snapshots.restore.errors.rateLimited': 'rate limited',
+			'snapshots.restore.errors.forbidden': 'forbidden',
+			'snapshots.restore.errors.unavailable': 'unavailable'
+		};
+		let value = templates[key] ?? key;
+		if (params) {
+			for (const [name, replacement] of Object.entries(params)) {
+				value = value.replace(`{${name}}`, String(replacement));
+			}
+		}
+		return value;
+	};
+
+	it('maps known statuses to localized messages and preserves sanitized server detail otherwise', () => {
+		expect(restoreErrorFeedback(new SnapshotApiError('x', 401), translate as never)).toBe(
+			'session expired'
+		);
+		expect(restoreErrorFeedback(new SnapshotApiError('x', 404), translate as never)).toBe(
+			'not found'
+		);
+		expect(restoreErrorFeedback(new SnapshotApiError('x', 500), translate as never)).toBe(
+			'server error HTTP 500'
+		);
+		const badRequest = restoreErrorFeedback(
+			new SnapshotApiError('target\n must be absolute\u0000', 400),
+			translate as never
+		);
+		expect(badRequest).toBe('Could not start the restore task.: target must be absolute');
+		const plain = restoreErrorFeedback(new Error('disk full'), translate as never);
+		expect(plain).toContain('disk full');
+	});
+
+	it('sanitizes and truncates detail strings', () => {
+		expect(sanitizeRestoreDetail('  a\n\tb  ')).toBe('a b');
+		const truncated = sanitizeRestoreDetail('x'.repeat(300));
+		expect(truncated.length).toBeLessThanOrEqual(240);
+		expect(truncated.endsWith('…')).toBe(true);
+		expect(restoreDialogSource).toContain('restoreErrorFeedback');
 	});
 });
 

@@ -98,6 +98,8 @@
 	let manualPath = $state('');
 	let manualPathError = $state<string | null>(null);
 	let localError = $state<string | null>(null);
+	let pathsTouched = $state(false);
+	let saveAttempted = $state(false);
 
 	let allowLeave = false;
 	let leaveDialogOpen = $state(false);
@@ -166,6 +168,8 @@
 				source = loaded;
 				draft = sourceToDraft(loaded);
 				initial = cloneSourceDraft(draft);
+				pathsTouched = false;
+				saveAttempted = false;
 				excludesText = excludesToText(draft.excludes);
 				missingPaths = [...(loaded.missing_paths ?? [])];
 				usedBy = backups.filter((backup) => backup.source_id === loaded.id);
@@ -173,6 +177,8 @@
 				source = null;
 				draft = emptySourceDraft();
 				initial = cloneSourceDraft(draft);
+				pathsTouched = false;
+				saveAttempted = false;
 				excludesText = '';
 				missingPaths = [];
 				usedBy = [];
@@ -247,6 +253,7 @@
 
 	function handleSelect(entry: FileTreeEntry, path: string, checked: boolean): void {
 		if (!editable) return;
+		pathsTouched = true;
 		const options = treeSelectionOptions(rootPath, truncatedPaths);
 		draft.paths = checked
 			? selectTreePath(draft.paths, path, childrenByPath, options)
@@ -256,6 +263,7 @@
 
 	function removePath(path: string): void {
 		if (!editable) return;
+		pathsTouched = true;
 		draft.paths = unselectTreePath(
 			draft.paths,
 			path,
@@ -289,6 +297,7 @@
 
 	function addManualPath(): void {
 		if (!editable) return;
+		pathsTouched = true;
 		const candidate = manualPath.trim();
 		if (!candidate) return;
 		const code = sourcePathErrorCode(candidate);
@@ -398,6 +407,7 @@
 	}
 
 	async function save(): Promise<void> {
+		saveAttempted = true;
 		if (!canSave) return;
 		saving = true;
 		localError = null;
@@ -628,7 +638,7 @@
 							{#if manualPathError}
 								<p class="px-2 text-[11px] text-rose-600 dark:text-rose-400">{manualPathError}</p>
 							{/if}
-							{#if validation.pathsError}
+							{#if validation.pathsError && (mode === 'config' || pathsTouched || saveAttempted)}
 								<p class="px-2 text-[11px] text-rose-600 dark:text-rose-400">
 									{pathErrorText(validation.pathsErrorCode, validation.pathsErrorPath) ||
 										validation.pathsError}

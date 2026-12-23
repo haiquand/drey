@@ -6,6 +6,8 @@
  * without touching any page or component.
  */
 
+import type { MessageKey } from '$lib/i18n/en';
+
 export type SnapshotOrigin = 'drey' | 'external';
 
 export interface SnapshotListItem {
@@ -417,6 +419,53 @@ export function planRestore(draft: RestoreDraft): RestorePlanning {
 			summary: `Entire snapshot → ${target}`
 		}
 	};
+}
+
+export function sanitizeRestoreDetail(raw: unknown): string {
+	if (typeof raw !== 'string') return '';
+	const cleaned = raw
+		.replace(/[\u0000-\u001f\u007f]+/g, ' ')
+		.replace(/\s+/g, ' ')
+		.trim();
+	if (!cleaned) return '';
+	return cleaned.length > 240 ? `${cleaned.slice(0, 237)}…` : cleaned;
+}
+
+export function restoreErrorFeedback(
+	error: unknown,
+	translate: (key: MessageKey, params?: Record<string, string | number>) => string
+): string {
+	const status = error instanceof SnapshotApiError ? error.status : 0;
+	const detail = sanitizeRestoreDetail(
+		error instanceof Error
+			? error.message
+			: error && typeof error === 'object'
+				? ((error as { detail?: unknown; message?: unknown }).detail ??
+					(error as { message?: unknown }).message)
+				: error
+	);
+	switch (status) {
+		case 401:
+			return translate('snapshots.restore.errors.sessionExpired');
+		case 403:
+			return translate('snapshots.restore.errors.forbidden');
+		case 404:
+			return translate('snapshots.restore.errors.notFound');
+		case 409:
+			return translate('snapshots.restore.errors.conflict');
+		case 429:
+			return translate('snapshots.restore.errors.rateLimited');
+		case 503:
+			return translate('snapshots.restore.errors.unavailable');
+		default:
+			if (status >= 500) {
+				return translate('snapshots.restore.errors.serverError', { status });
+			}
+			if (!detail || /^Request failed with HTTP \d+\.$/.test(detail)) {
+				return translate('snapshots.restore.failed');
+			}
+			return `${translate('snapshots.restore.failed')}: ${detail}`;
+	}
 }
 
 export function restoreFeedback(run: Pick<SnapshotRunSummary, 'id' | 'status'>): string {

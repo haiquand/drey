@@ -5,6 +5,7 @@
 	import Dialog from '$lib/components/Dialog.svelte';
 	import Input from '$lib/components/Input.svelte';
 	import type { JobStepRun } from '$lib/jobs/flow';
+	import { preferences } from '$lib/preferences.svelte';
 
 	interface Props {
 		open?: boolean;
@@ -72,7 +73,7 @@
 
 		{#if step?.approval_deadline}
 			<p class="text-xs text-slate-500 dark:text-slate-400">
-				Approval deadline: {new Date(step.approval_deadline).toLocaleString()}
+				Approval deadline: {preferences.formatTimestamp(step.approval_deadline)}
 			</p>
 		{/if}
 

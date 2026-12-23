@@ -5,6 +5,7 @@
 	import Button from '$lib/components/Button.svelte';
 	import Card from '$lib/components/Card.svelte';
 	import { createOverviewApi } from '$lib/overview/client';
+	import { preferences } from '$lib/preferences.svelte';
 	import {
 		createOverviewState,
 		loadOverview,
@@ -22,24 +23,14 @@
 		{
 			label: 'Pending Syncs',
 			value: overview.stats.pendingSyncCount,
-			href: '/syncs',
+			href: '/gitops',
 			highlight: overview.stats.pendingSyncCount > 0
 		}
 	]);
 
-	const issueTimeFormatter = new Intl.DateTimeFormat(undefined, {
-		dateStyle: 'medium',
-		timeStyle: 'short'
-	});
-
 	onMount(() => {
 		void loadOverview(overview, api);
 	});
-
-	function formatIssueTime(value: string): string {
-		const date = new Date(value);
-		return Number.isNaN(date.getTime()) ? value : issueTimeFormatter.format(date);
-	}
 
 	function extraIssueMessage(issue: { message: string; warnings: string[] }): string {
 		let remainder = issue.message;
@@ -161,7 +152,7 @@
 									<p class="mt-1 break-words text-xs text-slate-600 dark:text-slate-300">{issue.message}</p>
 								{/if}
 								<p class="mt-1 text-xs text-slate-500 dark:text-slate-400">
-									{formatIssueTime(issue.timestamp)} · Open run →
+									{preferences.formatTimestamp(issue.timestamp)} · Open run →
 								</p>
 							</a>
 						</li>
