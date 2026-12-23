@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -53,6 +54,10 @@ func (stubRestic) Snapshots(context.Context, core.Repository, core.SnapshotsOpti
 
 func (stubRestic) Backup(context.Context, core.Repository, core.BackupOptions) (*core.BackupResult, error) {
 	return &core.BackupResult{}, nil
+}
+
+func (stubRestic) KeyPasswd(context.Context, core.Repository, core.KeyPasswdOptions) (*core.KeyPasswdResult, error) {
+	return &core.KeyPasswdResult{}, nil
 }
 
 func TestLoadConfigDefaults(t *testing.T) {
@@ -476,7 +481,7 @@ func TestRunShutsDownGracefully(t *testing.T) {
 	}
 }
 
-func TestNewHandlerProtectsAPIPrefixWithAdminToken(t *testing.T) {
+func TestNewHandlerProtectsAPIPrefixWithOwnerAuth(t *testing.T) {
 	ctx := context.Background()
 	key, err := secret.NewKey([]byte(strings.Repeat("t", secret.KeySize)))
 	if err != nil {
@@ -501,24 +506,40 @@ func TestNewHandlerProtectsAPIPrefixWithAdminToken(t *testing.T) {
 		t.Fatalf("restserver.New() error = %v", err)
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	const adminToken = "cmd-server-admin-token-0123456789"
 
-	handler, _, err := newHandler(st, runner, bus, restHandler, adminToken, logger)
+	handler, _, err := newHandler(st, runner, bus, restHandler, "", logger)
 	if err != nil {
 		t.Fatalf("newHandler() error = %v", err)
 	}
 	server := httptest.NewServer(handler)
 	defer server.Close()
 
-	do := func(path, token string) int {
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatalf("cookiejar.New() error = %v", err)
+	}
+	authedClient := &http.Client{Jar: jar}
+	setupReq, err := http.NewRequest(http.MethodPost, server.URL+"/api/v1/auth/setup",
+		strings.NewReader(`{"username":"owner","password":"owner-password-123"}`))
+	if err != nil {
+		t.Fatalf("NewRequest(setup): %v", err)
+	}
+	setupReq.Header.Set("Content-Type", "application/json")
+	setupResp, err := authedClient.Do(setupReq)
+	if err != nil {
+		t.Fatalf("POST /api/v1/auth/setup: %v", err)
+	}
+	setupResp.Body.Close()
+	if setupResp.StatusCode != http.StatusOK {
+		t.Fatalf("setup status = %d, want 200", setupResp.StatusCode)
+	}
+
+	do := func(client *http.Client, path string) int {
 		req, err := http.NewRequest(http.MethodGet, server.URL+path, nil)
 		if err != nil {
 			t.Fatalf("NewRequest(%s): %v", path, err)
 		}
-		if token != "" {
-			req.Header.Set("Authorization", "Bearer "+token)
-		}
-		response, err := http.DefaultClient.Do(req)
+		response, err := client.Do(req)
 		if err != nil {
 			t.Fatalf("GET %s: %v", path, err)
 		}
@@ -526,17 +547,17 @@ func TestNewHandlerProtectsAPIPrefixWithAdminToken(t *testing.T) {
 		return response.StatusCode
 	}
 
-	if got := do("/api/v1/version", ""); got != http.StatusUnauthorized {
+	if got := do(http.DefaultClient, "/api/v1/version"); got != http.StatusUnauthorized {
 		t.Fatalf("unauthenticated API status = %d, want 401", got)
 	}
-	if got := do("/api/v1/version", adminToken); got != http.StatusOK {
+	if got := do(authedClient, "/api/v1/version"); got != http.StatusOK {
 		t.Fatalf("authenticated API status = %d, want 200", got)
 	}
-	if got := do("/healthz", ""); got != http.StatusOK {
+	if got := do(http.DefaultClient, "/healthz"); got != http.StatusOK {
 		t.Fatalf("healthz status = %d, want 200 (health stays unauthenticated)", got)
 	}
 	// The restic REST backend keeps its own RepoToken Basic Auth.
-	if got := do("/rest/example/config", adminToken); got != http.StatusUnauthorized {
+	if got := do(authedClient, "/rest/example/config"); got != http.StatusUnauthorized {
 		t.Fatalf("rest status = %d, want 401 (rest auth is independent)", got)
 	}
 }
@@ -612,7 +633,6 @@ func TestRunStartupRecoveryExposedInState(t *testing.T) {
 		t.Fatalf("st.Close() error = %v", err)
 	}
 
-	const adminToken = "boot-recovery-admin-token-0123456789"
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
@@ -621,7 +641,6 @@ func TestRunStartupRecoveryExposedInState(t *testing.T) {
 	done := make(chan error, 1)
 	env := envMap(map[string]string{
 		secret.EnvMasterKey: testMasterKeyHex(),
-		api.EnvAdminToken:   adminToken,
 		"DREY_LISTEN":       "127.0.0.1:0",
 		"DREY_DATA_DIR":     dataDir,
 		"DREY_DB_PATH":      dbPath,
@@ -643,6 +662,35 @@ func TestRunStartupRecoveryExposedInState(t *testing.T) {
 
 	baseURL := "http://" + addr
 
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatalf("cookiejar.New() error = %v", err)
+	}
+	authedClient := &http.Client{Jar: jar}
+	setupReq, err := http.NewRequest(http.MethodPost, baseURL+"/api/v1/auth/setup",
+		strings.NewReader(`{"username":"owner","password":"owner-password-123"}`))
+	if err != nil {
+		t.Fatalf("NewRequest(setup) error = %v", err)
+	}
+	setupReq.Header.Set("Content-Type", "application/json")
+	setupResp, err := authedClient.Do(setupReq)
+	if err != nil {
+		t.Fatalf("POST /api/v1/auth/setup error = %v", err)
+	}
+	setupResp.Body.Close()
+	if setupResp.StatusCode != http.StatusOK {
+		t.Fatalf("setup status = %d, want 200", setupResp.StatusCode)
+	}
+	var sessionToken string
+	for _, cookie := range jar.Cookies(setupReq.URL) {
+		if cookie.Name == api.SessionCookieName {
+			sessionToken = cookie.Value
+		}
+	}
+	if sessionToken == "" {
+		t.Fatal("owner setup did not store a session cookie")
+	}
+
 	// Unauthenticated request to /api/v1/state must be rejected.
 	unauthedResp, err := http.Get(baseURL + "/api/v1/state")
 	if err != nil {
@@ -658,8 +706,7 @@ func TestRunStartupRecoveryExposedInState(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewRequest() error = %v", err)
 	}
-	req.Header.Set("Authorization", "Bearer "+adminToken)
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := authedClient.Do(req)
 	if err != nil {
 		t.Fatalf("GET /api/v1/state error = %v", err)
 	}
@@ -673,7 +720,7 @@ func TestRunStartupRecoveryExposedInState(t *testing.T) {
 	}
 
 	raw := string(rawBytes)
-	if strings.Contains(raw, repoPassword) || strings.Contains(raw, adminToken) {
+	if strings.Contains(raw, repoPassword) || strings.Contains(raw, sessionToken) {
 		t.Fatalf("state response leaked a secret")
 	}
 

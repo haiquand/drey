@@ -14,9 +14,14 @@ const (
 	// warning. Logs are still stored in full, never truncated.
 	RunLogSizeWarnThreshold = 262144
 	// DefaultNoSnapshotRunLogRetention is how many logs are kept for terminal
-	// runs that have no snapshot_id (including completed check/forget runs),
-	// grouped per backup_id.
+	// non-maintenance runs that have no snapshot_id, grouped per backup_id.
 	DefaultNoSnapshotRunLogRetention = 20
+	// DefaultMaintenanceRunLogRetention is how many maintenance-type run logs
+	// (check/forget/unlock) are kept per repository.
+	DefaultMaintenanceRunLogRetention = 50
+	// RunLogProtectionWindow protects recent run logs from cleanup even when
+	// they appear stale relative to a snapshot listing.
+	RunLogProtectionWindow = 10 * time.Minute
 )
 
 const runLogColumns = `run_id, content, size_bytes, created_at`
@@ -137,14 +142,15 @@ func (s *Store) ListRunLogs(ctx context.Context, limit int) ([]RunLog, error) {
 }
 
 // CleanupRunLogsForRepo removes stale run logs for a repository:
-//   - successful runs whose snapshot_id is not in liveSnapshotIDs, and
-//   - logs of terminal runs without a snapshot_id (completed, warnings,
-//     failed, interrupted or canceled) beyond the newest keepNoSnapshot entries
-//     per backup_id. Counting every terminal no-snapshot run bounds completed
-//     operations such as forget/check while preserving recent debugging logs.
-//     In-flight running runs are left untouched.
+//   - successful runs whose snapshot_id is not in liveSnapshotIDs,
+//   - maintenance-type runs (check/forget/unlock) without a snapshot_id beyond
+//     the latest DefaultMaintenanceRunLogRetention per repo_id, and
+//   - other terminal no-snapshot runs beyond the newest keepNoSnapshot entries
+//     per backup_id.
 //
-// It returns the number of deleted log rows.
+// Every run/log newer than RunLogProtectionWindow is protected and never
+// deleted, regardless of the live snapshot list. In-flight running runs are
+// left untouched. It returns the number of deleted log rows.
 func (s *Store) CleanupRunLogsForRepo(ctx context.Context, repoID string, liveSnapshotIDs []string, keepNoSnapshot int) (int64, error) {
 	repoID = strings.TrimSpace(repoID)
 	if repoID == "" {
@@ -159,10 +165,12 @@ func (s *Store) CleanupRunLogsForRepo(ctx context.Context, repoID string, liveSn
 			live[trimmed] = struct{}{}
 		}
 	}
+	cutoffMillis := s.nowMillis() - RunLogProtectionWindow.Milliseconds()
+	cutoffText := formatTextTimestamp(toTime(cutoffMillis))
 
 	var deleted int64
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
-		rows, err := tx.QueryContext(ctx, `SELECT rl.run_id, COALESCE(r.backup_id, ''), r.status, r.snapshot_id, r.started_at, r.id
+		rows, err := tx.QueryContext(ctx, `SELECT rl.run_id, COALESCE(r.backup_id, ''), r.operation, r.status, r.snapshot_id, r.started_at, r.finished_at, rl.created_at
 			FROM run_logs rl
 			JOIN runs r ON r.id = rl.run_id
 			WHERE r.repo_id = ?
@@ -172,18 +180,29 @@ func (s *Store) CleanupRunLogsForRepo(ctx context.Context, repoID string, liveSn
 		}
 		var ids []string
 		noSnapshotCounts := make(map[string]int)
+		maintenanceCount := 0
 		for rows.Next() {
 			var (
-				logRunID, backupID, snapshotID, runID string
-				status                                string
-				startedAt                             int64
+				logRunID, backupID, operation, snapshotID string
+				status                                    string
+				startedAt                                 int64
+				finishedAt                                sql.NullInt64
+				logCreatedAt                              string
 			)
-			if err := rows.Scan(&logRunID, &backupID, &status, &snapshotID, &startedAt, &runID); err != nil {
+			if err := rows.Scan(&logRunID, &backupID, &operation, &status, &snapshotID, &startedAt, &finishedAt, &logCreatedAt); err != nil {
 				_ = rows.Close()
 				return fmt.Errorf("store: scan run log cleanup candidate: %w", err)
 			}
+			// Never delete logs for runs or log rows inside the protection
+			// window, including any unparseable timestamp (fail closed). They
+			// still count toward retention so protected recent entries do not
+			// extend the kept set beyond the cap.
+			protected := startedAt >= cutoffMillis || (finishedAt.Valid && finishedAt.Int64 >= cutoffMillis)
+			if _, err := parseTextTimestamp("run log", "created_at", logCreatedAt); err != nil || logCreatedAt >= cutoffText {
+				protected = true
+			}
 			if strings.TrimSpace(snapshotID) != "" {
-				if isSuccessfulRunStatus(status) {
+				if !protected && isSuccessfulRunStatus(status) {
 					if _, ok := live[strings.TrimSpace(snapshotID)]; !ok {
 						ids = append(ids, logRunID)
 					}
@@ -191,8 +210,15 @@ func (s *Store) CleanupRunLogsForRepo(ctx context.Context, repoID string, liveSn
 				continue
 			}
 			if isRetainedNoSnapshotStatus(status) {
+				if isMaintenanceRunOperation(operation) {
+					maintenanceCount++
+					if !protected && maintenanceCount > DefaultMaintenanceRunLogRetention {
+						ids = append(ids, logRunID)
+					}
+					continue
+				}
 				noSnapshotCounts[backupID]++
-				if noSnapshotCounts[backupID] > keepNoSnapshot {
+				if !protected && noSnapshotCounts[backupID] > keepNoSnapshot {
 					ids = append(ids, logRunID)
 				}
 			}
@@ -221,6 +247,15 @@ func (s *Store) CleanupRunLogsForRepo(ctx context.Context, repoID string, liveSn
 		return 0, err
 	}
 	return deleted, nil
+}
+
+func isMaintenanceRunOperation(operation string) bool {
+	switch strings.ToLower(strings.TrimSpace(operation)) {
+	case "check", "forget", "unlock", "prune", "restore", "snapshots", "verify_existing", "ls", "dump":
+		return true
+	default:
+		return false
+	}
 }
 
 // CleanupRunLogs is an alias for CleanupRunLogsForRepo using the default

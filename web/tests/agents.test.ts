@@ -474,6 +474,9 @@ describe('remote backup payload mapping', () => {
 			excludes: [],
 			tags: [],
 			retention: {},
+			last_run_status: 'never_run',
+			last_snapshot_id: '',
+			last_snapshot_size: 0,
 			created_at: CREATED_AT,
 			updated_at: CREATED_AT
 		} satisfies Backup;

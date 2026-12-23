@@ -291,3 +291,72 @@ func backupNames(backups []Backup) []string {
 	}
 	return names
 }
+
+func TestFinishRunSummarySizeGateAndStartedAtGuard(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	repo := createTestRepo(t, s, "summary-guard-repo")
+	backup := createTestBackup(t, s, repo, "summary-guard-backup")
+	t1 := time.Date(2026, 10, 1, 10, 0, 0, 0, time.UTC)
+	t0 := t1.Add(-time.Hour)
+
+	newer, err := s.CreateRun(ctx, CreateRunParams{RepoID: repo.ID, BackupID: &backup.ID, Operation: "backup", StartedAt: t1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.FinishRun(ctx, newer.ID, FinishRunParams{
+		Status: RunStatusCompleted, SnapshotID: "snap-newer",
+		Summary: []byte(`{"restic":{"total_bytes_processed":2048}}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// A run with no snapshot must never cache a nonzero snapshot size.
+	failed, err := s.CreateRun(ctx, CreateRunParams{RepoID: repo.ID, BackupID: &backup.ID, Operation: "backup", StartedAt: t1.Add(time.Minute)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.FinishRun(ctx, failed.ID, FinishRunParams{
+		Status:  RunStatusFailed,
+		Summary: []byte(`{"restic":{"total_bytes_processed":999}}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := s.GetBackup(ctx, backup.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.LastRunID != failed.ID || stored.LastSnapshotID != "" || stored.LastSnapshotSize != 0 {
+		t.Fatalf("failed run summary = %+v, want empty snapshot and zero size", stored)
+	}
+
+	// Reset the backup summary to the newer successful run, then finish an
+	// older-started run late: the newer summary must not be clobbered.
+	successful, err := s.CreateRun(ctx, CreateRunParams{RepoID: repo.ID, BackupID: &backup.ID, Operation: "backup", StartedAt: t1.Add(2 * time.Minute)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.FinishRun(ctx, successful.ID, FinishRunParams{
+		Status: RunStatusCompleted, SnapshotID: "snap-latest",
+		Summary: []byte(`{"restic":{"total_bytes_processed":4096}}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	older, err := s.CreateRun(ctx, CreateRunParams{RepoID: repo.ID, BackupID: &backup.ID, Operation: "backup", StartedAt: t0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.FinishRun(ctx, older.ID, FinishRunParams{
+		Status: RunStatusCompleted, SnapshotID: "snap-older",
+		Summary: []byte(`{"restic":{"total_bytes_processed":123}}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	stored, err = s.GetBackup(ctx, backup.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.LastRunID != successful.ID || stored.LastSnapshotID != "snap-latest" ||
+		stored.LastSnapshotSize != 4096 || stored.LastRunAt == nil || !stored.LastRunAt.Equal(t1.Add(2*time.Minute)) {
+		t.Fatalf("older run clobbered backup summary: %+v", stored)
+	}
+}

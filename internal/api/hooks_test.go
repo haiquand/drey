@@ -51,6 +51,7 @@ func TestStatelessHookTestEndpointDispatchesAndPersistsNothing(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	dispatcher := hooks.NewDispatcher(nil,
 		hooks.WithHTTPClient(server.Client()),
+		hooks.WithAllowedHosts(hooks.AllowedHostsLoopback),
 		hooks.WithTimeout(2*time.Second),
 		hooks.WithLogger(logger),
 	)
@@ -120,6 +121,7 @@ func TestStatelessHookTestEndpointValidationAndSecretRedaction(t *testing.T) {
 	defer server.Close()
 	dispatcher := hooks.NewDispatcher(nil,
 		hooks.WithHTTPClient(server.Client()),
+		hooks.WithAllowedHosts(hooks.AllowedHostsLoopback),
 		hooks.WithTimeout(2*time.Second),
 		hooks.WithLogger(logger),
 	)

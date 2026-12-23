@@ -647,6 +647,52 @@ func (ApprovalActionSpec) RenderParams(ctx context.Context, step ResolvedStep, r
 	return out, nil
 }
 
+// HTTPActionSpec implements inline HTTP hook nodes attached to job steps.
+type HTTPActionSpec struct{}
+
+// HTTPActionName is the name of the inline HTTP action.
+const HTTPActionName = "http"
+
+func (HTTPActionSpec) Name() string { return HTTPActionName }
+
+func (HTTPActionSpec) ValidateParams(with map[string]any) error {
+	for key := range with {
+		if key != "http" {
+			return fmt.Errorf("%w: action http has unknown with field %q", ErrInvalidDefinition, key)
+		}
+	}
+	raw, ok := with["http"]
+	if !ok {
+		return fmt.Errorf("%w: action http requires with.http inline definition", ErrInvalidDefinition)
+	}
+	if _, err := parseHookHTTP(raw, "with.http"); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (HTTPActionSpec) ResolveParams(ctx context.Context, with map[string]any, r Resolver) (ResolvedStep, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := (HTTPActionSpec{}).ValidateParams(with); err != nil {
+		return ResolvedStep{}, err
+	}
+	params := cloneAnyMap(with)
+	return ResolvedStep{Action: ActionHTTP, With: params, Params: params}, nil
+}
+
+func (HTTPActionSpec) RenderParams(ctx context.Context, step ResolvedStep, r ReverseResolver) (map[string]any, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	params := step.ResolvedParams()
+	if err := (HTTPActionSpec{}).ValidateParams(params); err != nil {
+		return nil, err
+	}
+	return cloneAnyMap(params), nil
+}
+
 // Registry is a small name-indexed catalog of ActionSpec implementations.
 type Registry struct {
 	mu    sync.RWMutex
@@ -666,6 +712,7 @@ func DefaultRegistry() *Registry {
 	_ = r.Register(CheckActionSpec{})
 	_ = r.Register(ForgetActionSpec{})
 	_ = r.Register(ApprovalActionSpec{})
+	_ = r.Register(HTTPActionSpec{})
 	return r
 }
 

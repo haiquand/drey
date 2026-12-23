@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -22,7 +23,8 @@ const (
 	// DefaultMaxConcurrent bounds how many hook requests are in flight at once.
 	DefaultMaxConcurrent = 8
 	// maxResponseDrain bounds how much of a hook response body is read and
-	// discarded; response bodies are never logged or returned.
+	// discarded (4096 bytes plus one byte to detect truncation); response
+	// bodies are never logged or returned.
 	maxResponseDrain = 4 << 10
 )
 
@@ -67,8 +69,10 @@ func (e Event) Failed() bool { return e.Err != nil }
 // Option customises a Dispatcher.
 type Option func(*Dispatcher)
 
-// WithHTTPClient injects the HTTP client used for deliveries. The dispatcher
-// refuses redirects unless the supplied client overrides CheckRedirect.
+// WithHTTPClient injects the HTTP client used for deliveries. CheckRedirect is
+// always replaced with a redirect-refusing policy, and custom non-
+// *http.Transport RoundTrippers fail closed rather than bypassing the
+// Dialer.Control egress checks.
 func WithHTTPClient(client *http.Client) Option {
 	return func(d *Dispatcher) { d.client = client }
 }
@@ -95,6 +99,14 @@ func WithMaxConcurrent(limit int) Option {
 	return func(d *Dispatcher) { d.maxConcurrent = limit }
 }
 
+// WithAllowedHosts overrides the hook egress policy (default external).
+func WithAllowedHosts(mode AllowedHosts) Option {
+	return func(d *Dispatcher) {
+		d.allowedHosts = normalizeAllowedHosts(mode)
+		d.hostsExplicit = true
+	}
+}
+
 // Dispatcher delivers lifecycle hooks asynchronously.
 //
 // Dispatch never blocks on the network and never returns delivery errors:
@@ -107,6 +119,8 @@ type Dispatcher struct {
 	logger        *slog.Logger
 	sink          func(Event)
 	maxConcurrent int
+	allowedHosts  AllowedHosts
+	hostsExplicit bool
 	sem           chan struct{}
 	now           func() time.Time
 
@@ -128,6 +142,7 @@ func NewDispatcher(st Store, opts ...Option) *Dispatcher {
 		timeout:       DefaultTimeout,
 		logger:        slog.Default(),
 		maxConcurrent: DefaultMaxConcurrent,
+		allowedHosts:  AllowedHostsExternal,
 		now:           time.Now,
 		baseCtx:       baseCtx,
 		cancel:        cancel,
@@ -147,28 +162,84 @@ func NewDispatcher(st Store, opts ...Option) *Dispatcher {
 	if d.now == nil {
 		d.now = time.Now
 	}
+	if !d.hostsExplicit {
+		mode, ok := AllowedHostsFromEnv(os.Getenv)
+		d.allowedHosts = mode
+		if !ok {
+			d.logger.Warn("unrecognized hook allowed-hosts policy; failing closed to external",
+				"env", EnvAllowedHosts, "fallback", string(AllowedHostsExternal))
+		}
+	}
 	d.sem = make(chan struct{}, d.maxConcurrent)
 	d.cond = sync.NewCond(&d.mu)
-	d.client = newHTTPClient(d.client)
+	d.allowedHosts = normalizeAllowedHosts(d.allowedHosts)
+	d.client = newHTTPClient(d.client, d.allowedHosts)
 	return d
 }
 
-// newHTTPClient clones the supplied client (or starts from a fresh one) and
-// refuses redirects by default so a sealed secret header is never forwarded to
-// an unexpected host.
-func newHTTPClient(base *http.Client) *http.Client {
+// AllowedHosts returns the effective egress policy of the dispatcher.
+func (d *Dispatcher) AllowedHosts() AllowedHosts {
+	if d == nil {
+		return AllowedHostsExternal
+	}
+	return normalizeAllowedHosts(d.allowedHosts)
+}
+
+// newHTTPClient clones the supplied client (or starts from a fresh one),
+// refuses redirects unconditionally so a sealed secret header is never
+// forwarded to an unexpected host, and installs a hardened transport whose
+// net.Dialer.Control validates every resolved IP at dial time.
+func newHTTPClient(base *http.Client, mode AllowedHosts) *http.Client {
 	if base == nil {
 		base = &http.Client{}
 	} else {
 		cloned := *base
 		base = &cloned
 	}
-	if base.CheckRedirect == nil {
-		base.CheckRedirect = func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		}
+	base.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return ErrRedirectBlocked
 	}
+	base.Transport = newHardenedTransport(base.Transport, normalizeAllowedHosts(mode))
 	return base
+}
+
+type rejectingRoundTripper struct{}
+
+func (rejectingRoundTripper) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, fmt.Errorf("%w: custom HTTP transport is not allowed", ErrBlockedHost)
+}
+
+// newHardenedTransport returns a transport whose Dialer validates each resolved
+// IP via net.Dialer.Control. Proxies are disabled so the checked address is
+// always the destination rather than an intermediary that could reach internal
+// hosts on the caller's behalf. TLS dial hooks are cleared before installing the
+// checked DialContext, and custom non-*http.Transport RoundTrippers fail closed
+// instead of bypassing the egress policy.
+func newHardenedTransport(base http.RoundTripper, mode AllowedHosts) http.RoundTripper {
+	var transport *http.Transport
+	switch typed := base.(type) {
+	case nil:
+		if defaultTransport, ok := http.DefaultTransport.(*http.Transport); ok {
+			transport = defaultTransport.Clone()
+		} else {
+			transport = &http.Transport{}
+		}
+	case *http.Transport:
+		transport = typed.Clone()
+	default:
+		return rejectingRoundTripper{}
+	}
+	transport.Proxy = nil
+	transport.Dial = nil
+	transport.DialTLS = nil
+	transport.DialTLSContext = nil
+	dialer := &net.Dialer{
+		Timeout:   30 * time.Second,
+		KeepAlive: 30 * time.Second,
+		Control:   dialControl(mode),
+	}
+	transport.DialContext = dialer.DialContext
+	return transport
 }
 
 // Dispatch asynchronously delivers payload to every hook id bound to trigger.
@@ -283,6 +354,70 @@ func (d *Dispatcher) deliver(ctx context.Context, hookID string, trigger Trigger
 	d.record(event)
 }
 
+// DispatchConfig asynchronously delivers payload to an inline hook config.
+// The config is validated before any goroutine is spawned and the optional
+// secret is only held transiently for request construction. Delivery failures
+// are audited, never returned to the caller and never block job execution.
+func (d *Dispatcher) DispatchConfig(ctx context.Context, trigger Trigger, name string, cfg Config, secret []byte, payload Payload) error {
+	if !trigger.Valid() {
+		return fmt.Errorf("%w: %q", ErrInvalidTrigger, string(trigger))
+	}
+	normalized, err := cfg.Validate()
+	if err != nil {
+		return err
+	}
+	name = strings.TrimSpace(name)
+	if name == "" {
+		name = "inline"
+	}
+	d.mu.Lock()
+	if d.closed {
+		d.mu.Unlock()
+		return ErrClosed
+	}
+	d.inflight++
+	d.mu.Unlock()
+	go func() {
+		defer d.deliveryDone()
+		deliveryCtx, cancel := d.detach(ctx)
+		defer cancel()
+		d.deliverConfig(deliveryCtx, trigger, name, normalized, secret, payload)
+	}()
+	return nil
+}
+
+func (d *Dispatcher) deliverConfig(ctx context.Context, trigger Trigger, name string, cfg Config, secret []byte, payload Payload) {
+	start := d.now()
+	event := Event{
+		Time:     start,
+		HookID:   "inline",
+		HookName: name,
+		Trigger:  trigger,
+		RunID:    payload.RunID,
+		Status:   payload.Status,
+	}
+	result, err := d.send(ctx, cfg, payload, secret)
+	event.StatusCode = result.StatusCode
+	event.Duration = result.Duration
+	event.Err = err
+	event.TimedOut = errors.Is(err, ErrTimeout)
+	d.record(event)
+}
+
+// SendConfig performs a synchronous inline hook delivery (used by inline http
+// job steps) through the same hardened SSRF transport, timeout and concurrency
+// limits as stored hook deliveries.
+func (d *Dispatcher) SendConfig(ctx context.Context, cfg Config, secret []byte, payload Payload) (Result, error) {
+	normalized, err := cfg.Validate()
+	if err != nil {
+		return Result{}, err
+	}
+	if ctx == nil {
+		ctx = d.baseCtx
+	}
+	return d.send(ctx, normalized, payload, secret)
+}
+
 // TestHook performs a synchronous delivery for POST /api/v1/hooks/{id}/test. It
 // returns the HTTP status code (even for non-2xx) and a bounded, sanitised
 // error. The hook secret is decrypted and injected, but it is never echoed back
@@ -356,15 +491,25 @@ func (d *Dispatcher) send(ctx context.Context, cfg Config, payload Payload, secr
 		return Result{Duration: d.now().Sub(start)}, classifyError(err, cfg)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	// Read a small, bounded amount so the connection can be reused, then throw
-	// the body away: it is never logged or returned.
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxResponseDrain))
+	// Read at most maxResponseDrain bytes plus one byte to detect truncation,
+	// then throw the body away: it is never logged or returned.
+	_ = drainResponseBody(resp.Body)
 
 	result := Result{StatusCode: resp.StatusCode, Duration: d.now().Sub(start)}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return result, fmt.Errorf("%w: HTTP %d", ErrUnexpectedStatus, resp.StatusCode)
 	}
 	return result, nil
+}
+
+// drainResponseBody reads at most maxResponseDrain bytes plus one byte to
+// detect truncation. The body is discarded and never logged or returned.
+func drainResponseBody(body io.Reader) bool {
+	if body == nil {
+		return false
+	}
+	n, _ := io.Copy(io.Discard, io.LimitReader(body, maxResponseDrain+1))
+	return n > maxResponseDrain
 }
 
 // newRequest renders the body template and injects static headers plus the
@@ -399,6 +544,10 @@ func classifyError(err error, cfg Config) error {
 		return ErrTimeout
 	case errors.Is(err, context.Canceled):
 		return ErrCanceled
+	case errors.Is(err, ErrBlockedHost):
+		return fmt.Errorf("%w: %w", ErrTransport, ErrBlockedHost)
+	case errors.Is(err, ErrRedirectBlocked):
+		return fmt.Errorf("%w: %w", ErrTransport, ErrRedirectBlocked)
 	}
 	var netErr net.Error
 	if errors.As(err, &netErr) && netErr.Timeout() {

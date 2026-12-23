@@ -180,3 +180,78 @@ func TestJobStepRunnerZeroValidPathsFailsBeforeRestic(t *testing.T) {
 		t.Fatalf("run summary = %s, want warnings", run.Summary)
 	}
 }
+
+func TestJobStepRunnerRejectsSelfBackupSources(t *testing.T) {
+	ctx := context.Background()
+	st := newGuardTestStore(t)
+	base := t.TempDir()
+	dataDir := filepath.Join(base, "drey-data")
+	repoDir := filepath.Join(base, "repo")
+	for _, dir := range []string{dataDir, repoDir} {
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			t.Fatal(err)
+		}
+	}
+	repository, err := st.CreateRepository(ctx, store.CreateRepositoryParams{
+		Name: "self-guard-job-repo", Type: store.RepoTypeLocal, Location: repoDir,
+		Origin: store.RepoOriginAttach, Password: []byte("guard-password"),
+	})
+	if err != nil {
+		t.Fatalf("CreateRepository() error = %v", err)
+	}
+	repoSource, err := st.CreateSource(ctx, store.CreateSourceParams{
+		Name: "self-guard-repo-source", Paths: []string{repoDir},
+	})
+	if err != nil {
+		t.Fatalf("CreateSource(repo) error = %v", err)
+	}
+	repoBackup, err := st.CreateBackup(ctx, store.CreateBackupParams{
+		Name: "self-guard-repo-backup", RepoID: repository.ID, SourceID: repoSource.ID,
+		Sources: []string{repoDir},
+	})
+	if err != nil {
+		t.Fatalf("CreateBackup(repo) error = %v", err)
+	}
+	dataSource, err := st.CreateSource(ctx, store.CreateSourceParams{
+		Name: "self-guard-data-source", Paths: []string{dataDir},
+	})
+	if err != nil {
+		t.Fatalf("CreateSource(data) error = %v", err)
+	}
+	dataBackup, err := st.CreateBackup(ctx, store.CreateBackupParams{
+		Name: "self-guard-data-backup", RepoID: repository.ID, SourceID: dataSource.ID,
+		Sources: []string{dataDir},
+	})
+	if err != nil {
+		t.Fatalf("CreateBackup(data) error = %v", err)
+	}
+
+	// runner is nil so any restic invocation would panic; every case must fail
+	// at the containment guard before CreateRun/Backup.
+	stepRunner := &jobStepRunner{st: st, dataDir: dataDir}
+	cases := []struct {
+		name   string
+		params map[string]any
+	}{
+		{"bound source equals repository", map[string]any{"backup_id": repoBackup.ID, "repo_id": repository.ID}},
+		{"bound source equals data dir", map[string]any{"backup_id": dataBackup.ID, "repo_id": repository.ID}},
+		{"inline paths equal repository", map[string]any{"repo_id": repository.ID, "paths": []string{repoDir}}},
+		{"inline paths contain data dir", map[string]any{"repo_id": repository.ID, "paths": []string{filepath.Dir(dataDir)}}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			result, err := stepRunner.RunStep(ctx, job.StepInvocation{
+				Action: job.ActionBackup, Params: tc.params,
+			})
+			if err == nil {
+				t.Fatal("RunStep() error = nil, want self-backup rejection")
+			}
+			if result.Status != job.StepFailed || !strings.Contains(err.Error(), "conflicts with protected Drey state path") {
+				t.Fatalf("RunStep() result=%+v err=%v, want failed containment error", result, err)
+			}
+		})
+	}
+	if runs, err := st.ListRunsByRepo(ctx, repository.ID); err != nil || len(runs) != 0 {
+		t.Fatalf("rejected self-backup job steps created runs: %+v, %v", runs, err)
+	}
+}

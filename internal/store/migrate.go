@@ -16,6 +16,9 @@ type migration struct {
 	name       string
 	statements []string
 	data       func(context.Context, *sql.Tx) error
+	// dataWithStore is used when a migration needs the Store's secret key
+	// (for example to re-seal copied credentials under a new purpose/AAD).
+	dataWithStore func(context.Context, *sql.Tx, *Store) error
 }
 
 // migrations must stay append-only: the version of each entry is its position
@@ -627,6 +630,43 @@ var migrations = []migration{
 				created_at TEXT NOT NULL
 			)`,
 		},
+	},
+	{
+		version: 10,
+		name:    "owner API tokens",
+		statements: []string{
+			// Owner API tokens (drey_pat_) are personal access tokens for
+			// automation. Only the SHA-256 hash is stored; the plaintext is
+			// returned exactly once when the token is created.
+			`CREATE TABLE IF NOT EXISTS owner_api_tokens (
+				id                TEXT PRIMARY KEY,
+				name              TEXT NOT NULL UNIQUE CHECK (length(trim(name)) > 0),
+				token_prefix      TEXT NOT NULL,
+				token_fingerprint TEXT NOT NULL,
+				token_hash        TEXT NOT NULL UNIQUE,
+				last_used_at      TEXT,
+				revoked_at        TEXT,
+				created_at        TEXT NOT NULL
+			)`,
+			`CREATE INDEX IF NOT EXISTS idx_owner_api_tokens_prefix ON owner_api_tokens(token_prefix)`,
+		},
+	},
+	{
+		version: 11,
+		name:    "backup run summary, git providers and provider binding",
+		statements: []string{
+			`CREATE TABLE IF NOT EXISTS git_providers (
+				id                   TEXT PRIMARY KEY,
+				name                 TEXT NOT NULL UNIQUE CHECK (length(trim(name)) > 0),
+				provider_type        TEXT NOT NULL DEFAULT 'generic' CHECK (provider_type IN ('github', 'gitea', 'forgejo', 'gitlab', 'generic')),
+				base_url             TEXT NOT NULL DEFAULT '',
+				auth_type            TEXT NOT NULL DEFAULT 'none' CHECK (auth_type IN ('none', 'token')),
+				auth_secret_sealed   BLOB,
+				created_at           TEXT NOT NULL,
+				updated_at           TEXT NOT NULL
+			)`,
+		},
+		dataWithStore: migrateV11DataWithStore,
 	},
 }
 

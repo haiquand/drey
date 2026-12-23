@@ -977,7 +977,7 @@ func TestQueuePolicyDefersPendingActivationDuringGlobalPause(t *testing.T) {
 	}
 }
 
-func TestGlobalPauseSkipsNonGitBackupsButNotGitOrJobs(t *testing.T) {
+func TestGlobalPauseSkipsNonGitBackupsAndJobsButNotGitOps(t *testing.T) {
 	logger, logs := testLogger()
 	fake := newFakeStore()
 	uiBackup := testBackup("ui", "0 9 * * *", "UTC", store.ScheduleOverlapSkip)
@@ -985,7 +985,11 @@ func TestGlobalPauseSkipsNonGitBackupsButNotGitOrJobs(t *testing.T) {
 	gitBackup := testBackup("git", "0 9 * * *", "UTC", store.ScheduleOverlapSkip)
 	gitBackup.ManagedBy = "git:prod"
 	fake.setBackups(uiBackup, gitBackup)
-	fake.setJobs(testJob("job", "0 9 * * *", "UTC", store.ScheduleOverlapSkip))
+	uiJob := testJob("ui-job", "0 9 * * *", "UTC", store.ScheduleOverlapSkip)
+	uiJob.ManagedBy = store.DefaultManagedBy
+	gitJob := testJob("git-job", "0 9 * * *", "UTC", store.ScheduleOverlapSkip)
+	gitJob.ManagedBy = "git:prod"
+	fake.setJobs(uiJob, gitJob)
 	fake.setBackupsPaused(true)
 	trigger := &fakeTrigger{}
 	scheduler := startScheduler(t, fake, trigger, WithLogger(logger))
@@ -995,13 +999,14 @@ func TestGlobalPauseSkipsNonGitBackupsButNotGitOrJobs(t *testing.T) {
 	}
 	scheduler.fire(testEntry(t, scheduler, backupKey("ui")))
 	scheduler.fire(testEntry(t, scheduler, backupKey("git")))
-	scheduler.fire(testEntry(t, scheduler, jobKey("job")))
+	scheduler.fire(testEntry(t, scheduler, jobKey("ui-job")))
+	scheduler.fire(testEntry(t, scheduler, jobKey("git-job")))
 
 	if got := trigger.calledBackups(); len(got) != 1 || got[0].ID != "git" {
 		t.Fatalf("triggered backups while paused = %+v, want only git backup", got)
 	}
-	if got := trigger.calledJobs(); len(got) != 1 || got[0].ID != "job" {
-		t.Fatalf("triggered jobs while paused = %+v, want job to run", got)
+	if got := trigger.calledJobs(); len(got) != 1 || got[0].ID != "git-job" {
+		t.Fatalf("triggered jobs while paused = %+v, want only git job", got)
 	}
 	if !strings.Contains(logs.String(), "backup paused globally") {
 		t.Fatalf("log = %q, want paused skip message", logs.String())
@@ -1009,7 +1014,11 @@ func TestGlobalPauseSkipsNonGitBackupsButNotGitOrJobs(t *testing.T) {
 
 	scheduler.SetBackupsPaused(false)
 	scheduler.fire(testEntry(t, scheduler, backupKey("ui")))
+	scheduler.fire(testEntry(t, scheduler, jobKey("ui-job")))
 	if got := trigger.calledBackups(); len(got) != 2 || got[1].ID != "ui" {
 		t.Fatalf("triggered backups after resume = %+v, want ui backup", got)
+	}
+	if got := trigger.calledJobs(); len(got) != 2 || got[1].ID != "ui-job" {
+		t.Fatalf("triggered jobs after resume = %+v, want ui job", got)
 	}
 }

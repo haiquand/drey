@@ -223,8 +223,8 @@ describe('Owner auth test fixture contract', () => {
 		const status = await mockAuthApi.status();
 		expect(status).toEqual({
 			initialized: false,
-			auth_enabled: true,
-			token_auth_configured: false,
+			auth_enabled: false,
+			setup_token_required: false,
 			authenticated: false,
 			username: ''
 		});
@@ -236,15 +236,14 @@ describe('Owner auth test fixture contract', () => {
 		).rejects.toMatchObject({ status: 401 });
 	});
 
-	it('validates setup, closes registration after init and authenticates sessions', async () => {
+	it('validates setup, closes registration after init and authenticates cookie sessions', async () => {
 		await expect(mockAuthApi.setup({ username: 'owner', password: 'short' })).rejects.toMatchObject({
 			status: 400
 		});
 		const session = await mockAuthApi.setup({ username: 'owner', password: 'drey-owner-123' });
-		expect(session.username).toBe('owner');
-		expect(session.token).toBeTruthy();
-		expect((await mockAuthApi.status(session.token)).authenticated).toBe(true);
-		expect((await mockAuthApi.status('other-token')).authenticated).toBe(false);
+		expect(session).toEqual({ username: 'owner' });
+		expect((await mockAuthApi.status()).authenticated).toBe(true);
+		expect((await mockAuthApi.status()).username).toBe('owner');
 		await expect(
 			mockAuthApi.setup({ username: 'second', password: 'another-password' })
 		).rejects.toBeInstanceOf(MockAuthError);
@@ -258,10 +257,12 @@ describe('Owner auth test fixture contract', () => {
 		await expect(mockAuthApi.login({ username: 'owner', password: 'wrong' })).rejects.toMatchObject({
 			status: 401
 		});
-		const session = await mockAuthApi.login({ username: 'owner', password: 'drey-owner-123' });
-		expect((await mockAuthApi.status(session.token)).username).toBe('owner');
-		await mockAuthApi.logout(session.token);
-		expect((await mockAuthApi.status(session.token)).authenticated).toBe(false);
+		expect(await mockAuthApi.login({ username: 'owner', password: 'drey-owner-123' })).toEqual({
+			username: 'owner'
+		});
+		expect((await mockAuthApi.status()).username).toBe('owner');
+		await mockAuthApi.logout();
+		expect((await mockAuthApi.status()).authenticated).toBe(false);
 	});
 });
 

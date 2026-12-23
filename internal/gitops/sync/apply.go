@@ -330,6 +330,9 @@ func (r *applyRunner) applySource(ctx context.Context, spec declarative.SourceSp
 	}
 	paths := normalizeStrings(spec.Paths)
 	excludes := normalizeStrings(spec.Excludes)
+	if err := r.engine.validateBundleSourceContainment(ctx, r.computed.bundle, paths); err != nil {
+		return fmt.Errorf("source %q: %w", spec.Name, err)
+	}
 	if existing == nil {
 		if _, err := r.engine.store.CreateSource(ctx, store.CreateSourceParams{
 			Name:      spec.Name,
@@ -457,6 +460,9 @@ func (r *applyRunner) applyBackup(ctx context.Context, spec declarative.BackupSp
 			return fmt.Errorf("backup %q references agent %q: %w", spec.Name, spec.AgentName, err)
 		}
 		agentID = agent.ID
+	}
+	if err := r.engine.validateAppliedBackupContainment(repository, sources, agentID != ""); err != nil {
+		return fmt.Errorf("backup %q: %w", spec.Name, err)
 	}
 	tags := normalizeStrings(spec.Tags)
 	retention := retentionMap(spec.Retention)

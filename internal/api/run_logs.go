@@ -97,3 +97,12 @@ func (s *Server) cleanupRunLogsForSnapshots(ctx context.Context, repoID string, 
 		s.logger.Info("cleaned up stale run logs", "repo_id", repoID, "deleted", deleted)
 	}
 }
+
+// snapshotsCleanupEligible reports whether a direct restic snapshots --json
+// result is safe to drive run_logs diff cleanup: clean exit and parsed output.
+func snapshotsCleanupEligible(result *core.SnapshotsResult) bool {
+	return result != nil &&
+		result.Status != core.StatusFailed &&
+		result.Status != core.StatusCompletedWithWarnings &&
+		result.ExitCode == 0
+}

@@ -52,7 +52,7 @@ func TestOwnerAuthSetupLoginLogoutFlow(t *testing.T) {
 	}
 	var st authStatusResponse
 	decodeBody(t, status, &st)
-	if st.Initialized || st.AuthEnabled || st.TokenAuthConfigured || st.Authenticated || st.Username != "" {
+	if st.Initialized || st.AuthEnabled || st.SetupTokenRequired || st.Authenticated || st.Username != "" {
 		t.Fatalf("initial auth status = %+v", st)
 	}
 
@@ -74,18 +74,24 @@ func TestOwnerAuthSetupLoginLogoutFlow(t *testing.T) {
 	}
 	var session authSessionResponse
 	decodeBody(t, setup, &session)
-	if session.Username != "owner" || session.Token == "" {
+	if session.Username != "owner" {
 		t.Fatalf("setup session = %+v", session)
+	}
+	var tokenKeys map[string]any
+	decodeBody(t, setup, &tokenKeys)
+	if _, exists := tokenKeys["token"]; exists {
+		t.Fatalf("setup response must not contain a token field: %s", setup.Body.String())
 	}
 	cookies := setup.Result().Cookies()
 	if len(cookies) == 0 {
 		t.Fatal("setup did not set drey_session cookie")
 	}
 	cookie := cookies[0]
-	if cookie.Name != SessionCookieName || cookie.Value != session.Token || !cookie.HttpOnly ||
-		cookie.SameSite != http.SameSiteLaxMode || cookie.Path != "/" {
+	if cookie.Name != SessionCookieName || cookie.Value == "" || !cookie.HttpOnly ||
+		cookie.SameSite != http.SameSiteLaxMode || cookie.Path != "/" || cookie.Secure {
 		t.Fatalf("setup cookie = %+v", cookie)
 	}
+	sessionToken := cookie.Value
 	if strings.Contains(setup.Body.String(), "drey_session") {
 		t.Fatal("unexpected cookie name in body")
 	}
@@ -94,7 +100,7 @@ func TestOwnerAuthSetupLoginLogoutFlow(t *testing.T) {
 	if err != nil || len(sessions) != 1 {
 		t.Fatalf("ListOwnerSessions() = %+v, %v", sessions, err)
 	}
-	if sessions[0].TokenHash == session.Token || sessions[0].TokenHash != hashOwnerSessionToken(session.Token) {
+	if sessions[0].TokenHash == sessionToken || sessions[0].TokenHash != hashOwnerSessionToken(sessionToken) {
 		t.Fatalf("stored token_hash = %q, want SHA-256 hash", sessions[0].TokenHash)
 	}
 	account, err := env.store.GetOwnerAccount(ctx)
@@ -116,19 +122,19 @@ func TestOwnerAuthSetupLoginLogoutFlow(t *testing.T) {
 	if rec := env.request(http.MethodGet, "/api/v1/repos", nil); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("unauthenticated protected status = %d, want 401", rec.Code)
 	}
-	if rec := doRequest(t, env, http.MethodGet, "/api/v1/repos", nil, map[string]string{"Cookie": SessionCookieName + "=" + session.Token}); rec.Code != http.StatusOK {
+	if rec := doRequest(t, env, http.MethodGet, "/api/v1/repos", nil, map[string]string{"Cookie": SessionCookieName + "=" + sessionToken}); rec.Code != http.StatusOK {
 		t.Fatalf("cookie auth status = %d: %s", rec.Code, rec.Body.String())
 	}
-	if rec := env.requestWithToken(http.MethodGet, "/api/v1/repos", session.Token); rec.Code != http.StatusOK {
+	if rec := env.requestWithToken(http.MethodGet, "/api/v1/repos", sessionToken); rec.Code != http.StatusOK {
 		t.Fatalf("bearer session status = %d: %s", rec.Code, rec.Body.String())
 	}
 
-	authedStatus := env.requestWithToken(http.MethodGet, "/api/v1/auth/status", session.Token)
+	authedStatus := env.requestWithToken(http.MethodGet, "/api/v1/auth/status", sessionToken)
 	if authedStatus.Code != http.StatusOK {
 		t.Fatalf("authed status = %d", authedStatus.Code)
 	}
 	decodeBody(t, authedStatus, &st)
-	if !st.Initialized || !st.AuthEnabled || st.TokenAuthConfigured || !st.Authenticated || st.Username != "owner" {
+	if !st.Initialized || !st.AuthEnabled || st.SetupTokenRequired || !st.Authenticated || st.Username != "owner" {
 		t.Fatalf("authed status = %+v", st)
 	}
 
@@ -151,13 +157,23 @@ func TestOwnerAuthSetupLoginLogoutFlow(t *testing.T) {
 	}
 	var second authSessionResponse
 	decodeBody(t, login, &second)
-	if second.Token == "" || second.Token == session.Token {
-		t.Fatalf("login token = %q, want a fresh token", second.Token)
+	if second.Username != "owner" {
+		t.Fatalf("login response = %+v", second)
 	}
+	loginKeys := map[string]any{}
+	decodeBody(t, login, &loginKeys)
+	if _, exists := loginKeys["token"]; exists {
+		t.Fatalf("login response must not contain a token field: %s", login.Body.String())
+	}
+	loginCookies := login.Result().Cookies()
+	if len(loginCookies) == 0 || loginCookies[0].Value == "" || loginCookies[0].Value == sessionToken {
+		t.Fatalf("login cookie = %+v, want a fresh token", loginCookies)
+	}
+	secondToken := loginCookies[0].Value
 
 	// Logout revokes the cookie session and clears the cookie.
 	logout := doRequest(t, env, http.MethodPost, "/api/v1/auth/logout", nil, map[string]string{
-		"Cookie": SessionCookieName + "=" + session.Token,
+		"Cookie": SessionCookieName + "=" + sessionToken,
 	})
 	if logout.Code != http.StatusOK {
 		t.Fatalf("logout status = %d: %s", logout.Code, logout.Body.String())
@@ -166,10 +182,10 @@ func TestOwnerAuthSetupLoginLogoutFlow(t *testing.T) {
 	if len(cleared) == 0 || cleared[0].Name != SessionCookieName || cleared[0].MaxAge >= 0 || cleared[0].Value != "" {
 		t.Fatalf("logout cookie = %+v, want cleared", cleared)
 	}
-	if rec := doRequest(t, env, http.MethodGet, "/api/v1/repos", nil, map[string]string{"Cookie": SessionCookieName + "=" + session.Token}); rec.Code != http.StatusUnauthorized {
+	if rec := doRequest(t, env, http.MethodGet, "/api/v1/repos", nil, map[string]string{"Cookie": SessionCookieName + "=" + sessionToken}); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("revoked cookie status = %d, want 401", rec.Code)
 	}
-	if rec := env.requestWithToken(http.MethodGet, "/api/v1/repos", second.Token); rec.Code != http.StatusOK {
+	if rec := env.requestWithToken(http.MethodGet, "/api/v1/repos", secondToken); rec.Code != http.StatusOK {
 		t.Fatalf("other session status = %d, want 200", rec.Code)
 	}
 
@@ -191,10 +207,13 @@ func TestOwnerAuthNeverLogsSecrets(t *testing.T) {
 	if setup.Code != http.StatusOK {
 		t.Fatalf("setup status = %d: %s", setup.Code, setup.Body.String())
 	}
-	var session authSessionResponse
-	decodeBody(t, setup, &session)
-	tokenHash := hashOwnerSessionToken(session.Token)
-	if strings.Contains(logs.String(), password) || strings.Contains(logs.String(), session.Token) || strings.Contains(logs.String(), tokenHash) {
+	cookies := setup.Result().Cookies()
+	if len(cookies) == 0 {
+		t.Fatal("setup did not set a session cookie")
+	}
+	sessionToken := cookies[0].Value
+	tokenHash := hashOwnerSessionToken(sessionToken)
+	if strings.Contains(logs.String(), password) || strings.Contains(logs.String(), sessionToken) || strings.Contains(logs.String(), tokenHash) {
 		t.Fatalf("logs leaked auth secrets: %s", logs.String())
 	}
 	audits, err := env.store.ListAudits(context.Background(), store.AuditFilter{Action: "owner.setup", Limit: 10})
@@ -202,7 +221,7 @@ func TestOwnerAuthNeverLogsSecrets(t *testing.T) {
 		t.Fatalf("owner.setup audits = %+v, %v", audits, err)
 	}
 	encoded, _ := json.Marshal(audits[0])
-	if strings.Contains(string(encoded), password) || strings.Contains(string(encoded), session.Token) || strings.Contains(string(encoded), tokenHash) {
+	if strings.Contains(string(encoded), password) || strings.Contains(string(encoded), sessionToken) || strings.Contains(string(encoded), tokenHash) {
 		t.Fatalf("audit leaked auth secrets: %s", encoded)
 	}
 }
@@ -282,7 +301,8 @@ func TestPauseResumeAllBackups(t *testing.T) {
 }
 
 func TestRunLogAPIAndCleanup(t *testing.T) {
-	env := newTestEnv(t)
+	clock := time.Date(2026, 10, 1, 10, 0, 0, 0, time.UTC)
+	env := newTestEnvWithStore(t, newTestStoreWithClock(t, func() time.Time { return clock }))
 	ctx := context.Background()
 	repo := env.createRepositoryViaStore("log-repo", "/srv/restic/log", "pw")
 	backup := env.createBackupViaStore("log-backup", repo, t.TempDir())
@@ -359,8 +379,14 @@ func TestRunLogAPIAndCleanup(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// Advance the store clock beyond the 10-minute protection window so the
+	// aged runs/logs become eligible for diff cleanup.
+	clock = clock.Add(time.Hour)
 	env.restic.mu.Lock()
-	env.restic.snapshotsOut = &core.SnapshotsResult{Snapshots: []core.Snapshot{{ID: "snap-live"}}}
+	env.restic.snapshotsOut = &core.SnapshotsResult{
+		CommandResult: core.CommandResult{Operation: core.OperationSnapshots, Status: core.StatusCompleted, ExitCode: 0},
+		Snapshots:     []core.Snapshot{{ID: "snap-live"}},
+	}
 	env.restic.mu.Unlock()
 	if rec := env.request(http.MethodGet, "/api/v1/repos/"+repo.ID+"/snapshots", nil); rec.Code != http.StatusOK {
 		t.Fatalf("snapshots refresh status = %d: %s", rec.Code, rec.Body.String())

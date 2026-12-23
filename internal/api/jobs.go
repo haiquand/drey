@@ -7,6 +7,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/haiquand/drey/internal/core/job"
 	"github.com/haiquand/drey/internal/store"
 )
 
@@ -94,6 +95,9 @@ func (s *Server) createJob(ctx context.Context, in *createJobInput) (*jobOutput,
 	if err := validateJobDefinition(mode, in.Body.Definition); err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
 	}
+	if err := job.ValidateHooksMap(in.Body.Hooks); err != nil {
+		return nil, huma.Error400BadRequest(err.Error())
+	}
 	schedule, err := scheduleFromRequest("job", in.Body.Schedule)
 	if err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
@@ -127,6 +131,11 @@ func (s *Server) updateJob(ctx context.Context, in *updateJobInput) (*jobOutput,
 	}
 	if in.Body.Mode != nil || in.Body.Definition != nil {
 		if err := validateJobDefinition(mode, definition); err != nil {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
+	}
+	if in.Body.Hooks != nil {
+		if err := job.ValidateHooksMap(*in.Body.Hooks); err != nil {
 			return nil, huma.Error400BadRequest(err.Error())
 		}
 	}

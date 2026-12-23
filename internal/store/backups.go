@@ -8,7 +8,10 @@ import (
 	"strings"
 )
 
-const backupColumns = `id, name, repo_id, source_id, agent_id, managed_by, sources, excludes, tags, retention, schedule_json, created_at, updated_at`
+const backupColumns = `id, name, repo_id, source_id, agent_id, managed_by, sources, excludes, tags, retention, schedule_json, last_run_id, last_run_status, last_snapshot_id, last_snapshot_size, last_run_at, created_at, updated_at`
+
+// BackupLastRunNever is the initial last_run_status for a backup without runs.
+const BackupLastRunNever = "never_run"
 
 // CreateBackup inserts a backup. Sources, excludes and tags must be non-empty
 // string lists; retention must be a JSON object. A missing repository surfaces
@@ -26,7 +29,7 @@ func (s *Store) CreateBackup(ctx context.Context, params CreateBackupParams) (*B
 	if managedBy == "" {
 		managedBy = DefaultManagedBy
 	}
-	backup := &Backup{Name: name, RepoID: repoID, SourceID: strings.TrimSpace(params.SourceID), AgentID: strings.TrimSpace(params.AgentID), ManagedBy: managedBy}
+	backup := &Backup{Name: name, RepoID: repoID, SourceID: strings.TrimSpace(params.SourceID), AgentID: strings.TrimSpace(params.AgentID), ManagedBy: managedBy, LastRunStatus: BackupLastRunNever}
 	if backup.Sources, err = normalizeStringList("sources", params.Sources); err != nil {
 		return nil, err
 	}
@@ -72,8 +75,8 @@ func (s *Store) CreateBackup(ctx context.Context, params CreateBackupParams) (*B
 	}
 	now := s.nowMillis()
 	if _, err := s.db.ExecContext(ctx, `INSERT INTO backups (`+backupColumns+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		id, backup.Name, backup.RepoID, nullableStringID(backup.SourceID), nullableStringID(backup.AgentID), backup.ManagedBy, sources, excludes, tags, retention, scheduleJSON, now, now,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, '', 0, NULL, ?, ?)`,
+		id, backup.Name, backup.RepoID, nullableStringID(backup.SourceID), nullableStringID(backup.AgentID), backup.ManagedBy, sources, excludes, tags, retention, scheduleJSON, BackupLastRunNever, now, now,
 	); err != nil {
 		return nil, fmt.Errorf("store: create backup %q: %w", backup.Name, classifyError(err))
 	}
@@ -247,10 +250,16 @@ func scanBackup(row scanner, id string) (*Backup, error) {
 		sources, excludes    string
 		tags, retention      string
 		scheduleJSON         string
+		lastRunID            sql.NullString
+		lastRunStatus        string
+		lastSnapshotID       string
+		lastSnapshotSize     int64
+		lastRunAt            sql.NullInt64
 		createdAt, updatedAt int64
 	)
 	if err := row.Scan(&backup.ID, &backup.Name, &backup.RepoID, &sourceID, &agentID, &backup.ManagedBy, &sources, &excludes,
-		&tags, &retention, &scheduleJSON, &createdAt, &updatedAt); err != nil {
+		&tags, &retention, &scheduleJSON, &lastRunID, &lastRunStatus, &lastSnapshotID, &lastSnapshotSize, &lastRunAt,
+		&createdAt, &updatedAt); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			if id == "" {
 				return nil, ErrNotFound
@@ -280,6 +289,19 @@ func scanBackup(row scanner, id string) (*Backup, error) {
 	}
 	if backup.Schedule, err = parseSchedule("backup", scheduleJSON); err != nil {
 		return nil, err
+	}
+	if lastRunID.Valid {
+		backup.LastRunID = lastRunID.String
+	}
+	backup.LastRunStatus = strings.TrimSpace(lastRunStatus)
+	if backup.LastRunStatus == "" {
+		backup.LastRunStatus = BackupLastRunNever
+	}
+	backup.LastSnapshotID = lastSnapshotID
+	backup.LastSnapshotSize = lastSnapshotSize
+	if lastRunAt.Valid {
+		runAt := toTime(lastRunAt.Int64)
+		backup.LastRunAt = &runAt
 	}
 	backup.CreatedAt = toTime(createdAt)
 	backup.UpdatedAt = toTime(updatedAt)

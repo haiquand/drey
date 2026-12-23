@@ -5,7 +5,6 @@
 	import Badge from '$lib/components/Badge.svelte';
 	import Button from '$lib/components/Button.svelte';
 	import Card from '$lib/components/Card.svelte';
-	import { getStoredToken } from '$lib/api/token';
 	import { createRunsApi } from '$lib/runs/client';
 	import {
 		applyRunEvent,
@@ -118,7 +117,6 @@
 		try {
 			await streamRunEvents({
 				runID: runId,
-				token: getStoredToken(),
 				baseUrl: import.meta.env?.VITE_API_BASE_URL ?? '',
 				signal: controller.signal,
 				onOpen: () => {

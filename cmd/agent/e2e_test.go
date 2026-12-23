@@ -428,6 +428,8 @@ func runE2EScenario(ws *websocket.Conn, obs *observed) error {
 	// Successful run.
 	if err := hubWriteFrame(ctx, ws, agentproto.FrameRunDispatch, agentproto.RunDispatchPayload{
 		RunID:          "run-ok",
+		BackupID:       "backup-ok-id",
+		BackupName:     "backup-ok-name",
 		Operation:      "backup",
 		RepoURL:        "/rest/success/",
 		RepoAuth:       &agentproto.RepoAuth{Username: "drey", Token: "drey_ep_token_ok"},
@@ -604,6 +606,19 @@ func TestAgentEndToEndProtocolRunsCancelExit3AndSanitization(t *testing.T) {
 	for _, needle := range forbidden {
 		if strings.Contains(logs, needle) {
 			t.Fatalf("agent logs leaked %q:\n%s", needle, logs)
+		}
+	}
+	for _, want := range []string{
+		`msg="agent connected"`,
+		`msg="agent disconnected"`,
+		`msg="agent run started"`,
+		`msg="agent run finished"`,
+		`backup_name=backup-ok-name`,
+		`backup_id=backup-ok-id`,
+		`run_id=run-ok`,
+	} {
+		if !strings.Contains(logs, want) {
+			t.Fatalf("agent INFO lifecycle log missing %q:\n%s", want, logs)
 		}
 	}
 }
@@ -920,6 +935,9 @@ func TestAgentRapidPostHandshakeDropsStillBackOff(t *testing.T) {
 	logs := logBuf.String()
 	if !strings.Contains(logs, "retry_in=8ms") || !strings.Contains(logs, "retry_in=16ms") {
 		t.Fatalf("rapid post-handshake drops did not increase backoff:\n%s", logs)
+	}
+	if !strings.Contains(logs, `msg="agent reconnect backoff"`) || !strings.Contains(logs, `msg="agent disconnected"`) {
+		t.Fatalf("reconnect lifecycle INFO logs missing:\n%s", logs)
 	}
 	for _, needle := range []string{token, "drey_ag_"} {
 		if strings.Contains(logs, needle) {

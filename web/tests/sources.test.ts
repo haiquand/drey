@@ -670,8 +670,13 @@ describe('sources OpenAPI client', () => {
 	});
 
 	it('wires GET/POST/PUT/DELETE /api/v1/sources and GET /api/v1/fs/tree', async () => {
-		installStorage().setItem('drey.admin.token', 'stored-token');
-		const requests: { method: string; url: string; body: string; auth: string | null }[] = [];
+		const requests: {
+			method: string;
+			url: string;
+			body: string;
+			auth: string | null;
+			credentials: string;
+		}[] = [];
 		vi.stubGlobal(
 			'fetch',
 			vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -681,7 +686,8 @@ describe('sources OpenAPI client', () => {
 					method: request.method,
 					url: request.url,
 					body,
-					auth: request.headers.get('Authorization')
+					auth: request.headers.get('Authorization'),
+					credentials: request.credentials
 				});
 				if (request.url.includes('/fs/tree')) {
 					return new Response(
@@ -724,7 +730,7 @@ describe('sources OpenAPI client', () => {
 			'DELETE http://localhost/api/v1/sources/source-1',
 			'GET http://localhost/api/v1/fs/tree?path=%2Fdata&include_files=true'
 		]);
-		expect(requests.every((item) => item.auth === 'Bearer stored-token')).toBe(true);
+		expect(requests.every((item) => item.auth === null && item.credentials === 'include')).toBe(true);
 		expect(JSON.parse(requests[1].body)).toEqual({
 			name: 'docs',
 			paths: ['/data/docs'],
@@ -734,7 +740,6 @@ describe('sources OpenAPI client', () => {
 	});
 
 	it('surfaces 409 conflicts with the HTTP status attached', async () => {
-		installStorage().setItem('drey.admin.token', 'stored-token');
 		vi.stubGlobal(
 			'fetch',
 			vi.fn(

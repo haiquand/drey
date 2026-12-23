@@ -569,8 +569,122 @@ func TestRunBackupOutcomeCarriesSanitizedLogOutput(t *testing.T) {
 		if !strings.Contains(out.Output, "***") {
 			t.Fatalf("outcome output missing redaction marker: %q", out.Output)
 		}
+		// #136: the sanitized log is persisted before the terminal run row is
+		// visible, so it is readable immediately when RunBackup returns.
+		entry, err := env.store.GetRunLog(context.Background(), run.ID)
+		if err != nil {
+			t.Fatalf("GetRunLog() immediately after terminal outcome error = %v", err)
+		}
+		if !strings.Contains(entry.Content, "restic backup started") || strings.Contains(entry.Content, "super-secret-repo-password") {
+			t.Fatalf("persisted remote run log = %q", entry.Content)
+		}
+		stored, err := env.store.GetRun(t.Context(), run.ID)
+		if err != nil || stored.Status != store.RunStatusCompleted {
+			t.Fatalf("stored terminal run = %+v, %v", stored, err)
+		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for remote run result")
+	}
+}
+
+func TestRemoteRunEventLogsConvergeIntoRunLogsWhenResultOutputOmitted(t *testing.T) {
+	env := newHubEnv(t)
+	conn := env.connectAgent(env.token)
+	defer conn.CloseNow()
+
+	run := env.createRun(env.agent.ID)
+	done := make(chan RunOutcome, 1)
+	go func() {
+		out, _ := env.hub.RunBackup(context.Background(), RunRequest{
+			RunID: run.ID, BackupID: "backup-remote", BackupName: "remote-backup",
+			AgentID: env.agent.ID, RepoID: env.repo.ID,
+			Operation: "backup", Sources: []string{"/remote/data"},
+		})
+		done <- out
+	}()
+	dispatchFrame := env.read(conn, 3*time.Second)
+	if dispatchFrame.Type != agentproto.FrameRunDispatch {
+		t.Fatalf("dispatch frame type = %q", dispatchFrame.Type)
+	}
+	dispatch, err := agentproto.DecodePayload[agentproto.RunDispatchPayload](dispatchFrame)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dispatch.BackupID != "backup-remote" || dispatch.BackupName != "remote-backup" {
+		t.Fatalf("dispatch backup metadata = %+v", dispatch)
+	}
+	env.write(conn, agentproto.FrameRunEvent, agentproto.RunEventPayload{
+		RunID: run.ID, Type: "run.event", Message: "remote progress password=super-secret-repo-password token=" + dispatch.RepoAuth.Token,
+	})
+	time.Sleep(10 * time.Millisecond)
+	// Older/partial agent omits run.result.output; the streamed run.event
+	// message must still converge into run_logs.
+	env.write(conn, agentproto.FrameRunResult, agentproto.RunResultPayload{
+		RunID: run.ID, Status: "failed", ExitCode: 1, Error: "backup failed token=" + dispatch.RepoAuth.Token,
+	})
+	select {
+	case out := <-done:
+		if out.Status != store.RunStatusFailed {
+			t.Fatalf("outcome status = %q, want failed", out.Status)
+		}
+		entry, err := env.store.GetRunLog(context.Background(), run.ID)
+		if err != nil {
+			t.Fatalf("GetRunLog() error = %v", err)
+		}
+		if !strings.Contains(entry.Content, "remote progress") || !strings.Contains(entry.Content, "***") {
+			t.Fatalf("run log did not converge run.event output: %q", entry.Content)
+		}
+		if strings.Contains(entry.Content, "super-secret-repo-password") || strings.Contains(entry.Content, dispatch.RepoAuth.Token) {
+			t.Fatalf("run log leaked secrets: %q", entry.Content)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for remote run result")
+	}
+
+	// When both streamed run.event lines and run.result.output exist, merge
+	// rather than discard the streamed events.
+	runWithBoth := env.createRun(env.agent.ID)
+	doneBoth := make(chan RunOutcome, 1)
+	go func() {
+		out, _ := env.hub.RunBackup(context.Background(), RunRequest{
+			RunID: runWithBoth.ID, AgentID: env.agent.ID, RepoID: env.repo.ID,
+			Operation: "backup", Sources: []string{"/remote/data"},
+		})
+		doneBoth <- out
+	}()
+	dispatchFrameBoth := env.read(conn, 3*time.Second)
+	if dispatchFrameBoth.Type != agentproto.FrameRunDispatch {
+		t.Fatalf("dispatch frame type = %q", dispatchFrameBoth.Type)
+	}
+	dispatchBoth, err := agentproto.DecodePayload[agentproto.RunDispatchPayload](dispatchFrameBoth)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.write(conn, agentproto.FrameRunEvent, agentproto.RunEventPayload{
+		RunID: runWithBoth.ID, Type: "run.event", Message: "streamed-event-line",
+	})
+	time.Sleep(10 * time.Millisecond)
+	env.write(conn, agentproto.FrameRunResult, agentproto.RunResultPayload{
+		RunID: runWithBoth.ID, Status: "completed", ExitCode: 0, SnapshotID: "snap-both",
+		Output: "result-output-line token=" + dispatchBoth.RepoAuth.Token,
+	})
+	select {
+	case out := <-doneBoth:
+		if out.Status != store.RunStatusCompleted {
+			t.Fatalf("outcome status = %q", out.Status)
+		}
+		entry, err := env.store.GetRunLog(context.Background(), runWithBoth.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(entry.Content, "result-output-line") || !strings.Contains(entry.Content, "streamed-event-line") {
+			t.Fatalf("merged remote run log = %q, want both result and streamed event lines", entry.Content)
+		}
+		if strings.Contains(entry.Content, dispatchBoth.RepoAuth.Token) {
+			t.Fatalf("merged remote run log leaked token: %q", entry.Content)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for merged remote run result")
 	}
 }
 

@@ -8,11 +8,15 @@
 //   - Agent tokens are returned exactly once, in the response to
 //     POST /api/v1/repos/{id}/tokens. Listings only expose the prefix and a
 //     fingerprint.
-//   - When an admin token is configured (DREY_ADMIN_TOKEN / DREY_ADMIN_TOKEN_FILE),
-//     every /api/v1 request requires `Authorization: Bearer <token>`, including
-//     the SSE stream and the OpenAPI document. Query-parameter tokens are not
-//     accepted, so tokens never end up in access/proxy logs; browser clients
-//     should consume SSE with a fetch-based reader that can set headers.
+//   - Once the owner account is initialized, every /api/v1 request requires
+//     either the HttpOnly drey_session cookie or an `Authorization: Bearer`
+//     owner session / drey_pat_ personal access token, including the SSE stream.
+//     Query-parameter tokens are not accepted, so tokens never end up in
+//     access/proxy logs; browser clients consume SSE with a fetch-based reader
+//     that sends the cookie.
+//   - Mutating /api/v1 requests authenticated only by cookie are protected by
+//     Go's http.CrossOriginProtection. Bearer/PAT requests, safe methods,
+//     /hooks/*, /rest/* and the Agent WebSocket are never blocked.
 //   - Nothing in this package logs request headers or bodies, so credentials
 //     cannot leak through the access log.
 //
@@ -63,6 +67,9 @@ const (
 	ssePollInterval = 250 * time.Millisecond
 	// maskedPassword is the only password value this API ever renders.
 	maskedPassword = "***"
+	// MaxConcurrentSnapshotDumps bounds concurrent streaming restic dump
+	// downloads from /snapshots/{snapId}/file. Excess requests get 429.
+	MaxConcurrentSnapshotDumps = 3
 )
 
 // Restic is the subset of *core.Runner used by the control plane. It is an
@@ -72,6 +79,7 @@ type Restic interface {
 	VerifyExisting(ctx context.Context, repo core.Repository, options ...core.VerifyOptions) (*core.VerifyResult, error)
 	Snapshots(ctx context.Context, repo core.Repository, opts core.SnapshotsOptions) (*core.SnapshotsResult, error)
 	Backup(ctx context.Context, repo core.Repository, opts core.BackupOptions) (*core.BackupResult, error)
+	KeyPasswd(ctx context.Context, repo core.Repository, opts core.KeyPasswdOptions) (*core.KeyPasswdResult, error)
 }
 
 var _ Restic = (*core.Runner)(nil)
@@ -116,6 +124,9 @@ type Config struct {
 	// RepoDir is the default directory for managed local repositories. It is
 	// exposed by GET /api/v1/state for the init preflight UI.
 	RepoDir string
+	// DataDir is Drey's data directory (DREY_DATA_DIR). Source validation uses
+	// it to reject self-backups that contain Drey state.
+	DataDir string
 	// AllowInitNonemptyDir allows declarative repository onboarding to run
 	// restic init on an existing non-empty directory that is not a restic
 	// repository, provided the caller confirms the repository name. It is
@@ -129,10 +140,9 @@ type Config struct {
 	// SpecVersion is the OpenAPI info.version. Defaults to "1.0.0" so the
 	// generated document (and its golden file) does not change with the build.
 	SpecVersion string
-	// AdminToken enables the single-admin bearer token when non-empty. It is
-	// loaded by the caller from DREY_ADMIN_TOKEN / DREY_ADMIN_TOKEN_FILE and is
-	// only kept here as a SHA-256 hash.
-	AdminToken string
+	// SetupToken optionally gates first-run owner setup. It is loaded by the
+	// caller from DREY_SETUP_TOKEN and only kept here as a SHA-256 hash.
+	SetupToken string
 	// Logger receives operational logs. A discard logger is used when nil.
 	Logger *slog.Logger
 	// ShutdownTimeout bounds Close. Defaults to DefaultShutdownTimeout.
@@ -158,13 +168,18 @@ type Server struct {
 	snapshotCache        *core.SnapshotCache
 	snapshotLoads        *snapshotFlightGroup
 	repoDir              string
+	dataDir              string
+	dumpSem              chan struct{}
 	allowInitNonemptyDir bool
 	browseRoots          []string
 	browseRootsReal      []string
 	version              string
 	specVersion          string
-	adminTokenHash       [32]byte
-	tokenAuthConfigured  bool
+	setupTokenHash       [32]byte
+	setupTokenConfigured bool
+	crossOrigin          *http.CrossOriginProtection
+	loginLimiter         *loginRateLimiter
+	authMu               sync.Mutex
 	logger               *slog.Logger
 	shutdownTimeout      time.Duration
 
@@ -209,7 +224,7 @@ func New(cfg Config) (*Server, error) {
 		return nil, fmt.Errorf("api: %w", err)
 	}
 	baseCtx, cancel := context.WithCancel(context.Background())
-	adminHash := hashAdminToken(cfg.AdminToken)
+	setupHash := hashSetupToken(cfg.SetupToken)
 	return &Server{
 		store:                cfg.Store,
 		restic:               cfg.Restic,
@@ -228,13 +243,17 @@ func New(cfg Config) (*Server, error) {
 		snapshotCache:        cfg.SnapshotCache,
 		snapshotLoads:        newSnapshotFlightGroup(),
 		repoDir:              cfg.RepoDir,
+		dataDir:              cfg.DataDir,
+		dumpSem:              make(chan struct{}, MaxConcurrentSnapshotDumps),
 		allowInitNonemptyDir: cfg.AllowInitNonemptyDir,
 		browseRoots:          browseRoots,
 		browseRootsReal:      browseRootsReal,
 		version:              cfg.Version,
 		specVersion:          cfg.SpecVersion,
-		adminTokenHash:       adminHash,
-		tokenAuthConfigured:  cfg.AdminToken != "",
+		setupTokenHash:       setupHash,
+		setupTokenConfigured: cfg.SetupToken != "",
+		crossOrigin:          http.NewCrossOriginProtection(),
+		loginLimiter:         newLoginRateLimiter(loginRateLimit, loginRateWindow),
 		logger:               cfg.Logger,
 		shutdownTimeout:      cfg.ShutdownTimeout,
 		baseCtx:              baseCtx,
@@ -258,17 +277,19 @@ func (s *Server) buildRouter() http.Handler {
 	// can see whether the response was already started.
 	r.Use(s.accessLog)
 	r.Use(s.recoverPanics)
-	// The admin token protects every /api/v1 path (JSON API, OpenAPI document and
-	// the SSE stream). /healthz and the separately mounted /rest/ backend are not
-	// affected.
+	// Owner auth protects every /api/v1 path (JSON API, OpenAPI document and the
+	// SSE stream). /healthz and the separately mounted /rest/ backend are not
+	// affected. Cookie-authenticated mutating /api/v1 requests also pass through
+	// Go's stdlib CrossOriginProtection; /hooks/* and /api/v1/agents/ws bypass it.
 	r.Use(s.requireAdmin)
+	r.Use(s.cookieCrossOriginProtection)
 
 	r.Get("/healthz", s.handleHealthz)
 	// SSE is a streaming endpoint, not a JSON request/response operation, so it
 	// stays a plain chi handler outside the Huma contract.
 	r.Get(apiPrefix+"/runs/{runID}/events", s.handleRunEvents)
 	// File/archive download streams a body, so it is a plain chi handler too. It
-	// is still behind the admin token because it lives under /api/v1.
+	// is still behind owner auth because it lives under /api/v1.
 	r.Get(apiPrefix+"/repos/{repoID}/snapshots/{snapId}/file", s.handleDownloadSnapshotFile)
 	r.Get(apiPrefix+"/repos/{repoID}/snapshots/{snapId}/archive", s.handleDownloadSnapshotFile)
 	// Agent control-plane WebSocket is a plain chi handler outside the Huma JSON
@@ -281,10 +302,9 @@ func (s *Server) buildRouter() http.Handler {
 
 	config := huma.DefaultConfig("Drey control plane API", s.specVersion)
 	config.OpenAPI.Info.Description = "Drey control plane. Repository passwords are always masked as *** and " +
-		"Agent tokens are only returned once, on creation. When DREY_ADMIN_TOKEN / DREY_ADMIN_TOKEN_FILE is " +
-		"configured or the owner account is initialized, every /api/v1 request requires an admin token or " +
-		"valid owner session (Authorization: Bearer or drey_session cookie), except the public auth endpoints " +
-		"and this document."
+		"Agent and API tokens are only returned once, on creation. Once the owner account is initialized, " +
+		"every /api/v1 request requires the HttpOnly drey_session cookie or an Authorization: Bearer owner " +
+		"session / drey_pat_ personal access token, except the public auth endpoints and this document."
 	config.OpenAPIPath = apiPrefix + "/openapi"
 	config.DocsPath = "/docs"
 	config.SchemasPath = "" // schemas are inlined into the document
@@ -310,8 +330,8 @@ func (s *Server) buildRouter() http.Handler {
 		"bearerAuth": {
 			Type:         "http",
 			Scheme:       "bearer",
-			BearerFormat: "drey admin or owner session token",
-			Description:  "Admin token or owner session token; owner sessions are also accepted via the drey_session cookie.",
+			BearerFormat: "drey_pat_ personal access token or owner session token",
+			Description:  "Owner personal API token (drey_pat_) or owner session token; owner sessions are also accepted via the HttpOnly drey_session cookie.",
 		},
 	}
 	config.OpenAPI.Security = []map[string][]string{{"bearerAuth": {}}}
@@ -326,6 +346,7 @@ func (s *Server) buildRouter() http.Handler {
 	s.registerAuthOperations(s.humaAPI)
 	s.registerRunLogOperations(s.humaAPI)
 	s.registerBackupPauseOperations(s.humaAPI)
+	s.registerNotificationOperations(s.humaAPI)
 	s.registerOperations(s.humaAPI)
 	s.registerMaintenanceOperations(s.humaAPI)
 	s.registerM3Operations(s.humaAPI)
@@ -333,6 +354,7 @@ func (s *Server) buildRouter() http.Handler {
 	s.registerSourceOperations(s.humaAPI)
 	s.registerFSOperations(s.humaAPI)
 	s.registerAgentsOperations(s.humaAPI)
+	s.registerGitProviderOperations(s.humaAPI)
 	s.registerSyncOperations(s.humaAPI)
 	s.registerAuditOperations(s.humaAPI)
 	s.registerDetachOperations(s.humaAPI)

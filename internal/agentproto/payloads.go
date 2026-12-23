@@ -113,6 +113,8 @@ func (a RepoAuth) GoString() string { return a.String() }
 // RunDispatchPayload instructs an Agent to execute a run.
 type RunDispatchPayload struct {
 	RunID          string    `json:"run_id"`
+	BackupID       string    `json:"backup_id,omitempty"`
+	BackupName     string    `json:"backup_name,omitempty"`
 	Operation      string    `json:"operation"`
 	RepoURL        string    `json:"repo_url"`
 	RepoAuth       *RepoAuth `json:"repo_auth,omitempty"`

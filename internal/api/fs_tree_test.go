@@ -75,15 +75,15 @@ func TestFSTreeListsChildrenSortedAndCappedBehavior(t *testing.T) {
 		t.Fatalf("file entry = %+v", last)
 	}
 
-	// Credentials are required when the admin token is enabled.
+	// Credentials are required once the owner account is initialized.
 	protected := newTestEnv(t, func(cfg *Config) {
-		cfg.AdminToken = testAdminToken
 		cfg.BrowseRoots = []string{root}
 	})
+	ownerToken := protected.initializeOwner(t)
 	if got := protected.request(http.MethodGet, fsTreeURL(root, false), nil).Code; got != http.StatusUnauthorized {
 		t.Fatalf("unauthenticated fs/tree status = %d, want 401", got)
 	}
-	if got := protected.requestWithToken(http.MethodGet, fsTreeURL(root, false), testAdminToken).Code; got != http.StatusOK {
+	if got := protected.requestWithToken(http.MethodGet, fsTreeURL(root, false), ownerToken).Code; got != http.StatusOK {
 		t.Fatalf("authenticated fs/tree status = %d, want 200", got)
 	}
 }

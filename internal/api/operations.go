@@ -472,9 +472,9 @@ func (s *Server) updateRepository(ctx context.Context, in *updateRepositoryInput
 		params.Password = []byte(*in.Body.Password)
 	}
 
-	updated, err := s.store.UpdateRepository(ctx, in.RepoID, params)
+	updated, err := s.updateRepositoryRecord(ctx, current, params, params.Password)
 	if err != nil {
-		return nil, apiError(err)
+		return nil, err
 	}
 	s.invalidateRepo(current.Name)
 	if updated.Name != current.Name {
@@ -614,7 +614,8 @@ func (s *Server) createBackup(ctx context.Context, in *createBackupInput) (*back
 	if err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
 	}
-	if _, err := s.store.GetRepository(ctx, repoID); err != nil {
+	repository, err := s.store.GetRepository(ctx, repoID)
+	if err != nil {
 		return nil, apiError(err)
 	}
 	requestedSources := in.Body.Sources
@@ -632,6 +633,9 @@ func (s *Server) createBackup(ctx context.Context, in *createBackupInput) (*back
 	agentID := strings.TrimSpace(in.Body.AgentID)
 	sources, err := validateBackupSourcesForAgent(requestedSources, agentID)
 	if err != nil {
+		return nil, huma.Error400BadRequest(err.Error())
+	}
+	if err := s.validateBackupSourcesNotSelf(repository, agentID, sources); err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
 	}
 	excludes, err := validateBackupExcludes(requestedExcludes)
@@ -744,6 +748,31 @@ func (s *Server) updateBackup(ctx context.Context, in *updateBackupInput) (*back
 		}
 		params.Schedule = schedule
 	}
+	effectiveRepoID := current.RepoID
+	if params.RepoID != nil {
+		effectiveRepoID = strings.TrimSpace(*params.RepoID)
+	}
+	effectiveSources := current.Sources
+	effectiveSourceID := current.SourceID
+	if params.SourceID != nil {
+		effectiveSourceID = strings.TrimSpace(*params.SourceID)
+	}
+	if effectiveSourceID != "" {
+		source, err := s.store.GetSource(ctx, effectiveSourceID)
+		if err != nil {
+			return nil, apiError(err)
+		}
+		effectiveSources = source.Paths
+	} else if params.Sources != nil {
+		effectiveSources = *params.Sources
+	}
+	effectiveRepository, err := s.store.GetRepository(ctx, effectiveRepoID)
+	if err != nil {
+		return nil, apiError(err)
+	}
+	if err := s.validateBackupSourcesNotSelf(effectiveRepository, effectiveAgentID, effectiveSources); err != nil {
+		return nil, huma.Error400BadRequest(err.Error())
+	}
 	backup, err := s.store.UpdateBackup(ctx, in.BackupID, params)
 	if err != nil {
 		return nil, apiError(err)
@@ -811,6 +840,9 @@ func (s *Server) StartBackup(ctx context.Context, backupID string) (*store.Run, 
 	repository, err := s.store.GetRepository(ctx, backup.RepoID)
 	if err != nil {
 		return nil, apiError(err)
+	}
+	if err := s.validateBackupSourcesNotSelf(repository, agentID, sources); err != nil {
+		return nil, huma.Error400BadRequest(err.Error())
 	}
 
 	remote := agentID != ""

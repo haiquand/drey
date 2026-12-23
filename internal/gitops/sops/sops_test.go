@@ -297,15 +297,26 @@ func TestResolverConcurrentCacheSingleInvocation(t *testing.T) {
 
 func TestResolverEnvPlaintextAndUnsupportedScheme(t *testing.T) {
 	dir := t.TempDir()
-	env := map[string]string{"DREY_PASSWORD": "env-secret", "EMPTY_SECRET": "   "}
+	env := map[string]string{
+		"DREY_SECRET_PASSWORD":     "env-secret",
+		"DREY_SECRET_EMPTY":        "   ",
+		"DREY_MASTER_KEY":          "master-secret",
+		"DREY_MASTER_KEY_FILE":     "/tmp/master-key",
+		"DREY_SETUP_TOKEN":         "setup-secret",
+		"SOPS_AGE_KEY":             "age-secret",
+		"DREY_ADMIN_TOKEN":         "admin-secret",
+		"PATH":                     "/usr/bin",
+		"drey_secret_lower":        "lower-secret",
+		"DREY_SECRET_lower_suffix": "mixed-secret",
+	}
 	resolver, err := NewResolver(dir, Options{Getenv: func(name string) string { return env[name] }})
 	if err != nil {
 		t.Fatalf("NewResolver() error = %v", err)
 	}
 	ctx := context.Background()
 
-	if got, err := resolver.Resolve(ctx, "env://DREY_PASSWORD"); err != nil || got != "env-secret" {
-		t.Fatalf("Resolve(env://DREY_PASSWORD) = %q, %v", got, err)
+	if got, err := resolver.Resolve(ctx, "env://DREY_SECRET_PASSWORD"); err != nil || got != "env-secret" {
+		t.Fatalf("Resolve(env://DREY_SECRET_PASSWORD) = %q, %v", got, err)
 	}
 	if got, err := resolver.Resolve(ctx, "plain-dev-secret"); err != nil || got != "plain-dev-secret" {
 		t.Fatalf("Resolve(plaintext) = %q, %v", got, err)
@@ -314,9 +325,17 @@ func TestResolverEnvPlaintextAndUnsupportedScheme(t *testing.T) {
 		ref  string
 		want error
 	}{
-		{"env://MISSING", ErrEnvMissing},
-		{"env://EMPTY_SECRET", ErrEnvMissing},
-		{"env://BAD-NAME", ErrInvalidReference},
+		{"env://DREY_SECRET_MISSING", ErrEnvMissing},
+		{"env://DREY_SECRET_EMPTY", ErrEnvMissing},
+		{"env://DREY_MASTER_KEY", ErrInvalidReference},
+		{"env://DREY_MASTER_KEY_FILE", ErrInvalidReference},
+		{"env://DREY_ADMIN_TOKEN", ErrInvalidReference},
+		{"env://SOPS_AGE_KEY", ErrInvalidReference},
+		{"env://DREY_SETUP_TOKEN", ErrInvalidReference},
+		{"env://PATH", ErrInvalidReference},
+		{"env://drey_secret_lower", ErrInvalidReference},
+		{"env://DREY_SECRET_lower_suffix", ErrInvalidReference},
+		{"env://DREY_SECRET_BAD-NAME", ErrInvalidReference},
 		{"env://", ErrInvalidReference},
 		{"file:///run/secret", ErrUnsupportedScheme},
 	} {

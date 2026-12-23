@@ -480,6 +480,9 @@ func (e *Engine) validateBundle(ctx context.Context, cfg *store.GitSync, bundle 
 		if err != nil {
 			return fmt.Errorf("source %q: %w", spec.Name, err)
 		}
+		if err := e.validateBundleSourceContainment(ctx, bundle, paths); err != nil {
+			return fmt.Errorf("source %q: %w", spec.Name, err)
+		}
 		excludes, err := validateExcludes(spec.Excludes)
 		if err != nil {
 			return fmt.Errorf("source %q: %w", spec.Name, err)
@@ -512,7 +515,9 @@ func (e *Engine) validateBundle(ctx context.Context, cfg *store.GitSync, bundle 
 			// externally stored source still verify the paths are usable.
 			if source, err := e.lookupSourceSpec(ctx, bundle, spec.SourceName); err != nil {
 				return fmt.Errorf("backup %q: %w", spec.Name, err)
-			} else if _, err := validateBackupPaths(source.Paths, remote); err != nil {
+			} else if paths, err := validateBackupPaths(source.Paths, remote); err != nil {
+				return fmt.Errorf("backup %q source %q: %w", spec.Name, spec.SourceName, err)
+			} else if err := e.validateBackupContainment(ctx, bundle, *spec, paths, remote); err != nil {
 				return fmt.Errorf("backup %q source %q: %w", spec.Name, spec.SourceName, err)
 			} else if _, err := validateExcludes(source.Excludes); err != nil {
 				return fmt.Errorf("backup %q source %q: %w", spec.Name, spec.SourceName, err)
@@ -521,6 +526,9 @@ func (e *Engine) validateBundle(ctx context.Context, cfg *store.GitSync, bundle 
 			paths, err := validateBackupPaths(spec.Paths, remote)
 			if err != nil {
 				return fmt.Errorf("backup %q: %w", spec.Name, err)
+			}
+			if err := e.validateBackupContainment(ctx, bundle, *spec, paths, remote); err != nil {
+				return err
 			}
 			excludes, err := validateExcludes(spec.Excludes)
 			if err != nil {

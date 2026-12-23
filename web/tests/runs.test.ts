@@ -64,6 +64,9 @@ function backup(overrides: Partial<Backup> = {}): Backup {
 		excludes: null,
 		tags: null,
 		retention: {},
+		last_run_status: 'never_run',
+		last_snapshot_id: '',
+		last_snapshot_size: 0,
 		created_at: CREATED_AT,
 		updated_at: CREATED_AT,
 		...overrides
@@ -146,7 +149,7 @@ describe('authenticated SSE stream', () => {
 		expect(runEventsUrl('run-1')).toBe('/api/v1/runs/run-1/events');
 	});
 
-	it('uses fetch with a Bearer header, parses events and stops at a terminal event', async () => {
+	it('uses fetch with cookie credentials, parses events and stops at a terminal event', async () => {
 		const body = new ReadableStream<Uint8Array>({
 			start(controller) {
 				controller.enqueue(
@@ -169,7 +172,6 @@ describe('authenticated SSE stream', () => {
 
 		await streamRunEvents({
 			runID: 'run 1',
-			token: 'secret-token',
 			baseUrl: 'https://drey.example/',
 			fetchImpl: fetchMock as unknown as typeof fetch,
 			onEvent: (event) => events.push(event)
@@ -178,15 +180,14 @@ describe('authenticated SSE stream', () => {
 		expect(fetchMock).toHaveBeenCalledOnce();
 		const [url, init] = fetchMock.mock.calls[0];
 		expect(url).toBe('https://drey.example/api/v1/runs/run%201/events');
-		expect(init?.headers).toMatchObject({
-			Accept: 'text/event-stream',
-			Authorization: 'Bearer secret-token'
-		});
+		expect(init?.credentials).toBe('include');
+		expect(init?.headers).toMatchObject({ Accept: 'text/event-stream' });
+		expect(init?.headers).not.toHaveProperty('Authorization');
 		expect(events.map((event) => event.type)).toEqual(['run.started', 'run.completed']);
 		expect(events[1].status).toBe('completed_with_warnings');
 	});
 
-	it('uses the cookie session without a bearer header when no legacy token is stored', async () => {
+	it('never attaches a bearer token from browser storage', async () => {
 		const body = new ReadableStream<Uint8Array>({
 			start(controller) {
 				controller.enqueue(
@@ -203,7 +204,6 @@ describe('authenticated SSE stream', () => {
 		const events: RunEvent[] = [];
 		await streamRunEvents({
 			runID: 'run-1',
-			token: null,
 			fetchImpl: fetchMock as unknown as typeof fetch,
 			onEvent: (event) => events.push(event)
 		});
@@ -224,7 +224,6 @@ describe('authenticated SSE stream', () => {
 		);
 		const error = await streamRunEvents({
 			runID: 'missing',
-			token: 'secret-token',
 			fetchImpl: fetchMock as unknown as typeof fetch,
 			onEvent: vi.fn()
 		}).catch((caught: unknown) => caught);
@@ -248,7 +247,6 @@ describe('authenticated SSE stream', () => {
 		const events: RunEvent[] = [];
 		const promise = streamRunEvents({
 			runID: 'run-1',
-			token: 'secret-token',
 			fetchImpl: fetchMock as unknown as typeof fetch,
 			signal: controller.signal,
 			onEvent: (event) => events.push(event)

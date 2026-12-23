@@ -55,6 +55,21 @@ func countScheduledBackupScopes(backups []store.Backup) (affected, gitops int) {
 	return affected, gitops
 }
 
+func countScheduledJobScopes(jobs []store.Job) (affected, gitops int) {
+	for i := range jobs {
+		job := &jobs[i]
+		if !job.Schedule.Active() {
+			continue
+		}
+		if isGitManaged(job.ManagedBy) {
+			gitops++
+		} else {
+			affected++
+		}
+	}
+	return affected, gitops
+}
+
 func (s *Server) applyBackupPauseSetting(paused bool) {
 	if notifier, ok := s.schedules.(interface{ SetBackupsPaused(bool) }); ok {
 		notifier.SetBackupsPaused(paused)
@@ -66,7 +81,14 @@ func (s *Server) pauseAllBackups(ctx context.Context, _ *struct{}) (*pauseAllOut
 	if err != nil {
 		return nil, apiError(err)
 	}
+	jobs, err := s.store.ListJobs(ctx)
+	if err != nil {
+		return nil, apiError(err)
+	}
 	affected, gitops := countScheduledBackupScopes(backups)
+	jobAffected, jobGitops := countScheduledJobScopes(jobs)
+	affected += jobAffected
+	gitops += jobGitops
 	if err := s.store.SetBackupsPaused(ctx, true); err != nil {
 		return nil, apiError(err)
 	}
@@ -88,7 +110,13 @@ func (s *Server) resumeAllBackups(ctx context.Context, _ *struct{}) (*resumeAllO
 	if err != nil {
 		return nil, apiError(err)
 	}
+	jobs, err := s.store.ListJobs(ctx)
+	if err != nil {
+		return nil, apiError(err)
+	}
 	affected, _ := countScheduledBackupScopes(backups)
+	jobAffected, _ := countScheduledJobScopes(jobs)
+	affected += jobAffected
 	if err := s.store.SetBackupsPaused(ctx, false); err != nil {
 		return nil, apiError(err)
 	}

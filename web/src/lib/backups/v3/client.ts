@@ -7,7 +7,6 @@
  * - global pause/resume and persisted run logs (historical GET + live SSE)
  */
 import { api } from '$lib/api/client';
-import { getStoredToken } from '$lib/api/token';
 import type { components } from '$lib/api/schema';
 import { SSEParser, parseRunEvent } from '$lib/runs/sse';
 import {
@@ -625,8 +624,6 @@ export function createBackupsV3Api(): BackupsV3Api {
 			const base = (import.meta.env?.VITE_API_BASE_URL ?? '').replace(/\/+$/, '');
 			const url = `${base}/api/v1/runs/${encodeURIComponent(runId)}/events`;
 			const headers: Record<string, string> = { Accept: 'text/event-stream' };
-			const token = getStoredToken();
-			if (token) headers.Authorization = `Bearer ${token}`;
 
 			let response: Response;
 			try {

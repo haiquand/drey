@@ -3,6 +3,7 @@ package declarative
 import (
 	"context"
 	"fmt"
+	"os"
 	"regexp"
 	"strings"
 )
@@ -25,10 +26,10 @@ func (f SecretValueResolverFunc) Resolve(ctx context.Context, raw string) (strin
 	return f(ctx, raw)
 }
 
-// DefaultSecretResolver treats plaintext values as pass-through and recognizes
-// the reserved sops://, env:// and file:// URI schemes. Decryption is deferred
-// to M5, so any reserved URI returns a clear error instead of leaking the raw
-// value into a backend.
+// DefaultSecretResolver treats plaintext values as pass-through, resolves
+// env:// references restricted to the DREY_SECRET_* allowlist, and recognizes
+// the reserved sops:// and file:// URI schemes. Reserved URI schemes return a
+// clear error instead of leaking the raw value into a backend.
 type DefaultSecretResolver struct{}
 
 // Resolve implements SecretValueResolver.
@@ -52,12 +53,16 @@ func (DefaultSecretResolver) Resolve(ctx context.Context, raw string) (string, e
 			ErrSecretResolution, ErrSecretReserved)
 	case strings.HasPrefix(lower, "env://"):
 		name := raw[len("env://"):]
-		if !envNamePattern.MatchString(name) {
-			return "", fmt.Errorf("%w: %w: env:// reference must name a valid environment variable",
+		if !IsAllowedEnvSecretName(name) {
+			return "", fmt.Errorf("%w: %w: env:// reference must name an allowed uppercase %s* environment variable",
+				ErrSecretResolution, ErrInvalidSecretURI, EnvSecretPrefix)
+		}
+		value := os.Getenv(name)
+		if strings.TrimSpace(value) == "" {
+			return "", fmt.Errorf("%w: %w: env:// environment variable is missing or empty",
 				ErrSecretResolution, ErrInvalidSecretURI)
 		}
-		return "", fmt.Errorf("%w: %w: env:// secret resolution is reserved for M5 (待 M5 启用)",
-			ErrSecretResolution, ErrSecretReserved)
+		return value, nil
 	case strings.HasPrefix(lower, "file://"):
 		path := raw[len("file://"):]
 		if strings.TrimSpace(path) == "" || strings.ContainsAny(path, "\r\n\x00") {

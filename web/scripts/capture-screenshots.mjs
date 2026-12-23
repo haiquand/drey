@@ -14,7 +14,6 @@ const ROOT = path.resolve(import.meta.dirname, '..', '..');
 const SERVER_BIN = path.join(ROOT, 'bin', 'drey-server');
 const OUT_DIR = '/tmp/m61-screenshots';
 const MASTER_KEY = '0123456789abcdef'.repeat(4);
-const ADMIN_TOKEN = 'm61-capture-admin-token-0123456789abcdef';
 const OWNER_USERNAME = 'owner';
 const OWNER_PASSWORD = 'Drey-owner-123!';
 const REPO_PASSWORD = 'm61-capture-repository-password';
@@ -64,7 +63,7 @@ async function waitForHealth(baseURL, child) {
 	throw new Error(`timed out waiting for server: ${last}`);
 }
 
-async function launchServer(name, { withAdminToken = true } = {}) {
+async function launchServer(name) {
 	try {
 		await fs.access(SERVER_BIN);
 	} catch {
@@ -79,10 +78,11 @@ async function launchServer(name, { withAdminToken = true } = {}) {
 		DREY_DATA_DIR: dataDir,
 		DREY_MASTER_KEY: MASTER_KEY,
 		DREY_LISTEN: `127.0.0.1:${port}`,
-		DREY_ADMIN_TOKEN: withAdminToken ? ADMIN_TOKEN : '',
 		DREY_RESTIC_PATH: process.env.DREY_RESTIC_PATH || 'restic',
 		DREY_BROWSE_ROOTS: tempDir,
 		DREY_LOG_LEVEL: 'warn',
+		DREY_HOOK_ALLOWED_HOSTS: 'loopback',
+		DREY_GITOPS_ALLOW_LOCAL_REPOS: 'true',
 		RESTIC_CACHE_DIR: cacheDir
 	});
 	const child = spawn(SERVER_BIN, [], { env, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -109,18 +109,33 @@ async function launchServer(name, { withAdminToken = true } = {}) {
 		await cleanup();
 		throw new Error(`${error instanceof Error ? error.message : String(error)}\n${logs.join('')}`);
 	}
-	return { baseURL, tempDir, adminToken: ADMIN_TOKEN, child, logs, cleanup };
+	return { baseURL, tempDir, child, logs, cleanup };
+}
+
+function captureSessionCookie(response) {
+	const getSetCookie = response.headers.getSetCookie;
+	const lines =
+		typeof getSetCookie === 'function'
+			? getSetCookie.call(response.headers)
+			: [response.headers.get('set-cookie') || ''];
+	for (const line of lines) {
+		const match = /(?:^|,)\s*drey_session=([^;,\s]+)/.exec(line);
+		if (match) return `drey_session=${match[1]}`;
+	}
+	return undefined;
 }
 
 async function api(server, method, requestPath, body) {
 	const headers = {};
-	if (server.adminToken) headers.Authorization = `Bearer ${server.adminToken}`;
+	if (server.sessionCookie) headers.Cookie = server.sessionCookie;
 	if (body !== undefined) headers['Content-Type'] = 'application/json';
 	const response = await fetch(`${server.baseURL}${requestPath}`, {
 		method,
 		headers,
 		body: body === undefined ? undefined : JSON.stringify(body)
 	});
+	const cookie = captureSessionCookie(response);
+	if (cookie) server.sessionCookie = cookie;
 	const text = await response.text();
 	const data = text ? JSON.parse(text) : undefined;
 	if (!response.ok) {
@@ -325,8 +340,8 @@ async function main() {
 	const checks = [];
 	const browser = await chromium.launch();
 
-	const authServer = await launchServer('auth', { withAdminToken: false });
-	const mainServer = await launchServer('main', { withAdminToken: true });
+	const authServer = await launchServer('auth');
+	const mainServer = await launchServer('main');
 	try {
 		const seeded = await seedMainServer(mainServer);
 

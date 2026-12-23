@@ -1,9 +1,9 @@
 /**
  * Authenticated single-file download for the snapshot browser.
  *
- * The download endpoint is protected by the admin bearer token, so a plain
- * `<a href>` would fail: it cannot attach the `Authorization` header. Instead we
- * fetch the file with the header, turn the body into a Blob, hand a temporary
+ * The download endpoint is protected by the HttpOnly session cookie, so a plain
+ * same-origin `<a href>` is not used for API error handling. Instead we fetch the
+ * file with `credentials: 'include'`, turn the body into a Blob, hand a temporary
  * object URL to an `<a download>` element and always revoke that URL again.
  */
 
@@ -70,7 +70,7 @@ async function downloadErrorMessage(response: Response): Promise<string> {
 		detail = '';
 	}
 	if (detail) return detail;
-	if (response.status === 401) return 'Your admin token is no longer valid. Sign in again.';
+	if (response.status === 401) return 'Your session is no longer valid. Sign in again.';
 	if (response.status === 400) return 'The control plane rejected the file path.';
 	if (response.status === 404) return 'That snapshot or file no longer exists.';
 	if (response.status >= 500) return `The control plane returned HTTP ${response.status}.`;
@@ -83,15 +83,12 @@ async function downloadErrorMessage(response: Response): Promise<string> {
  */
 export async function downloadSnapshotFile(
 	target: SnapshotFileTarget,
-	token: string | null,
 	deps: DownloadDeps
 ): Promise<DownloadedFile> {
 	const url = buildSnapshotFileUrl(target, deps.baseUrl);
 	const headers: Record<string, string> = {
 		Accept: target.archive ? 'application/zip' : 'application/octet-stream'
 	};
-	const trimmed = token?.trim();
-	if (trimmed) headers.Authorization = `Bearer ${trimmed}`;
 	let response: Response;
 	try {
 		response = await deps.fetch(url, {

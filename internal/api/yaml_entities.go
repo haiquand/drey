@@ -308,9 +308,9 @@ func (s *Server) updateRepositoryYAML(ctx context.Context, in *entityYAMLIDInput
 		}
 		params.Password = []byte(password)
 	}
-	updated, err := s.store.UpdateRepository(ctx, existing.ID, params)
+	updated, err := s.updateRepositoryRecord(ctx, existing, params, params.Password)
 	if err != nil {
-		return nil, apiError(err)
+		return nil, err
 	}
 	s.invalidateRepo(existing.Name)
 	if updated.Name != existing.Name {
@@ -345,6 +345,9 @@ func (s *Server) importSourceYAML(ctx context.Context, in *entityYAMLBodyInput) 
 	if err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
 	}
+	if err := s.validateSourcePathsAgainstDreyState(ctx, paths); err != nil {
+		return nil, huma.Error400BadRequest(err.Error())
+	}
 	excludes, err := validateBackupExcludes(spec.Excludes)
 	if err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
@@ -371,6 +374,9 @@ func (s *Server) updateSourceYAML(ctx context.Context, in *entityYAMLIDInput) (*
 	spec := bundle.Sources[0]
 	paths, err := validateSourcePaths(spec.Paths)
 	if err != nil {
+		return nil, huma.Error400BadRequest(err.Error())
+	}
+	if err := s.validateSourcePathsAgainstDreyState(ctx, paths); err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
 	}
 	excludes, err := validateBackupExcludes(spec.Excludes)
@@ -579,6 +585,12 @@ func (s *Server) backupParamsFromSpec(ctx context.Context, spec declarative.Back
 			return resolvedBackupParams{}, huma.Error400BadRequest("stored source has invalid paths: " + err.Error())
 		}
 		return resolvedBackupParams{}, huma.Error400BadRequest("backup has invalid paths: " + err.Error())
+	}
+	if err := s.validateBackupSourcesNotSelf(repository, agentID, sources); err != nil {
+		if sourceBound {
+			return resolvedBackupParams{}, huma.Error400BadRequest("stored source conflicts with protected Drey state: " + err.Error())
+		}
+		return resolvedBackupParams{}, huma.Error400BadRequest("backup sources conflict with protected Drey state: " + err.Error())
 	}
 	excludes, err := validateBackupExcludes(rawExcludes)
 	if err != nil {
@@ -1039,9 +1051,9 @@ func (s *Server) materializeRepository(ctx context.Context, onboarding *reposito
 	if onboarding.provided {
 		params.Password = []byte(onboarding.password)
 	}
-	updated, err := s.store.UpdateRepository(ctx, onboarding.existing.ID, params)
+	updated, err := s.updateRepositoryRecord(ctx, onboarding.existing, params, params.Password)
 	if err != nil {
-		return nil, apiError(err)
+		return nil, err
 	}
 	s.invalidateRepo(onboarding.existing.Name)
 	if updated.Name != onboarding.existing.Name {
