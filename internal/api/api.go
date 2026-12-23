@@ -80,6 +80,7 @@ type Restic interface {
 	VerifyExisting(ctx context.Context, repo core.Repository, options ...core.VerifyOptions) (*core.VerifyResult, error)
 	Snapshots(ctx context.Context, repo core.Repository, opts core.SnapshotsOptions) (*core.SnapshotsResult, error)
 	Backup(ctx context.Context, repo core.Repository, opts core.BackupOptions) (*core.BackupResult, error)
+	Check(ctx context.Context, repo core.Repository, opts core.CheckOptions) (*core.CheckResult, error)
 	KeyPasswd(ctx context.Context, repo core.Repository, opts core.KeyPasswdOptions) (*core.KeyPasswdResult, error)
 }
 
@@ -152,6 +153,9 @@ type Config struct {
 	Logger *slog.Logger
 	// ShutdownTimeout bounds Close. Defaults to DefaultShutdownTimeout.
 	ShutdownTimeout time.Duration
+	// SnapshotRefreshInterval enables the low-frequency silent background
+	// refresh of cached repository snapshot lists. Zero disables it (tests).
+	SnapshotRefreshInterval time.Duration
 }
 
 // Server is the control plane handler.
@@ -236,7 +240,7 @@ func New(cfg Config) (*Server, error) {
 	}
 	baseCtx, cancel := context.WithCancel(context.Background())
 	setupHash := hashSetupToken(cfg.SetupToken)
-	return &Server{
+	srv := &Server{
 		store:                cfg.Store,
 		restic:               cfg.Restic,
 		events:               cfg.Events,
@@ -271,7 +275,12 @@ func New(cfg Config) (*Server, error) {
 		baseCtx:              baseCtx,
 		cancelAll:            cancel,
 		cancels:              make(map[string]context.CancelFunc),
-	}, nil
+	}
+	if cfg.SnapshotRefreshInterval > 0 {
+		srv.wg.Add(1)
+		go srv.snapshotRefreshLoop(cfg.SnapshotRefreshInterval)
+	}
+	return srv, nil
 }
 
 // Router builds the HTTP handler for /healthz, /api/v1 and the SSE stream.
@@ -360,6 +369,8 @@ func (s *Server) buildRouter() http.Handler {
 	s.registerBackupPauseOperations(s.humaAPI)
 	s.registerNotificationOperations(s.humaAPI)
 	s.registerOperations(s.humaAPI)
+	s.registerAllSnapshotsOperation(s.humaAPI)
+	s.registerCheckOperation(s.humaAPI)
 	s.registerMaintenanceOperations(s.humaAPI)
 	s.registerM3Operations(s.humaAPI)
 	s.registerYAMLOperations(s.humaAPI)

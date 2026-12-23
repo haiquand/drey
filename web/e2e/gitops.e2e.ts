@@ -212,21 +212,17 @@ jobs:
 
 		await page.goto(`${serverRef.baseURL}/sources`);
 		await expect(page.getByRole('heading', { name: 'Sources', level: 1 })).toBeVisible();
-		const sourceItem = page.locator('li').filter({ hasText: sourceName }).first();
-		await expect(sourceItem).toBeVisible();
-		await expect(sourceItem.getByText(`git:${syncName}`, { exact: true })).toBeVisible();
-		await expect(sourceItem.getByRole('button', { name: 'Edit YAML', exact: true })).toBeDisabled();
-		await sourceItem.locator('button').filter({ hasText: sourceName }).first().click();
-
-		const detailCard = page
-			.locator('[data-slot="card"]')
-			.filter({ has: page.getByRole('button', { name: 'Delete', exact: true }) });
-		await expect(detailCard).toBeVisible();
-		await expect(detailCard.getByText(`git:${syncName}`, { exact: true }).first()).toBeVisible();
-		const editButton = detailCard.getByRole('button', { name: 'Edit', exact: true });
-		const deleteButton = detailCard.getByRole('button', { name: 'Delete', exact: true });
+		const sourceRow = page.getByRole('row').filter({ hasText: sourceName }).first();
+		await expect(sourceRow).toBeVisible();
+		await expect(sourceRow.getByText('YAML', { exact: true })).toBeVisible();
+		await sourceRow.click();
+		await expect(page).toHaveURL(/\/sources\/[^/]+$/);
+		await expect(page.getByRole('heading', { name: sourceName, level: 1 })).toBeVisible();
+		await expect(page.getByText(`git:${syncName}`, { exact: true }).first()).toBeVisible();
+		const editButton = page.getByRole('button', { name: 'Edit YAML', exact: true });
+		const deleteButton = page.getByRole('button', { name: 'Delete', exact: true });
 		await expect(editButton).toBeDisabled();
-		await expect(deleteButton).toBeDisabled();
+		await expect(deleteButton).toHaveCount(0);
 
 		const { status: listStatus, data: sourceList } = await apiRequest<SourceListResponse>(
 			serverRef,
@@ -238,7 +234,7 @@ jobs:
 		expect(managedSource).toBeTruthy();
 		expect(managedSource?.managed_by).toBe(`git:${syncName}`);
 
-		await detailCard.getByRole('button', { name: 'Detach to UI', exact: true }).click();
+		await page.getByRole('button', { name: 'Detach to UI', exact: true }).click();
 		const confirmDialog = page.getByRole('dialog').filter({ hasText: 'Detach source to UI' });
 		await expect(confirmDialog).toBeVisible();
 		const detachPromise = page.waitForResponse(
@@ -251,11 +247,11 @@ jobs:
 		expect(detachResponse.status()).toBe(200);
 		await expect(confirmDialog).toBeHidden();
 
-		await expect(detailCard.getByText(`git:${syncName}`, { exact: true })).toHaveCount(0);
 		await expect(page.getByText(`git:${syncName}`, { exact: true })).toHaveCount(0);
 		await expect(editButton).toBeEnabled();
-		await expect(deleteButton).toBeEnabled();
-		await expect(sourceItem.getByRole('button', { name: 'Edit YAML', exact: true })).toBeEnabled();
+		// The detached source is still referenced by the GitOps backup, so the
+		// Wave 1B referenced-delete guard keeps Delete disabled until unbound.
+		await expect(deleteButton).toBeDisabled();
 
 		const { status: detachedStatus, data: detachedList } = await apiRequest<SourceListResponse>(
 			serverRef,

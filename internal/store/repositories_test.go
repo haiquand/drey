@@ -285,7 +285,9 @@ func TestRepositoryUpdate(t *testing.T) {
 	clock = frozen.Add(time.Hour)
 
 	name := "after"
-	location := "/srv/restic/after"
+	// Local repository locations are immutable; an identical normalized value
+	// is accepted as a no-op while the stored location stays unchanged.
+	location := "/srv/restic//before/"
 	managedBy := "gitops"
 	updated, err := s.UpdateRepository(ctx, repository.ID, UpdateRepositoryParams{
 		Name:      &name,
@@ -296,8 +298,8 @@ func TestRepositoryUpdate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("UpdateRepository() error = %v", err)
 	}
-	if updated.Name != name || updated.Location != location || updated.ManagedBy != managedBy {
-		t.Fatalf("UpdateRepository() = %+v, want updated fields", updated)
+	if updated.Name != name || updated.Location != repository.Location || updated.ManagedBy != managedBy {
+		t.Fatalf("UpdateRepository() = %+v, want updated fields with unchanged location", updated)
 	}
 	if !updated.UpdatedAt.Equal(clock) {
 		t.Fatalf("UpdatedAt = %v, want %v", updated.UpdatedAt, clock)
@@ -322,7 +324,7 @@ func TestRepositoryUpdate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("UpdateRepository(partial) error = %v", err)
 	}
-	if again.Location != location || again.ManagedBy != managedBy {
+	if again.Location != repository.Location || again.ManagedBy != managedBy {
 		t.Fatalf("partial update changed other fields: %+v", again)
 	}
 
@@ -333,6 +335,68 @@ func TestRepositoryUpdate(t *testing.T) {
 	}
 	if _, err := s.UpdateRepository(ctx, "missing", UpdateRepositoryParams{Name: &renamed}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("UpdateRepository(missing) error = %v, want ErrNotFound", err)
+	}
+}
+
+func TestRepositoryLocalLocationImmutable(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+
+	local := createTestRepo(t, s, "locked-local")
+	originalCiphertext := string(local.Password)
+
+	moved := "/srv/restic/moved-local"
+	if _, err := s.UpdateRepository(ctx, local.ID, UpdateRepositoryParams{Location: &moved}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("UpdateRepository(local move) error = %v, want ErrInvalid", err)
+	}
+	stored, err := s.GetRepository(ctx, local.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Location != local.Location || stored.Name != local.Name || string(stored.Password) != originalCiphertext {
+		t.Fatalf("rejected local move mutated repository: %+v", stored)
+	}
+
+	// A rejected update must be atomic even when other fields are also supplied.
+	renamed := "renamed-local"
+	if _, err := s.UpdateRepository(ctx, local.ID, UpdateRepositoryParams{
+		Name: &renamed, Location: &moved,
+	}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("UpdateRepository(local move with rename) error = %v, want ErrInvalid", err)
+	}
+	stored, err = s.GetRepository(ctx, local.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Name != local.Name || stored.Location != local.Location {
+		t.Fatalf("rejected local move partially applied: %+v", stored)
+	}
+
+	// Same normalized location is allowed and remains a stored no-op.
+	sameNormalized := "/srv/restic//locked-local/"
+	noop, err := s.UpdateRepository(ctx, local.ID, UpdateRepositoryParams{Location: &sameNormalized})
+	if err != nil {
+		t.Fatalf("UpdateRepository(same normalized local location) error = %v", err)
+	}
+	if noop.Location != local.Location {
+		t.Fatalf("same normalized local location changed stored value: %q -> %q", local.Location, noop.Location)
+	}
+
+	// REST repository locations remain mutable.
+	rest, err := s.CreateRepository(ctx, CreateRepositoryParams{
+		Name: "move-rest", Type: RepoTypeREST, Location: "rest:https://restic.example.com/one",
+		Origin: RepoOriginAttach, Password: []byte("pw"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	restLocation := "rest:https://restic.example.com/two"
+	movedRest, err := s.UpdateRepository(ctx, rest.ID, UpdateRepositoryParams{Location: &restLocation})
+	if err != nil {
+		t.Fatalf("UpdateRepository(rest move) error = %v", err)
+	}
+	if movedRest.Location != restLocation {
+		t.Fatalf("REST location = %q, want %q", movedRest.Location, restLocation)
 	}
 }
 
@@ -351,6 +415,14 @@ func TestRepositoryDeleteCascades(t *testing.T) {
 		t.Fatalf("CreateRun() error = %v", err)
 	}
 
+	if err := s.DeleteRepository(ctx, repository.ID); !errors.Is(err, ErrConflict) {
+		t.Fatalf("DeleteRepository(referenced) error = %v, want ErrConflict", err)
+	} else if !strings.Contains(err.Error(), "cascade-backup") {
+		t.Fatalf("DeleteRepository(referenced) error = %v, want backup name", err)
+	}
+	if err := s.DeleteBackup(ctx, backup.ID); err != nil {
+		t.Fatalf("DeleteBackup() error = %v", err)
+	}
 	if err := s.DeleteRepository(ctx, repository.ID); err != nil {
 		t.Fatalf("DeleteRepository() error = %v", err)
 	}

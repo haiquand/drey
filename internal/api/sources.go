@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"net/http"
+	"os"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -11,13 +12,14 @@ import (
 )
 
 type sourceResponse struct {
-	ID        string    `json:"id"`
-	Name      string    `json:"name"`
-	Paths     []string  `json:"paths"`
-	Excludes  []string  `json:"excludes"`
-	ManagedBy string    `json:"managed_by"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	ID           string    `json:"id"`
+	Name         string    `json:"name"`
+	Paths        []string  `json:"paths"`
+	Excludes     []string  `json:"excludes"`
+	MissingPaths []string  `json:"missing_paths,omitempty"`
+	ManagedBy    string    `json:"managed_by"`
+	CreatedAt    time.Time `json:"created_at"`
+	UpdatedAt    time.Time `json:"updated_at"`
 }
 
 type sourceListResponse struct {
@@ -139,7 +141,13 @@ func (s *Server) getSource(ctx context.Context, in *sourceIDInput) (*sourceOutpu
 	if err != nil {
 		return nil, apiError(err)
 	}
-	return &sourceOutput{Body: toSourceResponse(source)}, nil
+	response := toSourceResponse(source)
+	for _, path := range source.Paths {
+		if _, statErr := os.Stat(path); statErr != nil && os.IsNotExist(statErr) {
+			response.MissingPaths = append(response.MissingPaths, path)
+		}
+	}
+	return &sourceOutput{Body: response}, nil
 }
 
 func (s *Server) createSource(ctx context.Context, in *createSourceInput) (*sourceOutput, error) {

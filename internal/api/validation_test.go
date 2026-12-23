@@ -5,6 +5,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/haiquand/drey/internal/store"
 )
 
 func TestRepositoryNameValidation(t *testing.T) {
@@ -161,14 +163,30 @@ func TestUpdateRepositoryLocationValidation(t *testing.T) {
 		})
 	}
 
-	ok := env.request(http.MethodPatch, "/api/v1/repos/"+repository.ID, map[string]any{"location": "/srv/restic//moved/"})
+	// A local repository location cannot be changed; an equal value is a no-op.
+	same := env.request(http.MethodPatch, "/api/v1/repos/"+repository.ID, map[string]any{"location": "/srv/restic/patch"})
+	if same.Code != http.StatusOK {
+		t.Fatalf("same location status = %d, want 200: %s", same.Code, same.Body.String())
+	}
+	if changed := env.request(http.MethodPatch, "/api/v1/repos/"+repository.ID, map[string]any{"location": "/srv/restic//moved/"}); changed.Code != http.StatusBadRequest {
+		t.Fatalf("local location change status = %d, want 400: %s", changed.Code, changed.Body.String())
+	}
+
+	restRepo, err := env.store.CreateRepository(t.Context(), store.CreateRepositoryParams{
+		Name: "rest-patch", Type: store.RepoTypeREST, Location: "https://restic.example.com/repo",
+		Origin: store.RepoOriginAttach, Password: []byte("p"),
+	})
+	if err != nil {
+		t.Fatalf("CreateRepository(rest) error = %v", err)
+	}
+	ok := env.request(http.MethodPatch, "/api/v1/repos/"+restRepo.ID, map[string]any{"location": "https://restic.example.com//moved/"})
 	if ok.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200: %s", ok.Code, ok.Body.String())
+		t.Fatalf("rest location status = %d, want 200: %s", ok.Code, ok.Body.String())
 	}
 	var body repositoryResponse
 	decodeBody(t, ok, &body)
-	if body.Location != "/srv/restic/moved" {
-		t.Fatalf("location = %q, want /srv/restic/moved", body.Location)
+	if body.Location != "rest:https://restic.example.com//moved/" {
+		t.Fatalf("location = %q, want canonical rest URL", body.Location)
 	}
 
 	// Names are validated on update as well.

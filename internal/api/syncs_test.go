@@ -516,7 +516,7 @@ func TestEntityDetachAndGitManagedReadOnlyLock(t *testing.T) {
 		t.Fatalf("job managed_by = %q, want ui", got.ManagedBy)
 	}
 	// After detach the UI update is allowed.
-	if rec := env.request(http.MethodPatch, "/api/v1/repos/"+repo.ID, map[string]any{"location": "/tmp/other"}); rec.Code != http.StatusOK {
+	if rec := env.request(http.MethodPatch, "/api/v1/repos/"+repo.ID, map[string]any{"name": repo.Name + "-renamed"}); rec.Code != http.StatusOK {
 		t.Fatalf("update after detach status = %d: %s", rec.Code, rec.Body.String())
 	}
 

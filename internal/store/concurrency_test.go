@@ -88,7 +88,9 @@ func TestConcurrentReadsAndWrites(t *testing.T) {
 				}); err != nil {
 					record(err)
 				}
-				location := fmt.Sprintf("/srv/restic/concurrent-%d-%d", w, i)
+				// Local locations are immutable; keep the same normalized location
+				// while rotating the password so the update still takes the write lock.
+				location := fmt.Sprintf("/srv/restic/concurrent-%d", w)
 				if _, err := s.UpdateRepository(ctx, ownRepo.ID, UpdateRepositoryParams{
 					Location: &location,
 					Password: []byte(fmt.Sprintf("rotated-password-%d-%d", w, i)),
@@ -217,9 +219,9 @@ func TestConcurrentReadsAndWrites(t *testing.T) {
 			continue
 		}
 		writer := strings.TrimPrefix(repo.Name, "concurrent-repo-")
-		want := fmt.Sprintf("/srv/restic/concurrent-%s-%d", writer, iterations-1)
+		want := fmt.Sprintf("/srv/restic/concurrent-%s", writer)
 		if repo.Location != want {
-			t.Fatalf("repository %q location = %q, want %q (last update)", repo.Name, repo.Location, want)
+			t.Fatalf("repository %q location = %q, want %q (unchanged)", repo.Name, repo.Location, want)
 		}
 	}
 }
@@ -341,4 +343,176 @@ func TestConcurrentTokenVerification(t *testing.T) {
 
 func isTokenSentinel(err error) bool {
 	return errors.Is(err, ErrTokenInvalid) || errors.Is(err, ErrTokenRevoked)
+}
+
+// TestConcurrentDeleteRepositoryAndCreateBackupNeverCascades races a
+// repository delete against a backup insert. Because backups.repo_id cascades,
+// the delete transaction must either observe the backup (ErrConflict, both rows
+// intact) or win first so the insert fails with ErrConflict; it must never
+// commit a successful delete that silently removes a concurrently created
+// backup.
+func TestConcurrentDeleteRepositoryAndCreateBackupNeverCascades(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	const iterations = 80
+
+	for i := 0; i < iterations; i++ {
+		repo, err := s.CreateRepository(ctx, CreateRepositoryParams{
+			Name:     fmt.Sprintf("race-delete-repo-%d", i),
+			Type:     RepoTypeLocal,
+			Location: fmt.Sprintf("/srv/restic/race-delete-repo-%d", i),
+			Origin:   RepoOriginAttach,
+			Password: []byte("race-password"),
+		})
+		if err != nil {
+			t.Fatalf("iteration %d CreateRepository() error = %v", i, err)
+		}
+		backupName := fmt.Sprintf("race-delete-backup-%d", i)
+		start := make(chan struct{})
+		var (
+			wg        sync.WaitGroup
+			deleteErr error
+			createErr error
+		)
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			deleteErr = s.DeleteRepository(ctx, repo.ID)
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			_, createErr = s.CreateBackup(ctx, CreateBackupParams{
+				Name:    backupName,
+				RepoID:  repo.ID,
+				Sources: []string{"/data"},
+			})
+		}()
+		close(start)
+		wg.Wait()
+
+		_, repoErr := s.GetRepository(ctx, repo.ID)
+		repoExists := repoErr == nil
+		if repoErr != nil && !errors.Is(repoErr, ErrNotFound) {
+			t.Fatalf("iteration %d GetRepository() error = %v", i, repoErr)
+		}
+		_, backupErr := s.GetBackupByName(ctx, backupName)
+		backupExists := backupErr == nil
+		if backupErr != nil && !errors.Is(backupErr, ErrNotFound) {
+			t.Fatalf("iteration %d GetBackupByName() error = %v", i, backupErr)
+		}
+
+		switch {
+		case deleteErr == nil:
+			if repoExists {
+				t.Fatalf("iteration %d delete succeeded but repository remains", i)
+			}
+			if backupExists {
+				t.Fatalf("iteration %d delete succeeded and backup remains: %v", i, createErr)
+			}
+			if !errors.Is(createErr, ErrConflict) {
+				t.Fatalf("iteration %d delete won but CreateBackup() error = %v, want ErrConflict", i, createErr)
+			}
+		case errors.Is(deleteErr, ErrConflict):
+			if !repoExists {
+				t.Fatalf("iteration %d delete conflicted but repository is gone", i)
+			}
+			if !backupExists {
+				t.Fatalf("iteration %d delete conflicted but backup is missing (createErr=%v)", i, createErr)
+			}
+			if createErr != nil {
+				t.Fatalf("iteration %d delete conflicted but CreateBackup() error = %v", i, createErr)
+			}
+		default:
+			t.Fatalf("iteration %d DeleteRepository() error = %v, want nil or ErrConflict (createErr=%v)",
+				i, deleteErr, createErr)
+		}
+	}
+}
+
+// TestConcurrentDeleteSourceAndCreateBackupNeverCascades races a source delete
+// against a backup insert bound to that source. The delete transaction must see
+// the concurrent backup and return ErrConflict naming it, or win first so the
+// insert fails; it must never delete while leaving a dangling/unbound backup.
+func TestConcurrentDeleteSourceAndCreateBackupNeverCascades(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	repo := createTestRepo(t, s, "race-source-delete-repo")
+	const iterations = 80
+
+	for i := 0; i < iterations; i++ {
+		source, err := s.CreateSource(ctx, CreateSourceParams{
+			Name:  fmt.Sprintf("race-delete-source-%d", i),
+			Paths: []string{fmt.Sprintf("/data/race-source-%d", i)},
+		})
+		if err != nil {
+			t.Fatalf("iteration %d CreateSource() error = %v", i, err)
+		}
+		backupName := fmt.Sprintf("race-source-backup-%d", i)
+		start := make(chan struct{})
+		var (
+			wg        sync.WaitGroup
+			deleteErr error
+			createErr error
+		)
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			deleteErr = s.DeleteSource(ctx, source.ID)
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			_, createErr = s.CreateBackup(ctx, CreateBackupParams{
+				Name:     backupName,
+				RepoID:   repo.ID,
+				SourceID: source.ID,
+				Sources:  source.Paths,
+			})
+		}()
+		close(start)
+		wg.Wait()
+
+		_, sourceErr := s.GetSource(ctx, source.ID)
+		sourceExists := sourceErr == nil
+		if sourceErr != nil && !errors.Is(sourceErr, ErrNotFound) {
+			t.Fatalf("iteration %d GetSource() error = %v", i, sourceErr)
+		}
+		_, backupErr := s.GetBackupByName(ctx, backupName)
+		backupExists := backupErr == nil
+		if backupErr != nil && !errors.Is(backupErr, ErrNotFound) {
+			t.Fatalf("iteration %d GetBackupByName() error = %v", i, backupErr)
+		}
+
+		switch {
+		case deleteErr == nil:
+			if sourceExists {
+				t.Fatalf("iteration %d delete succeeded but source remains", i)
+			}
+			if backupExists {
+				t.Fatalf("iteration %d delete succeeded and backup remains: %v", i, createErr)
+			}
+			if !errors.Is(createErr, ErrConflict) {
+				t.Fatalf("iteration %d delete won but CreateBackup() error = %v, want ErrConflict", i, createErr)
+			}
+		case errors.Is(deleteErr, ErrConflict):
+			if !sourceExists {
+				t.Fatalf("iteration %d delete conflicted but source is gone", i)
+			}
+			if !backupExists {
+				t.Fatalf("iteration %d delete conflicted but backup is missing (createErr=%v)", i, createErr)
+			}
+			if createErr != nil {
+				t.Fatalf("iteration %d delete conflicted but CreateBackup() error = %v", i, createErr)
+			}
+			if !strings.Contains(deleteErr.Error(), backupName) {
+				t.Fatalf("iteration %d conflict error = %v, want backup name %q", i, deleteErr, backupName)
+			}
+		default:
+			t.Fatalf("iteration %d DeleteSource() error = %v, want nil or ErrConflict (createErr=%v)",
+				i, deleteErr, createErr)
+		}
+	}
 }

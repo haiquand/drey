@@ -211,7 +211,7 @@ func TestMigrationsAreOrdered(t *testing.T) {
 		if m.version != i+1 {
 			t.Fatalf("migrations[%d].version = %d, want %d (append-only, sequential)", i, m.version, i+1)
 		}
-		if m.name == "" || len(m.statements) == 0 {
+		if m.name == "" || (len(m.statements) == 0 && m.data == nil && m.dataWithStore == nil) {
 			t.Fatalf("migrations[%d] is incomplete: %+v", i, m)
 		}
 	}
@@ -356,9 +356,16 @@ func TestForeignKeysAreEnforced(t *testing.T) {
 		t.Fatalf("classifyError(%v) = %v, want ErrConflict", err, classifyError(err))
 	}
 
-	// Foreign keys are checked on delete as well: backups cascade with their repo.
+	// Backups block repository deletion with a conflict listing their names;
+	// once the backup is removed the repository deletes.
 	repository := createTestRepo(t, s, "fk")
-	createTestBackup(t, s, repository, "fk-backup")
+	backup := createTestBackup(t, s, repository, "fk-backup")
+	if err := s.DeleteRepository(ctx, repository.ID); !errors.Is(err, ErrConflict) || !strings.Contains(err.Error(), "fk-backup") {
+		t.Fatalf("DeleteRepository(referenced) error = %v, want ErrConflict naming fk-backup", err)
+	}
+	if err := s.DeleteBackup(ctx, backup.ID); err != nil {
+		t.Fatalf("DeleteBackup() error = %v", err)
+	}
 	if err := s.DeleteRepository(ctx, repository.ID); err != nil {
 		t.Fatalf("DeleteRepository() error = %v", err)
 	}

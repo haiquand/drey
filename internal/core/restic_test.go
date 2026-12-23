@@ -3,6 +3,7 @@ package core
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -13,9 +14,10 @@ import (
 )
 
 const (
-	fakeResticEnv      = "DREY_TEST_FAKE_RESTIC"
-	fakeResticChildEnv = "DREY_TEST_FAKE_RESTIC_CHILD"
-	fakeResticPassword = "fake-restic-s3cr3t-value"
+	fakeResticEnv          = "DREY_TEST_FAKE_RESTIC"
+	fakeResticChildEnv     = "DREY_TEST_FAKE_RESTIC_CHILD"
+	fakeResticPassword     = "fake-restic-s3cr3t-value"
+	fakeResticRESTPassword = "fake-restic-rest-basic-s3cr3t-value"
 )
 
 // TestResticHelperProcess is re-executed by the tests with a fake repository
@@ -308,6 +310,20 @@ func fakeResticMain(args []string) int {
 			return 44
 		}
 		fmt.Fprintf(os.Stderr, "fatal: dump failed with password=%s\n", password)
+		return 1
+	case "fake://backup-rest-secret-leak":
+		if op != "backup" {
+			return 44
+		}
+		restPassword := os.Getenv("RESTIC_REST_PASSWORD")
+		if restPassword != fakeResticRESTPassword {
+			fmt.Fprintln(os.Stderr, "fake restic: RESTIC_REST_PASSWORD was not passed via env")
+			return 47
+		}
+		fmt.Printf(`{"message_type":"status","percent_done":0.25,"total_files":1,"files_done":0,"current_files":["/data/%s"]}`+"\n", restPassword)
+		fmt.Printf(`{"message_type":"error","error":{"message":"could not read /data/%s using %s"},"during":"archival","item":"%s"}`+"\n", restPassword, restPassword, restPassword)
+		fmt.Println(`{"message_type":"summary","files_new":1,"total_files_processed":1,"total_bytes_processed":8,"snapshot_id":"snap-rest"}`)
+		fmt.Fprintf(os.Stderr, "stderr failure with rest secret=%s\n", restPassword)
 		return 1
 	case "fake://fatal":
 		if op != "backup" {
@@ -1034,5 +1050,72 @@ func TestSnapshotsRejectsEmptyStdoutAsParseFailure(t *testing.T) {
 	}
 	if result == nil || result.Status != StatusFailed {
 		t.Fatalf("Snapshots(empty stdout) result = %+v, want failed", result)
+	}
+}
+
+func TestRESTPasswordIsRedactedFromOutputWarningsErrorsAndEvents(t *testing.T) {
+	runner := newFakeRunner(t)
+	ctx := testContext(t)
+	sub := runner.EventBus().SubscribeBuffer(ctx, 128)
+	defer sub.Close()
+
+	repo := Repository{
+		Location: "fake://backup-rest-secret-leak",
+		Password: fakeResticPassword,
+		Env: []string{
+			"RESTIC_REST_USERNAME=rest-user",
+			"RESTIC_REST_PASSWORD=" + fakeResticRESTPassword,
+		},
+	}
+	result, err := runner.Backup(ctx, repo, BackupOptions{RunID: "run-rest-leak", Paths: []string{"/data"}})
+	if err == nil {
+		t.Fatal("Backup() error = nil, want failure")
+	}
+	secrets := []string{fakeResticPassword, fakeResticRESTPassword}
+	check := func(label, text string) {
+		t.Helper()
+		for _, secret := range secrets {
+			if strings.Contains(text, secret) {
+				t.Fatalf("%s leaked secret %q: %s", label, secret, text)
+			}
+		}
+	}
+	check("error", err.Error())
+	if result == nil {
+		t.Fatal("Backup() result = nil")
+	}
+	check("result output", result.Output)
+	check("result progress", fmt.Sprintf("%+v", result.Progress))
+	check("result warnings", fmt.Sprintf("%+v", result.Warnings))
+	check("result error message", err.Error())
+	if !strings.Contains(result.Output, "***") {
+		t.Fatalf("result output was not redacted: %q", result.Output)
+	}
+	if len(result.Warnings) == 0 {
+		t.Fatal("expected sanitized warnings")
+	}
+	for _, warning := range result.Warnings {
+		check("warning", warning.Message+warning.During+warning.Item)
+	}
+
+	saw := map[EventType]bool{}
+	for {
+		select {
+		case ev := <-sub.Events():
+			saw[ev.Type] = true
+			raw, marshalErr := json.Marshal(ev)
+			if marshalErr != nil {
+				t.Fatalf("json.Marshal(event) error = %v", marshalErr)
+			}
+			check("event "+string(ev.Type), string(raw))
+		default:
+			goto drained
+		}
+	}
+drained:
+	for _, want := range []EventType{EventRunStarted, EventRunProgress, EventRunWarning, EventRunSummary, EventRunFailed} {
+		if !saw[want] {
+			t.Fatalf("missing event %q; saw %v", want, saw)
+		}
 	}
 }

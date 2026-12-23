@@ -75,21 +75,22 @@ func (r *Runner) Ls(ctx context.Context, repo Repository, opts LsOptions) ([]Tre
 	}
 	defer release()
 
+	secrets := r.secretValues(repo)
 	args := []string{"ls", "--json", "--", snapshotID}
 	if path != "" {
 		args = append(args, path)
 	}
 	cmd := r.newCommand(ctx, repo, args)
 	stdout, stderr, waitErr := runCaptured(cmd)
-	status, code, runErr := classifyCommand(ctx, OperationLs, waitErr, stderr, repo.Password)
+	status, code, runErr := classifyCommand(ctx, OperationLs, waitErr, stderr, secrets...)
 
 	result := &CommandResult{
 		RunID:     runID,
 		Operation: OperationLs,
 		Status:    status,
 		ExitCode:  code,
-		Output:    sanitize(strings.TrimSpace(stderr), repo.Password),
-		Warnings:  warningsFromStderr(stderr, repo.Password),
+		Output:    sanitizeSecrets(strings.TrimSpace(stderr), secrets...),
+		Warnings:  warningsFromStderr(stderr, secrets...),
 	}
 	var nodes []TreeNode
 	if runErr == nil {
@@ -98,6 +99,7 @@ func (r *Runner) Ls(ctx context.Context, repo Repository, opts LsOptions) ([]Tre
 			result.Status = StatusFailed
 		}
 	}
+	runErr = sanitizeError(runErr, secrets...)
 	r.finishRun(repo, result, "", runErr)
 	return nodes, runErr
 }
@@ -143,6 +145,7 @@ func (r *Runner) Dump(ctx context.Context, repo Repository, opts DumpOptions, ds
 	}
 	defer release()
 
+	secrets := r.secretValues(repo)
 	args := []string{"dump"}
 	if archive != "" {
 		args = append(args, "--archive", archive)
@@ -154,14 +157,15 @@ func (r *Runner) Dump(ctx context.Context, repo Repository, opts DumpOptions, ds
 	cmd.Stderr = stderr
 
 	waitErr := cmd.Run()
-	status, code, runErr := classifyCommand(ctx, OperationDump, waitErr, stderr.String(), repo.Password)
+	status, code, runErr := classifyCommand(ctx, OperationDump, waitErr, stderr.String(), secrets...)
+	runErr = sanitizeError(runErr, secrets...)
 	result := &CommandResult{
 		RunID:     runID,
 		Operation: OperationDump,
 		Status:    status,
 		ExitCode:  code,
-		Output:    sanitize(stderr.String(), repo.Password),
-		Warnings:  warningsFromStderr(stderr.String(), repo.Password),
+		Output:    sanitizeSecrets(stderr.String(), secrets...),
+		Warnings:  warningsFromStderr(stderr.String(), secrets...),
 	}
 	r.finishRun(repo, result, "", runErr)
 	return runErr

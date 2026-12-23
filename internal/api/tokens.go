@@ -16,6 +16,7 @@ type tokenResponse struct {
 	Fingerprint string     `json:"fingerprint"`
 	Masked      string     `json:"masked"`
 	AppendOnly  bool       `json:"append_only"`
+	LastUsedAt  *time.Time `json:"last_used_at,omitempty"`
 	CreatedAt   time.Time  `json:"created_at"`
 	RevokedAt   *time.Time `json:"revoked_at,omitempty"`
 	Token       string     `json:"token,omitempty"`
@@ -27,7 +28,7 @@ type tokenListResponse struct {
 
 type createTokenRequest struct {
 	Name       string `json:"name"`
-	AppendOnly bool   `json:"append_only,omitempty"`
+	AppendOnly bool   `json:"append_only,omitempty" doc:"Ignored for backward compatibility; repository tokens are always append-only"`
 }
 
 func toTokenResponse(token *store.RepoToken) tokenResponse {
@@ -38,7 +39,8 @@ func toTokenResponse(token *store.RepoToken) tokenResponse {
 		Prefix:      token.TokenPrefix,
 		Fingerprint: token.TokenFingerprint,
 		Masked:      token.Masked(),
-		AppendOnly:  token.AppendOnly,
+		AppendOnly:  true,
+		LastUsedAt:  token.LastUsedAt,
 		CreatedAt:   token.CreatedAt,
 		RevokedAt:   token.RevokedAt,
 	}

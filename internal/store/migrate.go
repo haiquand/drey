@@ -668,6 +668,11 @@ var migrations = []migration{
 		},
 		dataWithStore: migrateV11DataWithStore,
 	},
+	{
+		version: 12,
+		name:    "repository REST auth and passive health cache",
+		data:    migrateV12Data,
+	},
 }
 
 // migrateV8Data adds managed_by to the backups and hooks tables. SQLite has no

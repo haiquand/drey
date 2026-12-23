@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"path/filepath"
 	"testing"
 )
@@ -71,8 +72,8 @@ func TestMigrationV9CreatesOwnerSettingsAndRunLogs(t *testing.T) {
 	if version, err := s.SchemaVersion(ctx); err != nil || version != len(migrations) {
 		t.Fatalf("SchemaVersion() = %d, %v, want %d", version, err, len(migrations))
 	}
-	if len(migrations) != 11 {
-		t.Fatalf("len(migrations) = %d, want 11", len(migrations))
+	if len(migrations) != 12 {
+		t.Fatalf("len(migrations) = %d, want 12", len(migrations))
 	}
 	for _, table := range []string{"owner_account", "owner_sessions", "app_settings", "run_logs"} {
 		var name string
@@ -99,6 +100,12 @@ func TestMigrationV9CreatesOwnerSettingsAndRunLogs(t *testing.T) {
 	}
 	if _, err := s.PutRunLog(ctx, "run-v8", "legacy log"); err != nil {
 		t.Fatalf("PutRunLog(legacy run) error = %v", err)
+	}
+	if err := s.DeleteRepository(ctx, "repo-v8"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("DeleteRepository(referenced) error = %v, want ErrConflict", err)
+	}
+	if err := s.DeleteBackup(ctx, "backup-v8"); err != nil {
+		t.Fatalf("DeleteBackup() error = %v", err)
 	}
 	if err := s.DeleteRepository(ctx, "repo-v8"); err != nil {
 		t.Fatalf("DeleteRepository() error = %v", err)

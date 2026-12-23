@@ -185,7 +185,8 @@ func (s *Server) registerOperations(api huma.API) {
 		OperationID:   "createRepoToken",
 		Method:        http.MethodPost,
 		Path:          apiPrefix + "/repos/{repoID}/tokens",
-		Summary:       "Create an Agent token (plaintext returned once)",
+		Summary:       "Create an append-only Agent token (drey_rp_, plaintext returned once)",
+		Description:   "Repository tokens are always append-only. The optional append_only request field is accepted for backward compatibility and ignored.",
 		Tags:          []string{"tokens"},
 		DefaultStatus: http.StatusCreated,
 		MaxBodyBytes:  MaxRequestBodyBytes,
@@ -387,6 +388,10 @@ func (s *Server) createRepository(ctx context.Context, in *createRepositoryInput
 	if err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
 	}
+	restUsername, restPassword, err := resolveCreateRestAuth(repoType, req.RestAuthEnabled, req.RestUsername, req.RestPassword)
+	if err != nil {
+		return nil, err
+	}
 
 	// Fail fast on a duplicate name instead of initialising a repository that can
 	// never be recorded.
@@ -396,7 +401,7 @@ func (s *Server) createRepository(ctx context.Context, in *createRepositoryInput
 		return nil, apiError(err)
 	}
 
-	resticRepo := core.Repository{Location: location, Password: req.Password}
+	resticRepo := resticRepositoryWithAuth(location, req.Password, repoType, restUsername, string(restPassword))
 	switch origin {
 	case store.RepoOriginInit:
 		if repoType == store.RepoTypeLocal {
@@ -405,21 +410,23 @@ func (s *Server) createRepository(ctx context.Context, in *createRepositoryInput
 			}
 		}
 		if _, err := s.restic.Init(ctx, resticRepo, core.InitOptions{}); err != nil {
-			return nil, apiResticError(err, []byte(req.Password))
+			return nil, apiResticError(err, []byte(req.Password), restPassword)
 		}
 	case store.RepoOriginAttach:
 		if _, err := s.restic.VerifyExisting(ctx, resticRepo); err != nil {
-			return nil, apiResticError(err, []byte(req.Password))
+			return nil, apiResticError(err, []byte(req.Password), restPassword)
 		}
 	}
 
 	created, err := s.store.CreateRepository(ctx, store.CreateRepositoryParams{
-		Name:      name,
-		Type:      repoType,
-		Location:  location,
-		ManagedBy: managedBy,
-		Origin:    origin,
-		Password:  []byte(req.Password),
+		Name:         name,
+		Type:         repoType,
+		Location:     location,
+		ManagedBy:    managedBy,
+		Origin:       origin,
+		Password:     []byte(req.Password),
+		RestUsername: restUsername,
+		RestPassword: restPassword,
 	})
 	if err != nil {
 		return nil, apiError(err)
@@ -427,10 +434,11 @@ func (s *Server) createRepository(ctx context.Context, in *createRepositoryInput
 	s.invalidateRepo(created.Name)
 	s.invalidateSnapshots(created.ID)
 	s.recordAdminAudit(ctx, "repo.create", "repository", created.ID, created.Name, map[string]any{
-		"name":       created.Name,
-		"type":       string(created.Type),
-		"origin":     string(created.Origin),
-		"managed_by": created.ManagedBy,
+		"name":              created.Name,
+		"type":              string(created.Type),
+		"origin":            string(created.Origin),
+		"managed_by":        created.ManagedBy,
+		"rest_auth_enabled": restAuthEnabled(created),
 	})
 	return &repositoryOutput{Body: toRepositoryResponse(created)}, nil
 }
@@ -463,7 +471,16 @@ func (s *Server) updateRepository(ctx context.Context, in *updateRepositoryInput
 		if err != nil {
 			return nil, huma.Error400BadRequest(err.Error())
 		}
-		params.Location = &location
+		if current.Type == store.RepoTypeLocal {
+			if localRepositoryLocationChanged(current.Location, location) {
+				return nil, huma.Error400BadRequest("local repository location cannot be changed")
+			}
+		} else {
+			params.Location = &location
+		}
+	}
+	if err := applyUpdateRestAuth(&params, current.Type, current, in.Body.RestAuthEnabled, in.Body.RestUsername, in.Body.RestPassword); err != nil {
+		return nil, err
 	}
 	if in.Body.Password != nil {
 		if strings.TrimSpace(*in.Body.Password) == "" {
@@ -530,7 +547,9 @@ func (s *Server) createRepoToken(ctx context.Context, in *createTokenInput) (*to
 	if err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
 	}
-	token, plaintext, err := s.store.CreateRepoToken(ctx, in.RepoID, name, in.Body.AppendOnly)
+	// Repository tokens are always append-only; request append_only values are
+	// accepted for backward compatibility but ignored.
+	token, plaintext, err := s.store.CreateRepoToken(ctx, in.RepoID, name, true)
 	if err != nil {
 		return nil, apiError(err)
 	}
@@ -846,7 +865,8 @@ func (s *Server) StartBackup(ctx context.Context, backupID string) (*store.Run, 
 	}
 
 	remote := agentID != ""
-	var password []byte
+	var password, restSecret []byte
+	var resticTarget core.Repository
 	if remote {
 		if s.agents == nil {
 			return nil, huma.Error503ServiceUnavailable("remote agent execution is not configured")
@@ -856,6 +876,10 @@ func (s *Server) StartBackup(ctx context.Context, backupID string) (*store.Run, 
 		}
 	} else {
 		password, err = s.store.DecryptRepositoryPassword(repository)
+		if err != nil {
+			return nil, apiError(err)
+		}
+		resticTarget, restSecret, err = BuildResticRepository(s.store, repository, password)
 		if err != nil {
 			return nil, apiError(err)
 		}
@@ -914,7 +938,7 @@ func (s *Server) StartBackup(ctx context.Context, backupID string) (*store.Run, 
 	validatedBackup := *backup
 	validatedBackup.Sources = sources
 	validatedBackup.Excludes = excludes
-	go s.runBackup(runCtx, ctxCancel, run.ID, repository, password, &validatedBackup)
+	go s.runBackup(runCtx, ctxCancel, run.ID, repository, password, restSecret, resticTarget, &validatedBackup)
 
 	return run, nil
 }

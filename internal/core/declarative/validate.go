@@ -88,6 +88,7 @@ func prepareBundle(bundle *Bundle) (*Bundle, error) {
 		spec.Name = strings.TrimSpace(spec.Name)
 		spec.Type = strings.TrimSpace(spec.Type)
 		spec.Location = strings.TrimSpace(spec.Location)
+		spec.RestUsername = strings.TrimSpace(spec.RestUsername)
 	}
 	for i := range out.Sources {
 		spec := &out.Sources[i]
@@ -269,6 +270,23 @@ func validateRepository(ctx context.Context, spec RepositorySpec, resolver Secre
 	if spec.Password != "" {
 		if _, err := ResolveSecret(ctx, spec.Password, resolver); err != nil {
 			return fmt.Errorf("%s: %w: repository %q password: %w", spec.SourceLocation.String(), ErrInvalidBundle, spec.Name, err)
+		}
+	}
+	if hasControlChars(spec.RestUsername) {
+		return invalidAt(spec.SourceLocation, "repository %q rest_username must not contain control characters", spec.Name)
+	}
+	if hasControlChars(spec.RestPassword) {
+		return invalidAt(spec.SourceLocation, "repository %q rest_password must not contain control characters", spec.Name)
+	}
+	if spec.Type == RepositoryTypeLocal && (spec.RestAuthEnabled || spec.RestUsername != "" || spec.RestPassword != "") {
+		return invalidAt(spec.SourceLocation, "repository %q of type local cannot configure REST auth", spec.Name)
+	}
+	if !spec.RestAuthEnabled && (spec.RestUsername != "" || spec.RestPassword != "") {
+		return invalidAt(spec.SourceLocation, "repository %q rest_username/rest_password require rest_auth_enabled: true", spec.Name)
+	}
+	if spec.RestPassword != "" {
+		if _, err := ResolveSecret(ctx, spec.RestPassword, resolver); err != nil {
+			return fmt.Errorf("%s: %w: repository %q rest_password: %w", spec.SourceLocation.String(), ErrInvalidBundle, spec.Name, err)
 		}
 	}
 	return nil

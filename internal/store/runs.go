@@ -105,6 +105,15 @@ func (s *Store) ListRunsByRepo(ctx context.Context, repoID string) ([]Run, error
 		ORDER BY started_at DESC, id DESC`, strings.TrimSpace(repoID))
 }
 
+// ListSnapshotRuns returns backup runs that produced a snapshot, newest first
+// (started_at desc, id desc) so callers can pick the most recent run per
+// (repo_id, snapshot_id) with a single query.
+func (s *Store) ListSnapshotRuns(ctx context.Context) ([]Run, error) {
+	return s.queryRuns(ctx, `SELECT `+runColumns+` FROM runs
+		WHERE operation = ? AND trim(snapshot_id) <> ''
+		ORDER BY started_at DESC, id DESC`, "backup")
+}
+
 // ListRunningRuns returns the runs still marked running, oldest first.
 func (s *Store) ListRunningRuns(ctx context.Context) ([]Run, error) {
 	return s.queryRuns(ctx, `SELECT `+runColumns+` FROM runs WHERE status = ?

@@ -1,6 +1,7 @@
 package core
 
 import (
+	"sort"
 	"sync"
 	"time"
 )
@@ -168,6 +169,25 @@ func (c *SnapshotCache) Clear() {
 		c.generations[repoID]++
 	}
 	c.mu.Unlock()
+}
+
+// RepositoryIDs returns the sorted IDs of repositories with a currently
+// non-expired cached entry. It is used by the low-frequency background refresh.
+func (c *SnapshotCache) RepositoryIDs() []string {
+	if c == nil {
+		return []string{}
+	}
+	now := c.now()
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	ids := make([]string, 0, len(c.entries))
+	for repoID, item := range c.entries {
+		if now.Before(item.expiresAt) {
+			ids = append(ids, repoID)
+		}
+	}
+	sort.Strings(ids)
+	return ids
 }
 
 // Len returns the number of non-expired entries.

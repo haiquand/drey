@@ -367,7 +367,7 @@ func TestExecuteBackupDefenseInDepthRejectsSelfBackup(t *testing.T) {
 		"data-dir": {dataDir},
 	} {
 		backup := env.createBackupViaStore("exec-self-"+name, repository, paths...)
-		result, err := env.server.executeBackup(context.Background(), "run-guard-"+name, repository, []byte("p"), backup)
+		result, err := env.server.executeBackup(context.Background(), "run-guard-"+name, repository, core.Repository{Location: repository.Location, Password: "p"}, []byte("p"), nil, backup)
 		if err == nil {
 			t.Fatalf("executeBackup(%s) error = nil, want self-backup rejection", name)
 		}
@@ -391,7 +391,7 @@ func TestExecuteBackupDefenseInDepthRejectsSelfBackup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	result, err := env.server.executeBackup(context.Background(), "run-guard-mismatch", repository, []byte("p"), mismatched)
+	result, err := env.server.executeBackup(context.Background(), "run-guard-mismatch", repository, core.Repository{Location: repository.Location, Password: "p"}, []byte("p"), nil, mismatched)
 	if err == nil {
 		t.Fatal("executeBackup(SourceID set with mismatched data-dir Sources) error = nil, want self-backup rejection")
 	}

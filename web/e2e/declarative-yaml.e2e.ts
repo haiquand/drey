@@ -188,7 +188,12 @@ repositories:
 		expect(applyResponse.status()).toBe(200);
 		await expect(dialog).toBeHidden();
 
-		await expect(page.getByRole('heading', { name: repoName, level: 2 })).toBeVisible();
+		const repoRow = page.getByRole('row').filter({ hasText: repoName }).first();
+		await expect(repoRow).toBeVisible();
+		await expect(repoRow).toContainText(nonEmptyDir);
+		await repoRow.click();
+		await expect(page).toHaveURL(/\/repositories\/[^/]+$/);
+		await expect(page.getByRole('heading', { name: repoName, level: 1 })).toBeVisible();
 		await expect(page.getByText(nonEmptyDir, { exact: true }).first()).toBeVisible();
 		expect((await fs.stat(path.join(nonEmptyDir, 'config'))).isFile()).toBe(true);
 		expect(await fs.readFile(path.join(nonEmptyDir, 'keep.txt'), 'utf8')).toBe(

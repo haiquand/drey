@@ -88,12 +88,13 @@ func (s *Server) listSnapshotTree(ctx context.Context, in *snapshotTreeInput) (*
 		return nil, huma.Error400BadRequest(err.Error())
 	}
 
-	nodes, err := runner.Ls(ctx, core.Repository{
-		Location: repository.Location,
-		Password: string(password),
-	}, core.LsOptions{SnapshotID: snapshotID, Path: snapshotPath})
+	target, restSecret, err := BuildResticRepository(s.store, repository, password)
 	if err != nil {
-		return nil, apiResticStatusError(http.StatusBadGateway, err, password)
+		return nil, apiError(err)
+	}
+	nodes, err := runner.Ls(ctx, target, core.LsOptions{SnapshotID: snapshotID, Path: snapshotPath})
+	if err != nil {
+		return nil, apiResticStatusError(http.StatusBadGateway, err, password, restSecret)
 	}
 	if nodes == nil {
 		nodes = []core.TreeNode{}
@@ -169,21 +170,23 @@ func (s *Server) handleDownloadSnapshotFile(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
+	target, restSecret, err := BuildResticRepository(s.store, repository, password)
+	if err != nil {
+		writeAPIError(w, apiError(err))
+		return
+	}
 	stream := &snapshotFileWriter{w: w, filename: filename, contentType: contentType}
-	dumpErr := runner.Dump(r.Context(), core.Repository{
-		Location: repository.Location,
-		Password: string(password),
-	}, opts, stream)
+	dumpErr := runner.Dump(r.Context(), target, opts, stream)
 
 	if dumpErr != nil {
 		if !stream.started {
 			// Nothing has been sent yet: report a normal restic error.
-			writeAPIError(w, apiResticStatusError(http.StatusBadGateway, dumpErr, password))
+			writeAPIError(w, apiResticStatusError(http.StatusBadGateway, dumpErr, password, restSecret))
 			return
 		}
 		// The body is already streaming; only the (sanitized) log line remains.
 		s.logger.Error("snapshot download failed mid-stream",
-			"repo_id", repository.ID, "error", sanitizeSecret(dumpErr.Error(), password))
+			"repo_id", repository.ID, "error", sanitizeSecret(dumpErr.Error(), password, restSecret))
 		return
 	}
 	if !stream.started {
@@ -350,6 +353,10 @@ func (s *Server) startRestore(ctx context.Context, in *restoreInput) (*restoreOu
 	if err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
 	}
+	resticTarget, restSecret, err := BuildResticRepository(s.store, repository, password)
+	if err != nil {
+		return nil, apiError(err)
+	}
 
 	s.mu.Lock()
 	closed := s.closed
@@ -375,7 +382,7 @@ func (s *Server) startRestore(ctx context.Context, in *restoreInput) (*restoreOu
 		})
 		return nil, huma.Error503ServiceUnavailable("server is shutting down")
 	}
-	go s.runRestore(runCtx, cancel, run.ID, repository, password, runner, core.RestoreOptions{
+	go s.runRestore(runCtx, cancel, run.ID, repository, password, restSecret, resticTarget, runner, core.RestoreOptions{
 		RunID:      run.ID,
 		SnapshotID: snapshotID,
 		Target:     target,
@@ -383,12 +390,12 @@ func (s *Server) startRestore(ctx context.Context, in *restoreInput) (*restoreOu
 	return &restoreOutput{Body: toRunResponse(run, true)}, nil
 }
 
-func (s *Server) runRestore(ctx context.Context, cancel context.CancelFunc, runID string, repository *store.Repository, password []byte, runner Maintenance, opts core.RestoreOptions) {
+func (s *Server) runRestore(ctx context.Context, cancel context.CancelFunc, runID string, repository *store.Repository, password, restSecret []byte, target core.Repository, runner Maintenance, opts core.RestoreOptions) {
 	defer s.wg.Done()
 	defer cancel()
 	defer s.unregisterRun(runID)
 
-	result, runErr := s.executeRestore(ctx, runner, runID, repository, password, opts)
+	result, runErr := s.executeRestore(ctx, runner, runID, target, opts, password, restSecret)
 	// Unregister before persisting the terminal status so observers that see a
 	// completed row can never still see a stale cancelable=true flag.
 	s.unregisterRun(runID)
@@ -399,29 +406,26 @@ func (s *Server) runRestore(ctx context.Context, cancel context.CancelFunc, runI
 	if logContent == "" && runErr != nil {
 		logContent = runErr.Error()
 	}
-	s.persistRunLog(runID, "", logContent, password)
-	params := restoreFinishParams(ctx, result, runErr, password)
+	s.persistRunLog(runID, "", logContent, password, restSecret)
+	params := restoreFinishParams(ctx, result, runErr, password, restSecret)
 	if _, err := s.finishRun(context.Background(), runID, params); err != nil {
 		s.logger.Error("persist run result", "run_id", runID, "error", err)
 	}
 	s.invalidateSnapshots(repository.ID)
 }
 
-func (s *Server) executeRestore(ctx context.Context, runner Maintenance, runID string, repository *store.Repository, password []byte, opts core.RestoreOptions) (result *core.RestoreResult, err error) {
+func (s *Server) executeRestore(ctx context.Context, runner Maintenance, runID string, target core.Repository, opts core.RestoreOptions, secrets ...[]byte) (result *core.RestoreResult, err error) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
-			// A panic can embed the repository password; sanitize before logging
-			// or persisting it.
-			detail := sanitizeSecret(fmt.Sprint(recovered), password)
+			// A panic can embed a repository secret; sanitize before logging or
+			// persisting it.
+			detail := sanitizeSecret(fmt.Sprint(recovered), secrets...)
 			err = fmt.Errorf("restore runner panicked: %s", detail)
 			s.logger.Error("restore runner panicked", "run_id", runID, "panic", detail)
 		}
 	}()
 	opts.RunID = runID
-	return runner.Restore(ctx, core.Repository{
-		Location: repository.Location,
-		Password: string(password),
-	}, opts)
+	return runner.Restore(ctx, target, opts)
 }
 
 func restoreFinishParams(ctx context.Context, result *core.RestoreResult, runErr error, secrets ...[]byte) store.FinishRunParams {
@@ -490,13 +494,14 @@ func (s *Server) unlockRepository(ctx context.Context, in *unlockInput) (*unlock
 	if err != nil {
 		return nil, err
 	}
-	result, err := runner.Unlock(ctx, core.Repository{
-		Location: repository.Location,
-		Password: string(password),
-	}, core.UnlockOptions{RemoveAll: in.Body.RemoveAll})
+	target, restSecret, err := BuildResticRepository(s.store, repository, password)
+	if err != nil {
+		return nil, apiError(err)
+	}
+	result, err := runner.Unlock(ctx, target, core.UnlockOptions{RemoveAll: in.Body.RemoveAll})
 	s.invalidateSnapshots(repository.ID)
 	if err != nil {
-		return nil, apiResticStatusError(http.StatusBadGateway, err, password)
+		return nil, apiResticStatusError(http.StatusBadGateway, err, password, restSecret)
 	}
 	if result == nil {
 		return nil, huma.Error502BadGateway("restic unlock returned no result")
@@ -504,7 +509,7 @@ func (s *Server) unlockRepository(ctx context.Context, in *unlockInput) (*unlock
 	return &unlockOutput{Body: unlockResponse{
 		Status:   string(result.Status),
 		ExitCode: result.ExitCode,
-		Output:   sanitizeSecret(strings.TrimSpace(result.Output), password),
+		Output:   sanitizeSecret(strings.TrimSpace(result.Output), password, restSecret),
 	}}, nil
 }
 

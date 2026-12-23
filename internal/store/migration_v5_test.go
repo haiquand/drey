@@ -299,7 +299,14 @@ func TestMigrationV5RenamesSchemaAndPreservesRows(t *testing.T) {
 		t.Fatalf("GetJobStepRun() after job run delete error = %v, want ErrNotFound", err)
 	}
 
-	// Deleting the repository cascades its migrated backups and runs.
+	// Deleting the repository is refused while a backup references it; once
+	// the backup is removed the repository cascades its migrated runs.
+	if err := s.DeleteRepository(ctx, "repo-v4"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("DeleteRepository(referenced legacy) error = %v, want ErrConflict", err)
+	}
+	if err := s.DeleteBackup(ctx, "plan-v4-cascade"); err != nil {
+		t.Fatalf("DeleteBackup(remaining) error = %v", err)
+	}
 	if err := s.DeleteRepository(ctx, "repo-v4"); err != nil {
 		t.Fatalf("DeleteRepository(legacy) error = %v", err)
 	}

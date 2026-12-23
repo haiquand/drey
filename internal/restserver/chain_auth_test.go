@@ -454,21 +454,25 @@ func TestEphemeralTokenAppendOnlyDeleteSemantics(t *testing.T) {
 		})
 	}
 
-	// Read-write ephemeral tokens may delete existing objects.
+	// Read-write ephemeral tokens are also served in global append-only mode:
+	// destructive DELETEs outside locks/ remain forbidden and files stay intact.
 	rwDeletes := []struct {
-		name   string
-		target string
+		name    string
+		target  string
+		path    string
+		content string
 	}{
-		{name: "read-write snapshot delete allowed", target: "/rest/" + testRepoName + "/snapshots/" + validBlobID},
-		{name: "read-write data delete allowed", target: "/rest/" + testRepoName + "/data/" + validBlobID},
-		{name: "read-write config delete allowed", target: "/rest/" + testRepoName + "/config"},
+		{name: "read-write snapshot delete forbidden", target: "/rest/" + testRepoName + "/snapshots/" + validBlobID, path: snapshotPath, content: originalSnapshot},
+		{name: "read-write data delete forbidden", target: "/rest/" + testRepoName + "/data/" + validBlobID, path: dataPath, content: originalData},
+		{name: "read-write config delete forbidden", target: "/rest/" + testRepoName + "/config", path: configPath, content: originalConfig},
 	}
 	for _, tc := range rwDeletes {
 		t.Run(tc.name, func(t *testing.T) {
 			rec := request(t, env.handler, http.MethodDelete, tc.target, readWriteToken)
-			if rec.Code != http.StatusOK {
-				t.Fatalf("status = %d, want 200 (body %q)", rec.Code, rec.Body.String())
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("status = %d, want 403 (body %q)", rec.Code, rec.Body.String())
 			}
+			assertFile(tc.path, tc.content)
 		})
 	}
 
