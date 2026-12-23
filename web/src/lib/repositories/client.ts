@@ -6,7 +6,7 @@
  * factory body with the real OpenAPI adapter returning the same `RepositoryApi`
  * interface.
  */
-import { createMockRepositoriesApi } from './mock';
+import { createOpenApiRepositoriesApi } from './real';
 import type { RepositoryApi } from './flow';
 
 export type {
@@ -31,6 +31,5 @@ export type {
 } from './flow';
 
 export function createRepositoriesApi(): RepositoryApi {
-	// Wave 2 integration point: return createOpenApiRepositoriesApi() here.
-	return createMockRepositoriesApi();
+	return createOpenApiRepositoriesApi();
 }

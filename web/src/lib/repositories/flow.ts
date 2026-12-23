@@ -9,7 +9,7 @@ export type RepositoryType = 'local' | 'rest';
 export type RepositoryOrigin = 'init' | 'attach';
 export type RepositoryLastStatus = 'never_checked' | 'healthy' | 'unreachable';
 
-export interface Repository extends Omit<SchemaRepository, 'type' | 'origin'> {
+export interface Repository extends Omit<SchemaRepository, 'type' | 'origin' | 'last_checked_at'> {
 	type: RepositoryType | string;
 	origin: RepositoryOrigin | string;
 	rest_auth_enabled?: boolean;
