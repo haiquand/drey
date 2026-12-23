@@ -294,6 +294,21 @@ describe('source draft validation, YAML and conflict parsing', () => {
 		expect(
 			parseConflictBackupNames('Source is still referenced by backups: home-documents, media-library')
 		).toEqual(['home-documents', 'media-library']);
+		expect(
+			parseConflictBackupNames(
+				'store: conflict: source "Core" is referenced by backups: home-documents, media-library'
+			)
+		).toEqual(['home-documents', 'media-library']);
+		expect(
+			parseConflictBackupNames(
+				'store: conflict: source "Core" is referenced by backups: home-documents, home-documents, media-library'
+			)
+		).toEqual(['home-documents', 'media-library']);
+		expect(
+			parseConflictBackupNames(
+				'store: conflict: source "Core" is referenced by backups: home-documents'
+			)
+		).toEqual(['home-documents']);
 		expect(parseConflictBackupNames('conflict [alpha, beta]')).toEqual(['alpha', 'beta']);
 		expect(parseConflictBackupNames('')).toEqual([]);
 		expect(parseConflictBackupNames('referenced by 2 backup(s)')).toEqual([]);
@@ -373,7 +388,10 @@ describe('sources CRUD flow', () => {
 	it('handles 409 conflict cleanly when deleting a referenced source', async () => {
 		const api = createFakeApi();
 		vi.mocked(api.deleteSource).mockRejectedValueOnce(
-			new SourceApiError('store: conflict: source is referenced by backups: home-documents', 409)
+			new SourceApiError(
+				'store: conflict: source "personal-data" is referenced by backups: home-documents',
+				409
+			)
 		);
 		const state = createSourcesState();
 		await loadSources(state, api);
@@ -806,6 +824,12 @@ describe('sources UI source contracts', () => {
 		expect(sourceEditorSource).not.toContain('navigator.clipboard');
 		expect(sourceEditorSource).toContain('disabled={!editable}');
 		expect(sourceEditorSource).toContain('DeleteSourceDialog');
+		expect(sourceEditorSource).toContain('parseConflictBackupNames(message)');
+		expect(sourceEditorSource).toContain(
+			'usedBy = names.map((name) => ({ id: name, name, source_id: sourceId }))'
+		);
+		expect(sourceEditorSource).toContain('href={`/backups/${encodeURIComponent(backup.id)}`}');
+		expect(sourceEditorSource).toContain('{backup.name}');
 		expect(sourceEditorSource).toContain('xl:grid-cols-[minmax(0,1fr)_390px]');
 		expect(sourceEditorSource).not.toContain('type="number"');
 		expect(sourceEditorSource).not.toContain('SourceFormDialog');

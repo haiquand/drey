@@ -253,7 +253,7 @@ describe('repository contract normalization and presentation', () => {
 		expect('password' in restUpdate).toBe(false);
 	});
 
-	it('generates read-only canonical YAML with masked password placeholders', () => {
+	it('generates read-only canonical YAML with flat REST auth and masked password placeholders', () => {
 		const yaml = repositoryToCanonicalYaml(
 			draft({
 				name: 'rest-prod',
@@ -266,13 +266,69 @@ describe('repository contract normalization and presentation', () => {
 				confirmPassword: 'secret-repo'
 			})
 		);
-		expect(yaml).toContain('version: 1');
-		expect(yaml).toContain('name: rest-prod');
-		expect(yaml).toContain('type: rest');
-		expect(yaml).toContain('username: drey-sync');
-		expect(yaml).toContain('password: "REPLACE_WITH_PASSWORD"');
+		expect(yaml).toBe(
+			[
+				'version: 1',
+				'repositories:',
+				'  - name: rest-prod',
+				'    type: rest',
+				'    location: rest:https://backup.example/rest/prod/',
+				'    password: "REPLACE_WITH_PASSWORD"',
+				'    rest_auth_enabled: true',
+				'    rest_username: drey-sync',
+				'    rest_password: "REPLACE_WITH_PASSWORD"',
+				''
+			].join('\n')
+		);
+		expect(yaml).not.toMatch(/^\s+auth:/m);
 		expect(yaml).not.toContain('secret-auth');
 		expect(yaml).not.toContain('secret-repo');
+
+		const local = repositoryToCanonicalYaml(
+			draft({
+				name: 'local-vault',
+				type: 'local',
+				location: '/srv/restic/local-vault',
+				restAuthEnabled: true,
+				restUsername: 'ignored-user'
+			})
+		);
+		expect(local).toBe(
+			[
+				'version: 1',
+				'repositories:',
+				'  - name: local-vault',
+				'    type: local',
+				'    location: /srv/restic/local-vault',
+				'    password: "REPLACE_WITH_PASSWORD"',
+				''
+			].join('\n')
+		);
+		expect(local).not.toContain('rest_');
+		expect(local).not.toMatch(/^\s+auth:/m);
+
+		const restDisabled = repositoryToCanonicalYaml(
+			draft({
+				name: 'rest-open',
+				type: 'rest',
+				location: 'rest:https://backup.example/rest/open/',
+				restAuthEnabled: false,
+				restUsername: 'ignored-user'
+			})
+		);
+		expect(restDisabled).toBe(
+			[
+				'version: 1',
+				'repositories:',
+				'  - name: rest-open',
+				'    type: rest',
+				'    location: rest:https://backup.example/rest/open/',
+				'    password: "REPLACE_WITH_PASSWORD"',
+				''
+			].join('\n')
+		);
+		expect(restDisabled).not.toContain('rest_');
+		expect(restDisabled).not.toMatch(/^\s+auth:/m);
 	});
 
 	it('builds the restic CLI snippet with all required environment variables', () => {
