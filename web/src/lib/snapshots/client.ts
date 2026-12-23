@@ -6,7 +6,7 @@
  * real OpenAPI adapter returning the same `SnapshotsApi` interface; no page or
  * component imports `mock.ts` directly.
  */
-import { createMockSnapshotsApi } from './mock';
+import { createOpenApiSnapshotsApi } from './real';
 import type { SnapshotsApi } from './flow';
 
 export type {
@@ -27,6 +27,5 @@ export type {
 
 /** Default snapshots client factory used by pages. */
 export function createSnapshotsApi(): SnapshotsApi {
-	// Wave 2 integration point: return createOpenApiSnapshotsApi() here.
-	return createMockSnapshotsApi();
+	return createOpenApiSnapshotsApi();
 }

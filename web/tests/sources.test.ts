@@ -63,6 +63,7 @@ import {
 } from '../src/lib/sources/flow';
 import { SourceApiError } from '../src/lib/sources/flow';
 import { createSourcesApi } from '../src/lib/sources/client';
+import { createMockSourcesApi } from '../src/lib/sources/mock';
 
 const CREATED_AT = '2026-01-02T03:04:05Z';
 
@@ -826,7 +827,7 @@ describe('sources UI source contracts', () => {
 
 describe('Mock Sources client', () => {
 	it('serves list, detail missing_paths and filed sizes only on files', async () => {
-		const api = createSourcesApi();
+		const api = createMockSourcesApi();
 		const list = await api.listSources();
 		expect(list.map((item) => item.name)).toEqual(
 			expect.arrayContaining(['Core', 'Workspaces', 'cli-demo-source', 'Scratch'])
@@ -850,7 +851,7 @@ describe('Mock Sources client', () => {
 	});
 
 	it('creates, updates and enforces 409 deletion conflicts with backup names', async () => {
-		const api = createSourcesApi();
+		const api = createMockSourcesApi();
 		const created = await api.createSource({
 			name: 'New source',
 			paths: ['/srv/data/docs'],
