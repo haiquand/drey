@@ -1,11 +1,14 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { page } from '$app/state';
+	import * as AlertDialog from '$lib/components/ui/alert-dialog';
 	import * as Breadcrumb from '$lib/components/ui/breadcrumb';
+	import { Button } from '$lib/components/ui/button';
 	import { i18n } from '$lib/i18n/index.svelte';
 	import { cn } from '$lib/utils';
 	import { preferences } from '$lib/preferences.svelte';
 	import { createSettingsApi } from '$lib/settings/client';
+	import type { SystemTabActions } from '$lib/settings/flow';
 	import PreferencesTab from './PreferencesTab.svelte';
 	import SystemTab from './SystemTab.svelte';
 	import NotificationsTab from './NotificationsTab.svelte';
@@ -21,6 +24,11 @@
 		? (queryTab as SettingsTab)
 		: 'preferences';
 	let activeTab = $state<SettingsTab>(initialTab);
+	let systemDirty = $state(false);
+	let systemActions = $state<SystemTabActions | null>(null);
+	let pendingTab = $state<SettingsTab | null>(null);
+	let tabSwitchOpen = $state(false);
+	let tabSaving = $state(false);
 
 	const tabLabels: Record<SettingsTab, string> = {
 		get preferences() {
@@ -50,17 +58,12 @@
 
 	onMount(() => {
 		void (async () => {
-			if (!preferences.loaded) await preferences.load(api);
-			try {
-				const state = await api.getState();
-				if (state.default_timezone) preferences.setServerTimezone(state.default_timezone);
-			} catch {
-				// Non-fatal: timezone display falls back to UTC.
-			}
+			if (!preferences.loaded) await preferences.activate(api);
+			else if (!preferences.serverTimezone) await preferences.loadServerTimezone(api);
 		})();
 	});
 
-	function selectTab(tab: SettingsTab): void {
+	function commitTab(tab: SettingsTab): void {
 		activeTab = tab;
 		try {
 			if (typeof window !== 'undefined') {
@@ -70,6 +73,50 @@
 			}
 		} catch {
 			// URL syncing is best-effort.
+		}
+	}
+
+	function selectTab(tab: SettingsTab): void {
+		if (tab === activeTab) return;
+		if (activeTab === 'system' && systemDirty) {
+			pendingTab = tab;
+			tabSwitchOpen = true;
+			return;
+		}
+		commitTab(tab);
+	}
+
+	function keepEditingTab(): void {
+		tabSwitchOpen = false;
+		pendingTab = null;
+	}
+
+	function discardAndSwitchTab(): void {
+		systemActions?.discard();
+		systemDirty = false;
+		tabSwitchOpen = false;
+		const target = pendingTab;
+		pendingTab = null;
+		if (target) commitTab(target);
+	}
+
+	async function saveAndSwitchTab(): Promise<void> {
+		if (tabSaving) return;
+		tabSaving = true;
+		try {
+			const saved = systemActions ? await systemActions.save() : systemDirty;
+			if (!saved) {
+				tabSwitchOpen = false;
+				pendingTab = null;
+				return;
+			}
+			systemDirty = false;
+			tabSwitchOpen = false;
+			const target = pendingTab;
+			pendingTab = null;
+			if (target) commitTab(target);
+		} finally {
+			tabSaving = false;
 		}
 	}
 </script>
@@ -125,7 +172,11 @@
 	{#if activeTab === 'preferences'}
 		<PreferencesTab {api} />
 	{:else if activeTab === 'system'}
-		<SystemTab {api} />
+		<SystemTab
+			{api}
+			onDirtyChange={(dirty) => (systemDirty = dirty)}
+			registerActions={(actions) => (systemActions = actions)}
+		/>
 	{:else if activeTab === 'notifications'}
 		<NotificationsTab {api} />
 	{:else if activeTab === 'account'}
@@ -134,3 +185,25 @@
 		<CredentialsTab {api} />
 	{/if}
 </div>
+
+<AlertDialog.Root bind:open={tabSwitchOpen}>
+	<AlertDialog.Content class="sm:max-w-md">
+		<AlertDialog.Header>
+			<AlertDialog.Title>{i18n.t('settings.system.unsavedTitle')}</AlertDialog.Title>
+			<AlertDialog.Description>
+				{i18n.t('settings.system.unsavedDescription')}
+			</AlertDialog.Description>
+		</AlertDialog.Header>
+		<AlertDialog.Footer>
+			<AlertDialog.Cancel variant="outline" disabled={tabSaving} onclick={keepEditingTab}>
+				{i18n.t('settings.system.keepEditing')}
+			</AlertDialog.Cancel>
+			<Button type="button" variant="outline" disabled={tabSaving} onclick={discardAndSwitchTab}>
+				{i18n.t('settings.system.discard')}
+			</Button>
+			<Button type="button" disabled={tabSaving} onclick={() => void saveAndSwitchTab()}>
+				{tabSaving ? i18n.t('settings.saving') : i18n.t('settings.system.saveChanges')}
+			</Button>
+		</AlertDialog.Footer>
+	</AlertDialog.Content>
+</AlertDialog.Root>

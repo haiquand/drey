@@ -22,7 +22,8 @@
 	import * as Tooltip from '$lib/components/ui/tooltip';
 	import DetachConfirmDialog from '$lib/components/DetachConfirmDialog.svelte';
 	import { i18n } from '$lib/i18n/index.svelte';
-	import { formatBytes, formatExact, formatExactTooltip, formatNumber, formatRelativeTime } from '$lib/backups/v3/format';
+	import { formatBytes, formatNumber } from '$lib/backups/v3/format';
+	import { preferences } from '$lib/preferences.svelte';
 	import { copyTextToClipboard } from '$lib/components/clipboard';
 	import { createRepositoriesApi } from '$lib/repositories/client';
 	import {
@@ -215,7 +216,7 @@
 
 	function checkedLabel(repo: Repository): string {
 		if (!repo.last_checked_at) return i18n.t('repositories.status.neverChecked');
-		return formatRelativeTime(repo.last_checked_at, now, i18n.locale);
+		return preferences.formatTimestamp(repo.last_checked_at, { now: new Date(now) });
 	}
 
 	async function copyYaml(): Promise<void> {
@@ -388,7 +389,7 @@
 				<div class="font-mono text-rose-700 dark:text-rose-400">
 					{sanitizeMessage(repository.last_error ?? '') || i18n.t('repositories.detail.unknownError')}
 					{#if repository.last_checked_at}
-						· {formatExact(repository.last_checked_at, i18n.locale)}
+						· {preferences.formatTimestamp(repository.last_checked_at)}
 					{/if}
 				</div>
 			</div>

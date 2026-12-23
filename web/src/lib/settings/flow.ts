@@ -123,6 +123,11 @@ export const NOTIFICATION_PAYLOAD_PREVIEW = JSON.stringify(
 	2
 );
 
+export interface SystemTabActions {
+	save: () => Promise<boolean>;
+	discard: () => void;
+}
+
 export interface SystemDraft {
 	maxConcurrentBackups: number;
 	defaultOverlap: 'skip' | 'queue';
@@ -426,4 +431,136 @@ export function describeSettingsError(error: unknown): string {
 		}
 	}
 	return 'The request failed. Check the connection and try again.';
+}
+
+export interface NotificationDraftSnapshot {
+	enabled: boolean;
+	url: string;
+}
+
+export interface NotificationSaveRequest {
+	draft: NotificationDraftSnapshot;
+	secretAction: NotificationSecretAction;
+}
+
+/** Keeps user edits made while a PUT is in flight instead of overwriting them. */
+export function mergeNotificationDraft(
+	current: NotificationDraftSnapshot,
+	submitted: NotificationDraftSnapshot,
+	updated: NotificationDraftSnapshot
+): NotificationDraftSnapshot {
+	return {
+		enabled: current.enabled === submitted.enabled ? updated.enabled : current.enabled,
+		url: current.url === submitted.url ? updated.url : current.url
+	};
+}
+
+export type NotificationSaveSender = (
+	request: NotificationSaveRequest
+) => Promise<NotificationSettings>;
+
+/**
+ * Serializes notification webhook saves. Preserve-secret saves requested while
+ * another save is running mark a pending follow-up so blur/change events are
+ * flushed with the latest draft instead of being dropped.
+ */
+export class NotificationSaveCoordinator {
+	private active: Promise<boolean> | null = null;
+	private pendingPreserve = false;
+	private lastPersisted: NotificationDraftSnapshot | null = null;
+	private generation = 0;
+	private onBusyChange?: (busy: boolean) => void;
+
+	constructor(onBusyChange?: (busy: boolean) => void) {
+		this.onBusyChange = onBusyChange;
+	}
+
+	reset(): void {
+		this.generation += 1;
+		this.active = null;
+		this.pendingPreserve = false;
+		this.lastPersisted = null;
+		this.onBusyChange?.(false);
+	}
+
+	setPersisted(draft: NotificationDraftSnapshot): void {
+		this.lastPersisted = { ...draft };
+	}
+
+	get busy(): boolean {
+		return this.active !== null;
+	}
+
+	isDraftPersisted(draft: NotificationDraftSnapshot): boolean {
+		if (!this.lastPersisted) return false;
+		return (
+			this.lastPersisted.enabled === draft.enabled &&
+			this.lastPersisted.url === draft.url.trim()
+		);
+	}
+
+	async save(
+		getDraft: () => NotificationDraftSnapshot,
+		onUpdate: (updated: NotificationSettings, nextDraft: NotificationDraftSnapshot) => void,
+		send: NotificationSaveSender,
+		secretAction: NotificationSecretAction = { type: 'preserve' }
+	): Promise<boolean> {
+		if (this.active) {
+			if (secretAction.type === 'preserve') {
+				this.pendingPreserve = true;
+				return this.active;
+			}
+			await this.active;
+		}
+		const generation = this.generation;
+		this.onBusyChange?.(true);
+		let run: Promise<boolean>;
+		run = this.runLoop(generation, getDraft, onUpdate, send, secretAction);
+		this.active = run;
+		try {
+			return await run;
+		} finally {
+			if (this.active === run) {
+				this.active = null;
+				this.onBusyChange?.(false);
+			}
+		}
+	}
+
+	private async runLoop(
+		generation: number,
+		getDraft: () => NotificationDraftSnapshot,
+		onUpdate: (updated: NotificationSettings, nextDraft: NotificationDraftSnapshot) => void,
+		send: NotificationSaveSender,
+		initialAction: NotificationSecretAction
+	): Promise<boolean> {
+		let action: NotificationSecretAction = initialAction;
+		let first = true;
+		try {
+			while (first || this.pendingPreserve) {
+				if (generation !== this.generation) return false;
+				first = false;
+				this.pendingPreserve = false;
+				const submitted = getDraft();
+				const currentAction = action;
+				action = { type: 'preserve' };
+				const updated = await send({
+					draft: { enabled: submitted.enabled, url: submitted.url.trim() },
+					secretAction: currentAction
+				});
+				if (generation !== this.generation) return false;
+				const latest = getDraft();
+				const nextDraft = mergeNotificationDraft(latest, submitted, {
+					enabled: updated.enabled,
+					url: updated.url
+				});
+				this.lastPersisted = { enabled: updated.enabled, url: updated.url };
+				onUpdate(updated, nextDraft);
+			}
+			return true;
+		} catch (error) {
+			this.pendingPreserve = false;
+			throw error;
+		}
+	}
 }

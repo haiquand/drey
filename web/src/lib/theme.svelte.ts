@@ -57,22 +57,31 @@ class ThemeStore {
 		this.apply();
 	}
 
-	setMode(mode: ThemeMode): void {
+	setMode(mode: ThemeMode, options: { persist?: boolean } = {}): void {
 		if (mode !== 'light' && mode !== 'dark' && mode !== 'system') mode = 'system';
 		this.mode = mode;
 		this.dark = mode === 'dark' ? true : mode === 'light' ? false : prefersDark();
-		this.apply();
+		this.apply(options.persist !== false);
+	}
+
+	clearStoredTheme(): void {
+		try {
+			if (typeof localStorage === 'undefined') return;
+			localStorage.removeItem(THEME_KEY);
+		} catch {
+			// Storage access can throw in restricted browsers; clearing is best-effort.
+		}
 	}
 
 	toggle(): void {
 		this.dark = !this.dark;
 		this.mode = this.dark ? 'dark' : 'light';
-		this.apply();
+		this.apply(true);
 	}
 
-	private apply(): void {
+	private apply(persist = true): void {
 		applyClass(this.dark);
-		persistTheme(this.dark);
+		if (persist) persistTheme(this.dark);
 	}
 }
 

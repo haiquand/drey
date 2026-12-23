@@ -71,9 +71,18 @@ class I18nStore {
 		return translate(this.locale, key, params);
 	}
 
-	setLocale(locale: Locale): void {
+	setLocale(locale: Locale, options: { persist?: boolean } = {}): void {
 		this.locale = locale;
-		persistLocale(locale);
+		if (options.persist !== false) persistLocale(locale);
+	}
+
+	clearStoredLocale(): void {
+		try {
+			if (typeof window === 'undefined' || typeof localStorage === 'undefined') return;
+			localStorage.removeItem(LOCALE_KEY);
+		} catch {
+			// Storage is best-effort and can be denied in privacy-restricted browsers.
+		}
 	}
 
 	toggle(): void {

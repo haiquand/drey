@@ -284,4 +284,122 @@ test.describe.serial('Settings suite', () => {
 		expect((await providerDelete).status()).toBe(204);
 		await expect(page.getByText('Git provider deleted: e2e-settings-provider')).toBeVisible();
 	});
+
+	test('System tab prompts Save/Discard/Keep editing before switching away from a dirty draft', async ({
+		page,
+		server
+	}) => {
+		await login(page, server);
+		await page.goto(`${server.baseURL}/settings?tab=system`);
+		await expect(page.getByRole('heading', { name: 'System', level: 1 })).toBeVisible();
+		const before = await apiRequest<SystemSettingsResponse>(server, 'GET', '/api/v1/settings/system');
+		const increase = page.getByRole('button', {
+			name: 'Increase max concurrent backups',
+			exact: true
+		});
+		const currentValue = async (): Promise<number> =>
+			Number(await page.locator('span.font-mono.text-base.tabular-nums').first().innerText());
+		const initialValue = await currentValue();
+		const dialog = page.locator('[data-slot="alert-dialog-content"]');
+
+		await increase.click();
+		await expect(page.getByText('Unsaved changes', { exact: true })).toBeVisible();
+		await page.getByRole('tab', { name: 'Notifications', exact: true }).click();
+		await expect(dialog).toBeVisible();
+		await expect(dialog.getByRole('button', { name: 'Keep editing', exact: true })).toBeVisible();
+		await expect(
+			dialog.getByRole('button', { name: 'Discard changes', exact: true })
+		).toBeVisible();
+		await expect(dialog.getByRole('button', { name: 'Save changes', exact: true })).toBeVisible();
+		await dialog.getByRole('button', { name: 'Keep editing', exact: true }).click();
+		await expect(dialog).toBeHidden();
+		await expect(page.getByRole('heading', { name: 'System', level: 1 })).toBeVisible();
+		expect(await currentValue()).toBe(initialValue + 1);
+
+		// Discard keeps the server value and switches tabs.
+		await page.getByRole('tab', { name: 'Notifications', exact: true }).click();
+		await expect(dialog).toBeVisible();
+		await dialog.getByRole('button', { name: 'Discard changes', exact: true }).click();
+		await expect(page.getByRole('heading', { name: 'Notifications', level: 1 })).toBeVisible();
+		const afterDiscard = await apiRequest<SystemSettingsResponse>(
+			server,
+			'GET',
+			'/api/v1/settings/system'
+		);
+		expect(afterDiscard.data.max_concurrent_backups).toBe(before.data.max_concurrent_backups);
+
+		// Save persists the draft and then switches tabs.
+		await page.getByRole('tab', { name: 'System', exact: true }).click();
+		await expect(page.getByRole('heading', { name: 'System', level: 1 })).toBeVisible();
+		expect(await currentValue()).toBe(initialValue);
+		await increase.click();
+		await page.getByRole('tab', { name: 'Account', exact: true }).click();
+		await expect(dialog).toBeVisible();
+		const savePut = page.waitForResponse(
+			(response) =>
+				response.request().method() === 'PUT' &&
+				new URL(response.url()).pathname === '/api/v1/settings/system'
+		);
+		await dialog.getByRole('button', { name: 'Save changes', exact: true }).click();
+		expect((await savePut).status()).toBe(200);
+		await expect(page.getByRole('heading', { name: 'Account', level: 1 })).toBeVisible();
+		const afterSave = await apiRequest<SystemSettingsResponse>(
+			server,
+			'GET',
+			'/api/v1/settings/system'
+		);
+		expect(afterSave.data.max_concurrent_backups).toBe(initialValue + 1);
+	});
+
+	test('login reloads stored preferences and logout clears the local mirror', async ({
+		page,
+		server
+	}) => {
+		await login(page, server);
+		await apiRequest(server, 'PUT', '/api/v1/auth/preferences', {
+			language: 'zh',
+			theme: 'dark',
+			time_display: 'absolute',
+			time_format: '12h',
+			timezone: 'UTC'
+		});
+		// Logout resets local preference state and clears the mirror.
+		await page.locator('button').filter({ hasText: 'owner' }).last().click();
+		await page.getByRole('menuitem', { name: 'Log out', exact: true }).click();
+		const logoutDialog = page.locator('[data-slot="alert-dialog-content"]');
+		await expect(logoutDialog).toBeVisible();
+		await logoutDialog.getByRole('button', { name: 'Log out', exact: true }).click();
+		await expect(page).toHaveURL(/\/login$/);
+		expect(await page.evaluate(() => localStorage.getItem('drey.preferences'))).toBeNull();
+		await expect(page.getByRole('heading', { name: 'Sign in to Drey', level: 1 })).toBeVisible();
+
+		// A fresh login immediately applies stored account preferences.
+		await page.locator('#login-username').fill('owner');
+		await page.locator('#login-password').fill('drey-e2e-owner-123');
+		await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+		await expect(page.getByRole('heading', { name: 'Overview', level: 1 })).toBeVisible();
+		await expect(page.getByRole('link', { name: '备份', exact: true })).toBeVisible();
+		await expect(page.locator('html')).toHaveClass(/dark/);
+		await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');
+		const stored = await page.evaluate(() => {
+			const raw = localStorage.getItem('drey.preferences');
+			return raw ? JSON.parse(raw) : null;
+		});
+		expect(stored).toMatchObject({
+			language: 'zh',
+			theme: 'dark',
+			time_display: 'absolute',
+			time_format: '12h',
+			timezone: 'UTC'
+		});
+
+		// Restore defaults for any later tests sharing the worker server.
+		await apiRequest(server, 'PUT', '/api/v1/auth/preferences', {
+			language: 'en',
+			theme: 'system',
+			time_display: 'relative',
+			time_format: '24h',
+			timezone: ''
+		});
+	});
 });

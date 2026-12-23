@@ -51,10 +51,7 @@
 		timezoneOffsetLabel
 	} from '$lib/backups/v3/cron';
 	import { resolveDefaultTimezone } from '$lib/schedule';
-	import {
-		formatLocalShort,
-		formatRelativeTime
-	} from '$lib/backups/v3/format';
+	import { preferences } from '$lib/preferences.svelte';
 	import {
 		tokenizeYamlLine,
 		yamlTokenClass
@@ -375,12 +372,12 @@
 
 	const nextRunPreview = $derived(
 		draft.schedule.enabled && cronPreview.valid && cronPreview.nextRun
-			? formatRelativeTime(cronPreview.nextRun, new Date(), i18n.locale)
+			? preferences.formatTimestamp(cronPreview.nextRun)
 			: null
 	);
 	const nextRunExact = $derived(
 		draft.schedule.enabled && cronPreview.valid && cronPreview.nextRun
-			? formatLocalShort(cronPreview.nextRun, i18n.locale, draft.schedule.timezone)
+			? preferences.formatShort(cronPreview.nextRun)
 			: null
 	);
 

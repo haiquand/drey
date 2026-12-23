@@ -1,4 +1,5 @@
 import type { components } from '$lib/api/schema';
+import { preferences } from '$lib/preferences.svelte';
 import {
 	createLatestRequestGuard,
 	type LatestRequestGuard
@@ -593,15 +594,9 @@ export function shortCommitSha(sha: string | null | undefined): string {
 	return trimmed.length > 8 ? trimmed.slice(0, 8) : trimmed;
 }
 
-const dateFormatter = new Intl.DateTimeFormat(undefined, {
-	dateStyle: 'medium',
-	timeStyle: 'short'
-});
-
-export function formatSyncTimestamp(value: string | null | undefined): string {
+export function formatSyncTimestamp(value: string | null | undefined, now?: Date): string {
 	if (!value) return '—';
-	const date = new Date(value);
-	return Number.isNaN(date.getTime()) ? value : dateFormatter.format(date);
+	return preferences.formatTimestamp(value, { now });
 }
 
 export function formatAuditDuration(durationMs: number | null | undefined): string {

@@ -6,6 +6,8 @@
  * path before it becomes part of a request.
  */
 
+import { preferences } from '$lib/preferences.svelte';
+
 export interface Breadcrumb {
 	label: string;
 	path: string;
@@ -136,15 +138,8 @@ export function formatBytes(size?: number | null): string {
 	return `${value.toFixed(value >= 10 ? 0 : 1)} ${units[unit]}`;
 }
 
+
 export function formatSnapshotTime(value?: string | null): string {
 	if (!value) return '—';
-	const date = new Date(value);
-	if (Number.isNaN(date.getTime())) return value;
-	return date.toLocaleString(undefined, {
-		year: 'numeric',
-		month: 'short',
-		day: '2-digit',
-		hour: '2-digit',
-		minute: '2-digit'
-	});
+	return preferences.formatTimestamp(value);
 }

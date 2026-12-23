@@ -15,7 +15,8 @@
 	import EntityYamlDialog from '$lib/components/EntityYamlDialog.svelte';
 	import { copyTextToClipboard } from '$lib/components/clipboard';
 	import { i18n } from '$lib/i18n/index.svelte';
-	import { formatBytes, formatExactTooltip, formatNumber, formatRelativeTime } from '$lib/backups/v3/format';
+	import { formatBytes, formatNumber } from '$lib/backups/v3/format';
+	import { preferences } from '$lib/preferences.svelte';
 	import { createRepositoriesApi } from '$lib/repositories/client';
 	import {
 		describeError,
@@ -285,7 +286,7 @@
 							{@const unreachable = repo.last_status === 'unreachable'}
 							{@const gitops = isGitManaged(repo.managed_by)}
 							{@const checked = repo.last_checked_at
-								? formatRelativeTime(repo.last_checked_at, now, i18n.locale)
+								? preferences.formatTimestamp(repo.last_checked_at, { now: new Date(now) })
 								: i18n.t('repositories.status.neverChecked')}
 							<Table.Row
 								class="h-[76px] cursor-pointer hover:bg-muted/40"
@@ -404,7 +405,7 @@
 												: 'text-muted-foreground'
 										)}
 										title={repo.last_checked_at
-											? formatExactTooltip(repo.last_checked_at, i18n.locale)
+											? preferences.formatTooltip(repo.last_checked_at)
 											: ''}
 									>
 										{checked}

@@ -153,13 +153,14 @@ describe('Auth UI contracts', () => {
 
 	it('renders the five-tab Settings suite with typed controls and shared preferences', () => {
 		expect(settingsPageSource).toContain('createSettingsApi');
-		expect(settingsPageSource).toContain('preferences.load');
+		expect(settingsPageSource).toContain('preferences.activate');
 		expect(settingsPageSource).toContain('PreferencesTab');
 		expect(settingsPageSource).toContain('SystemTab');
 		expect(settingsPageSource).toContain('NotificationsTab');
 		expect(settingsPageSource).toContain('AccountTab');
 		expect(settingsPageSource).toContain('CredentialsTab');
-		expect(settingsPageSource).toContain('getState');
+		expect(settingsPageSource).toContain('loadServerTimezone');
+		expect(settingsPageSource).toContain('tabSwitchOpen');
 		expect(preferencesTabSource).toContain('listTimezones');
 		expect(preferencesTabSource).toContain('preferences.update');
 		expect(systemTabSource).toContain('beforeNavigate');

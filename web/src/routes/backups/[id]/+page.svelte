@@ -21,11 +21,9 @@
 	import {
 		formatBytes,
 		formatDuration,
-		formatExactTooltip,
-		formatLocalShort,
-		formatNumber,
-		formatRelativeTime
+		formatNumber
 	} from '$lib/backups/v3/format';
+	import { preferences } from '$lib/preferences.svelte';
 	import { formatScheduleShort } from '$lib/backups/v3/cron';
 	import { retentionShortSummary } from '$lib/backups/v3/form';
 	import { isPausedForSchedule, resolveBackupDisplayStatus } from '$lib/backups/v3/status';
@@ -259,7 +257,7 @@
 		const effective = effectiveStatus(record);
 		if (effective === 'paused') return i18n.t('backups.list.status.paused');
 		if (!record.schedule.next_run_at) return i18n.t('backups.list.nextRunEmpty');
-		return formatRelativeTime(record.schedule.next_run_at, now, i18n.locale);
+		return preferences.formatTimestamp(record.schedule.next_run_at, { now: new Date(now) });
 	}
 
 	function nextRunSub(record: BackupRecord): string {
@@ -383,11 +381,7 @@
 						<p class="font-semibold text-rose-800 dark:text-rose-300">
 							{i18n.t('backups.detail.failureTitle')} ·{' '}
 							<span class="tabular-nums">
-								{formatLocalShort(
-									failedRun.finished_at ?? failedRun.started_at,
-									i18n.locale,
-									backup.schedule?.timezone
-								)}
+								{preferences.formatShort(failedRun.finished_at ?? failedRun.started_at)}
 							</span>
 						</p>
 						<p class="mt-0.5 font-mono text-rose-700 dark:text-rose-400">
@@ -414,7 +408,7 @@
 					<div class="mt-2 flex flex-wrap items-center gap-2">
 						<BackupStatusBadge status={displayStatus} />
 						<span class="text-xs tabular-nums text-muted-foreground">
-							{formatRelativeTime(latestRun.finished_at ?? latestRun.started_at, now, i18n.locale)}
+							{preferences.formatTimestamp(latestRun.finished_at ?? latestRun.started_at, { now: new Date(now) })}
 						</span>
 					</div>
 					<p class="mt-2 text-xs tabular-nums text-muted-foreground">
@@ -574,9 +568,9 @@
 								<span class="font-mono font-medium">#{snapshot.short_id}</span>
 								<span
 									class="tabular-nums text-muted-foreground"
-									title={formatExactTooltip(snapshot.time, i18n.locale)}
+									title={preferences.formatTooltip(snapshot.time)}
 								>
-									{formatRelativeTime(snapshot.time, now, i18n.locale)}
+									{preferences.formatTimestamp(snapshot.time, { now: new Date(now) })}
 								</span>
 								{#each snapshot.tags as tag (tag)}
 									<span

@@ -19,6 +19,12 @@ export interface PreferencesApi {
 	updatePreferences(input: PreferencesRequest): Promise<PreferencesDocument>;
 }
 
+export interface PreferencesStateApi {
+	getState(): Promise<{ default_timezone: string }>;
+}
+
+export interface PreferencesBootstrapApi extends PreferencesApi, PreferencesStateApi {}
+
 export interface PreferencesUpdateResult {
 	ok: boolean;
 	error?: string;
@@ -133,6 +139,15 @@ export function persistPreferences(prefs: PreferencesDocument): void {
 	}
 }
 
+export function clearStoredPreferences(): void {
+	try {
+		if (typeof window === 'undefined' || typeof localStorage === 'undefined') return;
+		localStorage.removeItem(PREFERENCES_STORAGE_KEY);
+	} catch {
+		// Clearing the mirror is best-effort; never break auth transitions for it.
+	}
+}
+
 export interface FormatPreferenceOptions {
 	now?: Date;
 	absolute?: boolean;
@@ -179,23 +194,54 @@ export class PreferencesStore {
 	prefs = $state<PreferencesDocument>(defaultPreferences());
 	serverTimezone = $state('');
 	loaded = $state(false);
+	loading = $state(false);
 	saving = $state(false);
 	private seq = 0;
+	private generation = 0;
+	private activeLoad: Promise<void> | null = null;
 
-	init(): void {
-		const stored = readStoredPreferences();
-		if (stored) {
-			this.prefs = stored;
-		} else {
-			this.prefs = normalizePreferences({
-				language: i18n.locale === 'zh-CN' ? 'zh' : 'en',
-				theme: theme.mode,
-				time_display: 'relative',
-				time_format: '24h',
-				timezone: ''
-			});
+	/** Clear the account mirror/state without touching explicit auth-page toggles. */
+	resetUnauthenticated(): void {
+		this.generation += 1;
+		this.activeLoad = null;
+		clearStoredPreferences();
+		this.prefs = defaultPreferences();
+		this.serverTimezone = '';
+		this.loaded = false;
+		this.loading = false;
+		this.saving = false;
+		this.seq += 1;
+	}
+
+	/** Clear account preferences and return to browser/system auth defaults. */
+	resetForSignedOut(): void {
+		this.resetUnauthenticated();
+		i18n.clearStoredLocale();
+		theme.clearStoredTheme();
+		const locale: Locale = detectBrowserLanguage() === 'zh' ? 'zh-CN' : 'en';
+		try {
+			i18n.setLocale(locale, { persist: false });
+		} catch {
+			// Locale reset should never break logout.
 		}
+		try {
+			theme.setMode('system', { persist: false });
+		} catch {
+			// Theme reset should never break logout.
+		}
+		try {
+			if (typeof document !== 'undefined') document.documentElement.lang = locale;
+		} catch {
+			// Restricted browsers can block document mutation.
+		}
+	}
+
+	applyStoredMirrorIfPresent(): boolean {
+		const stored = readStoredPreferences();
+		if (!stored) return false;
+		this.prefs = stored;
 		this.apply();
+		return true;
 	}
 
 	detectInitialPreferences(): PreferencesDocument {
@@ -208,15 +254,67 @@ export class PreferencesStore {
 		});
 	}
 
+	/** Apply mirror (when present), then load account preferences + server timezone. */
+	async activate(api: PreferencesBootstrapApi): Promise<void> {
+		if (this.activeLoad) return this.activeLoad;
+		const token = ++this.generation;
+		this.applyStoredMirrorIfPresent();
+		this.loading = true;
+		let run: Promise<void>;
+		run = (async () => {
+			try {
+				const [prefsResult, stateResult] = await Promise.allSettled([
+					api.getPreferences(),
+					api.getState()
+				]);
+				if (token !== this.generation) return;
+				if (prefsResult.status === 'fulfilled') {
+					this.prefs = normalizePreferences(prefsResult.value);
+					this.persist();
+					this.apply();
+					this.loaded = true;
+				}
+				if (stateResult.status === 'fulfilled') {
+					const timezone = stateResult.value?.default_timezone;
+					if (typeof timezone === 'string' && timezone.trim()) {
+						this.setServerTimezone(timezone);
+					}
+				}
+			} finally {
+				if (token === this.generation) {
+					this.loading = false;
+					this.activeLoad = null;
+				}
+			}
+		})();
+		this.activeLoad = run;
+		return run;
+	}
+
 	async load(api: PreferencesApi): Promise<void> {
+		const token = ++this.generation;
 		try {
 			const document = normalizePreferences(await api.getPreferences());
+			if (token !== this.generation) return;
 			this.prefs = document;
 			this.persist();
 			this.apply();
 			this.loaded = true;
 		} catch {
 			// Keep the mirrored/browser defaults when preferences cannot be loaded.
+		}
+	}
+
+	async loadServerTimezone(api: PreferencesStateApi): Promise<void> {
+		const token = this.generation;
+		try {
+			const state = await api.getState();
+			if (token !== this.generation) return;
+			if (typeof state.default_timezone === 'string' && state.default_timezone.trim()) {
+				this.setServerTimezone(state.default_timezone);
+			}
+		} catch {
+			// Keep browser UTC fallback if state cannot be loaded.
 		}
 	}
 
@@ -259,6 +357,75 @@ export class PreferencesStore {
 		return formatPreferenceTimestamp(this.prefs, value, this.serverTimezone, options);
 	}
 
+	formatAbsolute(
+		value: string | number | Date | null | undefined,
+		options: { includeSeconds?: boolean } = {}
+	): string {
+		return formatPreferenceTimestamp(
+			{ ...this.prefs, time_display: 'absolute' },
+			value,
+			this.serverTimezone,
+			{ ...options, absolute: true }
+		);
+	}
+
+	formatClock(value: string | number | Date | null | undefined): string {
+		if (value === null || value === undefined || value === '') return '—';
+		const date = value instanceof Date ? value : new Date(value);
+		if (Number.isNaN(date.getTime())) return typeof value === 'string' ? value : '—';
+		const locale = preferencesLocale(this.prefs);
+		const timeZone = resolveEffectiveTimezone(this.prefs, this.serverTimezone) || undefined;
+		try {
+			return new Intl.DateTimeFormat(locale, {
+				hour: '2-digit',
+				minute: '2-digit',
+				hour12: this.prefs.time_format === '12h',
+				timeZone
+			}).format(date);
+		} catch {
+			return '—';
+		}
+	}
+
+	formatShort(value: string | number | Date | null | undefined): string {
+		if (value === null || value === undefined || value === '') return '—';
+		const date = value instanceof Date ? value : new Date(value);
+		if (Number.isNaN(date.getTime())) return typeof value === 'string' ? value : '—';
+		const locale = preferencesLocale(this.prefs);
+		const timeZone = resolveEffectiveTimezone(this.prefs, this.serverTimezone) || undefined;
+		try {
+			return new Intl.DateTimeFormat(locale, {
+				month: 'short',
+				day: 'numeric',
+				hour: '2-digit',
+				minute: '2-digit',
+				hour12: this.prefs.time_format === '12h',
+				timeZone
+			}).format(date);
+		} catch {
+			return date.toISOString();
+		}
+	}
+
+	formatTooltip(value: string | number | Date | null | undefined): string {
+		if (value === null || value === undefined || value === '') return '';
+		const local = this.formatAbsolute(value);
+		const utc = formatPreferenceTimestamp(
+			{ ...this.prefs, time_display: 'absolute', timezone: 'UTC' },
+			value,
+			'UTC',
+			{ absolute: true }
+		);
+		return `${i18n.t('time.tooltip.local', { value: local })}\n${i18n.t('time.tooltip.utc', { value: utc })}`;
+	}
+
+	formatRelativeOrTimestamp(
+		value: string | number | Date | null | undefined,
+		now?: Date
+	): string {
+		return this.formatTimestamp(value, { now });
+	}
+
 	persist(): void {
 		persistPreferences(this.prefs);
 	}
@@ -266,12 +433,14 @@ export class PreferencesStore {
 	private apply(): void {
 		const locale = preferencesLocale(this.prefs);
 		try {
-			i18n.setLocale(locale);
+			i18n.setLocale(locale, { persist: false });
 		} catch {
 			// Locale application should never break boot.
 		}
 		try {
-			theme.setMode(isThemePreference(this.prefs.theme) ? this.prefs.theme : 'system');
+			theme.setMode(isThemePreference(this.prefs.theme) ? this.prefs.theme : 'system', {
+				persist: false
+			});
 		} catch {
 			// Theme application should never break boot.
 		}

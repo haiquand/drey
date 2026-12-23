@@ -8,7 +8,7 @@ import credentialsTabSource from '../src/routes/settings/CredentialsTab.svelte?r
 import setupPageSource from '../src/routes/setup/+page.svelte?raw';
 import authStoreSource from '../src/lib/auth.svelte.ts?raw';
 import appShellSource from '../src/lib/components/AppShell.svelte?raw';
-import type { SettingsApi } from '../src/lib/settings/client';
+import type { NotificationSettings, SettingsApi } from '../src/lib/settings/client';
 import {
 	NOTIFICATION_PAYLOAD_PREVIEW,
 	PROVIDER_TYPES,
@@ -26,6 +26,8 @@ import {
 	formatTokenExpiry,
 	formatUptime,
 	isSystemDraftDirty,
+	mergeNotificationDraft,
+	NotificationSaveCoordinator,
 	isTokenExpired,
 	isValidHttpUrl,
 	nextProviderBaseUrl,
@@ -39,7 +41,8 @@ import {
 	validatePasswordChange,
 	validateProviderForm,
 	validateSopsAgeKey,
-	validateSystemDraft
+	validateSystemDraft,
+	type NotificationSaveRequest
 } from '../src/lib/settings/flow';
 import {
 	PREFERENCES_STORAGE_KEY,
@@ -239,7 +242,7 @@ describe('preferences normalization, mirroring and formatting', () => {
 
 	it('detects setup preferences and wires them into setup submission', () => {
 		const store = new PreferencesStore();
-		store.init();
+		store.resetUnauthenticated();
 		const initial = store.detectInitialPreferences();
 		expect(initial.timezone).toBeTruthy();
 		expect(['zh', 'en']).toContain(initial.language);
@@ -369,6 +372,128 @@ describe('system settings flow', () => {
 		expect(formatUptime(9)).toBe('9s');
 		expect(shortCommit('abcdef123456')).toBe('abcdef1');
 		expect(shortCommit('')).toBe('dev');
+	});
+});
+
+describe('notifications concurrent save coordination', () => {
+	function updated(enabled: boolean, url: string): NotificationSettings {
+		return { enabled, url, has_secret: false, events: ['on_error'] };
+	}
+
+	it('preserves URL edits typed during an in-flight toggle PUT and flushes a queued save', async () => {
+		const sends: NotificationSaveRequest[] = [];
+		const resolvers: Array<(value: NotificationSettings) => void> = [];
+		const send = vi.fn(
+			(request: NotificationSaveRequest) =>
+				new Promise<NotificationSettings>((resolve) => {
+					sends.push(request);
+					resolvers.push(resolve);
+				})
+		);
+		const draft = { enabled: false, url: 'https://hooks.example/a' };
+		const coordinator = new NotificationSaveCoordinator();
+		coordinator.setPersisted({ ...draft });
+		const onUpdate = (
+			_response: NotificationSettings,
+			next: { enabled: boolean; url: string }
+		) => {
+			draft.enabled = next.enabled;
+			draft.url = next.url;
+		};
+
+		// Toggle starts a PUT with the old URL snapshot.
+		draft.enabled = true;
+		const first = coordinator.save(() => ({ ...draft }), onUpdate, send);
+		expect(sends).toHaveLength(1);
+		expect(sends[0].draft).toEqual({ enabled: true, url: 'https://hooks.example/a' });
+
+		// User edits the URL and blurs while the first PUT is still in flight.
+		draft.url = 'https://hooks.example/b';
+		const queued = coordinator.save(() => ({ ...draft }), onUpdate, send);
+		expect(sends).toHaveLength(1);
+
+		// First response must not overwrite the typed URL, then the queued save flushes it.
+		resolvers[0](updated(true, 'https://hooks.example/a'));
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(draft.url).toBe('https://hooks.example/b');
+		expect(sends).toHaveLength(2);
+		expect(sends[1].draft).toEqual({ enabled: true, url: 'https://hooks.example/b' });
+
+		resolvers[1](updated(true, 'https://hooks.example/b'));
+		await expect(first).resolves.toBe(true);
+		await expect(queued).resolves.toBe(true);
+		expect(draft).toEqual({ enabled: true, url: 'https://hooks.example/b' });
+		expect(coordinator.busy).toBe(false);
+	});
+
+	it('flushes a blur/change event received during an in-flight URL save', async () => {
+		const sends: NotificationSaveRequest[] = [];
+		const resolvers: Array<(value: NotificationSettings) => void> = [];
+		const send = vi.fn(
+			(request: NotificationSaveRequest) =>
+				new Promise<NotificationSettings>((resolve) => {
+					sends.push(request);
+					resolvers.push(resolve);
+				})
+		);
+		const draft = { enabled: true, url: 'https://hooks.example/a' };
+		const coordinator = new NotificationSaveCoordinator();
+		coordinator.setPersisted({ ...draft });
+		const onUpdate = (
+			_response: NotificationSettings,
+			next: { enabled: boolean; url: string }
+		) => {
+			draft.enabled = next.enabled;
+			draft.url = next.url;
+		};
+
+		const first = coordinator.save(() => ({ ...draft }), onUpdate, send);
+		draft.url = 'https://hooks.example/b';
+		const blurred = coordinator.save(() => ({ ...draft }), onUpdate, send);
+		resolvers[0](updated(true, 'https://hooks.example/a'));
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(sends).toHaveLength(2);
+		expect(sends[1].draft.url).toBe('https://hooks.example/b');
+		resolvers[1](updated(true, 'https://hooks.example/b'));
+		await expect(first).resolves.toBe(true);
+		await expect(blurred).resolves.toBe(true);
+		expect(draft.url).toBe('https://hooks.example/b');
+		expect(coordinator.isDraftPersisted(draft)).toBe(true);
+	});
+
+	it('merges response fields only when the draft has not changed since submission', () => {
+		expect(
+			mergeNotificationDraft(
+				{ enabled: true, url: 'https://hooks.example/b' },
+				{ enabled: true, url: 'https://hooks.example/a' },
+				{ enabled: true, url: 'https://hooks.example/a' }
+			)
+		).toEqual({ enabled: true, url: 'https://hooks.example/b' });
+		expect(
+			mergeNotificationDraft(
+				{ enabled: false, url: 'https://hooks.example/a' },
+				{ enabled: true, url: 'https://hooks.example/a' },
+				{ enabled: true, url: 'https://hooks.example/a' }
+			)
+		).toEqual({ enabled: false, url: 'https://hooks.example/a' });
+		expect(notificationsTabSource).toContain('NotificationSaveCoordinator');
+		expect(notificationsTabSource).toContain('isDraftPersisted');
+		expect(notificationsTabSource).not.toContain('if (saving) return;');
+	});
+});
+
+describe('system settings tab switch guard', () => {
+	it('prompts Save/Discard/Keep editing when leaving a dirty System tab', () => {
+		expect(settingsPageSource).toContain('systemDirty');
+		expect(settingsPageSource).toContain('tabSwitchOpen');
+		expect(settingsPageSource).toContain('saveAndSwitchTab');
+		expect(settingsPageSource).toContain('discardAndSwitchTab');
+		expect(settingsPageSource).toContain('keepEditingTab');
+		expect(settingsPageSource).toContain('await systemActions.save()');
+		expect(settingsPageSource).toContain('systemActions?.discard()');
+		expect(systemTabSource).toContain('onDirtyChange');
+		expect(systemTabSource).toContain('registerActions');
+		expect(systemTabSource).toContain('type SystemTabActions');
 	});
 });
 

@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onDestroy, onMount } from 'svelte';
 	import { beforeNavigate, goto } from '$app/navigation';
 	import { toast } from 'svelte-sonner';
 	import LockIcon from '@lucide/svelte/icons/lock';
@@ -30,11 +30,20 @@
 		shortCommit,
 		systemDraftFromSettings,
 		validateSystemDraft,
-		type SystemDraft
+		type SystemDraft,
+		type SystemTabActions
 	} from '$lib/settings/flow';
 	import SegmentedPills from './SegmentedPills.svelte';
 
-	let { api }: { api: SettingsApi } = $props();
+	let {
+		api,
+		onDirtyChange,
+		registerActions
+	}: {
+		api: SettingsApi;
+		onDirtyChange?: (dirty: boolean) => void;
+		registerActions?: (actions: SystemTabActions | null) => void;
+	} = $props();
 
 	let loading = $state(true);
 	let loadError = $state<string | null>(null);
@@ -47,10 +56,19 @@
 	let allowLeave = false;
 	let leaveDialogOpen = $state(false);
 	let pendingUrl = $state<string | null>(null);
+	let reportedDirty = false;
 
 	const dirty = $derived(
 		system ? isSystemDraftDirty(draft, system) : false
 	);
+
+	$effect(() => {
+		const current = dirty;
+		if (current !== reportedDirty) {
+			reportedDirty = current;
+			onDirtyChange?.(current);
+		}
+	});
 	const envLocked = $derived(Boolean(system?.max_concurrent_backups_env_locked));
 	const schedulerPaused = $derived(Boolean(stateInfo?.backups_paused));
 	const overlapOptions = $derived([
@@ -67,7 +85,13 @@
 	});
 
 	onMount(() => {
+		registerActions?.({ save, discard: discardChanges });
 		void load();
+	});
+
+	onDestroy(() => {
+		onDirtyChange?.(false);
+		registerActions?.(null);
 	});
 
 	async function load(): Promise<void> {
@@ -103,13 +127,13 @@
 		saveError = null;
 	}
 
-	async function save(): Promise<void> {
-		if (!system || saving) return;
+	async function save(): Promise<boolean> {
+		if (!system || saving) return false;
 		const validation = validateSystemDraft(draft);
 		if (validation) {
 			saveError = i18n.t(validation);
 			toast.error(saveError);
-			return;
+			return false;
 		}
 		saving = true;
 		saveError = null;
@@ -119,6 +143,7 @@
 			system = updated;
 			draft = systemDraftFromSettings(updated);
 			toast.success(i18n.t('settings.system.saved'));
+			return true;
 		} catch (error) {
 			saveError = describeSettingsError(error);
 			toast.error(saveError);
@@ -131,6 +156,7 @@
 					// Keep the previous snapshot if refresh fails.
 				}
 			}
+			return false;
 		} finally {
 			saving = false;
 		}
@@ -145,6 +171,16 @@
 		leaveDialogOpen = false;
 		allowLeave = true;
 		const target = pendingUrl;
+		pendingUrl = null;
+		if (target) void goto(target);
+	}
+
+	async function saveAndLeave(): Promise<void> {
+		const target = pendingUrl;
+		const saved = await save();
+		if (!saved) return;
+		leaveDialogOpen = false;
+		allowLeave = true;
 		pendingUrl = null;
 		if (target) void goto(target);
 	}
@@ -405,15 +441,19 @@
 				</AlertDialog.Description>
 			</AlertDialog.Header>
 			<AlertDialog.Footer>
-				<AlertDialog.Cancel variant="outline" onclick={keepEditing}>
+				<AlertDialog.Cancel variant="outline" disabled={saving} onclick={keepEditing}>
 					{i18n.t('settings.system.keepEditing')}
 				</AlertDialog.Cancel>
 				<Button
 					type="button"
-					variant="destructive"
+					variant="outline"
+					disabled={saving}
 					onclick={discardAndLeave}
 				>
 					{i18n.t('settings.system.discardLeave')}
+				</Button>
+				<Button type="button" disabled={saving} onclick={() => void saveAndLeave()}>
+					{saving ? i18n.t('settings.saving') : i18n.t('settings.system.saveChanges')}
 				</Button>
 			</AlertDialog.Footer>
 		</AlertDialog.Content>

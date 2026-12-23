@@ -92,9 +92,7 @@
 							{@const status = auditStatusMeta(audit.status)}
 							<tr class="border-b border-border align-top last:border-0">
 								<td class="whitespace-nowrap px-4 py-3 text-xs tabular-nums text-muted-foreground">
-									{preferences.formatTimestamp(audit.created_at, {
-										absolute: preferences.prefs.time_display === 'absolute'
-									})}
+									{preferences.formatTimestamp(audit.created_at)}
 								</td>
 								<td class="px-4 py-3 text-xs">{audit.actor || '—'}</td>
 								<td class="px-4 py-3 font-mono text-xs">{audit.action}</td>

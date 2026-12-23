@@ -14,6 +14,7 @@
 
 	let { children }: { children: Snippet } = $props();
 	let booting = $state(true);
+	let authenticatedSession = false;
 	const settingsApi = createSettingsApi();
 
 	const path = $derived(page.url.pathname);
@@ -25,9 +26,13 @@
 			// privacy-restricted browsers; keep it inside the guard so the boot
 			// flag is cleared no matter what.
 			theme.init();
-			preferences.init();
 			await auth.restore();
-			if (auth.authenticated) await preferences.load(settingsApi);
+			if (auth.authenticated) {
+				authenticatedSession = true;
+				await preferences.activate(settingsApi);
+			} else {
+				preferences.resetUnauthenticated();
+			}
 		} finally {
 			booting = false;
 		}
@@ -35,9 +40,18 @@
 
 	$effect(() => {
 		if (booting) return;
+		if (auth.authenticated) {
+			if (!authenticatedSession) {
+				authenticatedSession = true;
+				void preferences.activate(settingsApi);
+			}
+		} else if (authenticatedSession) {
+			authenticatedSession = false;
+			preferences.resetForSignedOut();
+		}
 		if (isAuthRoute) {
 			if (auth.authenticated) {
-				void goto('/', { replaceState: true });
+				if (!preferences.loading) void goto('/', { replaceState: true });
 			} else if (path === '/setup' && auth.initialized) {
 				void goto('/login', { replaceState: true });
 			} else if (path === '/login' && !auth.initialized) {

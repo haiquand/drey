@@ -23,9 +23,9 @@
 	import * as Tooltip from '$lib/components/ui/tooltip';
 	import { copyTextToClipboard } from '$lib/components/clipboard';
 	import { i18n } from '$lib/i18n/index.svelte';
+	import { preferences } from '$lib/preferences.svelte';
 	import {
 		formatBytes,
-		formatExact,
 		formatNumber
 	} from '$lib/backups/v3/format';
 	import { createSnapshotsApi } from '$lib/snapshots/client';
@@ -53,7 +53,6 @@
 	} from '$lib/snapshots/flow';
 	import {
 		filterTreeNodes,
-		formatSnapshotTime,
 		joinSnapshotPath,
 		parentSnapshotPath,
 		snapshotBreadcrumbs
@@ -389,9 +388,8 @@
 					{/each}
 				</div>
 				<div class="mt-1.5 font-mono text-xs text-muted-foreground">
-					{snapshotMappingLabel(snapshot, i18n.t('snapshots.list.externalMapping'))} · {formatExact(
-						snapshot.time,
-						i18n.locale
+					{snapshotMappingLabel(snapshot, i18n.t('snapshots.list.externalMapping'))} · {preferences.formatTimestamp(
+						snapshot.time
 					)}
 				</div>
 			</div>
@@ -710,7 +708,7 @@
 												{directory ? '—' : formatBytes(node.size ?? 0, i18n.locale)}
 											</Table.Cell>
 											<Table.Cell class="whitespace-nowrap text-right font-mono tabular-nums text-muted-foreground">
-												{formatSnapshotTime(node.mtime)}
+												{preferences.formatTimestamp(node.mtime)}
 											</Table.Cell>
 											<Table.Cell class="pr-6 text-right" onclick={(event) => event.stopPropagation()}>
 												<Button

@@ -1,4 +1,5 @@
 import type { components } from '$lib/api/schema';
+import { preferences } from '$lib/preferences.svelte';
 
 export type Run = components['schemas']['RunResponse'];
 export type Backup = components['schemas']['BackupResponse'];
@@ -431,14 +432,9 @@ export async function cancelRun(
 	}
 }
 
-export function formatRunTime(value: string | undefined): string {
+export function formatRunTime(value: string | undefined, now?: Date): string {
 	if (!value) return '—';
-	const date = new Date(value);
-	if (Number.isNaN(date.getTime())) return value;
-	return new Intl.DateTimeFormat(undefined, {
-		dateStyle: 'medium',
-		timeStyle: 'short'
-	}).format(date);
+	return preferences.formatTimestamp(value, { now });
 }
 
 export function formatDuration(startedAt: string, finishedAt: string | undefined): string {

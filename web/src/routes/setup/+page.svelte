@@ -12,6 +12,7 @@
 	import * as Alert from '$lib/components/ui/alert';
 	import { auth } from '$lib/auth.svelte';
 	import { preferences } from '$lib/preferences.svelte';
+	import { createSettingsApi } from '$lib/settings/client';
 	import { i18n } from '$lib/i18n/index.svelte';
 	import {
 		authErrorText,
@@ -20,6 +21,7 @@
 		validateSetupForm
 	} from '$lib/auth-validation';
 
+	const settingsApi = createSettingsApi();
 	let username = $state('');
 	let password = $state('');
 	let confirmPassword = $state('');
@@ -56,7 +58,7 @@
 			setupToken,
 			preferences.detectInitialPreferences()
 		);
-		if (ok) await goto('/', { replaceState: true });
+		if (ok) await preferences.activate(settingsApi);
 	}
 </script>
 

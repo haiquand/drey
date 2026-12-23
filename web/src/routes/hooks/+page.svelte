@@ -8,6 +8,7 @@
 	import EntityYamlDialog from '$lib/components/EntityYamlDialog.svelte';
 	import ManagedByBadge from '$lib/components/ManagedByBadge.svelte';
 	import { createHooksApi } from '$lib/hooks/client';
+	import { preferences } from '$lib/preferences.svelte';
 	import { createSyncsApi } from '$lib/syncs/client';
 	import {
 		describeError as describeSyncError,
@@ -238,7 +239,7 @@
 									</Badge>
 								</td>
 								<td class="py-3 pr-3 whitespace-nowrap text-xs text-slate-500 dark:text-slate-400">
-									{new Date(hook.updated_at).toLocaleString()}
+									{preferences.formatTimestamp(hook.updated_at)}
 								</td>
 								<td class="py-3 text-right">
 									<div class="flex flex-wrap justify-end gap-2">

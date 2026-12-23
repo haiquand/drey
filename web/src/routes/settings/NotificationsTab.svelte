@@ -30,6 +30,8 @@
 		notificationEventList,
 		notificationTestSummary,
 		notificationUrlError,
+		NotificationSaveCoordinator,
+		type NotificationDraftSnapshot,
 		type NotificationSecretAction
 	} from '$lib/settings/flow';
 
@@ -42,6 +44,9 @@
 	let draftUrl = $state('');
 	let saving = $state(false);
 	let saved = $state(false);
+	const saveCoordinator = new NotificationSaveCoordinator((busy) => {
+		saving = busy;
+	});
 	let saveError = $state<string | null>(null);
 
 	let secretEditing = $state(false);
@@ -79,6 +84,8 @@
 		loadError = null;
 		try {
 			const loaded = await api.getNotificationSettings();
+			saveCoordinator.reset();
+			saveCoordinator.setPersisted({ enabled: loaded.enabled, url: loaded.url });
 			settings = loaded;
 			draftEnabled = loaded.enabled;
 			draftUrl = loaded.url;
@@ -93,28 +100,35 @@
 	async function persist(
 		secretAction: NotificationSecretAction = { type: 'preserve' }
 	): Promise<boolean> {
-		saving = true;
 		saved = false;
 		saveError = null;
 		try {
-			const payload = buildNotificationUpdate({
-				enabled: draftEnabled,
-				url: draftUrl,
-				events,
+			const ok = await saveCoordinator.save(
+				(): NotificationDraftSnapshot => ({ enabled: draftEnabled, url: draftUrl }),
+				(updated, nextDraft) => {
+					settings = updated;
+					draftEnabled = nextDraft.enabled;
+					draftUrl = nextDraft.url;
+					saved =
+						nextDraft.enabled === updated.enabled &&
+						nextDraft.url.trim() === updated.url;
+				},
+				(request) => {
+					const payload = buildNotificationUpdate({
+						enabled: request.draft.enabled,
+						url: request.draft.url,
+						events,
+						secretAction: request.secretAction
+					});
+					return api.updateNotificationSettings(payload);
+				},
 				secretAction
-			});
-			const updated = await api.updateNotificationSettings(payload);
-			settings = updated;
-			draftEnabled = updated.enabled;
-			draftUrl = updated.url;
-			saved = true;
-			return true;
+			);
+			return ok;
 		} catch (error) {
 			saveError = describeSettingsError(error);
 			toast.error(saveError);
 			return false;
-		} finally {
-			saving = false;
 		}
 	}
 
@@ -128,10 +142,12 @@
 	}
 
 	async function commitUrl(): Promise<void> {
-		if (saving) return;
 		saved = false;
 		if (urlIssue) {
 			saveError = null;
+			return;
+		}
+		if (!saveCoordinator.busy && saveCoordinator.isDraftPersisted({ enabled: draftEnabled, url: draftUrl })) {
 			return;
 		}
 		await persist();

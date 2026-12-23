@@ -6,6 +6,7 @@
 	import Card from '$lib/components/Card.svelte';
 	import CopyButton from '$lib/components/CopyButton.svelte';
 	import { createAgentsApi } from '$lib/agents/client';
+	import { preferences } from '$lib/preferences.svelte';
 	import {
 		agentHostSummary,
 		agentStatusMeta,
@@ -38,19 +39,13 @@
 	let deleteOpen = $state(false);
 	let deleteTarget = $state<Agent | null>(null);
 
-	const dateFormatter = new Intl.DateTimeFormat(undefined, {
-		dateStyle: 'medium',
-		timeStyle: 'short'
-	});
-
 	onMount(() => {
 		void loadAgents(agentsState, api);
 	});
 
 	function formatDate(value: string | undefined): string {
 		if (!value) return 'Never';
-		const date = new Date(value);
-		return Number.isNaN(date.getTime()) ? value : dateFormatter.format(date);
+		return preferences.formatTimestamp(value);
 	}
 
 	function openCreate(): void {

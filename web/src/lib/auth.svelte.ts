@@ -1,4 +1,5 @@
 import { api, setUnauthorizedHandler } from './api/client';
+import { preferences } from './preferences.svelte';
 import type { components } from './api/schema';
 
 const LEGACY_TOKEN_KEY = 'drey.admin.token';
@@ -181,6 +182,7 @@ class AuthStore {
 			this.authenticated = false;
 			this.username = '';
 			this.loading = false;
+			preferences.resetForSignedOut();
 		}
 	}
 
@@ -189,6 +191,7 @@ class AuthStore {
 		this.authenticated = false;
 		this.username = '';
 		this.error = null;
+		preferences.resetForSignedOut();
 	}
 
 	private onUnauthorized(): void {
