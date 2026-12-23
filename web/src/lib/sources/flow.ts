@@ -14,6 +14,7 @@ export {
 
 import {
 	canonicalTreePath,
+	isPathInside,
 	type TreeSelectionOptions
 } from '$lib/components/file-tree';
 
@@ -432,26 +433,38 @@ export function sourceToCanonicalYaml(source: Pick<Source, 'name' | 'paths' | 'e
 
 /** Extracts backup names from a 409 conflict detail/message emitted by the API. */
 export function parseConflictBackupNames(message: string): string[] {
-	const trimmed = message.trim();
+	const trimmed = String(message ?? '').trim();
 	if (!trimmed) return [];
+	const lower = trimmed.toLowerCase();
 	const marker = 'referenced by backups:';
-	const markerIndex = trimmed.toLowerCase().lastIndexOf(marker);
+	const markerIndex = lower.lastIndexOf(marker);
 	let source = '';
 	if (markerIndex >= 0) {
 		source = trimmed.slice(markerIndex + marker.length);
 	} else {
-		const bracket = /\[([^\]]+)\]/.exec(trimmed);
-		source = bracket
-			? bracket[1]
-			: trimmed.includes(':')
-				? trimmed.slice(trimmed.lastIndexOf(':') + 1)
-				: '';
+		const phraseIndex = lower.lastIndexOf('referenced by backups');
+		if (phraseIndex >= 0) {
+			source = trimmed.slice(phraseIndex + 'referenced by backups'.length).replace(/^\s*[:：]\s*/, '');
+		} else {
+			const bracket = /\[([^\]]+)\]/.exec(trimmed);
+			if (bracket) {
+				source = bracket[1];
+			} else {
+				const colonIndex = Math.max(trimmed.lastIndexOf(':'), trimmed.lastIndexOf('：'));
+				source = colonIndex >= 0 ? trimmed.slice(colonIndex + 1) : '';
+			}
+		}
 	}
+	source = source.replace(/^\s*(?:store|conflict)\s*[:：]\s*/i, '').trim();
 	const names: string[] = [];
 	for (const raw of source.split(/[,;]+/)) {
-		const entry = raw.trim().replace(/^["']|["']$/g, '').trim();
-		if (!entry || /^\d+$/.test(entry) || names.includes(entry)) continue;
-		names.push(entry);
+		const entry = raw
+			.trim()
+			.replace(/^(?:store|conflict)\s*[:：]\s*/i, '')
+			.replace(/^["'`]+|["'`]+$/g, '')
+			.trim();
+		if (!entry || /^\d+$/.test(entry) || /^referenced by/i.test(entry)) continue;
+		if (!names.includes(entry)) names.push(entry);
 	}
 	return names;
 }
@@ -475,6 +488,56 @@ export function treeAncestorPaths(path: string): string[] {
 		ancestors.push(current);
 	}
 	return ancestors;
+}
+
+/**
+ * Ancestors to expand when locating `path` under the active browse root.
+ * Ancestors above `rootPath` are excluded because the backend rejects requests
+ * for paths outside DREY_BROWSE_ROOTS with HTTP 403.
+ */
+export function treeAncestorPathsWithinRoot(
+	path: string,
+	rootPath: string | null | undefined
+): string[] {
+	const root = canonicalTreePath(rootPath || '/');
+	if (!root) return treeAncestorPaths(path);
+	const canonical = canonicalTreePath(path);
+	if (!canonical || canonical === root) return [];
+	if (!isPathInside(canonical, root)) return [];
+	return treeAncestorPaths(canonical).filter(
+		(ancestor) => ancestor !== root && isPathInside(ancestor, root)
+	);
+}
+
+export interface TreeAncestorLoadResult {
+	expandedPaths: string[];
+	childrenByPath: Record<string, FsTreeEntry[]>;
+}
+
+/**
+ * Loads the ancestor directories of `path` that live inside `rootPath`.
+ * Individual 403/404 ancestor failures are skipped so locate can continue and
+ * highlight the target row instead of aborting on the first forbidden path.
+ */
+export async function loadTreeAncestorsWithinRoot(
+	path: string,
+	rootPath: string | null | undefined,
+	browse: (path: string) => Promise<FsTreeResponse>
+): Promise<TreeAncestorLoadResult> {
+	const ancestors = treeAncestorPathsWithinRoot(path, rootPath);
+	const expandedPaths: string[] = [];
+	const childrenByPath: Record<string, FsTreeEntry[]> = {};
+	for (const ancestor of ancestors) {
+		try {
+			const tree = await browse(ancestor);
+			childrenByPath[ancestor] = [...(tree.entries ?? [])];
+			expandedPaths.push(ancestor);
+		} catch {
+			// Forbidden/missing ancestors are skipped individually.
+			continue;
+		}
+	}
+	return { expandedPaths, childrenByPath };
 }
 
 export type PreviewToggleAction = 'collapse' | 'expand' | 'load';

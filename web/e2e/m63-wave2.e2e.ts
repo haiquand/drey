@@ -164,8 +164,9 @@ async function openSnapshotPath(
 test.describe.serial('M6.3 Wave 2 integration', () => {
 	test('Snapshots: filters/pagination, single-level browser, downloads, restore, external detail', async ({
 		page,
-		server
+		serverM63
 	}) => {
+		const server = serverM63;
 		await login(page, server);
 		const repoPassword = 'wave2-snap-password-2026';
 		const { repository: snapRepo, location: snapRepoDir } = await createLocalRepo(
@@ -380,8 +381,9 @@ test.describe.serial('M6.3 Wave 2 integration', () => {
 
 	test('Sources: multi-level pages, tri-state picker, YAML preview/copy, guard and delete 409', async ({
 		page,
-		server
+		serverM63
 	}) => {
+		const server = serverM63;
 		await login(page, server);
 		await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], {
 			origin: server.baseURL
@@ -442,7 +444,14 @@ test.describe.serial('M6.3 Wave 2 integration', () => {
 		await raceDialog.getByRole('button', { name: 'I understand, delete', exact: true }).click();
 		expect((await raceDeletePromise).status()).toBe(409);
 		await expect(raceDialog).toBeVisible();
-		await expect(raceDialog.getByText(new RegExp(raceBackup.name)).first()).toBeVisible();
+		const backupChip = page
+			.getByRole('link', { name: raceBackup.name, exact: true })
+			.first();
+		await expect(backupChip).toBeVisible();
+		await expect(backupChip).toHaveAttribute(
+			'href',
+			`/backups/${encodeURIComponent(raceBackup.name)}`
+		);
 		await expect(raceDialog.getByText(/referenced by backups/i).first()).toBeVisible();
 		await raceDialog.getByRole('button', { name: 'Cancel', exact: true }).click();
 		await expect(raceDialog).toBeHidden();
@@ -536,6 +545,11 @@ test.describe.serial('M6.3 Wave 2 integration', () => {
 		await expect(
 			page.getByRole('heading', { name: 'Configure wave2-picked-source', level: 1 })
 		).toBeVisible();
+		// Locate requests only ancestors inside DREY_BROWSE_ROOTS (no 403 /tmp probe).
+		await page.getByRole('button', { name: pickerDir, exact: true }).first().click();
+		await expect(page.locator(`[data-tree-row="${pickerDir}"]`)).toHaveClass(
+			/source-locate-flash/
+		);
 
 		// Delete success toast for an unreferenced source.
 		const deleteDir = path.join(server.tempDir, 'wave2-src-delete');
@@ -562,8 +576,9 @@ test.describe.serial('M6.3 Wave 2 integration', () => {
 
 	test('Repositories: list/detail/config, REST form validation, Check, Unlock, tokens and cascade delete', async ({
 		page,
-		server
+		serverM63
 	}) => {
+		const server = serverM63;
 		await login(page, server);
 		const { repository: mainRepo, location: mainLocation } = await createLocalRepo(
 			server,

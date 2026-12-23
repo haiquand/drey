@@ -52,7 +52,9 @@ import {
 	sourceToCanonicalYaml,
 	sourceToDraft,
 	sourceToForm,
+	loadTreeAncestorsWithinRoot,
 	treeAncestorPaths,
+	treeAncestorPathsWithinRoot,
 	treeParentPath,
 	treeSelectionOptions,
 	validateSourceDraft,
@@ -310,6 +312,11 @@ describe('source draft validation, YAML and conflict parsing', () => {
 				'store: conflict: source "Core" is referenced by backups: home-documents'
 			)
 		).toEqual(['home-documents']);
+		expect(
+			parseConflictBackupNames(
+				'store: source "Core" is referenced by backups: store: "home-documents", \'media-library\''
+			)
+		).toEqual(['home-documents', 'media-library']);
 		expect(parseConflictBackupNames('conflict [alpha, beta]')).toEqual(['alpha', 'beta']);
 		expect(parseConflictBackupNames('')).toEqual([]);
 		expect(parseConflictBackupNames('referenced by 2 backup(s)')).toEqual([]);
@@ -322,12 +329,49 @@ describe('source draft validation, YAML and conflict parsing', () => {
 		expect(isPathMissing('/srv/data', undefined)).toBe(false);
 		expect(treeAncestorPaths('/srv/data/docs')).toEqual(['/srv', '/srv/data']);
 		expect(treeAncestorPaths('/')).toEqual([]);
+		expect(treeAncestorPathsWithinRoot('/srv/data/docs', '/srv')).toEqual(['/srv/data']);
+		expect(treeAncestorPathsWithinRoot('/srv/data/docs', '/tmp/root')).toEqual([]);
+		expect(treeAncestorPathsWithinRoot('/tmp/root/a/file.txt', '/tmp/root')).toEqual([
+			'/tmp/root/a'
+		]);
 		expect(treeParentPath('/srv/data/docs')).toBe('/srv/data');
 		expect(treeParentPath('/srv')).toBe('/');
 		expect(treeParentPath('/')).toBeNull();
 		expect(canLocatePath('/srv/data', [])).toBe(true);
 		expect(canLocatePath('/srv/missing', ['/srv/missing'])).toBe(false);
 		expect(flowCanonicalTreePath('/srv/data/')).toBe('/srv/data');
+	});
+
+	it('locates tree ancestors within the browse root and skips forbidden 403 ancestors', async () => {
+		const requested: string[] = [];
+		const result = await loadTreeAncestorsWithinRoot(
+			'/tmp/root/a/b/file.txt',
+			'/tmp/root',
+			async (path) => {
+				requested.push(path);
+				if (path === '/tmp/root/a') {
+					throw new SourceApiError('403 forbidden', 403);
+				}
+				return {
+					path,
+					entries: [
+						{ name: 'file.txt', path: `${path}/file.txt`, is_dir: false, has_children: false }
+					],
+					truncated: false
+				};
+			}
+		);
+		expect(requested).toEqual(['/tmp/root/a', '/tmp/root/a/b']);
+		expect(result.expandedPaths).toEqual(['/tmp/root/a/b']);
+		expect(result.childrenByPath['/tmp/root/a']).toBeUndefined();
+		expect(result.childrenByPath['/tmp/root/a/b']).toHaveLength(1);
+
+		const isolated = await loadTreeAncestorsWithinRoot('/tmp/other/a/b', '/tmp/root', async (path) => {
+			requested.push(path);
+			return { path, entries: [], truncated: false };
+		});
+		expect(isolated.expandedPaths).toEqual([]);
+		expect(requested).not.toContain('/tmp');
 	});
 
 	it('computes path summaries and sorts sources', () => {
@@ -815,7 +859,7 @@ describe('sources UI source contracts', () => {
 		expect(sourceEditorSource).toContain('SourceTree');
 		expect(sourceEditorSource).toContain('selectTreePath');
 		expect(sourceEditorSource).toContain('unselectTreePath');
-		expect(sourceEditorSource).toContain('treeAncestorPaths');
+		expect(sourceEditorSource).toContain('loadTreeAncestorsWithinRoot');
 		expect(sourceEditorSource).toContain('locateInTree');
 		expect(sourceEditorSource).toContain('scrollIntoView');
 		expect(sourceEditorSource).toContain('sourceToCanonicalYaml');

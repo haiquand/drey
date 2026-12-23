@@ -1,12 +1,16 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import codeBlockSource from '../src/lib/components/ui/code-block/code-block.svelte?raw';
 import jobDetailSource from '../src/routes/jobs/[id]/+page.svelte?raw';
+import jobYamlPageSource from '../src/routes/jobs/[id]/yaml/+page.svelte?raw';
 import jobsPageSource from '../src/routes/jobs/+page.svelte?raw';
-import jobRunSource from '../src/routes/jobs/runs/[id]/+page.svelte?raw';
-import jobYamlDialogSource from '../src/routes/jobs/JobYamlDialog.svelte?raw';
+import jobLegacyRunSource from '../src/routes/jobs/runs/[id]/+page.svelte?raw';
+import jobFlowDagSource from '../src/lib/components/jobs/JobFlowDag.svelte?raw';
+import jobHooksStripSource from '../src/lib/components/jobs/JobHooksStrip.svelte?raw';
+import jobYamlBlockSource from '../src/lib/components/jobs/JobYamlBlock.svelte?raw';
 import {
 	approveJobStep,
+	assembleStepLogLines,
 	buildHooksMap,
+	buildJobGraph,
 	buildJobPayload,
 	cancelJobRun,
 	canCancelRun,
@@ -18,14 +22,26 @@ import {
 	deleteJob,
 	emptyHookSelection,
 	emptyJobForm,
+	extractJobSteps,
+	fetchJobRunLog,
 	fetchJobYaml,
+	filterJobsByStatus,
+	filterLogLines,
 	formatJobYaml,
+	formatRunNumber,
 	hasActiveJobRuns,
+	highlightLogParts,
 	hooksFromJob,
 	importJobYaml,
+	inlineHookLabel,
+	isHistoryRun,
 	isActiveJobStatus,
 	JOB_POLL_INTERVAL_MS,
 	jobHookCount,
+	jobHookDisplays,
+	jobHookStripItems,
+	jobListCounts,
+	jobModeShortKey,
 	jobSteps,
 	jobSummary,
 	jobTemplate,
@@ -33,14 +49,21 @@ import {
 	jobYamlTemplate,
 	loadJobRuns,
 	loadJobs,
+	layoutJobGraph,
+	latestRunMap,
 	loadJobYaml,
 	needsApproval,
 	outputJSON,
 	parseJobDefinition,
+	pollJobRunDetail,
+	recentRunsForDropdown,
 	rejectJobStep,
 	runJob,
 	runStatusMeta,
+	sanitizeStepOutput,
+	sanitizeWarningMessage,
 	selectJobRun,
+	sortJobRunsNewestFirst,
 	stepStatusMeta,
 	updateJob,
 	updateJobYaml,
@@ -115,6 +138,7 @@ function createFakeApi(initial: Job[] = [job()]): JobApi {
 	const runs: JobRun[] = [run()];
 	return {
 		listJobs: vi.fn(async () => jobs.map((item) => ({ ...item }))),
+		getJob: vi.fn(async (id: string) => jobs.find((item) => item.id === id) ?? job({ id })),
 		createJob: vi.fn(async (input) => {
 			const created = job({
 				id: `created-${++counter}`,
@@ -170,8 +194,20 @@ function createFakeApi(initial: Job[] = [job()]): JobApi {
 		}),
 		formatJobYaml: vi.fn(async (yaml: string) => `${yaml.trim()}\n`),
 		getJobYaml: vi.fn(async (id: string) => `version: 1\nname: ${id}\n`),
-		listRuns: vi.fn(async () => runs.map((item) => ({ ...item }))),
+		listRuns: vi.fn(async (query) => {
+			const filtered = query?.jobId
+				? runs.filter((item) => item.job_id === query.jobId)
+				: runs;
+			const limit = query?.limit ?? filtered.length;
+			return filtered.slice(0, limit).map((item) => ({ ...item }));
+		}),
 		getRun: vi.fn(async (id) => ({ ...(runs.find((item) => item.id === id) ?? run()), id })),
+		getRunLog: vi.fn(async (runId: string) => ({
+			run_id: runId,
+			available: true,
+			content: 'line one\nline two',
+			size_bytes: 20
+		})),
 		cancelRun: vi.fn(async (id) => ({ ...(runs.find((item) => item.id === id) ?? run()), id, status: 'canceled' })),
 		approveStep: vi.fn(async (runId, stepId, approvedBy) =>
 			step({ job_run_id: runId, step_id: stepId, status: 'completed', approved_by: approvedBy })
@@ -188,43 +224,61 @@ function createFakeApi(initial: Job[] = [job()]): JobApi {
 	};
 }
 
-describe('job UX source contracts', () => {
-	it('renders hook warnings prominently on the run detail page', () => {
-		expect(jobRunSource).toContain('Hook warnings');
-		expect(jobRunSource).toContain('runState.selected.warnings');
-		expect(jobRunSource).toContain('warning.message');
-	});
-
-	it('unifies job create/edit under the editable YAML editor dialog', () => {
-		expect(jobYamlDialogSource).toContain('Job YAML');
-		expect(jobYamlDialogSource).toContain('Textarea');
-		expect(jobYamlDialogSource).toContain('Format / Validate');
-		expect(jobYamlDialogSource).toContain('loadJobYaml');
-		expect(jobYamlDialogSource).toContain('jobYamlTemplate');
-		expect(jobsPageSource).toContain('JobYamlDialog');
-		expect(jobsPageSource).not.toContain('JobFormDialog');
-		expect(jobsPageSource).not.toContain('ImportYamlDialog');
-		expect(jobDetailSource).toContain('Edit YAML');
-		expect(jobDetailSource).toContain('JobYamlDialog');
-	});
-
-	it('keeps the readonly CodeBlock preview on the job detail page', () => {
-		expect(jobDetailSource).toContain('CodeBlock');
-		expect(jobDetailSource).toContain('loadJobYaml');
-		expect(codeBlockSource).toContain('navigator.clipboard');
-		expect(codeBlockSource).toContain('Copy code');
-	});
-
-	it('auto-refreshes active job runs with a 2s guarded poller and cleanup', () => {
+describe('Jobs Wave 3 source contracts', () => {
+	it('renders the read-only Jobs list with filters and run/cancel actions but no YAML edit dialog', () => {
+		expect(jobsPageSource).toContain("i18n.t('jobs.title')");
+		expect(jobsPageSource).toContain('jobListCounts');
+		expect(jobsPageSource).toContain('filterJobsByStatus');
+		expect(jobsPageSource).toContain('jobFlowSummary');
 		expect(jobsPageSource).toContain('createJobRunPoller');
 		expect(jobsPageSource).toContain('hasActiveJobRuns');
-		expect(jobsPageSource).toContain('onDestroy');
+		expect(jobsPageSource).toContain('cancelJobRun');
 		expect(jobsPageSource).toContain('stopPoller');
-		expect(jobsPageSource).toContain('ensurePoller');
+		expect(jobsPageSource).toContain('destroyed = true');
 		expect(jobsPageSource).toContain('let destroyed = false;');
-		expect(jobsPageSource).toContain('destroyed = true;');
-		expect(jobsPageSource).toContain('if (destroyed || poller) return;');
-		expect(jobsPageSource).toContain('if (destroyed) return;');
+		expect(jobsPageSource).not.toContain('JobYamlDialog');
+		expect(jobsPageSource).not.toContain('Create job');
+		expect(jobsPageSource).not.toContain('Edit job');
+		expect(jobsPageSource).not.toContain('toLocaleString');
+		expect(jobsPageSource).not.toContain('new Intl');
+	});
+
+	it('renders the detail DAG, run history dropdown, logs filter, approval banner and hooks strip', () => {
+		expect(jobDetailSource).toContain('JobFlowDag');
+		expect(jobDetailSource).toContain('JobHooksStrip');
+		expect(jobDetailSource).toContain('ApprovalDialog');
+		expect(jobDetailSource).toContain('pollJobRunDetail');
+		expect(jobDetailSource).toContain('createJobRunPoller');
+		expect(jobDetailSource).toContain('stopPoller');
+		expect(jobDetailSource).toContain('filterLogLines');
+		expect(jobDetailSource).toContain('highlightLogParts');
+		expect(jobDetailSource).toContain('recentRunsForDropdown');
+		expect(jobDetailSource).toContain("i18n.t('jobs.detail.viewAllActivity')");
+		expect(jobDetailSource).toContain('href="/activity"');
+		expect(jobDetailSource).toContain("searchParams.get('run')");
+		expect(jobDetailSource).toContain('loadStepLog');
+		expect(jobDetailSource).toContain('fetchJobRunLog');
+		expect(jobDetailSource).toContain('ApprovalDialog');
+		expect(jobDetailSource).not.toContain('JobYamlDialog');
+		expect(jobDetailSource).not.toContain('toLocaleString');
+		expect(jobDetailSource).not.toContain('new Intl');
+		expect(jobFlowDagSource).toContain('layoutJobGraph');
+		expect(jobFlowDagSource).toContain('<svg');
+		expect(jobFlowDagSource).toContain('data-flow-node');
+		expect(jobHooksStripSource).toContain('jobHookStripItems');
+	});
+
+	it('renders the read-only YAML page with highlighting and copy, and redirects legacy run links', () => {
+		expect(jobYamlPageSource).toContain('JobYamlBlock');
+		expect(jobYamlPageSource).toContain('copyTextToClipboard');
+		expect(jobYamlPageSource).toContain("i18n.t('jobs.yaml.copied')");
+		expect(jobYamlPageSource).not.toContain('JobYamlDialog');
+		expect(jobYamlPageSource).not.toContain('Textarea');
+		expect(jobYamlPageSource).not.toContain('Edit YAML');
+		expect(jobYamlBlockSource).toContain('data-slot="code-block"');
+		expect(jobYamlBlockSource).toContain('tokenizeYamlLine');
+		expect(jobLegacyRunSource).toContain("goto(`/jobs/");
+		expect(jobLegacyRunSource).toContain('?run=');
 	});
 });
 
@@ -669,8 +723,9 @@ describe('job YAML preview state isolation', () => {
 		expect(state.error).toBeNull();
 	});
 
-	it('guards detail rendering on the current job id', () => {
-		expect(jobDetailSource).toContain('yamlState.jobId === jobId');
+	it('guards YAML page rendering on the current job id', () => {
+		expect(jobYamlPageSource).toContain('id !== jobId');
+		expect(jobYamlPageSource).toContain('api.getJob(id)');
 	});
 });
 
@@ -735,16 +790,6 @@ describe('unified job YAML editor flow', () => {
 		await expect(formatJobYaml(api, 'uses: sh')).rejects.toThrow('unknown action');
 	});
 
-	it('guards formatting against stale responses and disables edits while formatting', () => {
-		expect(jobYamlDialogSource).toContain('createLatestRequestGuard');
-		expect(jobYamlDialogSource).toContain('const submitted = yaml;');
-		expect(jobYamlDialogSource).toContain(
-			'!formatGuard.isLatest(token) || !open || yaml !== submitted'
-		);
-		expect(jobYamlDialogSource).toContain('if (formatGuard.isLatest(token)) formatting = false;');
-		expect(jobYamlDialogSource).toContain('formatGuard.reset()');
-		expect(jobYamlDialogSource).toContain('disabled={loading || saving || formatting}');
-	});
 });
 
 describe('job run auto-refresh polling', () => {
@@ -866,3 +911,317 @@ describe('job run auto-refresh polling', () => {
 	});
 });
 
+
+
+describe('Jobs Wave 3 flow helpers', () => {
+	function runAt(number: number, status: string, jobId = 'proc-1', extra: Partial<JobRun> = {}): JobRun {
+		return run({
+			id: `run-${number}`,
+			run_number: number,
+			status,
+			job_id: jobId,
+			started_at: new Date(Date.parse(CREATED_AT) + number * 60_000).toISOString(),
+			...extra
+		});
+	}
+
+	it('builds per-job recent-5 dropdown history and run numbers', () => {
+		const runs = [3, 1, 5, 2, 8, 7, 6, 4].map((number) => runAt(number, 'completed'));
+		const sorted = sortJobRunsNewestFirst(runs);
+		expect(sorted.map((item) => item.run_number)).toEqual([8, 7, 6, 5, 4, 3, 2, 1]);
+		const recent = recentRunsForDropdown(runs);
+		expect(recent).toHaveLength(5);
+		expect(recent.map((item) => formatRunNumber(item))).toEqual(['#8', '#7', '#6', '#5', '#4']);
+		expect(formatRunNumber(runAt(42, 'completed'))).toBe('#42');
+	});
+
+	it('computes list counts and filters from each job latest run only', () => {
+		const jobs = [
+			job({ id: 'j-run', name: 'run-job' }),
+			job({ id: 'j-wait', name: 'wait-job' }),
+			job({ id: 'j-fail', name: 'fail-job' }),
+			job({ id: 'j-ok', name: 'ok-job' })
+		];
+		const runs = [
+			runAt(1, 'completed', 'j-run'),
+			runAt(2, 'running', 'j-run'),
+			runAt(1, 'waiting_approval', 'j-wait'),
+			runAt(1, 'completed', 'j-fail'),
+			runAt(2, 'failed', 'j-fail'),
+			runAt(1, 'completed', 'j-ok')
+		];
+		expect(jobListCounts(jobs, runs)).toEqual({ all: 4, running: 1, waiting: 1, failed: 1 });
+		expect(filterJobsByStatus(jobs, runs, 'running').map((item) => item.id)).toEqual(['j-run']);
+		expect(filterJobsByStatus(jobs, runs, 'waiting').map((item) => item.id)).toEqual(['j-wait']);
+		expect(filterJobsByStatus(jobs, runs, 'failed').map((item) => item.id)).toEqual(['j-fail']);
+		expect(filterJobsByStatus(jobs, runs, 'all')).toHaveLength(4);
+		expect(latestRunMap(runs).get('j-fail')?.run_number).toBe(2);
+	});
+
+	it('extracts graph and stages definitions with action/uses aliases', () => {
+		const compiled = {
+			...job(),
+			definition: {
+				steps: [
+					{
+						id: 'backup',
+						uses: 'backup',
+						with: { backup_name: 'docs' },
+						timeout: '2h',
+						retry: { limit: 2, interval: '30s' }
+					},
+					{ id: 'verify', action: 'check', depends: ['backup'], timeout_sec: 90, retry_policy: { limit: 1, interval_sec: 15 } }
+				]
+			}
+		} as Job;
+		const steps = extractJobSteps(compiled);
+		expect(steps).toHaveLength(2);
+		expect(steps[0]).toMatchObject({ id: 'backup', action: 'backup', params: { backup_name: 'docs' }, timeout: '2h' });
+		expect(steps[1]).toMatchObject({ id: 'verify', action: 'check', depends: ['backup'], timeout: '1m 30s' });
+		expect(steps[1].retry).toMatchObject({ limit: 1, interval: '15s' });
+
+		const staged = {
+			...job(),
+			mode: 'stages',
+			definition: {
+				stages: [
+					{ name: 'first', steps: [{ id: 'a', action: 'backup' }, { id: 'b', action: 'check' }] },
+					{ name: 'second', steps: [{ id: 'c', action: 'forget' }] }
+				]
+			}
+		} as Job;
+		expect(extractJobSteps(staged).map((item) => item.id)).toEqual(['a', 'b', 'c']);
+	});
+
+	it('builds safe DAG edges for graph shows, stages and fallback chains', () => {
+		const graphJob = {
+			...job(),
+			definition: {
+				steps: [
+					{ id: 'a', action: 'backup', depends: [] },
+					{ id: 'b', action: 'backup', depends: [] },
+					{ id: 'c', action: 'check', depends: ['a', 'b'] },
+					{ id: 'd', action: 'forget', depends: ['c'] }
+				]
+			}
+		} as Job;
+		const graph = buildJobGraph(graphJob);
+		expect(graph.edges).toEqual([
+			{ from: 'a', to: 'c' },
+			{ from: 'b', to: 'c' },
+			{ from: 'c', to: 'd' }
+		]);
+		expect(graph.isDag).toBe(true);
+		expect(jobModeShortKey(graphJob)).toBe('jobs.list.modeDagShort');
+		const layout = layoutJobGraph(graphJob);
+		expect(layout.nodes).toHaveLength(4);
+		expect(layout.edges).toHaveLength(3);
+		expect(Number.isFinite(layout.width)).toBe(true);
+		expect(Number.isFinite(layout.height)).toBe(true);
+		expect(layout.nodes.every((node) => Number.isFinite(node.x) && Number.isFinite(node.y))).toBe(true);
+
+		const stagedJob = {
+			...job(),
+			mode: 'stages',
+			definition: {
+				stages: [
+					{ steps: [{ id: 'a', action: 'backup' }, { id: 'b', action: 'backup' }] },
+					{ steps: [{ id: 'c', action: 'check' }] }
+				]
+			}
+		} as Job;
+		const staged = buildJobGraph(stagedJob);
+		expect(staged.edges).toEqual([
+			{ from: 'a', to: 'c' },
+			{ from: 'b', to: 'c' }
+		]);
+		expect(staged.isDag).toBe(true);
+
+		const linearJob = {
+			...job(),
+			definition: {
+				steps: [
+					{ id: 'a', action: 'backup' },
+					{ id: 'b', action: 'check' },
+					{ id: 'c', action: 'forget' }
+				]
+			}
+		} as Job;
+		const linear = buildJobGraph(linearJob);
+		expect(linear.edges).toEqual([
+			{ from: 'a', to: 'b' },
+			{ from: 'b', to: 'c' }
+		]);
+		expect(linear.isDag).toBe(false);
+		expect(jobModeShortKey(linearJob)).toBe('jobs.list.modeLinearShort');
+	});
+
+	it('drops missing dependencies and cycle-closing edges without throwing', () => {
+		const broken = {
+			...job(),
+			definition: {
+				steps: [
+					{ id: 'a', action: 'backup', depends: ['missing'] },
+					{ id: 'b', action: 'check', depends: ['c'] },
+					{ id: 'c', action: 'forget', depends: ['b'] }
+				]
+			}
+		} as Job;
+		const graph = buildJobGraph(broken);
+		expect(graph.steps).toHaveLength(3);
+		expect(graph.edges).toHaveLength(1);
+		expect(layoutJobGraph(broken).nodes).toHaveLength(3);
+	});
+
+	it('labels named hooks and masks inline HTTP hook paths/queries/secrets', () => {
+		const hookJob = {
+			...job(),
+			hooks: {
+				on_start: ['uptime-kuma'],
+				on_success: [
+					{
+						http: {
+							url: 'https://hooks.example.com/secret/path?token=super-secret',
+							method: 'post',
+							secret: 'never-render'
+						}
+					},
+					{
+						name: 'named-inline',
+						enabled: false,
+						http: { url: 'https://hooks.example.com/step', method: 'PUT' }
+					}
+				],
+				on_failure: [{ http: { url: 'https://alerts.example.com/path', method: 'GET' } }]
+			}
+		} as Job;
+		const displays = jobHookDisplays(hookJob);
+		expect(displays.on_start[0]).toMatchObject({ label: 'uptime-kuma', kind: 'named' });
+		expect(displays.on_success[0]).toMatchObject({ label: 'POST hooks.example.com', kind: 'inline' });
+		expect(displays.on_success[1]).toMatchObject({ label: 'named-inline', enabled: false });
+		expect(displays.on_failure[0]).toMatchObject({ label: 'GET alerts.example.com' });
+		const raw = JSON.stringify(displays);
+		expect(raw).not.toContain('/secret/path');
+		expect(raw).not.toContain('super-secret');
+		expect(raw).not.toContain('never-render');
+		expect(inlineHookLabel({ url: 'https://user:pass@hooks.example.com/path?x=1' })).toBe(
+			'POST hooks.example.com'
+		);
+	});
+
+	it('derives hook strip status and sanitized warning tooltips from run state', () => {
+		const hookJob = {
+			...job(),
+			hooks: {
+				on_start: ['start-hook'],
+				on_success: [{ http: { url: 'https://hooks.example.com/hook', method: 'POST' } }],
+				on_failure: ['failure-hook']
+			}
+		} as Job;
+		const warningsRun = run({
+			status: 'completed_with_warnings',
+			warnings: [
+				{
+					hook_id: 'inline',
+					hook_name: 'POST hooks.example.com',
+					trigger: 'on_success',
+					status_code: 500,
+					message: 'delivery failed to https://hooks.example.com/hook?token=abc',
+					at: CREATED_AT
+				}
+			]
+		});
+		const items = jobHookStripItems(hookJob, warningsRun);
+		expect(items.find((item) => item.label === 'start-hook')?.status).toBe('success');
+		const warning = items.find((item) => item.label === 'POST hooks.example.com');
+		expect(warning?.status).toBe('warning');
+		expect(warning?.tooltip).toContain('HTTP 500');
+		expect(warning?.tooltip).not.toContain('token=abc');
+		expect(warning?.tooltip).not.toContain('.com/hook');
+		expect(items.find((item) => item.label === 'failure-hook')?.status).toBe('not_applicable');
+		expect(jobHookStripItems(hookJob, null).every((item) => item.status === 'pending')).toBe(true);
+		expect(sanitizeWarningMessage('failed https://hooks.example.com/a/b?secret=1')).toBe(
+			'failed https://hooks.example.com'
+		);
+	});
+
+	it('assembles, filters and highlights step logs while masking output secrets', () => {
+		const lines = assembleStepLogLines({
+			persistedLog: {
+				run_id: 'r1',
+				available: true,
+				content: 'Alpha line\nbeta line\nERROR failure',
+				size_bytes: 30
+			},
+			output: { bytes: 1024, token: 'super-secret', nested: { password: 'pw' } },
+			errorMsg: 'boom'
+		});
+		expect(lines[0]).toBe('Alpha line');
+		expect(lines.join('\n')).toContain('"bytes": 1024');
+		expect(lines.join('\n')).not.toContain('super-secret');
+		expect(lines.join('\n')).not.toContain('"pw"');
+		expect(lines.some((line) => line.includes('***'))).toBe(true);
+		expect(lines[lines.length - 1]).toBe('boom');
+
+		const filtered = filterLogLines(lines, 'LINE');
+		expect(filtered.map((entry) => entry.index)).toEqual(
+			lines.map((line, index) => (line.toLowerCase().includes('line') ? index + 1 : 0)).filter(Boolean)
+		);
+		expect(highlightLogParts('Alpha LINE beta', 'line')).toEqual([
+			{ text: 'Alpha ', match: false },
+			{ text: 'LINE', match: true },
+			{ text: ' beta', match: false }
+		]);
+		expect(sanitizeStepOutput({ secret: 'x', nested: { API_KEY: 'y' } })).toEqual({
+			secret: '***',
+			nested: { API_KEY: '***' }
+		});
+		expect(assembleStepLogLines({ persistedLog: { run_id: 'r', available: false, content: 'hidden', size_bytes: 6 }, output: null, errorMsg: '' })).toEqual([]);
+	});
+
+	it('polls detail runs without switching away from a selected history run and stops on terminal', async () => {
+		const api = createFakeApi();
+		const current = runAt(2, 'running', 'proc-1');
+		const historical = runAt(1, 'completed', 'proc-1');
+		const byId = new Map<string, JobRun>([
+			[current.id, current],
+			[historical.id, historical]
+		]);
+		api.listRuns = vi.fn(async () => [
+			{ ...current, steps: null },
+			{ ...historical, steps: null }
+		]);
+		api.getRun = vi.fn(async (id: string) => ({ ...(byId.get(id) ?? current) }));
+		api.getRunLog = vi.fn(async (runId: string) => ({
+			run_id: runId,
+			available: true,
+			content: 'log',
+			size_bytes: 3
+		}));
+
+		const active = await pollJobRunDetail({
+			api,
+			jobId: 'proc-1',
+			selectedRunId: historical.id
+		});
+		expect(active.run?.id).toBe(historical.id);
+		expect(active.runs.map((item) => item.id)).toEqual([current.id, historical.id]);
+		expect(active.active).toBe(true);
+
+		byId.set(current.id, runAt(2, 'completed', 'proc-1'));
+		api.listRuns = vi.fn(async () => [
+			{ ...runAt(2, 'completed', 'proc-1'), steps: null },
+			{ ...historical, steps: null }
+		]);
+		const terminal = await pollJobRunDetail({
+			api,
+			jobId: 'proc-1',
+			selectedRunId: historical.id
+		});
+		expect(terminal.run?.id).toBe(historical.id);
+		expect(terminal.active).toBe(false);
+		expect(isHistoryRun(terminal.run, terminal.runs[0])).toBe(true);
+		expect(await fetchJobRunLog(api, historical.id)).toMatchObject({ available: true, content: 'log' });
+		expect(await fetchJobRunLog(api, '')).toBeNull();
+	});
+});

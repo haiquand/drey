@@ -5,6 +5,8 @@ import type {
 	Job,
 	JobApi,
 	JobRun,
+	JobRunLog,
+	JobRunQuery,
 	JobStepRun,
 	JobTriggerResult,
 	UpdateJobRequest
@@ -42,6 +44,14 @@ export function createJobsApi(): JobApi {
 		async listJobs(): Promise<Job[]> {
 			const data = unwrap(await api.GET('/api/v1/jobs'));
 			return data.jobs ?? [];
+		},
+
+		async getJob(id: string): Promise<Job> {
+			return unwrap(
+				await api.GET('/api/v1/jobs/{id}', {
+					params: { path: { id } }
+				})
+			);
 		},
 
 		async createJob(input: CreateJobRequest): Promise<Job> {
@@ -127,8 +137,17 @@ export function createJobsApi(): JobApi {
 			return data.yaml;
 		},
 
-		async listRuns(): Promise<JobRun[]> {
-			const data = unwrap(await api.GET('/api/v1/job-runs'));
+		async listRuns(query?: JobRunQuery): Promise<JobRun[]> {
+			const params: { job_id?: string; limit?: string } = {};
+			if (query?.jobId) params.job_id = query.jobId;
+			if (query?.limit !== undefined && Number.isFinite(query.limit)) {
+				params.limit = String(Math.trunc(query.limit));
+			}
+			const data = unwrap(
+				await api.GET('/api/v1/job-runs', {
+					params: { query: params }
+				})
+			);
 			return data.runs ?? [];
 		},
 
@@ -136,6 +155,14 @@ export function createJobsApi(): JobApi {
 			return unwrap(
 				await api.GET('/api/v1/job-runs/{id}', {
 					params: { path: { id } }
+				})
+			);
+		},
+
+		async getRunLog(runId: string): Promise<JobRunLog> {
+			return unwrap(
+				await api.GET('/api/v1/runs/{runID}/log', {
+					params: { path: { runID: runId } }
 				})
 			);
 		},

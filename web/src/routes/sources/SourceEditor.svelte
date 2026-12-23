@@ -37,7 +37,7 @@
 		sourcePathErrorCode,
 		sourceToCanonicalYaml,
 		sourceToDraft,
-		treeAncestorPaths,
+		loadTreeAncestorsWithinRoot,
 		treeSelectionOptions,
 		unselectTreePath,
 		validateSourceDraft,
@@ -335,22 +335,19 @@
 	async function locateInTree(path: string): Promise<void> {
 		if (!editable || !canLocatePath(path, missingPaths)) return;
 		const canonical = canonicalTreePath(path);
-		const ancestors = treeAncestorPaths(canonical);
-		try {
-			for (const ancestor of ancestors) {
-				if (childrenByPath[ancestor] === undefined) {
-					const tree = await api.browseTree(ancestor, true);
-					childrenByPath = {
-						...childrenByPath,
-						[ancestor]: (tree.entries ?? []).map(mapEntry)
-					};
-				}
+		// Only request ancestors inside the active browse root; forbidden or
+		// missing ancestors are skipped individually instead of aborting locate.
+		const loaded = await loadTreeAncestorsWithinRoot(canonical, rootPath, (ancestor) =>
+			api.browseTree(ancestor, true)
+		);
+		if (Object.keys(loaded.childrenByPath).length > 0) {
+			const merged = { ...childrenByPath };
+			for (const [ancestor, entries] of Object.entries(loaded.childrenByPath)) {
+				merged[ancestor] = entries.map(mapEntry);
 			}
-		} catch {
-			// Missing remote paths still stay selectable; locating just cannot expand them.
-			return;
+			childrenByPath = merged;
 		}
-		expandedPaths = new Set([...expandedPaths, ...ancestors]);
+		expandedPaths = new Set([...expandedPaths, ...loaded.expandedPaths]);
 		highlightedPath = canonical;
 		await tick();
 		const escaped =

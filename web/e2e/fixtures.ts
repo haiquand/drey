@@ -128,6 +128,8 @@ export const test = base.extend<
 		serverGitOps: DreyServer;
 		serverOwnerAuth: DreyServer;
 		serverBackupsV3: DreyServer;
+		serverM63: DreyServer;
+		serverJobs: DreyServer;
 	}
 >({
 	server: [
@@ -197,6 +199,28 @@ export const test = base.extend<
 		{ scope: 'worker' }
 	],
 	serverBackupsV3: [
+		async ({}, use) => {
+			const { server, cleanup } = await launchServer();
+			try {
+				await use(server);
+			} finally {
+				await cleanup();
+			}
+		},
+		{ scope: 'worker' }
+	],
+	serverM63: [
+		async ({}, use) => {
+			const { server, cleanup } = await launchServer();
+			try {
+				await use(server);
+			} finally {
+				await cleanup();
+			}
+		},
+		{ scope: 'worker' }
+	],
+	serverJobs: [
 		async ({}, use) => {
 			const { server, cleanup } = await launchServer();
 			try {

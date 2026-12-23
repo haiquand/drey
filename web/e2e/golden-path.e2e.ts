@@ -464,10 +464,6 @@ test.describe.serial('Drey golden paths', () => {
 			await hookRow.getByRole('button', { name: 'Test', exact: true }).click();
 			await expect(page.getByText('Hook operation failed')).toBeVisible();
 
-			await page.goto(`${server.baseURL}/jobs`);
-			await page.getByRole('button', { name: 'Create job' }).first().click();
-			const jobDialog = page.getByRole('dialog');
-			await expect(jobDialog).toBeVisible();
 			const jobYaml = `version: 1
 name: ${jobName}
 hooks:
@@ -479,26 +475,18 @@ steps:
       repo_name: ${repoName}
     timeout: 1m
 `;
-			await jobDialog.locator('#job-yaml-editor').fill(jobYaml);
-			const createJobResponsePromise = page.waitForResponse(
-				(response) =>
-					response.request().method() === 'POST' &&
-					response.url().endsWith('/api/v1/jobs/import-yaml')
-			);
-			await jobDialog.getByRole('button', { name: 'Create job' }).click();
-			const createJobResponse = await createJobResponsePromise;
-			expect(createJobResponse.status()).toBe(201);
-			await expect(jobDialog).toBeHidden();
-
-			const { data: jobs } = await apiRequest<{ jobs: JobResponse[] }>(
+			const { status: importStatus, data: job } = await apiRequest<JobResponse>(
 				server,
-				'GET',
-				'/api/v1/jobs'
+				'POST',
+				'/api/v1/jobs/import-yaml',
+				{ yaml: jobYaml }
 			);
-			const job = jobs.jobs.find((candidate) => candidate.name === jobName);
-			if (!job) throw new Error('job was not created');
+			expect(importStatus).toBe(201);
+			await page.goto(`${server.baseURL}/jobs`);
 			const row = page.getByRole('row').filter({ hasText: jobName }).first();
-			await row.getByRole('button', { name: 'Run', exact: true }).click();
+			await expect(row).toBeVisible();
+			await expect(row.getByText('Manual only', { exact: true })).toBeVisible();
+			await row.getByRole('button', { name: 'Run now', exact: true }).click();
 			const run = await waitForJobRun(server, job.id);
 			expect(run.status).not.toBe('failed');
 			await expect.poll(async () => {
@@ -516,9 +504,10 @@ steps:
 			await expect(issueLink).toContainText(jobName);
 			await expect(issueLink).toContainText(/HTTP 500|non-2xx|hook returned|warning/i);
 			await issueLink.click();
-			await expect(page).toHaveURL(new RegExp(`/jobs/runs/${run.id}$`));
+			await expect(page).toHaveURL(new RegExp(`/jobs/${job.id}\\?run=${run.id}$`));
 			await expect(page.getByText('Hook warnings (1)', { exact: true })).toBeVisible();
 			await expect(page.getByText(/HTTP 500|non-2xx|hook returned/i).first()).toBeVisible();
+			await expect(page.locator('body')).not.toContainText(hookURL);
 		} finally {
 			await new Promise<void>((resolve, reject) => webhook.close((error) => (error ? reject(error) : resolve())));
 		}
@@ -591,7 +580,7 @@ steps:
 		await expect(issueLink).toContainText(`source path does not exist: ${missingPath}`);
 	});
 
-	test('Path 6: Job YAML import renders canonical CodeBlock preview and copy', async ({ page, server }) => {
+	test('Path 6: Job YAML read-only page renders highlighted preview and copy', async ({ page, server }) => {
 		await login(page, server);
 		await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], {
 			origin: server.baseURL
@@ -610,26 +599,23 @@ steps:
     timeout: 1h
 `;
 
-		await page.goto(`${server.baseURL}/jobs`);
-		await page.getByRole('button', { name: 'Create job' }).first().click();
-		const importDialog = page.getByRole('dialog');
-		await expect(importDialog).toBeVisible();
-		await importDialog.locator('#job-yaml-editor').fill(document);
-		const importResponsePromise = page.waitForResponse(
-			(response) =>
-				response.request().method() === 'POST' && response.url().endsWith('/api/v1/jobs/import-yaml')
+		const { status: importStatus, data: importedJob } = await apiRequest<JobResponse>(
+			server,
+			'POST',
+			'/api/v1/jobs/import-yaml',
+			{ yaml: document }
 		);
-		await importDialog.getByRole('button', { name: 'Create job' }).click();
-		const importResponse = await importResponsePromise;
-		expect(importResponse.status()).toBe(201);
-		const importedJob = (await importResponse.json()) as JobResponse;
-		await expect(importDialog).toBeHidden();
+		expect(importStatus).toBe(201);
 
+		await page.goto(`${server.baseURL}/jobs`);
 		const jobRow = page.getByRole('row').filter({ hasText: yamlJobName }).first();
 		await expect(jobRow).toBeVisible();
-		await jobRow.getByRole('link', { name: 'View YAML' }).click();
+		await jobRow.getByRole('link', { name: yamlJobName, exact: true }).click();
 		await expect(page).toHaveURL(new RegExp(`/jobs/${importedJob.id}$`));
-		await expect(page.getByRole('heading', { name: 'Job YAML', level: 1 })).toBeVisible();
+		await expect(page.getByRole('heading', { name: yamlJobName, level: 1 })).toBeVisible();
+		await page.getByRole('link', { name: 'YAML', exact: true }).click();
+		await expect(page).toHaveURL(new RegExp(`/jobs/${importedJob.id}/yaml$`));
+		await expect(page.getByRole('heading', { name: yamlJobName, level: 1 })).toBeVisible();
 
 		const { status: yamlStatus, data: yamlResponse } = await apiRequest<{ yaml: string }>(
 			server,
@@ -642,17 +628,17 @@ steps:
 		await expect(codeBlock).toContainText(`name: ${yamlJobName}`);
 		await expect(codeBlock).toContainText(`backup_name: ${backupName}`);
 		await expect(codeBlock).toContainText('cron: "0 4 * * *"');
-		expect(await codeBlock.locator('pre code').textContent()).toBe(yamlResponse.yaml);
+		expect(((await codeBlock.locator('pre code').textContent()) ?? '').trimEnd()).toBe(
+			yamlResponse.yaml.trimEnd()
+		);
 
-		const copyButton = codeBlock.getByRole('button', { name: 'Copy code' });
-		await expect(copyButton).toBeVisible();
-		await copyButton.click();
-		await expect(copyButton).toHaveAttribute('title', 'Copied');
+		await page.getByRole('button', { name: 'Copy YAML', exact: true }).click();
+		await expect(page.getByText('YAML copied to clipboard', { exact: true })).toBeVisible();
 		const clipboard = await page.evaluate(() => navigator.clipboard.readText());
 		expect(clipboard).toBe(yamlResponse.yaml);
 	});
 
-	test('Path 7: Jobs unified YAML edit and auto-refreshing terminal run status', async ({
+	test('Path 7: Jobs list and detail run status refresh with read-only YAML affordance', async ({
 		page,
 		server
 	}) => {
@@ -668,81 +654,30 @@ steps:
 		await page.goto(`${server.baseURL}/jobs`);
 		const jobRow = page.getByRole('row').filter({ hasText: yamlJobName }).first();
 		await expect(jobRow).toBeVisible();
-		await jobRow.getByRole('button', { name: 'Edit', exact: true }).click();
-		const dialog = page.getByRole('dialog');
-		await expect(dialog).toBeVisible();
-		const editor = dialog.locator('#job-yaml-editor');
-		await expect(editor).toBeEnabled();
-		await expect(editor).toHaveValue(new RegExp(`name:\\s*${yamlJobName}`));
-		const prefilled = await editor.inputValue();
-		expect(prefilled).toContain('version: 1');
-		expect(prefilled).toContain(`backup_name: ${backupName}`);
-		expect(prefilled).toContain('cron: "0 4 * * *"');
+		await expect(jobRow.getByRole('button', { name: 'Edit', exact: true })).toHaveCount(0);
+		await expect(jobRow.getByRole('link', { name: 'View YAML', exact: true })).toHaveCount(0);
 
-		const unformatted = `version: 1
-name: ${yamlJobName}
-on:
-  cron: "30 5 * * *"
-steps:
-  - id: verify_repo
-    uses: check
-    with:
-      repo_name: ${repoName}
-      read_data_subset: 1/10
-    timeout: 2m
-`;
-		await editor.fill(unformatted);
-		const formatResponsePromise = page.waitForResponse(
-			(response) =>
-				response.request().method() === 'POST' &&
-				response.url().endsWith('/api/v1/jobs/format-yaml')
-		);
-		await dialog.getByRole('button', { name: 'Format / Validate' }).click();
-		const formatResponse = await formatResponsePromise;
-		expect(formatResponse.status()).toBe(200);
-		const formatted = (await formatResponse.json()) as { yaml: string };
-		expect(formatted.yaml).toContain('cron: "30 5 * * *"');
-		expect(formatted.yaml).toContain('timezone: UTC');
-		expect(formatted.yaml).toContain('overlap: skip');
-		await expect(dialog.getByText('YAML is valid and formatted.', { exact: true })).toBeVisible();
-		await expect(editor).toHaveValue(formatted.yaml);
-
-		const updateResponsePromise = page.waitForResponse(
-			(response) =>
-				response.request().method() === 'PUT' &&
-				response.url().endsWith(`/api/v1/jobs/${job.id}/yaml`)
-		);
-		await dialog.getByRole('button', { name: 'Save changes' }).click();
-		const updateResponse = await updateResponsePromise;
-		expect(updateResponse.status()).toBe(200);
-		await expect(dialog).toBeHidden();
-		const { status: afterYamlStatus, data: afterYaml } = await apiRequest<{ yaml: string }>(
-			server,
-			'GET',
-			`/api/v1/jobs/${job.id}/yaml`
-		);
-		expect(afterYamlStatus).toBe(200);
-		expect(afterYaml.yaml).toBe(formatted.yaml);
-		expect(afterYaml.yaml).toContain('uses: check');
-		expect(afterYaml.yaml).not.toContain('backup_step');
-
-		// Clicking Run must update the Recent job runs status through the 2s
-		// poller without a manual page reload.
 		const runResponsePromise = page.waitForResponse(
 			(response) =>
 				response.request().method() === 'POST' &&
 				response.url().endsWith(`/api/v1/jobs/${job.id}/run`)
 		);
-		await jobRow.getByRole('button', { name: 'Run', exact: true }).click();
+		await jobRow.getByRole('button', { name: 'Run now', exact: true }).click();
 		const runResponse = await runResponsePromise;
 		expect(runResponse.status()).toBe(202);
 		const runTrigger = (await runResponse.json()) as { job_run_id: string };
 		expect(runTrigger.job_run_id).toBeTruthy();
-		const runLink = page.locator(`a[href="/jobs/runs/${runTrigger.job_run_id}"]`);
-		await expect(runLink).toBeVisible({ timeout: 15_000 });
-		const runRow = page.getByRole('row').filter({ has: runLink });
-		await expect(runRow.getByText(/^(Completed|Completed with warnings)$/)).toBeVisible({
-			timeout: 15_000
-		});
+		const jobRun = await waitForJobRun(server, job.id);
+		expect(['completed', 'completed_with_warnings']).toContain(jobRun.status);
+		await expect(jobRow).toContainText(/Completed(| with warnings)/, { timeout: 15_000 });
+
+		await page.goto(`${server.baseURL}/jobs/${job.id}`);
+		await expect(page.getByRole('heading', { name: yamlJobName, level: 1 })).toBeVisible();
+		await expect(page.getByRole('button', { name: 'Run history selector' })).toContainText(/#\d+/);
+		await expect(page.locator('[data-flow-node="backup_step"]')).toBeVisible();
+		await expect(page.locator('[data-step-nav="backup_step"]')).toBeVisible();
+		await expect(page.getByRole('link', { name: 'YAML', exact: true })).toBeVisible();
+		await expect(page.locator('[data-job-hooks]')).toBeVisible();
 	});
+
 });
