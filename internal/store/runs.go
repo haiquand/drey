@@ -164,6 +164,21 @@ func (s *Store) CountRuns(ctx context.Context) (RunCounts, error) {
 // FinishRun closes a running run. Status must be terminal (completed,
 // completed_with_warnings, failed, interrupted or canceled).
 func (s *Store) FinishRun(ctx context.Context, id string, params FinishRunParams) (*Run, error) {
+	return s.finishRun(ctx, id, params, nil)
+}
+
+// FinishRunWithLog closes a running run and stores its complete process log in
+// the same transaction. Callers must sanitize logContent before calling; it is
+// stored verbatim and never truncated. An empty logContent leaves run_logs
+// untouched (no row is created), preserving the unavailable-log behavior for
+// older agents that report no output. If any write fails the whole transition
+// rolls back, so the run stays running for startup recovery instead of becoming
+// terminal without its log.
+func (s *Store) FinishRunWithLog(ctx context.Context, id string, params FinishRunParams, logContent string) (*Run, error) {
+	return s.finishRun(ctx, id, params, &logContent)
+}
+
+func (s *Store) finishRun(ctx context.Context, id string, params FinishRunParams, logContent *string) (*Run, error) {
 	if !params.Status.valid() || !params.Status.Terminal() {
 		return nil, fmt.Errorf("%w: finish requires a terminal run status, got %q",
 			ErrInvalid, string(params.Status))
@@ -172,7 +187,13 @@ func (s *Store) FinishRun(ctx context.Context, id string, params FinishRunParams
 	if err != nil {
 		return nil, err
 	}
-	finishedAt := s.nowMillis()
+	now := s.now()
+	finishedAt := toMillis(now)
+	logCreatedAt := ""
+	writeLog := logContent != nil && *logContent != ""
+	if writeLog {
+		logCreatedAt = formatTextTimestamp(now)
+	}
 	snapshotID := strings.TrimSpace(params.SnapshotID)
 	err = s.inTx(ctx, func(tx *sql.Tx) error {
 		var (
@@ -224,6 +245,18 @@ func (s *Store) FinishRun(ctx context.Context, id string, params FinishRunParams
 				id, string(params.Status), snapshotID, snapshotSize, startedAt, backupID.String, startedAt,
 			); err != nil {
 				return fmt.Errorf("store: update backup summary for run %q: %w", id, classifyError(err))
+			}
+		}
+		if writeLog {
+			sizeBytes := len([]byte(*logContent))
+			if _, err := tx.ExecContext(ctx, `INSERT INTO run_logs (`+runLogColumns+`)
+				VALUES (?, ?, ?, ?)
+				ON CONFLICT(run_id) DO UPDATE SET
+					content = excluded.content,
+					size_bytes = excluded.size_bytes,
+					created_at = excluded.created_at`,
+				id, *logContent, sizeBytes, logCreatedAt); err != nil {
+				return fmt.Errorf("store: put run log %q: %w", id, classifyError(err))
 			}
 		}
 		return nil

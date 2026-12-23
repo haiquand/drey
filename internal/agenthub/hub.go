@@ -159,6 +159,7 @@ type RunOutcome struct {
 
 type activeRun struct {
 	runID       string
+	backupID    string
 	agentID     string
 	repoID      string
 	operation   string
@@ -893,6 +894,7 @@ func (h *Hub) RunBackup(ctx context.Context, req RunRequest) (RunOutcome, error)
 
 	run := &activeRun{
 		runID:       req.RunID,
+		backupID:    strings.TrimSpace(req.BackupID),
 		agentID:     req.AgentID,
 		repoID:      req.RepoID,
 		operation:   req.Operation,
@@ -1063,14 +1065,25 @@ func (h *Hub) failUnstartedRun(req RunRequest, status store.RunStatus, message s
 		status = store.RunStatusFailed
 	}
 	if req.RunID != "" && h.cfg.Store != nil {
+		logContent := message
+		if strings.TrimSpace(logContent) == "" {
+			logContent = ""
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), defaultPersistTimeout)
-		_, err := h.cfg.Store.FinishRun(ctx, req.RunID, store.FinishRunParams{
+		_, err := h.cfg.Store.FinishRunWithLog(ctx, req.RunID, store.FinishRunParams{
 			Status:   status,
 			ErrorMsg: message,
-		})
+		}, logContent)
 		cancel()
-		if err != nil && !errors.Is(err, store.ErrConflict) && !errors.Is(err, store.ErrNotFound) {
-			h.cfg.Logger.Error("agenthub: persist failed run", "run_id", req.RunID, "error", err)
+		if err != nil {
+			if !errors.Is(err, store.ErrConflict) && !errors.Is(err, store.ErrNotFound) {
+				h.cfg.Logger.Error("agenthub: persist failed run", "run_id", req.RunID, "error", err)
+			}
+		} else if size := len([]byte(logContent)); size > store.RunLogSizeWarnThreshold {
+			h.cfg.Logger.Warn("run log exceeds 256KB threshold",
+				"run_id", req.RunID,
+				"backup_id", strings.TrimSpace(req.BackupID),
+				"bytes", size)
 		}
 	}
 	return RunOutcome{Status: status, ErrorMsg: message}
@@ -1120,29 +1133,37 @@ func (h *Hub) completeRun(run *activeRun, outcome RunOutcome) RunOutcome {
 			run.lockRelease = nil
 		}
 
-		ctx, cancel := context.WithTimeout(context.Background(), defaultPersistTimeout)
-		// Persist the sanitized run log before closing the terminal run row so
-		// observers that see a terminal status can immediately read its log
-		// (#136). A log write failure never blocks terminal state persistence.
+		// The sanitized log is persisted in the same transaction as the terminal
+		// run row and backup summary, so anyone who observes the terminal status
+		// or event immediately sees the log, and a failed write leaves the run
+		// running for startup recovery (#136).
 		logContent := outcome.Output
 		if strings.TrimSpace(logContent) == "" && strings.TrimSpace(outcome.ErrorMsg) != "" {
 			logContent = outcome.ErrorMsg
 		}
-		if strings.TrimSpace(logContent) != "" {
-			if _, logErr := h.cfg.Store.PutRunLog(ctx, run.runID, logContent); logErr != nil {
-				h.cfg.Logger.Error("agenthub: persist run log", "run_id", run.runID, "error", logErr)
-			}
+		if strings.TrimSpace(logContent) == "" {
+			logContent = ""
 		}
-		_, err := h.cfg.Store.FinishRun(ctx, run.runID, store.FinishRunParams{
+		ctx, cancel := context.WithTimeout(context.Background(), defaultPersistTimeout)
+		_, err := h.cfg.Store.FinishRunWithLog(ctx, run.runID, store.FinishRunParams{
 			Status:     outcome.Status,
 			ExitCode:   cloneIntPtr(outcome.ExitCode),
 			SnapshotID: outcome.SnapshotID,
 			Summary:    outcome.Summary,
 			ErrorMsg:   outcome.ErrorMsg,
-		})
+		}, logContent)
 		cancel()
-		if err != nil && !errors.Is(err, store.ErrConflict) && !errors.Is(err, store.ErrNotFound) {
+		if err != nil {
 			h.cfg.Logger.Error("agenthub: persist run result", "run_id", run.runID, "error", err)
+			run.outcome = outcome
+			close(run.done)
+			return
+		}
+		if size := len([]byte(logContent)); size > store.RunLogSizeWarnThreshold {
+			h.cfg.Logger.Warn("run log exceeds 256KB threshold",
+				"run_id", run.runID,
+				"backup_id", run.backupID,
+				"bytes", size)
 		}
 
 		if outcome.Status == store.RunStatusCompleted || outcome.Status == store.RunStatusCompletedWithWarnings {

@@ -271,13 +271,9 @@ func (r *remoteJobStepRunner) RunStep(ctx context.Context, invocation job.StepIn
 		Excludes:   excludes,
 		Tags:       backup.Tags,
 	})
-	// Persist the sanitized Agent output through the same path as local job
-	// steps. Older agents omit Output, so fall back to the terminal error.
-	logContent := outcome.Output
-	if logContent == "" && outcome.ErrorMsg != "" {
-		logContent = outcome.ErrorMsg
-	}
-	persistJobRunLog(r.st, r.log(), legacyRun.ID, backup.ID, logContent)
+	// The Hub persists the sanitized log atomically with the terminal run row
+	// (falling back to the sanitized terminal error for older agents), so no
+	// post-return log write is needed here.
 	if r.onRunFinalized != nil {
 		if stored, err := r.st.GetRun(ctx, legacyRun.ID); err == nil {
 			r.onRunFinalized(stored)

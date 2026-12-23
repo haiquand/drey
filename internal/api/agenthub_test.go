@@ -30,24 +30,22 @@ func newAPIHubEnv(t *testing.T, mutate ...func(*Config)) *apiHubEnv {
 	t.Helper()
 	ephemeral := restserver.NewEphemeralTokenStore()
 	var hub *agenthub.Hub
-	extra := []func(*Config){
-		func(cfg *Config) {
-			h, err := agenthub.New(agenthub.Config{
-				Store:         cfg.Store,
-				EventBus:      cfg.Events,
-				Ephemeral:     ephemeral,
-				Locker:        core.NewRepoLocker(),
-				ServerVersion: "test-version",
-				Logger:        cfg.Logger,
-			})
-			if err != nil {
-				t.Fatalf("agenthub.New() error = %v", err)
-			}
-			hub = h
-			cfg.AgentHub = h
-		},
-	}
-	extra = append(extra, mutate...)
+	extra := append([]func(*Config){}, mutate...)
+	extra = append(extra, func(cfg *Config) {
+		h, err := agenthub.New(agenthub.Config{
+			Store:         cfg.Store,
+			EventBus:      cfg.Events,
+			Ephemeral:     ephemeral,
+			Locker:        core.NewRepoLocker(),
+			ServerVersion: "test-version",
+			Logger:        cfg.Logger,
+		})
+		if err != nil {
+			t.Fatalf("agenthub.New() error = %v", err)
+		}
+		hub = h
+		cfg.AgentHub = h
+	})
 	env := newTestEnv(t, extra...)
 	server := httptest.NewServer(env.server.Router())
 	t.Cleanup(func() {
