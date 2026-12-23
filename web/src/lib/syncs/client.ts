@@ -6,8 +6,10 @@ import type {
 	AuditFilter,
 	AuditLog,
 	CreateGitSyncRequest,
-	DetachEntityKind,
+	GitProviderSummary,
 	GitSync,
+	ManagedEntity,
+	SopsKeyStatus,
 	SyncPlan,
 	SyncsApi,
 	UpdateGitSyncRequest
@@ -21,6 +23,17 @@ interface ApiResult<T> {
 	response: Response;
 }
 
+/** Typed API error that keeps the HTTP status for 409/404 UI handling. */
+export class SyncApiError extends Error {
+	readonly status: number;
+
+	constructor(message: string, status: number) {
+		super(message);
+		this.name = 'SyncApiError';
+		this.status = status;
+	}
+}
+
 function problemMessage(error: unknown, status: number): string {
 	const problem = error as ErrorModel | undefined;
 	return problem?.detail || problem?.title || `Request failed with HTTP ${status}.`;
@@ -28,14 +41,14 @@ function problemMessage(error: unknown, status: number): string {
 
 function unwrap<T>(result: ApiResult<T>): T {
 	if (result.error || !result.response.ok || result.data === undefined) {
-		throw new Error(problemMessage(result.error, result.response.status));
+		throw new SyncApiError(problemMessage(result.error, result.response.status), result.response.status);
 	}
 	return result.data;
 }
 
 function ensureOk(result: { error?: unknown; response: Response }): void {
 	if (result.error || !result.response.ok) {
-		throw new Error(problemMessage(result.error, result.response.status));
+		throw new SyncApiError(problemMessage(result.error, result.response.status), result.response.status);
 	}
 }
 
@@ -60,7 +73,19 @@ function auditQuery(filter: AuditFilter = {}): {
 	return query;
 }
 
-/** Typed OpenAPI adapter for GitOps syncs, unified audits and entity detach. */
+function toManagedEntity(item: {
+	id?: string;
+	name?: string;
+	managed_by?: string;
+}): ManagedEntity {
+	return {
+		id: item.id ?? '',
+		name: item.name ?? '',
+		managed_by: item.managed_by ?? ''
+	};
+}
+
+/** Typed OpenAPI adapter for GitOps syncs, unified audits and managed-resource discovery. */
 export function createSyncsApi(): SyncsApi {
 	const client: SyncsApi = {
 		async listSyncs(): Promise<GitSync[]> {
@@ -142,39 +167,28 @@ export function createSyncsApi(): SyncsApi {
 			return data.audits ?? [];
 		},
 
-		async detachRepository(_id: string): Promise<void> {
-			throw new Error('Detach is no longer supported; edit the resource in Git or delete the sync.');
+		async listGitProviders(): Promise<GitProviderSummary[]> {
+			const data = unwrap(await api.GET('/api/v1/git-providers'));
+			return data.providers ?? [];
 		},
 
-		async detachSource(_id: string): Promise<void> {
-			throw new Error('Detach is no longer supported; edit the resource in Git or delete the sync.');
+		async getSopsKeyStatus(): Promise<SopsKeyStatus> {
+			return unwrap(await api.GET('/api/v1/settings/sops-key'));
 		},
 
-		async detachBackup(_id: string): Promise<void> {
-			throw new Error('Detach is no longer supported; edit the resource in Git or delete the sync.');
+		async listRepositories(): Promise<ManagedEntity[]> {
+			const data = unwrap(await api.GET('/api/v1/repos'));
+			return (data.repositories ?? []).map(toManagedEntity);
 		},
 
-		async detachHook(_id: string): Promise<void> {
-			throw new Error('Detach is no longer supported; edit the resource in Git or delete the sync.');
+		async listSources(): Promise<ManagedEntity[]> {
+			const data = unwrap(await api.GET('/api/v1/sources'));
+			return (data.sources ?? []).map(toManagedEntity);
 		},
 
-		async detachJob(_id: string): Promise<void> {
-			throw new Error('Detach is no longer supported; edit the resource in Git or delete the sync.');
-		},
-
-		async detachEntity(kind: DetachEntityKind, id: string): Promise<void> {
-			switch (kind) {
-				case 'repos':
-					return client.detachRepository(id);
-				case 'sources':
-					return client.detachSource(id);
-				case 'backups':
-					return client.detachBackup(id);
-				case 'hooks':
-					return client.detachHook(id);
-				case 'jobs':
-					return client.detachJob(id);
-			}
+		async listBackups(): Promise<ManagedEntity[]> {
+			const data = unwrap(await api.GET('/api/v1/backups'));
+			return (data.backups ?? []).map(toManagedEntity);
 		}
 	};
 	return client;

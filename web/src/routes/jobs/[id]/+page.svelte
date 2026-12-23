@@ -3,18 +3,12 @@
 	import Alert from '$lib/components/Alert.svelte';
 	import Button from '$lib/components/Button.svelte';
 	import Card from '$lib/components/Card.svelte';
-	import DetachConfirmDialog from '$lib/components/DetachConfirmDialog.svelte';
 	import ManagedByBadge from '$lib/components/ManagedByBadge.svelte';
 	import { CodeBlock } from '$lib/components/ui/code-block';
 	import { api as apiClient } from '$lib/api/client';
 	import { createLatestRequestGuard } from '$lib/async/latest-request';
 	import { createJobsApi } from '$lib/jobs/client';
-	import { createSyncsApi } from '$lib/syncs/client';
-	import {
-		describeError as describeSyncError,
-		gitManagedTitle,
-		isGitManaged
-	} from '$lib/syncs/flow';
+	import { gitManagedTitle, isGitManaged } from '$lib/syncs/flow';
 	import {
 		createJobYamlState,
 		createJobsState,
@@ -27,7 +21,6 @@
 	import JobYamlDialog from '../JobYamlDialog.svelte';
 
 	const api = createJobsApi();
-	const syncClient = createSyncsApi();
 	const yamlState = $state<JobYamlState>(createJobYamlState());
 	const jobsState = $state<JobsState>(createJobsState());
 	const metaGuard = createLatestRequestGuard();
@@ -38,9 +31,6 @@
 	let managedBy = $state('');
 	let metaLoading = $state(true);
 	let metaLoaded = $state(false);
-	let detachOpen = $state(false);
-	let detachBusy = $state(false);
-	let detachError = $state<string | null>(null);
 	const editLocked = $derived(metaLoading || !metaLoaded || isGitManaged(managedBy));
 
 	$effect(() => {
@@ -86,26 +76,6 @@
 			managedBy = '';
 		} finally {
 			if (isCurrent()) metaLoading = false;
-		}
-	}
-
-	function requestDetach(): void {
-		detachError = null;
-		detachOpen = true;
-	}
-
-	async function confirmDetach(): Promise<void> {
-		if (!jobId) return;
-		detachBusy = true;
-		detachError = null;
-		try {
-			await syncClient.detachJob(jobId);
-			detachOpen = false;
-			await loadJobMeta(jobId);
-		} catch (error) {
-			detachError = describeSyncError(error);
-		} finally {
-			detachBusy = false;
 		}
 	}
 
@@ -155,9 +125,6 @@
 			</div>
 		</div>
 		<div class="flex flex-wrap gap-2">
-			{#if isGitManaged(managedBy)}
-				<Button variant="secondary" onclick={requestDetach}>Detach to UI</Button>
-			{/if}
 			<Button
 				disabled={editLocked}
 				title={editTitle()}
@@ -191,16 +158,6 @@
 		</div>
 	</Card>
 </div>
-
-<DetachConfirmDialog
-	bind:open={detachOpen}
-	entityKind="job"
-	entityName={jobName || jobId}
-	managedBy={managedBy}
-	busy={detachBusy}
-	error={detachError}
-	onConfirm={confirmDetach}
-/>
 
 <JobYamlDialog
 	bind:open={editOpen}

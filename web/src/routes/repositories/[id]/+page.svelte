@@ -20,7 +20,6 @@
 	import * as Card from '$lib/components/ui/card';
 	import { Skeleton } from '$lib/components/ui/skeleton';
 	import * as Tooltip from '$lib/components/ui/tooltip';
-	import DetachConfirmDialog from '$lib/components/DetachConfirmDialog.svelte';
 	import { i18n } from '$lib/i18n/index.svelte';
 	import { formatBytes, formatNumber } from '$lib/backups/v3/format';
 	import { preferences } from '$lib/preferences.svelte';
@@ -34,17 +33,11 @@
 		type Repository,
 		type RepositoryRunLog
 	} from '$lib/repositories/flow';
-	import { createSyncsApi } from '$lib/syncs/client';
-	import {
-		describeError as describeSyncError,
-		gitManagedTitle,
-		isGitManaged
-	} from '$lib/syncs/flow';
+	import { gitManagedTitle, isGitManaged } from '$lib/syncs/flow';
 	import RepositoryTokensCard from '../RepositoryTokensCard.svelte';
 	import { cn } from '$lib/utils';
 
 	const api = createRepositoriesApi();
-	const syncClient = createSyncsApi();
 	const repositoryId = $derived(page.params.id ?? '');
 
 	let loading = $state(true);
@@ -60,9 +53,6 @@
 	let unlockOpen = $state(false);
 	let unlocking = $state(false);
 
-	let detachOpen = $state(false);
-	let detachBusy = $state(false);
-	let detachError = $state<string | null>(null);
 
 	const gitops = $derived(repository ? isGitManaged(repository.managed_by) : false);
 	const unreachable = $derived(repository?.last_status === 'unreachable');
@@ -164,27 +154,6 @@
 			toast.error(describeError(caught));
 		} finally {
 			unlocking = false;
-		}
-	}
-
-	function requestDetach(): void {
-		detachError = null;
-		detachOpen = true;
-	}
-
-	async function confirmDetach(): Promise<void> {
-		if (!repository) return;
-		detachBusy = true;
-		detachError = null;
-		try {
-			await syncClient.detachRepository(repository.id);
-			toast.success(i18n.t('repositories.toast.detached', { name: repository.name }));
-			detachOpen = false;
-			await reloadRepository();
-		} catch (caught) {
-			detachError = describeSyncError(caught);
-		} finally {
-			detachBusy = false;
 		}
 	}
 
@@ -368,12 +337,6 @@
 					<SlidersHorizontalIcon class="size-3.5" aria-hidden="true" />
 					{i18n.t('repositories.detail.config')}
 				</Button>
-
-				{#if repository.managed_by !== 'ui'}
-					<Button variant="secondary" size="sm" onclick={requestDetach}>
-						{i18n.t('repositories.detail.detach')}
-					</Button>
-				{/if}
 
 			</div>
 		</div>
@@ -627,14 +590,4 @@
 			</AlertDialog.Footer>
 		</AlertDialog.Content>
 	</AlertDialog.Root>
-
-	<DetachConfirmDialog
-		bind:open={detachOpen}
-		entityKind="repository"
-		entityName={repository.name}
-		managedBy={repository.managed_by}
-		busy={detachBusy}
-		error={detachError}
-		onConfirm={confirmDetach}
-	/>
 {/if}

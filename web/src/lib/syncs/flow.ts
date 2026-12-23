@@ -1,4 +1,5 @@
 import type { components } from '$lib/api/schema';
+import type { MessageKey } from '$lib/i18n/en';
 import { preferences } from '$lib/preferences.svelte';
 import {
 	createLatestRequestGuard,
@@ -19,11 +20,25 @@ export type ApplyResult = components['schemas']['ApplyResult'];
 export type AuditLog = components['schemas']['AuditResponse'];
 export type AuditResponse = AuditLog;
 export type AuditListResponse = components['schemas']['AuditListResponse'];
+export type GitProviderSummary = components['schemas']['GitProviderResponse'];
+export type SopsKeyStatus = components['schemas']['SopsKeyResponse'];
 
 export type SyncAuthType = 'none' | 'token';
 export type BadgeTone = 'default' | 'success' | 'warning' | 'muted' | 'danger';
 export type AuditScope = 'sync' | 'all';
-export type DetachEntityKind = 'repos' | 'sources' | 'backups' | 'hooks' | 'jobs';
+
+export interface ManagedEntity {
+	id: string;
+	name: string;
+	managed_by: string;
+}
+
+export interface SyncDeleteOutcome {
+	ok: boolean;
+	error?: string;
+	status?: number;
+	conflict: boolean;
+}
 
 export interface AuditFilter {
 	resource_type?: string;
@@ -57,10 +72,13 @@ export interface SyncFormValues {
 	scanPaths: string;
 	authType: SyncAuthType;
 	authSecret: string;
+	providerId: string;
 	pollIntervalSec: string;
 	autoApply: boolean;
 	autoApplyDeletes: boolean;
 	enabled: boolean;
+	sopsEnabled: boolean;
+	webhookEnabled: boolean;
 }
 
 export interface NormalizedSyncForm {
@@ -70,15 +88,36 @@ export interface NormalizedSyncForm {
 	scanPaths: string[];
 	authType: SyncAuthType;
 	authSecret: string;
+	providerId: string;
 	pollIntervalSec: number;
 	autoApply: boolean;
 	autoApplyDeletes: boolean;
 	enabled: boolean;
+	sopsEnabled: boolean;
+	webhookEnabled: boolean;
+}
+
+export type SyncFormErrorCode =
+	| 'nameRequired'
+	| 'nameDuplicate'
+	| 'nameControl'
+	| 'repoUrlRequired'
+	| 'repoUrlInvalid'
+	| 'repoUrlControl'
+	| 'branchInvalid'
+	| 'scanPathControl'
+	| 'tokenRequired'
+	| 'pollInvalid';
+
+export interface SyncFormValidationOptions {
+	existingSyncs?: Array<Pick<GitSync, 'id' | 'name'>>;
+	selfId?: string | null;
+	hasExistingSecret?: boolean;
 }
 
 export type SyncFormValidation =
 	| { ok: true; values: NormalizedSyncForm }
-	| { ok: false; error: string };
+	| { ok: false; error: string; code: SyncFormErrorCode };
 
 export type PollIntervalValidation =
 	| { ok: true; value: number }
@@ -93,6 +132,18 @@ export interface ApplyConfirmationInput {
 	confirmRepoNames?: Record<string, string> | string[] | null;
 }
 
+export type ApplyReasonCode =
+	| 'runPlan'
+	| 'conflicts'
+	| 'confirmDeletes'
+	| 'missingRepoNames'
+	| 'unresolvedRepoWarnings';
+
+export interface ApplyReason {
+	code: ApplyReasonCode;
+	names?: string[];
+}
+
 export interface ApplyConfirmationState {
 	ready: boolean;
 	blockedByConflicts: boolean;
@@ -103,6 +154,7 @@ export interface ApplyConfirmationState {
 	confirmedRepoNames: string[];
 	missingRepoNames: string[];
 	unresolvedRepoWarnings: boolean;
+	reasonCodes: ApplyReason[];
 	reasons: string[];
 }
 
@@ -117,12 +169,11 @@ export interface SyncsApi {
 	rotateWebhookSecret(id: string): Promise<GitSync>;
 	listSyncAudits(id: string, limit?: number): Promise<AuditLog[]>;
 	listAudits(filter?: AuditFilter): Promise<AuditLog[]>;
-	detachRepository(id: string): Promise<void>;
-	detachSource(id: string): Promise<void>;
-	detachBackup(id: string): Promise<void>;
-	detachHook(id: string): Promise<void>;
-	detachJob(id: string): Promise<void>;
-	detachEntity(kind: DetachEntityKind, id: string): Promise<void>;
+	listGitProviders(): Promise<GitProviderSummary[]>;
+	getSopsKeyStatus(): Promise<SopsKeyStatus>;
+	listRepositories(): Promise<ManagedEntity[]>;
+	listSources(): Promise<ManagedEntity[]>;
+	listBackups(): Promise<ManagedEntity[]>;
 }
 
 export type SyncApi = SyncsApi;
@@ -184,6 +235,30 @@ export function describeError(error: unknown): string {
 	return 'The request failed. Check the connection and try again.';
 }
 
+export function errorStatus(error: unknown): number | null {
+	if (!error || typeof error !== 'object') return null;
+	const candidate = error as { status?: unknown; response?: { status?: unknown } };
+	if (typeof candidate.status === 'number' && Number.isFinite(candidate.status)) {
+		return candidate.status;
+	}
+	if (
+		candidate.response &&
+		typeof candidate.response.status === 'number' &&
+		Number.isFinite(candidate.response.status)
+	) {
+		return candidate.response.status;
+	}
+	return null;
+}
+
+export function isNotFoundError(error: unknown): boolean {
+	return errorStatus(error) === 404 || /\bnot found\b/i.test(describeError(error));
+}
+
+export function isConflictError(error: unknown): boolean {
+	return errorStatus(error) === 409;
+}
+
 export function isGitManaged(managedBy: string | null | undefined): boolean {
 	return typeof managedBy === 'string' && managedBy.trim().startsWith('git:');
 }
@@ -233,6 +308,42 @@ export function syncStatusBadge(
 		return { label: 'Disabled', tone: 'muted', disabled: true };
 	}
 	return { ...syncStatusMeta(sync?.last_status), disabled: false };
+}
+
+export function syncStatusKey(status: string | null | undefined): MessageKey {
+	const normalized = (status ?? '').trim().toLowerCase();
+	switch (normalized) {
+		case 'idle':
+			return 'gitops.status.idle';
+		case 'pending_approval':
+			return 'gitops.status.pendingApproval';
+		case 'succeeded':
+			return 'gitops.status.succeeded';
+		case 'failed':
+			return 'gitops.status.failed';
+		case 'noop':
+			return 'gitops.status.noop';
+		default:
+			return 'gitops.status.idle';
+	}
+}
+
+export function auditStatusKey(status: string | null | undefined): MessageKey {
+	const normalized = (status ?? '').trim().toLowerCase();
+	switch (normalized) {
+		case 'succeeded':
+			return 'gitops.status.succeeded';
+		case 'pending_approval':
+			return 'gitops.status.pendingApproval';
+		case 'failed':
+			return 'gitops.status.failed';
+		case 'noop':
+			return 'gitops.status.noop';
+		case 'skipped':
+			return 'gitops.status.skipped';
+		default:
+			return 'gitops.status.idle';
+	}
 }
 
 export function auditStatusMeta(status: string | null | undefined): StatusMeta {
@@ -304,6 +415,76 @@ export function groupPlanItems(items: PlanItem[] | null | undefined): GroupedPla
 	return groups;
 }
 
+const PLAN_SORT_ORDER: Record<PlanGroup, number> = {
+	conflict: 0,
+	warning: 1,
+	delete: 2,
+	update: 3,
+	create: 4
+};
+
+export function sortedPlanItems(items: PlanItem[] | null | undefined): PlanItem[] {
+	const grouped = groupPlanItems(items);
+	const result: PlanItem[] = [];
+	for (const group of ['conflict', 'warning', 'delete', 'update', 'create'] as const) {
+		const entries = [...grouped[group]].sort((left, right) => {
+			const entityOrder = (left.entity_type ?? '').localeCompare(right.entity_type ?? '');
+			if (entityOrder !== 0) return entityOrder;
+			const nameOrder = (left.name ?? '').localeCompare(right.name ?? '');
+			if (nameOrder !== 0) return nameOrder;
+			return (left.file ?? '').localeCompare(right.file ?? '');
+		});
+		result.push(...entries);
+	}
+	return result;
+}
+
+export function planActionItems(plan: SyncPlan | null | undefined): PlanItem[] {
+	return sortedPlanItems(plan?.items?.filter((item) => PLAN_GROUPS.includes((item.action ?? '').trim().toLowerCase() as PlanGroup)) ?? []);
+}
+
+export function planHasActionableDiff(plan: SyncPlan | null | undefined): boolean {
+	return planActionItems(plan).length > 0;
+}
+
+export function planDeleteItems(plan: SyncPlan | null | undefined): PlanItem[] {
+	return groupPlanItems(plan?.items).delete;
+}
+
+export function planItemKey(item: PlanItem): string {
+	return `${item.entity_type}:${item.name}:${item.resource_id}`;
+}
+
+/** Prefer explicit file:line, falling back to location or file. */
+export function planItemLocation(item: PlanItem | null | undefined): string {
+	if (!item) return '';
+	const file = (item.file ?? '').trim();
+	const location = (item.location ?? '').trim();
+	const line = Number.isFinite(item.line) ? Number(item.line) : 0;
+	if (file && line > 0) return `${file}:${line}`;
+	if (location) return location;
+	if (file) return file;
+	return '';
+}
+
+export function planItemConflictOwner(item: PlanItem | null | undefined): string {
+	if (!item || (item.action ?? '').trim().toLowerCase() !== 'conflict') return '';
+	const managedField = (item.fields ?? []).find(
+		(field) => (field.field ?? '').trim().toLowerCase() === 'managed_by'
+	);
+	if (managedField && typeof managedField.old === 'string' && managedField.old.trim()) {
+		return managedField.old.trim();
+	}
+	const match = /managed_by is\s+"([^"]+)"/i.exec(item.reason ?? '');
+	return match?.[1]?.trim() ?? '';
+}
+
+export function isSopsError(message: string | null | undefined): boolean {
+	const text = (message ?? '').trim();
+	if (!text) return false;
+	return /sops|age[- ]?key|age secret|decrypt|private key|SOPS_AGE/i.test(text);
+}
+
 export function isSensitiveFieldName(name: string | null | undefined): boolean {
 	return /password|secret|token/i.test(name ?? '');
 }
@@ -323,6 +504,67 @@ export function sanitizePlan(plan: SyncPlan): SyncPlan {
 			fields: (item.fields ?? []).map(sanitizeFieldDiff)
 		}))
 	};
+}
+
+export type CommitPillKind = 'applying' | 'outside_head' | 'planned' | 'applied';
+
+export interface CommitPillState {
+	kind: CommitPillKind;
+	appliedSha: string;
+	plannedSha?: string;
+	applyingSha?: string;
+	remoteHeadSha?: string;
+}
+
+export function commitPillState(
+	sync: Pick<
+		GitSync,
+		| 'applying'
+		| 'applying_commit_sha'
+		| 'last_commit_sha'
+		| 'remote_head_sha'
+		| 'last_status'
+	> | null | undefined,
+	plan?: SyncPlan | null
+): CommitPillState {
+	if (!sync) return { kind: 'applied', appliedSha: '' };
+	const commitSha = (sync.last_commit_sha ?? '').trim();
+	if (sync.applying) {
+		return {
+			kind: 'applying',
+			appliedSha: commitSha,
+			applyingSha: (sync.applying_commit_sha ?? '').trim() || commitSha
+		};
+	}
+	const status = (sync.last_status ?? '').trim().toLowerCase();
+	const plannedSha = (plan?.commit_sha ?? '').trim();
+
+	// Plan and apply persist LastCommitSHA == RemoteHeadSHA == plan commit.
+	// Pending approval and failed plans are not applied yet: surface the
+	// planned commit explicitly and never label it as applied.
+	if (status === 'pending_approval' || status === 'failed') {
+		const pendingSha = plannedSha || commitSha;
+		if (!pendingSha) return { kind: 'applied', appliedSha: '' };
+		const priorApplied =
+			plannedSha && commitSha && plannedSha !== commitSha ? commitSha : '';
+		return {
+			kind: 'planned',
+			appliedSha: priorApplied,
+			plannedSha: pendingSha
+		};
+	}
+
+	if (status === 'succeeded' || status === 'noop') {
+		const remoteHead = (sync.remote_head_sha ?? '').trim();
+		if (commitSha && remoteHead && remoteHead !== commitSha) {
+			return { kind: 'outside_head', appliedSha: commitSha, remoteHeadSha: remoteHead };
+		}
+		return { kind: 'applied', appliedSha: commitSha };
+	}
+
+	// idle / unknown: no pending plan is implied; only surface an applied SHA
+	// when the backend actually recorded one.
+	return { kind: 'applied', appliedSha: commitSha };
 }
 
 export function formatDiffValue(value: unknown, secret = false): string {
@@ -390,16 +632,26 @@ export function evaluateApplyConfirmation(
 	const missingRepoNames = requiredRepoNames.filter(
 		(name) => !confirmedRepoNames.includes(name)
 	);
+	const reasonCodes: ApplyReason[] = [];
 	const reasons: string[] = [];
-	if (!plan) reasons.push('Run a plan before applying.');
-	if (blockedByConflicts) reasons.push('Resolve conflict items before applying.');
+	if (!plan) {
+		reasonCodes.push({ code: 'runPlan' });
+		reasons.push('Run a plan before applying.');
+	}
+	if (blockedByConflicts) {
+		reasonCodes.push({ code: 'conflicts' });
+		reasons.push('Resolve conflict items before applying.');
+	}
 	if (deleteConfirmationRequired && !deleteConfirmed) {
+		reasonCodes.push({ code: 'confirmDeletes' });
 		reasons.push('Confirm delete items before applying.');
 	}
 	if (missingRepoNames.length > 0) {
+		reasonCodes.push({ code: 'missingRepoNames', names: [...missingRepoNames] });
 		reasons.push(`Confirm repository name(s): ${missingRepoNames.join(', ')}.`);
 	}
 	if (unresolvedRepoWarnings) {
+		reasonCodes.push({ code: 'unresolvedRepoWarnings' });
 		reasons.push(
 			'Plan reports repository warnings without matching confirmation items; re-run the plan or resolve the warnings before applying.'
 		);
@@ -419,6 +671,7 @@ export function evaluateApplyConfirmation(
 		confirmedRepoNames,
 		missingRepoNames,
 		unresolvedRepoWarnings,
+		reasonCodes,
 		reasons
 	};
 }
@@ -450,11 +703,18 @@ export function emptySyncForm(): SyncFormValues {
 		scanPaths: '.',
 		authType: 'none',
 		authSecret: '',
+		providerId: '',
 		pollIntervalSec: '0',
 		autoApply: false,
 		autoApplyDeletes: false,
-		enabled: true
+		enabled: true,
+		sopsEnabled: false,
+		webhookEnabled: true
 	};
+}
+
+export function cloneSyncForm(form: SyncFormValues): SyncFormValues {
+	return { ...form };
 }
 
 export function syncToForm(sync: GitSync): SyncFormValues {
@@ -465,16 +725,19 @@ export function syncToForm(sync: GitSync): SyncFormValues {
 		scanPaths: (sync.scan_paths ?? ['.']).join('\n') || '.',
 		authType: sync.auth_type === 'token' ? 'token' : 'none',
 		authSecret: '',
+		providerId: sync.provider_id ?? '',
 		pollIntervalSec: String(sync.poll_interval_sec ?? 0),
 		autoApply: sync.auto_apply,
 		autoApplyDeletes: sync.auto_apply_deletes,
-		enabled: sync.enabled
+		enabled: sync.enabled,
+		sopsEnabled: sync.sops_enabled,
+		webhookEnabled: sync.webhook_enabled
 	};
 }
 
 export function parseScanPaths(raw: string): string[] {
 	const paths = raw
-		.split(/[\n,]+/)
+		.split(/[\s,]+/)
 		.map((entry) => entry.trim())
 		.filter((entry) => entry.length > 0);
 	return paths.length > 0 ? paths : ['.'];
@@ -482,40 +745,210 @@ export function parseScanPaths(raw: string): string[] {
 
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
 
+function hostStartsWithDash(value: string): boolean {
+	let host = value.trim();
+	if (host.startsWith('[')) host = host.slice(1);
+	const closing = host.indexOf(']');
+	if (closing >= 0) host = host.slice(0, closing);
+	return host.startsWith('-');
+}
+
+function isWindowsAbsolutePath(value: string): boolean {
+	if (value.length < 3) return false;
+	const first = value[0];
+	return /[A-Za-z]/.test(first) && value[1] === ':' && (value[2] === '\\' || value[2] === '/');
+}
+
+/** Mirrors the backend Git repo URL validation (https/ssh/git/file/local path). */
+export function validateSyncRepoUrl(raw: string): string | null {
+	const value = raw.trim();
+	if (!value) return 'Repository URL is required.';
+	if (value.startsWith('-')) return 'Repository URL must not start with "-".';
+	if (CONTROL_CHARS.test(value)) return 'Repository URL contains control characters.';
+	if (value.includes('://')) {
+		let parsed: URL;
+		try {
+			parsed = new URL(value);
+		} catch {
+			return 'Repository URL is not a valid URL.';
+		}
+		if (!parsed.protocol) return 'Repository URL must include a scheme.';
+		if (hostStartsWithDash(parsed.host) || hostStartsWithDash(parsed.hostname)) {
+			return 'Repository URL host must not start with "-".';
+		}
+		const scheme = parsed.protocol.replace(/:$/, '').toLowerCase();
+		switch (scheme) {
+			case 'https':
+			case 'git':
+				if (parsed.username || parsed.password) {
+					return 'Repository URL must not embed credentials.';
+				}
+				break;
+			case 'ssh': {
+				const username = parsed.username.trim();
+				if (parsed.password || username.startsWith('-')) {
+					return 'Repository URL must not embed credentials.';
+				}
+				if ((parsed.username || parsed.password) && !username) {
+					return 'Repository URL must not embed credentials.';
+				}
+				break;
+			}
+			case 'file': {
+				if (parsed.username || parsed.password) {
+					return 'Repository URL must not embed credentials.';
+				}
+				if (parsed.host && parsed.host.toLowerCase() !== 'localhost') {
+					return 'File repository URL must not name a remote host.';
+				}
+				if (!parsed.pathname.startsWith('/') || !parsed.pathname.trim()) {
+					return 'File repository URL must use an absolute path.';
+				}
+				return null;
+			}
+			default:
+				return 'Repository URL scheme is not allowed (use https, ssh, git or a local path).';
+		}
+		if (!parsed.hostname) return 'Repository URL must include a host.';
+		return null;
+	}
+	if (value.includes('::')) {
+		return 'Repository URL must not use git remote-helper syntax.';
+	}
+	if (isWindowsAbsolutePath(value)) return null;
+	if (value.includes(':')) {
+		return 'Repository URL must use https, ssh, git or a local filesystem path.';
+	}
+	return null;
+}
+
+export function validateSyncBranch(raw: string): string | null {
+	const branch = raw.trim() || 'main';
+	if (branch.length > 255) return 'Branch is too long.';
+	if (branch.startsWith('-')) return 'Branch must not start with "-".';
+	for (let index = 0; index < branch.length; index += 1) {
+		const code = branch.charCodeAt(index);
+		const char = branch[index];
+		if (code < 0x21 || code === 0x7f) {
+			return 'Branch must not contain whitespace or control characters.';
+		}
+		if ('~^:?*[\\'.includes(char)) {
+			return 'Branch contains characters that are not refspec-safe.';
+		}
+		if (!/[A-Za-z0-9._/-]/.test(char)) {
+			return 'Branch contains characters that are not refspec-safe.';
+		}
+	}
+	if (
+		branch === '@' ||
+		branch.includes('..') ||
+		branch.includes('//') ||
+		branch.startsWith('/') ||
+		branch.endsWith('/') ||
+		branch.endsWith('.') ||
+		branch.endsWith('.lock')
+	) {
+		return 'Branch is not a valid ref name.';
+	}
+	for (const segment of branch.split('/')) {
+		if (
+			!segment ||
+			segment === '.' ||
+			segment === '..' ||
+			segment.startsWith('.') ||
+			segment.endsWith('.lock') ||
+			segment.endsWith('.')
+		) {
+			return 'Branch is not a valid ref name.';
+		}
+	}
+	return null;
+}
+
+export function syncNameConflict(
+	name: string,
+	existingSyncs: Array<Pick<GitSync, 'id' | 'name'>> | null | undefined,
+	selfId?: string | null
+): boolean {
+	const needle = name.trim().toLowerCase();
+	if (!needle) return false;
+	return (existingSyncs ?? []).some(
+		(sync) =>
+			(!selfId || sync.id !== selfId) && (sync.name ?? '').trim().toLowerCase() === needle
+	);
+}
+
 export function validateSyncForm(
 	form: SyncFormValues,
-	mode: 'create' | 'edit'
+	mode: 'create' | 'edit',
+	options: SyncFormValidationOptions = {}
 ): SyncFormValidation {
 	const name = form.name.trim();
-	if (mode === 'create' && !name) return { ok: false, error: 'Sync name is required.' };
-	if (CONTROL_CHARS.test(name)) return { ok: false, error: 'Sync name contains control characters.' };
+	if (!name) return { ok: false, code: 'nameRequired', error: 'Sync name is required.' };
+	if (CONTROL_CHARS.test(name)) {
+		return { ok: false, code: 'nameControl', error: 'Sync name contains control characters.' };
+	}
+	if (syncNameConflict(name, options.existingSyncs, options.selfId)) {
+		return {
+			ok: false,
+			code: 'nameDuplicate',
+			error: `A sync named "${name}" already exists.`
+		};
+	}
 
 	const repoUrl = form.repoUrl.trim();
-	if (!repoUrl) return { ok: false, error: 'Repository URL is required.' };
+	if (!repoUrl) {
+		return { ok: false, code: 'repoUrlRequired', error: 'Repository URL is required.' };
+	}
 	if (CONTROL_CHARS.test(repoUrl)) {
-		return { ok: false, error: 'Repository URL contains control characters.' };
+		return {
+			ok: false,
+			code: 'repoUrlControl',
+			error: 'Repository URL contains control characters.'
+		};
+	}
+	const repoUrlError = validateSyncRepoUrl(repoUrl);
+	if (repoUrlError) {
+		return { ok: false, code: 'repoUrlInvalid', error: repoUrlError };
 	}
 
 	const branch = form.branch.trim() || 'main';
-	if (CONTROL_CHARS.test(branch)) {
-		return { ok: false, error: 'Branch contains control characters.' };
+	const branchError = validateSyncBranch(branch);
+	if (branchError) {
+		return { ok: false, code: 'branchInvalid', error: branchError };
 	}
 
 	const scanPaths = parseScanPaths(form.scanPaths);
 	for (const path of scanPaths) {
 		if (CONTROL_CHARS.test(path)) {
-			return { ok: false, error: 'Scan paths contain control characters.' };
+			return {
+				ok: false,
+				code: 'scanPathControl',
+				error: 'Scan paths contain control characters.'
+			};
 		}
 	}
 
 	const authType: SyncAuthType = form.authType === 'token' ? 'token' : 'none';
-	const authSecret = form.authSecret.trim();
-	if (authType === 'token' && mode === 'create' && !authSecret) {
-		return { ok: false, error: 'Personal access token is required when auth type is token.' };
+	const providerId = authType === 'token' ? form.providerId.trim() : '';
+	const authSecret = authType === 'token' ? form.authSecret.trim() : '';
+	if (
+		authType === 'token' &&
+		!providerId &&
+		!authSecret &&
+		(mode === 'create' || options.hasExistingSecret === false)
+	) {
+		return {
+			ok: false,
+			code: 'tokenRequired',
+			error: 'Personal access token is required when auth type is token.'
+		};
 	}
 
 	const poll = validatePollIntervalSec(form.pollIntervalSec);
-	if (!poll.ok) return { ok: false, error: poll.error };
+	if (!poll.ok) {
+		return { ok: false, code: 'pollInvalid', error: poll.error };
+	}
 
 	return {
 		ok: true,
@@ -526,10 +959,13 @@ export function validateSyncForm(
 			scanPaths,
 			authType,
 			authSecret,
+			providerId,
 			pollIntervalSec: poll.value,
 			autoApply: form.autoApply,
 			autoApplyDeletes: form.autoApplyDeletes,
-			enabled: form.enabled
+			enabled: form.enabled,
+			sopsEnabled: form.sopsEnabled,
+			webhookEnabled: form.webhookEnabled
 		}
 	};
 }
@@ -544,11 +980,16 @@ export function toCreateGitSyncRequest(form: SyncFormValues): CreateGitSyncReque
 		branch: values.branch,
 		scan_paths: values.scanPaths,
 		auth_type: values.authType,
-		...(values.authType === 'token' ? { auth_secret: values.authSecret } : {}),
+		...(values.authType === 'token' && values.authSecret !== ''
+			? { auth_secret: values.authSecret }
+			: {}),
+		...(values.providerId !== '' ? { provider_id: values.providerId } : {}),
 		poll_interval_sec: values.pollIntervalSec,
 		auto_apply: values.autoApply,
 		auto_apply_deletes: values.autoApplyDeletes,
-		enabled: values.enabled
+		enabled: values.enabled,
+		sops_enabled: values.sopsEnabled,
+		webhook_enabled: values.webhookEnabled
 	};
 }
 
@@ -561,14 +1002,39 @@ export function toUpdateGitSyncRequest(form: SyncFormValues): UpdateGitSyncReque
 		branch: values.branch,
 		scan_paths: values.scanPaths,
 		auth_type: values.authType,
+		provider_id: values.providerId,
 		...(values.authType === 'token' && values.authSecret !== ''
 			? { auth_secret: values.authSecret }
 			: {}),
 		poll_interval_sec: values.pollIntervalSec,
 		auto_apply: values.autoApply,
 		auto_apply_deletes: values.autoApplyDeletes,
-		enabled: values.enabled
+		enabled: values.enabled,
+		sops_enabled: values.sopsEnabled,
+		webhook_enabled: values.webhookEnabled
 	};
+}
+
+export function syncFormValuesEqual(left: SyncFormValues, right: SyncFormValues): boolean {
+	return (
+		left.name === right.name &&
+		left.repoUrl === right.repoUrl &&
+		left.branch === right.branch &&
+		left.scanPaths === right.scanPaths &&
+		left.authType === right.authType &&
+		left.authSecret === right.authSecret &&
+		left.providerId === right.providerId &&
+		left.pollIntervalSec === right.pollIntervalSec &&
+		left.autoApply === right.autoApply &&
+		left.autoApplyDeletes === right.autoApplyDeletes &&
+		left.enabled === right.enabled &&
+		left.sopsEnabled === right.sopsEnabled &&
+		left.webhookEnabled === right.webhookEnabled
+	);
+}
+
+export function isSyncFormDirty(form: SyncFormValues, initial: SyncFormValues): boolean {
+	return !syncFormValuesEqual(form, initial);
 }
 
 /** Defensive sanitization: one-time webhook secrets must never stay in state. */
@@ -591,7 +1057,7 @@ export function lastPlanFromSync(sync: GitSync | null | undefined): SyncPlan | n
 export function shortCommitSha(sha: string | null | undefined): string {
 	const trimmed = (sha ?? '').trim();
 	if (!trimmed) return '—';
-	return trimmed.length > 8 ? trimmed.slice(0, 8) : trimmed;
+	return trimmed.length > 7 ? trimmed.slice(0, 7) : trimmed;
 }
 
 export function formatSyncTimestamp(value: string | null | undefined, now?: Date): string {
@@ -622,6 +1088,45 @@ export function formatAuditDetail(detail: Record<string, unknown> | null | undef
 		}
 	}
 	return parts.length > 0 ? parts.join(' · ') : '—';
+}
+
+export function auditCommitSha(audit: AuditLog | null | undefined): string {
+	const detail = audit?.detail;
+	if (!detail || typeof detail !== 'object') return '';
+	for (const key of ['commit_sha', 'sha', 'commit']) {
+		const value = (detail as Record<string, unknown>)[key];
+		if (typeof value === 'string' && value.trim()) return value.trim();
+	}
+	return '';
+}
+
+export function auditCounts(audit: AuditLog | null | undefined): Partial<PlanCounts> {
+	const detail = audit?.detail;
+	if (!detail || typeof detail !== 'object') return {};
+	const raw = (detail as Record<string, unknown>).counts;
+	if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+	const source = raw as Record<string, unknown>;
+	const result: Partial<PlanCounts> = {};
+	for (const key of ['create', 'update', 'delete', 'conflict', 'warning', 'unchanged'] as const) {
+		const value = source[key];
+		if (typeof value === 'number' && Number.isFinite(value)) result[key] = value;
+	}
+	return result;
+}
+
+export function auditCountsSummary(audit: AuditLog | null | undefined): string {
+	const counts = auditCounts(audit);
+	const entries = [
+		['create', counts.create],
+		['update', counts.update],
+		['delete', counts.delete],
+		['conflict', counts.conflict],
+		['warning', counts.warning]
+	] as const;
+	const parts = entries
+		.filter(([, value]) => typeof value === 'number' && value > 0)
+		.map(([key, value]) => `${key[0].toUpperCase()}${key.slice(1)} ${value}`);
+	return parts.length > 0 ? parts.join(' · ') : '';
 }
 
 function sortSyncs(syncs: GitSync[]): GitSync[] {
@@ -749,11 +1254,32 @@ export async function updateSync(
 	}
 }
 
-export async function deleteSync(
+export async function patchSync(
+	state: SyncsState,
+	api: SyncsApi,
+	id: string,
+	input: UpdateGitSyncRequest
+): Promise<GitSync | null> {
+	state.mutating = true;
+	state.error = null;
+	state.notice = null;
+	try {
+		const sync = sanitizeSync(await api.updateSync(id, input));
+		state.syncs = sortSyncs(state.syncs.map((item) => (item.id === id ? sync : item)));
+		return sync;
+	} catch (error) {
+		state.error = describeError(error);
+		return null;
+	} finally {
+		state.mutating = false;
+	}
+}
+
+export async function deleteSyncOutcome(
 	state: SyncsState,
 	api: SyncsApi,
 	id: string
-): Promise<boolean> {
+): Promise<SyncDeleteOutcome> {
 	invalidateAllLoads(state);
 	state.mutating = true;
 	state.error = null;
@@ -773,13 +1299,29 @@ export async function deleteSync(
 			state.auditsSyncId = null;
 		}
 		state.notice = `Sync ${removed?.name ?? id} deleted.`;
-		return true;
+		return { ok: true, conflict: false };
 	} catch (error) {
-		state.error = describeError(error);
-		return false;
+		const message = describeError(error);
+		const status = errorStatus(error);
+		state.error = message;
+		return {
+			ok: false,
+			error: message,
+			status: status ?? undefined,
+			conflict: status === 409
+		};
 	} finally {
 		state.mutating = false;
 	}
+}
+
+export async function deleteSync(
+	state: SyncsState,
+	api: SyncsApi,
+	id: string
+): Promise<boolean> {
+	const outcome = await deleteSyncOutcome(state, api, id);
+	return outcome.ok;
 }
 
 export async function planSync(

@@ -15,7 +15,6 @@
 	import * as Card from '$lib/components/ui/card';
 	import * as Tooltip from '$lib/components/ui/tooltip';
 	import { Skeleton } from '$lib/components/ui/skeleton';
-	import DetachConfirmDialog from '$lib/components/DetachConfirmDialog.svelte';
 	import EntityYamlDialog from '$lib/components/EntityYamlDialog.svelte';
 	import ManagedByBadge from '$lib/components/ManagedByBadge.svelte';
 	import { copyTextToClipboard } from '$lib/components/clipboard';
@@ -31,18 +30,12 @@
 		type SourceBackupRef
 	} from '$lib/sources/flow';
 	import { canonicalTreePath, type FileTreeEntry } from '$lib/components/file-tree';
-	import { createSyncsApi } from '$lib/syncs/client';
-	import {
-		describeError as describeSyncError,
-		gitManagedTitle,
-		isGitManaged
-	} from '$lib/syncs/flow';
+	import { gitManagedTitle, isGitManaged } from '$lib/syncs/flow';
 	import { tokenizeYamlLine, yamlTokenClass } from '$lib/backups/v3/yaml';
 	import DeleteSourceDialog from '../DeleteSourceDialog.svelte';
 	import SourceTree from '../SourceTree.svelte';
 
 	const api = createSourcesApi();
-	const syncClient = createSyncsApi();
 	const sourceId = $derived(page.params.id ?? '');
 
 	let loading = $state(true);
@@ -59,9 +52,6 @@
 
 	let yamlOpen = $state(false);
 	let yamlMode = $state<'view' | 'edit'>('view');
-	let detachOpen = $state(false);
-	let detachBusy = $state(false);
-	let detachError = $state<string | null>(null);
 	let deleteOpen = $state(false);
 	let deleteBusy = $state(false);
 	let deleteError = $state<string | null>(null);
@@ -197,27 +187,6 @@
 		yamlOpen = true;
 	}
 
-	function requestDetach(): void {
-		detachError = null;
-		detachOpen = true;
-	}
-
-	async function confirmDetach(): Promise<void> {
-		if (!source) return;
-		detachBusy = true;
-		detachError = null;
-		try {
-			await syncClient.detachSource(source.id);
-			toast.success(i18n.t('sources.toast.detached', { name: source.name }));
-			detachOpen = false;
-			await load();
-		} catch (caught) {
-			detachError = describeSyncError(caught);
-		} finally {
-			detachBusy = false;
-		}
-	}
-
 	function requestDelete(): void {
 		deleteError = null;
 		deleteOpen = true;
@@ -337,11 +306,6 @@
 					<SlidersHorizontalIcon class="size-3.5" aria-hidden="true" />
 					{i18n.t('sources.detail.config')}
 				</Button>
-				{#if source.managed_by !== 'ui'}
-					<Button variant="secondary" size="sm" onclick={requestDetach}>
-						{i18n.t('sources.detail.detach')}
-					</Button>
-				{/if}
 				{#if !gitops}
 					<Tooltip.Root>
 						<Tooltip.Trigger>
@@ -512,16 +476,6 @@
 		entityId={source.id}
 		entityName={source.name}
 		onSaved={load}
-	/>
-
-	<DetachConfirmDialog
-		bind:open={detachOpen}
-		entityKind="source"
-		entityName={source.name}
-		managedBy={source.managed_by}
-		busy={detachBusy}
-		error={detachError}
-		onConfirm={confirmDetach}
 	/>
 
 	<DeleteSourceDialog
