@@ -126,16 +126,6 @@ async function expectTerminalRunView(
 	await expect(page.locator('button:not([disabled])', { hasText: 'Cancel run' })).toHaveCount(0);
 }
 
-function treeRow(page: import('@playwright/test').Page, name: string) {
-	return page.getByRole('row').filter({ has: page.getByRole('button', { name, exact: true }) }).first();
-}
-
-async function expandTreeFolder(page: import('@playwright/test').Page, name: string): Promise<void> {
-	const expand = page.getByRole('button', { name: `Expand ${name}`, exact: true }).first();
-	await expect(expand).toBeVisible();
-	await expand.click();
-}
-
 test.describe.serial('Drey golden paths', () => {
 	test('Path 1: owner cookie login and real overview stats', async ({ page, server }) => {
 		await login(page, server);
@@ -161,51 +151,56 @@ test.describe.serial('Drey golden paths', () => {
 		const defaultRepoDir = state.default_repo_dir ?? path.join(server.dataDir, 'restic-repos');
 
 		await page.goto(`${server.baseURL}/repositories`);
-		await page.getByRole('button', { name: 'Add repository' }).first().click();
-		const dialog = page.getByRole('dialog');
-		await expect(dialog).toBeVisible();
-		await expect(dialog.getByRole('button', { name: /validate path/i })).toHaveCount(0);
-		await dialog.locator('#repository-name').fill(repoName);
+		await expect(page.getByRole('heading', { name: 'Repositories', level: 1 })).toBeVisible();
+		await page.getByRole('button', { name: 'New repository', exact: true }).first().click();
+		await expect(page).toHaveURL(/\/repositories\/new$/);
+		await expect(page.getByRole('heading', { name: 'New repository', level: 1 })).toBeVisible();
+		await expect(page.getByRole('button', { name: /validate path/i })).toHaveCount(0);
+		await page.locator('#repo-name-inp').fill(repoName);
 
-		const location = dialog.locator('#repository-location');
+		const location = page.locator('#repo-location-inp');
 		await expect(location).toBeDisabled();
-		await expect(location).toHaveClass(/bg-slate-100/);
-		await expect(location).toHaveClass(/cursor-not-allowed/);
-		await expect(location).toHaveClass(/select-none/);
 		await expect(location).toHaveValue(`${defaultRepoDir}/${repoName}`);
-		const customPath = dialog.getByRole('checkbox');
-		await customPath.check();
+		const customPath = page.locator('#repo-custom-path');
+		await customPath.click();
 		await expect(location).toBeEnabled();
-		await customPath.uncheck();
+		await customPath.click();
 		await expect(location).toBeDisabled();
 		await expect(location).toHaveValue(`${defaultRepoDir}/${repoName}`);
 
-		await dialog.getByRole('button', { name: 'Generate strong password' }).click();
-		const password = dialog.locator('#repository-password');
+		await page.getByRole('button', { name: 'Generate 20-char password' }).click();
+		const password = page.locator('#repo-password');
 		await expect(password).toHaveAttribute('type', 'text');
 		await expect(password).not.toHaveValue('');
 		expect((await password.inputValue()).length).toBeGreaterThanOrEqual(16);
 
-		await dialog.getByRole('button', { name: 'Create repository' }).click();
-		await expect(dialog).toBeHidden();
-		await expect(page.getByRole('heading', { name: repoName, level: 2 })).toBeVisible();
+		const createRepoPromise = page.waitForResponse(
+			(response) => response.request().method() === 'POST' && response.url().endsWith('/api/v1/repos')
+		);
+		await page.getByRole('button', { name: 'Create repository', exact: true }).click();
+		const createRepoResponse = await createRepoPromise;
+		expect(createRepoResponse.status()).toBe(201);
+		await expect(page).toHaveURL(/\/repositories\/[^/]+$/);
+		await expect(page.getByRole('heading', { name: repoName, level: 1 })).toBeVisible();
 
 		// Attach mode auto-validates inline on debounce and blur without a validate button.
-		await page.getByRole('button', { name: 'Add repository' }).first().click();
-		const attachDialog = page.getByRole('dialog');
-		await expect(attachDialog).toBeVisible();
-		await expect(attachDialog.getByRole('button', { name: /validate path/i })).toHaveCount(0);
-		await attachDialog.locator('#repository-origin').selectOption('attach');
-		const attachLocation = attachDialog.locator('#repository-location');
+		await page.goto(`${server.baseURL}/repositories/new`);
+		await expect(page.getByRole('heading', { name: 'New repository', level: 1 })).toBeVisible();
+		await expect(page.getByRole('button', { name: /validate path/i })).toHaveCount(0);
+		await page.getByRole('button', { name: /Attach existing repository/ }).click();
+		const attachLocation = page.locator('#repo-location-inp');
 		await expect(attachLocation).toBeEnabled();
 		await attachLocation.fill(`${defaultRepoDir}/${repoName}`);
-		await expect(attachDialog.getByText(/existing restic repository/i)).toBeVisible({ timeout: 10_000 });
-		await expect(attachDialog.locator('#repository-name')).toHaveValue(repoName);
+		await expect(page.getByText(/path is an existing restic repository/i)).toBeVisible({ timeout: 10_000 });
+		await expect(page.locator('#repo-name-inp')).toHaveValue(repoName);
 		await attachLocation.fill(path.join(server.tempDir, 'missing-attach-path'));
 		await attachLocation.blur();
-		await expect(attachDialog.getByText(/path does not exist/i)).toBeVisible({ timeout: 10_000 });
-		await attachDialog.getByRole('button', { name: 'Close' }).first().click();
-		await expect(attachDialog).toBeHidden();
+		await expect(page.getByText(/path does not exist/i)).toBeVisible({ timeout: 10_000 });
+		await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+		const attachLeaveDialog = page.locator('[data-slot="alert-dialog-content"]');
+		await expect(attachLeaveDialog).toBeVisible();
+		await attachLeaveDialog.getByRole('button', { name: 'Discard & leave', exact: true }).click();
+		await expect(page).toHaveURL(/\/repositories$/);
 
 		const { data: reposAfterCreate } = await apiRequest<{ repositories: { id: string; name: string }[] }>(
 			server,
@@ -224,52 +219,52 @@ test.describe.serial('Drey golden paths', () => {
 		// Path 2a: create a Source through the /sources FileTree picker backed by
 		// GET /api/v1/fs/tree (rooted at the fixture's DREY_BROWSE_ROOTS temp dir).
 		await page.goto(`${server.baseURL}/sources`);
-		await page.getByRole('button', { name: 'Add source' }).first().click();
-		const sourceDialog = page.getByRole('dialog');
-		await expect(sourceDialog).toBeVisible();
-		await sourceDialog.locator('#source-name').fill(sourceName);
-		await expect(sourceDialog.getByRole('row').filter({ hasText: sourceDir })).toBeVisible();
-		const expandSource = sourceDialog.getByRole('button', { name: 'Expand source', exact: true });
-		await expect(expandSource).toBeVisible();
-		await expandSource.click();
-		await expect(sourceDialog.getByRole('row').filter({ hasText: 'nested' }).first()).toBeVisible();
+		await expect(page.getByRole('heading', { name: 'Sources', level: 1 })).toBeVisible();
+		await page.getByRole('button', { name: 'New source', exact: true }).first().click();
+		await expect(page).toHaveURL(/\/sources\/new$/);
+		await expect(page.getByRole('heading', { name: 'New source', level: 1 })).toBeVisible();
+		await page.locator('#source-name').fill(sourceName);
+		const sourceRow = page.locator(`[data-tree-row="${sourceDir}"]`);
+		await expect(sourceRow).toBeVisible();
+		await sourceRow.getByRole('button', { name: 'Expand', exact: true }).click();
+		await expect(page.locator(`[data-tree-row="${path.join(sourceDir, 'nested')}"]`)).toBeVisible();
 
-		// M3.8 Source FileTree: selecting a parent stores only the parent path,
-		// children render checked, and unchecking a child splits the parent into
-		// the remaining sibling paths while leaving the parent indeterminate.
-		const selectedPathsList = sourceDialog.getByLabel('Selected source paths');
-		const sourceCheckbox = sourceDialog.getByRole('checkbox', { name: 'Select source', exact: true });
-		const alphaCheckbox = sourceDialog.getByRole('checkbox', { name: 'Select alpha.txt', exact: true });
-		const nestedCheckbox = sourceDialog.getByRole('checkbox', { name: 'Select nested', exact: true });
+		// Selecting a parent stores only the parent path, children render checked,
+		// and unchecking a child splits the parent into the remaining sibling paths.
+		const sourceCheckbox = page.getByRole('checkbox', { name: 'Select source', exact: true });
+		const alphaCheckbox = page.getByRole('checkbox', { name: 'Select alpha.txt', exact: true });
+		const nestedCheckbox = page.getByRole('checkbox', { name: 'Select nested', exact: true });
 		await sourceCheckbox.check();
-		await expect(selectedPathsList.locator('li')).toHaveCount(1);
-		await expect(selectedPathsList.locator('li')).toHaveText(sourceDir);
+		await expect(page.getByText('Selected Paths (1)', { exact: true })).toBeVisible();
+		await expect(page.getByRole('button', { name: `Remove ${sourceDir}`, exact: true })).toBeVisible();
 		await expect(alphaCheckbox).toBeChecked();
 		await expect(nestedCheckbox).toBeChecked();
 		await alphaCheckbox.uncheck();
-		await expect(selectedPathsList.locator('li')).toHaveCount(1);
-		await expect(selectedPathsList.locator('li')).toHaveText(path.join(sourceDir, 'nested'));
+		const remainingPath = path.join(sourceDir, 'nested');
+		await expect(page.getByText('Selected Paths (1)', { exact: true })).toBeVisible();
+		await expect(page.getByRole('button', { name: `Remove ${remainingPath}`, exact: true })).toBeVisible();
 		await expect(sourceCheckbox).toHaveAttribute('aria-checked', 'mixed');
 		await expect(alphaCheckbox).not.toBeChecked();
 		await expect(nestedCheckbox).toBeChecked();
 		await sourceCheckbox.click();
-		await expect(selectedPathsList.locator('li')).toHaveCount(1);
-		await expect(selectedPathsList.locator('li')).toHaveText(sourceDir);
+		await expect(page.getByRole('button', { name: `Remove ${sourceDir}`, exact: true })).toBeVisible();
 		await expect(sourceCheckbox).toBeChecked();
 		await expect(alphaCheckbox).toBeChecked();
 
 		const createdSourcePromise = page.waitForResponse(
 			(response) => response.request().method() === 'POST' && response.url().endsWith('/api/v1/sources')
 		);
-		await sourceDialog.getByRole('button', { name: 'Create source' }).click();
+		await page.getByRole('button', { name: 'Create source', exact: true }).click();
 		const createdSourceResponse = await createdSourcePromise;
 		expect(createdSourceResponse.status()).toBe(201);
 		const createdSource = (await createdSourceResponse.json()) as { id: string; name: string };
-		await expect(sourceDialog).toBeHidden();
-		const sourceListItem = page.locator('ul li button').filter({ hasText: sourceName }).first();
-		await expect(sourceListItem).toBeVisible();
-		await expect(sourceListItem).toContainText('1 path');
-		await expect(sourceListItem).toContainText(sourceDir);
+		await expect(page).toHaveURL(new RegExp(`/sources/${createdSource.id}$`));
+		await expect(page.getByRole('heading', { name: sourceName, level: 1 })).toBeVisible();
+		await page.goto(`${server.baseURL}/sources`);
+		const sourceRowItem = page.getByRole('row').filter({ hasText: sourceName }).first();
+		await expect(sourceRowItem).toBeVisible();
+		await expect(sourceRowItem).toContainText(sourceDir);
+		await expect(sourceRowItem).toContainText('No rules');
 
 		// Path 2b: New Backup editor binds to the created Source and defaults.
 		await page.goto(`${server.baseURL}/backups`);
@@ -321,7 +316,7 @@ test.describe.serial('Drey golden paths', () => {
 			.toBeGreaterThan(0);
 	});
 
-	test('Path 3: descending snapshots, latest badge, expandable tree, breadcrumb and zip download', async ({
+	test('Path 3: descending snapshots, single-level tree, breadcrumb and zip download', async ({
 		page,
 		server
 	}) => {
@@ -348,52 +343,61 @@ test.describe.serial('Drey golden paths', () => {
 		expect(snapshotList.snapshots.length).toBeGreaterThanOrEqual(2);
 
 		await page.goto(`${server.baseURL}/snapshots`);
-		const snapshotRow = page.locator('table').first().locator('tbody tr').first();
+		await expect(page.getByRole('heading', { name: 'Snapshots', level: 1 })).toBeVisible();
+		const rows = page.locator('table').first().locator('tbody tr');
+		const snapshotRow = rows.first();
 		await expect(snapshotRow).toBeVisible();
 		const newest = snapshotList.snapshots[0];
+		const secondNewest = snapshotList.snapshots[1];
 		await expect(snapshotRow).toContainText(newest.short_id ?? newest.id.slice(0, 8));
-		await expect(snapshotRow.getByText('latest', { exact: true })).toBeVisible();
-		const rows = page.locator('table').first().locator('tbody tr');
-		const firstTime = Date.parse((await rows.nth(0).locator('td').nth(1).innerText()).trim());
-		const secondTime = Date.parse((await rows.nth(1).locator('td').nth(1).innerText()).trim());
-		if (!Number.isNaN(firstTime) && !Number.isNaN(secondTime)) {
-			expect(firstTime).toBeGreaterThanOrEqual(secondTime);
-		}
+		await expect(rows.nth(1)).toContainText(secondNewest.short_id ?? secondNewest.id.slice(0, 8));
+		await expect(page.getByText(/Page 1 of 1 · 2 snapshots/)).toBeVisible();
 
-		await page.locator('table').first().locator('tbody tr').first().getByRole('button', { name: 'Browse' }).click();
-		await expect(page.getByRole('heading', { name: 'File tree', level: 2 })).toBeVisible();
-
-		// M3.8 Snapshots Compact Folders: a single-subdirectory chain with no
-		// files renders as one compacted folder node instead of one row per level.
-		const compactedSourceName = sourceSegments.join('/');
-		expect(sourceSegments.length).toBeGreaterThanOrEqual(2);
+		await snapshotRow.click();
+		await expect(page).toHaveURL(/\/snapshots\/[^/]+\/[^/]+$/);
 		await expect(
-			page.getByRole('button', { name: `Expand ${compactedSourceName}`, exact: true })
+			page.getByRole('heading', {
+				name: `#${newest.short_id ?? newest.id.slice(0, 8)}`,
+				level: 1
+			})
 		).toBeVisible();
-		await expect(
-			page.getByRole('button', { name: `Expand ${sourceSegments[0]}`, exact: true })
-		).toHaveCount(0);
-		const compactedSourceRow = treeRow(page, compactedSourceName);
-		await expect(compactedSourceRow).toBeVisible();
-		await expandTreeFolder(page, compactedSourceName);
+
+		// Single-level directory navigation follows the full source path one
+		// folder at a time instead of compacting chains.
+		expect(sourceSegments.length).toBeGreaterThanOrEqual(2);
+		for (const segment of sourceSegments) {
+			const dirRow = page
+				.getByRole('row')
+				.filter({ has: page.getByText(`${segment}/`, { exact: true }) })
+				.first();
+			await expect(dirRow).toBeVisible();
+			await dirRow.click();
+		}
 		await expect(page.getByRole('row').filter({ hasText: 'alpha.txt' }).first()).toBeVisible();
-		await expandTreeFolder(page, 'nested');
-		const nestedRow = treeRow(page, 'nested');
+		const nestedRow = page
+			.getByRole('row')
+			.filter({ has: page.getByText('nested/', { exact: true }) })
+			.first();
+		await expect(nestedRow).toBeVisible();
+		await expect(nestedRow.locator('td').nth(1)).toHaveText('—');
 		const [download] = await Promise.all([
 			page.waitForEvent('download'),
-			nestedRow.getByRole('button', { name: 'Download .zip' }).click()
+			nestedRow.getByRole('button', { name: 'Download nested as .zip' }).click()
 		]);
 		expect(download.suggestedFilename()).toMatch(/\.zip$/);
 		const archivePath = path.join(server.tempDir, 'nested-download.zip');
 		await download.saveAs(archivePath);
 		expect((await fs.stat(archivePath)).size).toBeGreaterThan(0);
 
-		const sourceRow = treeRow(page, compactedSourceName);
-		await sourceRow.getByRole('button', { name: 'Open', exact: true }).click();
 		const breadcrumb = page.getByRole('navigation', { name: 'Snapshot path breadcrumb' });
-		await expect(breadcrumb.getByRole('button', { name: 'source', exact: true })).toBeVisible();
-		await page.getByRole('button', { name: 'Up one level' }).click();
-		await expect(breadcrumb.getByRole('button', { name: 'source', exact: true })).toHaveCount(0);
+		await expect(breadcrumb.getByText('source', { exact: true })).toBeVisible();
+		const parentRow = page.getByRole('row').filter({ hasText: '..' }).first();
+		await expect(parentRow).toBeVisible();
+		await parentRow.click();
+		await expect(breadcrumb.getByText('source', { exact: true })).toHaveCount(0);
+		await expect(
+			page.getByRole('row').filter({ has: page.getByText('source/', { exact: true }) }).first()
+		).toBeVisible();
 	});
 
 	test('Path 4: hook defaults, adjacent test button, job run warnings', async ({ page, server }) => {

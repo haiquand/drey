@@ -47,6 +47,7 @@ import {
 	type ValidateRepositoryPathResponse
 } from '../src/lib/repositories/flow';
 import { createRepositoriesApi } from '../src/lib/repositories/client';
+import { createMockRepositoriesApi } from '../src/lib/repositories/mock';
 import { copyTextToClipboard } from '../src/lib/components/clipboard';
 
 const CREATED_AT = '2026-01-02T03:04:05Z';
@@ -423,7 +424,7 @@ describe('repository draft validation', () => {
 
 describe('Mock Repositories client', () => {
 	it('lists repositories instantly with defaults and never plaintext passwords', async () => {
-		const api = createRepositoriesApi();
+		const api = createMockRepositoriesApi();
 		const list = await api.listRepositories();
 		expect(list.map((repo) => repo.name)).toContain('local-vault');
 		expect(list.every((repo) => repo.password === '***')).toBe(true);
@@ -435,7 +436,7 @@ describe('Mock Repositories client', () => {
 	});
 
 	it('creates, validates, updates and enforces local location lock and 409 delete conflicts', async () => {
-		const api = createRepositoriesApi();
+		const api = createMockRepositoriesApi();
 		const missing = await api.validatePath({ path: '/srv/empty-restic', origin: 'init', type: 'local' });
 		expect(missing.state).toBe('restic_repository');
 		expect(missing.valid_for_attach).toBe(true);
@@ -468,7 +469,7 @@ describe('Mock Repositories client', () => {
 	});
 
 	it('manages append-only tokens with drey_rp_••••xxxx masks and one-time plaintext', async () => {
-		const api = createRepositoriesApi();
+		const api = createMockRepositoriesApi();
 		const before = await api.listTokens('repo-local-vault');
 		expect(before.every((item) => item.append_only)).toBe(true);
 		expect(before[0].masked).toMatch(/^drey_rp_••••[A-Za-z0-9]{4}$/);
@@ -491,7 +492,7 @@ describe('Mock Repositories client', () => {
 	});
 
 	it('checks integrity, unlocks and appends maintenance logs', async () => {
-		const api = createRepositoriesApi();
+		const api = createMockRepositoriesApi();
 		const before = await api.getMaintenanceLog('repo-local-vault');
 		expect(before.available).toBe(true);
 		expect(before.content).toContain('restic unlock');
@@ -514,7 +515,7 @@ describe('Mock Repositories client', () => {
 	});
 
 	it('updates repository reactive state without storing secrets', async () => {
-		const api = createRepositoriesApi();
+		const api = createMockRepositoriesApi();
 		const state = createRepositoriesState();
 		await loadRepositories(state, api);
 		expect(state.loading).toBe(false);

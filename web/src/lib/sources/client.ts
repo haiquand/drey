@@ -5,7 +5,7 @@
  * replaces only this factory body with the real OpenAPI adapter returning the
  * same `SourcesApi` interface; pages and components stay untouched.
  */
-import { createMockSourcesApi } from './mock';
+import { createOpenApiSourcesApi } from './real';
 import type { SourcesApi } from './flow';
 
 export type {
@@ -22,6 +22,5 @@ export type {
 } from './flow';
 
 export function createSourcesApi(): SourcesApi {
-	// Wave 2 integration point: return createOpenApiSourcesApi() here.
-	return createMockSourcesApi();
+	return createOpenApiSourcesApi();
 }
