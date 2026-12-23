@@ -249,19 +249,23 @@ func (e *Engine) finalizeQueuedRefreshLoop(syncID string) {
 
 // runQueuedWebhookRefresh runs one coalesced Refresh/plan (and auto-apply when
 // configured) for the latest queued commit after an apply converges. Webhooks
-// that race with the handoff are folded into this batch. If an apply started
-// by this worker itself converges with new queued webhooks, the worker loops
-// once more so that follow-up is never silently dropped.
+// accepted before an iteration starts are covered by that iteration's pull.
+// Webhooks accepted while the iteration is in flight are never wiped: when the
+// refresh has no auto-apply (or an auto-apply queued new work) the worker
+// loops for another coalesced refresh; when auto-apply is enabled the apply
+// itself re-pulls the latest commit and covers webhooks queued before it began.
 func (e *Engine) runQueuedWebhookRefresh(syncID string) {
 	defer e.refreshWG.Done()
 	for {
-		// Consume the queued batch for this refresh iteration; webhooks
-		// arriving while this iteration is in flight are coalesced into it.
+		// Consume the batch collected before this refresh iteration. Webhooks
+		// arriving after this point increment queued again and are evaluated
+		// once this iteration's Plan/Apply completes.
 		e.applies.mu.Lock()
 		state := e.applies.ensureLocked(syncID)
 		state.queued = 0
 		state.requeue = false
 		e.applies.mu.Unlock()
+
 		ctx, cancel := e.workerContext()
 		_, planErr := e.PlanWithRequest(ctx, PlanRequest{
 			SyncID:  syncID,
@@ -273,15 +277,7 @@ func (e *Engine) runQueuedWebhookRefresh(syncID string) {
 			e.finalizeQueuedRefreshLoop(syncID)
 			return
 		}
-		// Clear webhooks accepted while the plan was running so only webhooks
-		// arriving during the worker's own apply trigger another iteration.
-		e.applies.mu.Lock()
-		state = e.applies.ensureLocked(syncID)
-		state.queued = 0
-		state.requeue = false
-		e.applies.mu.Unlock()
 
-		requeue := false
 		cfg, cfgErr := e.store.GetGitSyncByID(ctx, syncID)
 		if cfgErr == nil && cfg != nil && cfg.AutoApply {
 			for {
@@ -307,18 +303,24 @@ func (e *Engine) runQueuedWebhookRefresh(syncID string) {
 				}
 				break
 			}
-			e.applies.mu.Lock()
-			state = e.applies.ensureLocked(syncID)
-			requeue = state.requeue
-			state.requeue = false
-			state.queued = 0
-			e.applies.mu.Unlock()
 		}
+		iterationCtxErr := ctx.Err()
 		cancel()
-		if requeue && !e.lifecycleIsClosed() {
+
+		closed := e.lifecycleIsClosed()
+		e.applies.mu.Lock()
+		state = e.applies.ensureLocked(syncID)
+		pending := state.queued > 0 || state.requeue
+		if pending && !closed && iterationCtxErr == nil {
+			// Leave queued/requeue intact; the next iteration clears and
+			// consumes them atomically at its start.
+			e.applies.mu.Unlock()
 			continue
 		}
-		e.finalizeQueuedRefreshLoop(syncID)
+		state.refreshRunning = false
+		state.requeue = false
+		state.queued = 0
+		e.applies.mu.Unlock()
 		return
 	}
 }

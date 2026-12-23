@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/haiquand/drey/internal/core"
+	"github.com/haiquand/drey/internal/core/declarative"
 	"github.com/haiquand/drey/internal/gitops/git"
 	"github.com/haiquand/drey/internal/gitops/sops"
 	"github.com/haiquand/drey/internal/store"
@@ -481,5 +482,216 @@ func TestQueuedRefreshWorkerStopsOnEngineClose(t *testing.T) {
 	}
 	if applying, _ := engine.Applying(cfg.ID); applying {
 		t.Fatal("applying remained true after Close")
+	}
+}
+
+func TestPlanSanitizesDeclarativeHookURLTokens(t *testing.T) {
+	env := newSyncEnv(t)
+	const token = "declarative-hook-url-token-2026"
+	bundle := fmt.Sprintf(`version: 1
+hooks:
+  - name: declarative-alert
+    enabled: true
+    http:
+      url: "https://hooks.example.com/secret-path/%s?key=%s"
+      method: POST
+      secret: "declarative-hook-secret"
+`, token, token)
+	env.gitRepo.commit(t, map[string]string{"bundle.yaml": bundle})
+	cfg := env.createSync("prod", nil)
+	engine := env.newEngine()
+	t.Cleanup(func() { _ = engine.Close() })
+	plan, err := engine.Plan(env.ctx, cfg.ID)
+	if err != nil {
+		t.Fatalf("Plan() error = %v", err)
+	}
+	rawPlan, _ := json.Marshal(plan)
+	stored, err := env.st.GetGitSyncByID(env.ctx, cfg.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	haystack := string(rawPlan) + "\n" + string(stored.LastPlan) + "\n" + plan.AggregatedYAML
+	for _, forbidden := range []string{token, "/secret-path/", "?key="} {
+		if strings.Contains(haystack, forbidden) {
+			t.Fatalf("declarative hook plan leaked URL content %q:\n%s", forbidden, haystack)
+		}
+	}
+	hookItem := findPlanItem(t, plan, string(declarative.EntityHooks), "declarative-alert")
+	var urlField, methodField *FieldDiff
+	for i := range hookItem.Fields {
+		switch hookItem.Fields[i].Field {
+		case "http.url":
+			urlField = &hookItem.Fields[i]
+		case "http.method":
+			methodField = &hookItem.Fields[i]
+		}
+	}
+	if urlField == nil || urlField.Secret || urlField.New != "https://hooks.example.com" {
+		t.Fatalf("hook http.url field = %+v, want sanitized host-level value", urlField)
+	}
+	if methodField == nil || methodField.New != "POST" {
+		t.Fatalf("hook http.method field = %+v, want readable POST", methodField)
+	}
+	if strings.Contains(string(rawPlan), "declarative-hook-secret") {
+		t.Fatal("plan JSON leaked declarative hook secret")
+	}
+}
+
+type afterPullBlockingPuller struct {
+	base      Puller
+	mu        sync.Mutex
+	calls     int
+	blockCall int
+	entered   chan struct{}
+	release   chan struct{}
+}
+
+func (p *afterPullBlockingPuller) Sync(ctx context.Context, req git.PullRequest) (git.PullResult, error) {
+	result, err := p.base.Sync(ctx, req)
+	p.mu.Lock()
+	p.calls++
+	call := p.calls
+	p.mu.Unlock()
+	if p.blockCall > 0 && call == p.blockCall {
+		close(p.entered)
+		select {
+		case <-p.release:
+		case <-ctx.Done():
+			return git.PullResult{}, ctx.Err()
+		}
+	}
+	return result, err
+}
+
+func TestQueuedWebhookAfterRefreshPullTriggersFollowUpRefresh(t *testing.T) {
+	env := newSyncEnv(t)
+	params := defaultFullBundle(t)
+	commit1 := env.gitRepo.commit(t, map[string]string{"bundle.yaml": renderFullBundle(params)})
+	cfg := env.createSync("prod", func(p *store.CreateGitSyncParams) { p.AutoApply = false })
+	puller := &afterPullBlockingPuller{
+		base:      git.NewPuller(env.dataDir),
+		blockCall: 1,
+		entered:   make(chan struct{}),
+		release:   make(chan struct{}),
+	}
+	engine := env.newEngine(WithPuller(puller))
+	t.Cleanup(func() { _ = engine.Close() })
+	if count := engine.QueueWebhook(cfg.ID); count != 1 {
+		t.Fatalf("QueueWebhook() = %d, want 1", count)
+	}
+	select {
+	case <-puller.entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("refresh worker did not reach pull")
+	}
+	// New commit arrives after the refresh's pull completed.
+	changed := params
+	changed.backupTags = []string{"daily", "newer-commit"}
+	commit2 := env.gitRepo.commit(t, map[string]string{"bundle.yaml": renderFullBundle(changed)})
+	if queued, _ := engine.TryQueueWebhook(cfg.ID); !queued {
+		t.Fatal("webhook arriving while refreshRunning was not accepted as queued")
+	}
+	close(puller.release)
+	deadline := time.Now().Add(5 * time.Second)
+	var webhookPlans, webhookApplies int
+	for {
+		audits, err := env.st.ListAudits(env.ctx, store.AuditFilter{Limit: 200})
+		if err != nil {
+			t.Fatal(err)
+		}
+		webhookPlans, webhookApplies = 0, 0
+		for _, audit := range audits {
+			if audit.ResourceID != cfg.ID || audit.Trigger != store.AuditTriggerWebhook || audit.Actor != "webhook:queued" {
+				continue
+			}
+			switch audit.Action {
+			case "sync.plan":
+				webhookPlans++
+			case "sync.apply":
+				webhookApplies++
+			}
+		}
+		stored, _ := env.st.GetGitSyncByID(env.ctx, cfg.ID)
+		if webhookPlans >= 2 && stored != nil && stored.LastCommitSHA == commit2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("follow-up refresh did not run: plans=%d applies=%d last_commit_matches=%v",
+				webhookPlans, webhookApplies, stored != nil && stored.LastCommitSHA == commit2)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if webhookPlans != 2 {
+		t.Fatalf("webhook refresh plans = %d, want 2 (initial + follow-up after post-pull webhook)", webhookPlans)
+	}
+	if webhookApplies != 0 {
+		t.Fatalf("auto_apply=false sync ran %d webhook applies, want 0", webhookApplies)
+	}
+	stored, err := env.st.GetGitSyncByID(env.ctx, cfg.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.LastCommitSHA != commit2 || stored.LastCommitSHA == commit1 {
+		t.Fatalf("last commit = %q, want newer commit2 %q", stored.LastCommitSHA, commit2)
+	}
+}
+
+func TestQueuedWebhookAfterRefreshPullTriggersFollowUpApply(t *testing.T) {
+	env := newSyncEnv(t)
+	params := defaultFullBundle(t)
+	env.gitRepo.commit(t, map[string]string{"bundle.yaml": renderFullBundle(params)})
+	cfg := env.createSync("prod", func(p *store.CreateGitSyncParams) { p.AutoApply = true })
+	puller := &afterPullBlockingPuller{
+		base:      git.NewPuller(env.dataDir),
+		blockCall: 1,
+		entered:   make(chan struct{}),
+		release:   make(chan struct{}),
+	}
+	engine := env.newEngine(WithPuller(puller))
+	t.Cleanup(func() { _ = engine.Close() })
+	if count := engine.QueueWebhook(cfg.ID); count != 1 {
+		t.Fatalf("QueueWebhook() = %d, want 1", count)
+	}
+	select {
+	case <-puller.entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("refresh worker did not reach pull")
+	}
+	changed := params
+	changed.backupTags = []string{"daily", "newer-apply-commit"}
+	commit2 := env.gitRepo.commit(t, map[string]string{"bundle.yaml": renderFullBundle(changed)})
+	if queued, _ := engine.TryQueueWebhook(cfg.ID); !queued {
+		t.Fatal("webhook arriving while refreshRunning was not accepted as queued")
+	}
+	close(puller.release)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		stored, err := env.st.GetGitSyncByID(env.ctx, cfg.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if stored.LastCommitSHA == commit2 && stored.LastStatus == store.GitSyncStatusSucceeded {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("follow-up apply did not converge newer commit: last_commit=%q status=%q",
+				stored.LastCommitSHA, stored.LastStatus)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	audits, err := env.st.ListAudits(env.ctx, store.AuditFilter{Limit: 200})
+	if err != nil {
+		t.Fatal(err)
+	}
+	appliedNewer := false
+	for _, audit := range audits {
+		if audit.ResourceID == cfg.ID && audit.Action == "sync.apply" &&
+			audit.Trigger == store.AuditTriggerWebhook && audit.Actor == "webhook:queued" &&
+			audit.Detail["commit_sha"] == commit2 {
+			appliedNewer = true
+		}
+	}
+	if !appliedNewer {
+		t.Fatalf("no webhook auto-apply audit found for newer commit %s", commit2)
 	}
 }

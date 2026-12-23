@@ -1769,8 +1769,8 @@ hooks:
 		switch field.Field {
 		case "http.url":
 			foundURL = true
-			if field.Secret || field.New != hookURL {
-				t.Fatalf("SOPS hook URL field not readable: %+v", field)
+			if field.Secret || field.New != "https://hooks.example.com" {
+				t.Fatalf("SOPS hook URL field not readable at host level: %+v", field)
 			}
 		case "http.headers":
 			foundHeaders = true

@@ -834,8 +834,8 @@ hooks:
 			}
 		}
 		wantHookURL := fmt.Sprintf("https://hooks.example.test/%s-v2", gitopsSmokeHookName)
-		if hookURLField == nil || hookURLField.Secret || hookURLField.New != wantHookURL {
-			t.Fatalf("SOPS hook http.url field not readable: %+v (all fields: %+v)", hookURLField, hookPlanItem.Fields)
+		if hookURLField == nil || hookURLField.Secret || hookURLField.New != "https://hooks.example.test" {
+			t.Fatalf("SOPS hook http.url field not readable at host level: %+v (all fields: %+v)", hookURLField, hookPlanItem.Fields)
 		}
 		if hookSecretField == nil || !hookSecretField.Secret || hookSecretField.Old != "***" || hookSecretField.New != "***" {
 			t.Fatalf("SOPS hook http.secret field not masked: %+v (all fields: %+v)", hookSecretField, hookPlanItem.Fields)

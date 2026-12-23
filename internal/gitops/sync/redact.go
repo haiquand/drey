@@ -159,8 +159,17 @@ func scrubPlanSecrets(plan *SyncPlan, red *redactor) {
 	for i := range plan.Items {
 		plan.Items[i].Reason = red.scrub(plan.Items[i].Reason)
 		for j := range plan.Items[i].Fields {
-			plan.Items[i].Fields[j].Old = scrubAnyValue(plan.Items[i].Fields[j].Old, red)
-			plan.Items[i].Fields[j].New = scrubAnyValue(plan.Items[i].Fields[j].New, red)
+			field := &plan.Items[i].Fields[j]
+			field.Old = scrubAnyValue(field.Old, red)
+			field.New = scrubAnyValue(field.New, red)
+			if field.Field == "http.url" {
+				if text, ok := field.Old.(string); ok && text != "" {
+					field.Old = sanitizeAggregatedURL(text)
+				}
+				if text, ok := field.New.(string); ok && text != "" {
+					field.New = sanitizeAggregatedURL(text)
+				}
+			}
 		}
 	}
 }
