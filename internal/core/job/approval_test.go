@@ -126,6 +126,168 @@ func TestApprovalManagerApproveResumesGate(t *testing.T) {
 	}
 }
 
+type blockingOutcomeApprovalState struct {
+	entered  chan struct{}
+	release  chan struct{}
+	once     sync.Once
+	mu       sync.Mutex
+	outcomes []job.ApprovalOutcome
+}
+
+func (s *blockingOutcomeApprovalState) MarkWaitingApproval(context.Context, job.ApprovalRequest) error {
+	return nil
+}
+
+func (s *blockingOutcomeApprovalState) MarkApprovalOutcome(_ context.Context, _ job.ApprovalRequest, outcome job.ApprovalOutcome) error {
+	s.once.Do(func() { close(s.entered) })
+	<-s.release
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.outcomes = append(s.outcomes, outcome)
+	return nil
+}
+
+func (s *blockingOutcomeApprovalState) snapshot() []job.ApprovalOutcome {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]job.ApprovalOutcome(nil), s.outcomes...)
+}
+
+func TestApprovalManagerPersistsOutcomeBeforeReleasingWaiter(t *testing.T) {
+	state := &blockingOutcomeApprovalState{
+		entered: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	manager := job.NewApprovalManager(job.ApprovalManagerConfig{State: state})
+	await := make(chan struct {
+		decision job.ApprovalDecision
+		err      error
+	}, 1)
+	go func() {
+		decision, err := manager.AwaitApproval(context.Background(), job.ApprovalRequest{
+			RunID: "run-persist-first", StepID: "approve", Deadline: time.Now().Add(time.Hour),
+		})
+		await <- struct {
+			decision job.ApprovalDecision
+			err      error
+		}{decision, err}
+	}()
+	waitPending(t, manager, "run-persist-first", "approve")
+
+	approveErr := make(chan error, 1)
+	go func() {
+		approveErr <- manager.Approve("run-persist-first", "approve", "alice")
+	}()
+	select {
+	case <-state.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("MarkApprovalOutcome was not called")
+	}
+	select {
+	case result := <-await:
+		t.Fatalf("waiter released before outcome persistence completed: %+v", result)
+	default:
+	}
+	if !manager.Pending("run-persist-first", "approve") {
+		t.Fatal("gate was removed before outcome persistence completed")
+	}
+
+	close(state.release)
+	if err := <-approveErr; err != nil {
+		t.Fatalf("Approve() error = %v", err)
+	}
+	select {
+	case result := <-await:
+		if result.err != nil || result.decision != job.ApprovalApproved {
+			t.Fatalf("AwaitApproval() = %q, %v, want approved", result.decision, result.err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("AwaitApproval did not return after persistence completed")
+	}
+	if manager.Pending("run-persist-first", "approve") {
+		t.Fatal("approval still pending after Approve completed")
+	}
+	outcomes := state.snapshot()
+	if len(outcomes) != 1 || outcomes[0].Decision != job.ApprovalApproved || outcomes[0].Actor != "alice" {
+		t.Fatalf("outcomes = %+v, want one durable approval", outcomes)
+	}
+}
+
+type flakyApprovalState struct {
+	mu       sync.Mutex
+	failNext bool
+	outcomes []job.ApprovalOutcome
+}
+
+func (s *flakyApprovalState) MarkWaitingApproval(context.Context, job.ApprovalRequest) error {
+	return nil
+}
+
+func (s *flakyApprovalState) MarkApprovalOutcome(_ context.Context, _ job.ApprovalRequest, outcome job.ApprovalOutcome) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.failNext {
+		s.failNext = false
+		return errors.New("outcome persistence failed")
+	}
+	s.outcomes = append(s.outcomes, outcome)
+	return nil
+}
+
+func (s *flakyApprovalState) snapshot() []job.ApprovalOutcome {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]job.ApprovalOutcome(nil), s.outcomes...)
+}
+
+func TestApprovalManagerKeepsGatePendingWhenOutcomePersistenceFails(t *testing.T) {
+	state := &flakyApprovalState{failNext: true}
+	manager := job.NewApprovalManager(job.ApprovalManagerConfig{State: state})
+	await := make(chan struct {
+		decision job.ApprovalDecision
+		err      error
+	}, 1)
+	go func() {
+		decision, err := manager.AwaitApproval(context.Background(), job.ApprovalRequest{
+			RunID: "run-persist-fail", StepID: "approve", Deadline: time.Now().Add(time.Hour),
+		})
+		await <- struct {
+			decision job.ApprovalDecision
+			err      error
+		}{decision, err}
+	}()
+	waitPending(t, manager, "run-persist-fail", "approve")
+
+	if err := manager.Approve("run-persist-fail", "approve", "alice"); err == nil ||
+		!strings.Contains(err.Error(), "outcome persistence failed") {
+		t.Fatalf("first Approve() error = %v, want persistence failure", err)
+	}
+	if !manager.Pending("run-persist-fail", "approve") {
+		t.Fatal("gate was removed after outcome persistence failed")
+	}
+	select {
+	case result := <-await:
+		t.Fatalf("waiter released after persistence failure: %+v", result)
+	default:
+	}
+
+	if err := manager.Approve("run-persist-fail", "approve", "bob"); err != nil {
+		t.Fatalf("retry Approve() error = %v", err)
+	}
+	select {
+	case result := <-await:
+		if result.err != nil || result.decision != job.ApprovalApproved {
+			t.Fatalf("AwaitApproval() = %q, %v, want approved", result.decision, result.err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("AwaitApproval did not return after retry approval")
+	}
+	outcomes := state.snapshot()
+	if len(outcomes) != 1 || outcomes[0].Decision != job.ApprovalApproved || outcomes[0].Actor != "bob" {
+		t.Fatalf("outcomes = %+v, want only retry decision", outcomes)
+	}
+}
+
 func TestApprovalManagerRejectPropagatesReason(t *testing.T) {
 	state := &fakeApprovalState{}
 	manager := job.NewApprovalManager(job.ApprovalManagerConfig{State: state})

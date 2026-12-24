@@ -215,6 +215,61 @@ func (s *Store) UpdateJobRun(ctx context.Context, id string, params UpdateJobRun
 	return updated, nil
 }
 
+// UpdateJobRunStatusUnlessTerminal updates a run's status and error message
+// only while it is still active. It returns the stored row and whether the
+// update was applied; a late write after the run already reached a terminal
+// state is an idempotent no-op (applied=false, err=nil).
+func (s *Store) UpdateJobRunStatusUnlessTerminal(ctx context.Context, id string, status JobRunStatus, errorMsg *string) (*JobRun, bool, error) {
+	if !status.valid() {
+		return nil, false, fmt.Errorf("%w: job run status %q is not supported", ErrInvalid, string(status))
+	}
+	var (
+		updated *JobRun
+		applied bool
+	)
+	err := s.inTx(ctx, func(tx *sql.Tx) error {
+		run, err := scanJobRun(tx.QueryRowContext(ctx,
+			`SELECT `+jobRunColumns+` FROM job_runs WHERE id = ?`, id), id)
+		if err != nil {
+			return err
+		}
+		if run.Status.Terminal() {
+			updated = run
+			return nil
+		}
+		run.Status = status
+		if errorMsg != nil {
+			run.ErrorMsg = strings.TrimSpace(*errorMsg)
+		}
+		var finishedAt any
+		if status.Terminal() {
+			finished := toTime(s.nowMillis())
+			run.FinishedAt = &finished
+			finishedAt = toMillis(finished)
+		} else {
+			run.FinishedAt = nil
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE job_runs
+			SET status = ?, error_msg = ?, finished_at = ?
+			WHERE id = ?`,
+			string(run.Status), run.ErrorMsg, finishedAt, id,
+		); err != nil {
+			return fmt.Errorf("store: update job run status %q: %w", id, classifyError(err))
+		}
+		updated, err = scanJobRun(tx.QueryRowContext(ctx,
+			`SELECT `+jobRunColumns+` FROM job_runs WHERE id = ?`, id), id)
+		if err != nil {
+			return err
+		}
+		applied = true
+		return nil
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	return updated, applied, nil
+}
+
 // AppendJobRunWarnings atomically appends warnings to a job run and
 // returns the stored row. It works on terminal runs too, because a hook failure
 // can be reported after the run itself finished.
