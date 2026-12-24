@@ -26,6 +26,13 @@ export interface BackupSchedule {
 	last_run_at?: string;
 }
 
+export interface ParentJobRun {
+	job_id: string | null;
+	job_name: string;
+	job_run_id: string;
+	run_number: number;
+}
+
 export interface BackupRunSummary {
 	snapshot_id?: string;
 	data_added?: number;
@@ -48,6 +55,8 @@ export interface BackupRunRecord {
 	error?: string;
 	cancelable?: boolean;
 	summary?: BackupRunSummary;
+	warnings?: string[];
+	parent_job_run?: ParentJobRun;
 	log_lines?: string[];
 }
 
@@ -76,6 +85,7 @@ export interface BackupRecord {
 	status: BackupDisplayStatus;
 	run_progress?: number;
 	run_speed?: string;
+	parent_job_run?: ParentJobRun;
 	last_run?: BackupRunRecord;
 	last_snapshot?: BackupSnapshot;
 	snapshots: BackupSnapshot[];
@@ -182,4 +192,22 @@ export function isGitOpsManaged(managedBy: string | null | undefined): boolean {
 /** Everything not marked `git:*` is owner-editable in the Web UI. */
 export function isUiEditable(managedBy: string | null | undefined): boolean {
 	return !isGitOpsManaged(managedBy);
+}
+
+/**
+ * Resolves the run shown on Backup detail. Supplying `?run=<id>` selects that
+ * historical run when present; otherwise the latest run is used.
+ */
+export function selectBackupRun(
+	record: Pick<BackupRecord, 'runs' | 'last_run'>,
+	runId: string | null | undefined
+): { run: BackupRunRecord | undefined; historical: boolean } {
+	const requested = (runId ?? '').trim();
+	if (requested) {
+		const match =
+			record.runs.find((run) => run.id === requested) ??
+			(record.last_run?.id === requested ? record.last_run : undefined);
+		if (match) return { run: match, historical: true };
+	}
+	return { run: record.last_run ?? record.runs[0], historical: false };
 }

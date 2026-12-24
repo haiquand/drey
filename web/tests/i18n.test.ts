@@ -25,6 +25,15 @@ describe('i18n dictionaries', () => {
 		}
 	});
 
+	it('uses accurate no-plan and real audit trigger wording', () => {
+		expect(translate('en', 'overview.kpi.noPlanYet')).toBe('No scheduled runs');
+		expect(translate('zh-CN', 'overview.kpi.noPlanYet')).toBe('暂无计划运行');
+		expect(translate('en', 'activity.audit.trigger.poll')).toBe('Poll');
+		expect(translate('zh-CN', 'activity.audit.trigger.poll')).toBe('轮询');
+		expect(translate('en', 'activity.audit.trigger.system')).toBe('System');
+		expect(translate('zh-CN', 'activity.audit.trigger.system')).toBe('系统');
+	});
+
 	it('interpolates named parameters and keeps unknown placeholders untouched', () => {
 		expect(interpolate('Paused {n} backups · {missing}', { n: 4 })).toBe(
 			'Paused 4 backups · {missing}'

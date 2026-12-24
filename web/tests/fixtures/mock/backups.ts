@@ -84,6 +84,8 @@ function makeRun(input: {
 	error?: string;
 	logLines: string[];
 	summary?: BackupRunRecord['summary'];
+	warnings?: string[];
+	parent_job_run?: BackupRunRecord['parent_job_run'];
 	seed: number;
 }): BackupRunRecord {
 	const finished = input.now - input.finishedOffsetMs;
@@ -100,6 +102,8 @@ function makeRun(input: {
 		error: input.error,
 		cancelable: false,
 		summary: input.summary,
+		warnings: input.warnings,
+		parent_job_run: input.parent_job_run,
 		log_lines: input.logLines
 	};
 }
@@ -165,6 +169,35 @@ function createInitialState(now: number): MockBackupsState {
 			`${clock(now - 19 * MINUTE)} [DONE] Files: 14 new, 3 changed, 14,191 unmodified`,
 			`${clock(now - 19 * MINUTE)} [DONE] Added to repository: +128.4 MiB`,
 			`${clock(now - 19 * MINUTE)} [DONE] Snapshot ${homeSnapshot1.short_id} saved in 42s`
+		]
+	});
+	const homeJobRun = makeRun({
+		now,
+		backupId: 'b1a2c3d4-1111-4f10-8e2a-1c9d0b44e202',
+		status: 'success',
+		finishedOffsetMs: 4 * HOUR,
+		durationMs: 55_000,
+		seed: 206,
+		summary: {
+			snapshot_id: homeSnapshot2.short_id,
+			data_added: 96 * MB,
+			total_files_processed: 14194,
+			files_new: 9,
+			files_changed: 5,
+			files_unmodified: 14180,
+			total_duration: 55
+		},
+		warnings: ['source path does not exist: /home/kai/old-archive'],
+		parent_job_run: {
+			job_id: 'job-core',
+			job_name: 'core-weekly-job',
+			job_run_id: 'job-run-core-7',
+			run_number: 7
+		},
+		logLines: [
+			`${clock(now - 4 * HOUR - 55_000)} [INFO] Starting backup "home-documents" (Core -> restic-rest-server)`,
+			`${clock(now - 4 * HOUR - 50_000)} [WARN] source path does not exist: /home/kai/old-archive`,
+			`${clock(now - 4 * HOUR)} [DONE] Snapshot ${homeSnapshot2.short_id} saved in 55s`
 		]
 	});
 	const projectSnapshot = makeSnapshot(now, 41 * MINUTE, 111, 12410, 6.4 * GB, 24, 67, ['code']);
@@ -281,7 +314,7 @@ function createInitialState(now: number): MockBackupsState {
 			last_run: homeRun,
 			last_snapshot: homeSnapshot1,
 			snapshots: [homeSnapshot1, homeSnapshot2],
-			runs: [homeRun]
+			runs: [homeRun, homeJobRun]
 		},
 		{
 			id: 'b2c3d4e5-2222-4f10-8e2a-1c9d0b44e303',

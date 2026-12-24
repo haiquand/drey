@@ -38,11 +38,25 @@ type auditListResponse struct {
 type auditListOutput struct{ Body auditListResponse }
 
 type listAuditsInput struct {
-	ResourceType string `query:"resource_type" doc:"Filter by resource type"`
-	ResourceID   string `query:"resource_id" doc:"Filter by resource id"`
-	Action       string `query:"action" doc:"Filter by action"`
-	Limit        string `query:"limit" doc:"Maximum number of audit records (1-500, default 100)"`
-	Offset       string `query:"offset" doc:"Number of matching records to skip (>=0, default 0)"`
+	ResourceType  string `query:"resource_type" doc:"Filter by exact resource type (legacy single-type form)"`
+	ResourceTypes string `query:"resource_types" doc:"Comma-separated resource types matched with OR semantics (combined with resource_type when both are set)"`
+	ResourceID    string `query:"resource_id" doc:"Filter by resource id"`
+	Action        string `query:"action" doc:"Filter by action"`
+	Query         string `query:"q" doc:"Case-insensitive keyword over action, resource type/name/id, actor, error message and detail"`
+	Limit         string `query:"limit" doc:"Maximum number of audit records (1-500, default 100)"`
+	Offset        string `query:"offset" doc:"Number of matching records to skip (>=0, default 0)"`
+}
+
+func parseAuditResourceTypes(raw string) []string {
+	parts := strings.Split(raw, ",")
+	types := make([]string, 0, len(parts))
+	for _, part := range parts {
+		trimmed := strings.TrimSpace(part)
+		if trimmed != "" {
+			types = append(types, trimmed)
+		}
+	}
+	return types
 }
 
 type syncAuditInput struct {
@@ -121,11 +135,13 @@ func (s *Server) listAudits(ctx context.Context, in *listAuditsInput) (*auditLis
 		return nil, huma.Error400BadRequest(err.Error())
 	}
 	filter := store.AuditFilter{
-		ResourceType: in.ResourceType,
-		ResourceID:   in.ResourceID,
-		Action:       in.Action,
-		Limit:        limit,
-		Offset:       offset,
+		ResourceType:  in.ResourceType,
+		ResourceTypes: parseAuditResourceTypes(in.ResourceTypes),
+		ResourceID:    in.ResourceID,
+		Action:        in.Action,
+		Query:         in.Query,
+		Limit:         limit,
+		Offset:        offset,
 	}
 	total, err := s.store.CountAudits(ctx, filter)
 	if err != nil {

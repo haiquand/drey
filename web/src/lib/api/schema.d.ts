@@ -3487,12 +3487,16 @@ export interface operations {
     listAudits: {
         parameters: {
             query?: {
-                /** @description Filter by resource type */
+                /** @description Filter by exact resource type (legacy single-type form) */
                 resource_type?: string;
+                /** @description Comma-separated resource types matched with OR semantics (combined with resource_type when both are set) */
+                resource_types?: string;
                 /** @description Filter by resource id */
                 resource_id?: string;
                 /** @description Filter by action */
                 action?: string;
+                /** @description Case-insensitive keyword over action, resource type/name/id, actor, error message and detail */
+                q?: string;
                 /** @description Maximum number of audit records (1-500, default 100) */
                 limit?: string;
                 /** @description Number of matching records to skip (>=0, default 0) */

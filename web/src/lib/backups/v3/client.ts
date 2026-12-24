@@ -9,6 +9,7 @@
 import { api } from '$lib/api/client';
 import type { components } from '$lib/api/schema';
 import { SSEParser, parseRunEvent } from '$lib/runs/sse';
+import { runWarnings } from '$lib/runs/flow';
 import {
 	ApiError,
 	type BackupRecord,
@@ -21,6 +22,7 @@ import {
 	type BackupsV3Api,
 	type BackupWriteInput,
 	type OverlapPolicy,
+	type ParentJobRun,
 	type PauseAllResponse,
 	type RepositoryOption,
 	type RetentionPolicy,
@@ -37,6 +39,7 @@ type RealSource = components['schemas']['SourceResponse'];
 type RealRepository = components['schemas']['RepositoryResponse'];
 type RealAgent = components['schemas']['AgentResponse'];
 type RealState = components['schemas']['StateResponse'];
+type RealParentJobRun = components['schemas']['ParentJobRunResponse'];
 type ErrorModel = components['schemas']['ErrorModel'];
 
 interface ApiResult<T> {
@@ -151,6 +154,21 @@ function mapRunSummary(run: RealRun): BackupRunSummary | undefined {
 	return Object.keys(summary).length > 0 ? summary : undefined;
 }
 
+
+function mapParentJobRun(raw: RealParentJobRun | null | undefined): ParentJobRun | undefined {
+	if (!raw) return undefined;
+	return {
+		job_id: raw.job_id ?? null,
+		job_name: raw.job_name,
+		job_run_id: raw.job_run_id,
+		run_number: raw.run_number
+	};
+}
+
+function runWarningMessages(run: RealRun): string[] {
+	return runWarnings({ summary: run.summary });
+}
+
 function mapRun(run: RealRun): BackupRunRecord {
 	const started = Date.parse(run.started_at);
 	const finished = run.finished_at ? Date.parse(run.finished_at) : Number.NaN;
@@ -169,7 +187,9 @@ function mapRun(run: RealRun): BackupRunRecord {
 		exit_code: run.exit_code ?? undefined,
 		error: run.error || undefined,
 		cancelable: Boolean(run.cancelable),
-		summary: mapRunSummary(run)
+		summary: mapRunSummary(run),
+		warnings: runWarningMessages(run),
+		parent_job_run: mapParentJobRun(run.parent_job_run)
 	};
 }
 
@@ -272,6 +292,10 @@ function mapBackup(backup: RealBackup, ctx: MappingContext): BackupRecord {
 	const runsRaw = ctx.runsByBackup.get(backup.id) ?? [];
 	const runs = runsRaw.map(mapRun);
 	const schedule = mapSchedule(backup.schedule, ctx.defaultTimezone);
+	const parentJobRun = mapParentJobRun(backup.parent_job_run);
+	if (runs[0] && parentJobRun && !runs[0].parent_job_run) {
+		runs[0] = { ...runs[0], parent_job_run: parentJobRun };
+	}
 	const lastRun = runs[0];
 	const snapshots = snapshotsForBackup(
 		backup,
@@ -297,6 +321,7 @@ function mapBackup(backup: RealBackup, ctx: MappingContext): BackupRecord {
 		retention: mapRetention(backup.retention),
 		schedule,
 		status: baseStatus(backup, lastRun, schedule),
+		parent_job_run: parentJobRun,
 		last_run: lastRun,
 		last_snapshot: snapshots[0],
 		snapshots,

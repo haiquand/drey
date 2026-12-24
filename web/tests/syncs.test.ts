@@ -828,7 +828,7 @@ describe('GitOps UI source contracts', () => {
 		expect(syncRedirectSource).toContain('redirect(307');
 		expect(syncRedirectSource).toContain('/gitops${url.search}${url.hash}');
 		expect(overviewPageSource).toContain('pendingSyncCount');
-		expect(overviewPageSource).toContain("href: '/gitops'");
+		expect(overviewPageSource).toContain('href="/gitops"');
 		expect(syncNewPageSource).toContain('<SyncForm mode="new"');
 		expect(syncConfigPageSource).toContain('<SyncForm mode="config"');
 	});
