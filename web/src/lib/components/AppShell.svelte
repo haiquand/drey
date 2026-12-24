@@ -60,7 +60,7 @@
 
 	function isActive(href: string): boolean {
 		if (href === '/') return path === '/';
-		if (href === '/activity') return path === '/activity' || path.startsWith('/activity/') || path === '/runs' || path.startsWith('/runs/');
+		if (href === '/activity') return path === '/activity' || path.startsWith('/activity/');
 		if (href === '/gitops') return path === '/gitops' || path.startsWith('/gitops/') || path === '/syncs' || path.startsWith('/syncs/');
 		return path === href || path.startsWith(`${href}/`);
 	}

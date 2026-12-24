@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
+	import { page } from '$app/state';
 	import { toast } from 'svelte-sonner';
 	import PlusIcon from '@lucide/svelte/icons/plus';
 	import PauseIcon from '@lucide/svelte/icons/pause';
@@ -37,7 +38,13 @@
 	let error = $state<string | null>(null);
 	let backups = $state<BackupRecord[]>([]);
 	let backupsPaused = $state(false);
-	let filter = $state<FilterId>('all');
+	function initialFilter(): FilterId {
+		const raw = page.url.searchParams.get('status');
+		if (raw === 'success' || raw === 'failed' || raw === 'running' || raw === 'paused') return raw;
+		return 'all';
+	}
+
+	let filter = $state<FilterId>(initialFilter());
 	let pauseDialogOpen = $state(false);
 	let busy = $state(false);
 	let mutatingId = $state<string | null>(null);

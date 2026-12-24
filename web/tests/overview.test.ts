@@ -3,12 +3,15 @@ import overviewPageSource from '../src/routes/+page.svelte?raw';
 import {
 	createOverviewState,
 	loadOverview,
+	overviewBackupHealth,
 	overviewErrors,
 	overviewIssues,
+	overviewRepositoryStorage,
 	overviewWarnings,
 	type OverviewApi,
 	type StateResponse
 } from '../src/lib/overview/flow';
+import type { ActivityRunItem } from '../src/lib/runs/activity';
 
 const CREATED_AT = '2026-01-02T03:04:05Z';
 
@@ -19,7 +22,7 @@ function state(overrides: Partial<StateResponse> = {}): StateResponse {
 		default_repo_dir: '/var/lib/drey/restic-repos',
 		default_timezone: 'UTC',
 		online_agents: 0,
-		pending_sync_count: 0,
+		pending_sync_count: 2,
 		backups_paused: false,
 		repositories: [
 			{
@@ -30,12 +33,95 @@ function state(overrides: Partial<StateResponse> = {}): StateResponse {
 				managed_by: 'ui',
 				origin: 'init',
 				password: '***',
+				used_bytes: 1024,
+				snapshot_count: 5,
+				last_status: 'healthy',
+				last_checked_at: CREATED_AT,
+				created_at: CREATED_AT,
+				updated_at: CREATED_AT
+			},
+			{
+				id: 'repo-2',
+				name: 'usb-vault',
+				type: 'local',
+				location: '/mnt/usb-vault',
+				managed_by: 'git:config-sync',
+				origin: 'init',
+				password: '***',
+				used_bytes: 512,
+				snapshot_count: 2,
+				last_status: 'unreachable',
+				last_error: 'not mounted',
+				last_checked_at: CREATED_AT,
 				created_at: CREATED_AT,
 				updated_at: CREATED_AT
 			}
 		],
-		backups: [],
-		recent_runs: [],
+		backups: [
+			{
+				id: 'backup-1',
+				name: 'nightly',
+				repo_id: 'repo-1',
+				source_id: 'source-1',
+				managed_by: 'ui',
+				sources: ['/home'],
+				excludes: [],
+				tags: [],
+				retention: {},
+				last_run_status: 'failed',
+				last_snapshot_id: '',
+				last_snapshot_size: 0,
+				created_at: CREATED_AT,
+				updated_at: CREATED_AT
+			},
+			{
+				id: 'backup-2',
+				name: 'warn-backup',
+				repo_id: 'repo-1',
+				source_id: 'source-1',
+				managed_by: 'ui',
+				sources: ['/warn'],
+				excludes: [],
+				tags: [],
+				retention: {},
+				last_run_status: 'completed_with_warnings',
+				last_snapshot_id: '',
+				last_snapshot_size: 0,
+				created_at: CREATED_AT,
+				updated_at: CREATED_AT
+			},
+			{
+				id: 'backup-3',
+				name: 'healthy-backup',
+				repo_id: 'repo-1',
+				source_id: 'source-1',
+				managed_by: 'ui',
+				sources: ['/data'],
+				excludes: [],
+				tags: [],
+				retention: {},
+				last_run_status: 'completed',
+				last_snapshot_id: '',
+				last_snapshot_size: 0,
+				created_at: CREATED_AT,
+				updated_at: CREATED_AT
+			}
+		],
+		recent_runs: [
+			{
+				id: 'run-failed',
+				backup_id: 'backup-1',
+				repo_id: 'repo-1',
+				operation: 'backup',
+				status: 'failed',
+				exit_code: 1,
+				error: 'disk full',
+				started_at: CREATED_AT,
+				finished_at: CREATED_AT,
+				cancelable: false,
+				summary: {}
+			}
+		],
 		active_job_runs: [
 			{
 				id: 'job-run-1',
@@ -48,9 +134,10 @@ function state(overrides: Partial<StateResponse> = {}): StateResponse {
 				warnings: []
 			}
 		],
-		snapshot_counts: { 'repo-1': 5 },
+		snapshot_counts: { 'repo-1': 5, 'repo-2': 2 },
 		snapshot_summaries: [
-			{ repo_id: 'repo-1', count: 5, available: true }
+			{ repo_id: 'repo-1', count: 5, available: true },
+			{ repo_id: 'repo-2', count: 2, available: false }
 		],
 		snapshots_available: true,
 		recent_issues: [
@@ -74,62 +161,139 @@ function state(overrides: Partial<StateResponse> = {}): StateResponse {
 			}
 		],
 		counts: {
-			repos: 1,
-			backups: 2,
+			repos: 2,
+			backups: 3,
 			runs: 7,
 			running: 0,
 			interrupted: 0,
 			failed: 1,
 			jobs: 1,
 			job_runs: 1,
-			snapshots: 5
+			snapshots: 7
 		},
 		runs_last_24h: {
-			total: 0,
-			succeeded: 0,
-			warnings: 0,
-			failed: 0
+			total: 10,
+			succeeded: 7,
+			warnings: 2,
+			failed: 1
+		},
+		next_scheduled_run: {
+			backup_id: 'backup-3',
+			backup_name: 'healthy-backup',
+			next_run_at: '2026-01-02T04:00:00Z'
 		},
 		...overrides
 	};
 }
 
-function fakeApi(snapshot: StateResponse): OverviewApi {
+function recentRun(overrides: Partial<ActivityRunItem> = {}): ActivityRunItem {
 	return {
-		getState: vi.fn(async () => snapshot)
+		id: 'run-1',
+		kind: 'backup',
+		status: 'completed',
+		operation: 'backup',
+		target_type: 'backup',
+		target_id: 'backup-1',
+		target_name: 'nightly',
+		backup_id: 'backup-1',
+		job_id: null,
+		run_number: null,
+		has_log: true,
+		cancelable: false,
+		started_at: CREATED_AT,
+		finished_at: CREATED_AT,
+		error: '',
+		steps_count: 0,
+		step_operations: [],
+		...overrides
+	};
+}
+
+function fakeApi(snapshot: StateResponse, recent: ActivityRunItem[] = [recentRun()]): OverviewApi {
+	return {
+		getState: vi.fn(async () => snapshot),
+		listRecentActivity: vi.fn(async () => recent),
+		resumeAll: vi.fn(async () => ({ paused: false, affected_count: 2 }))
 	};
 }
 
 describe('overview state', () => {
-	it('uses cached snapshot counts from /state and maps recent issues', async () => {
+	it('uses cached snapshot counts and maps recent issues to resource detail routes', async () => {
 		const overview = createOverviewState();
 		const api = fakeApi(state());
 		await loadOverview(overview, api);
 		expect(api.getState).toHaveBeenCalledOnce();
+		expect(api.listRecentActivity).toHaveBeenCalledOnce();
 		expect(overview.loading).toBe(false);
 		expect(overview.error).toBeNull();
 		expect(overview.stats.counts).toEqual({
-			repositories: 1,
-			backups: 2,
+			repositories: 2,
+			backups: 3,
 			runs: 7,
-			snapshots: 5
+			snapshots: 7
 		});
 		expect(overview.stats.pendingApprovals.map((run) => run.id)).toEqual(['job-run-1']);
+		expect(overview.stats.pendingSyncCount).toBe(2);
 		expect(overview.stats.issues).toHaveLength(2);
 		expect(overview.stats.issues[0]).toMatchObject({
 			id: 'run-failed',
 			kind: 'backup',
-			href: '/runs?run=run-failed',
+			href: '/backups/backup-1?run=run-failed',
 			tone: 'danger'
 		});
 		expect(overview.stats.issues[1]).toMatchObject({
 			id: 'job-warn',
 			kind: 'job',
-			href: '/jobs/runs/job-warn',
+			href: '/jobs',
 			tone: 'warning'
 		});
 		expect(overview.stats.warnings.join(' ')).toContain('hook returned HTTP 500');
 		expect(overview.stats.errors.join(' ')).toContain('disk full');
+		expect(overview.stats.recentRuns.map((run) => run.id)).toEqual(['run-1']);
+		expect(overview.stats.recentRunsError).toBeNull();
+	});
+
+	it('aggregates backup health, cached storage share and 24h KPI data', async () => {
+		const overview = createOverviewState();
+		const snapshot = state();
+		await loadOverview(overview, fakeApi(snapshot));
+		expect(overview.stats.backupHealth).toEqual({
+			total: 3,
+			healthy: 1,
+			failed: 1,
+			warnings: 1
+		});
+		expect(overview.stats.storage).toEqual({ bytes: 1536, snapshots: 7, repositories: 2 });
+		expect(overview.stats.runsLast24h).toEqual({
+			total: 10,
+			succeeded: 7,
+			warnings: 2,
+			failed: 1
+		});
+		expect(overview.stats.nextScheduledRun?.backup_name).toBe('healthy-backup');
+		expect(overview.stats.repositoryStorage.map((repo) => repo.id)).toEqual(['repo-2', 'repo-1']);
+		expect(overview.stats.repositoryStorage[0].unreachable).toBe(true);
+		expect(overview.stats.repositoryStorage[1].sharePercent).toBeCloseTo(66.67, 1);
+	});
+
+	it('hides next_scheduled_run and reports paused state when backups are paused', async () => {
+		const overview = createOverviewState();
+		const snapshot = state({ backups_paused: true });
+		await loadOverview(overview, fakeApi(snapshot));
+		expect(overview.stats.backupsPaused).toBe(true);
+		expect(overview.stats.nextScheduledRun).toBeNull();
+	});
+
+	it('keeps state available when recent activity fails', async () => {
+		const overview = createOverviewState();
+		const api = fakeApi(state());
+		api.listRecentActivity = vi.fn(async () => {
+			throw new Error('activity down');
+		});
+		await loadOverview(overview, api);
+		expect(overview.error).toBeNull();
+		expect(overview.stats.recentRuns).toEqual([]);
+		expect(overview.stats.recentRunsError).toBe('activity down');
 	});
 
 	it('shows the snapshot count as unavailable when snapshots_available is false', async () => {
@@ -137,6 +301,7 @@ describe('overview state', () => {
 		const api = fakeApi(state({ snapshots_available: false }));
 		await loadOverview(overview, api);
 		expect(overview.stats.counts.snapshots).toBeNull();
+		expect(overview.stats.storage.snapshots).toBe(7);
 	});
 
 	it('collects warning and error helpers defensively', () => {
@@ -144,15 +309,39 @@ describe('overview state', () => {
 		expect(overviewIssues(source)).toHaveLength(2);
 		expect(overviewWarnings(source)).toEqual(['nightly-job: hook returned HTTP 500']);
 		expect(overviewErrors(source)).toEqual(['nightly failed: disk full']);
+		expect(overviewBackupHealth(source)).toEqual({
+			total: 3,
+			healthy: 1,
+			failed: 1,
+			warnings: 1
+		});
+		expect(overviewRepositoryStorage(source).map((repo) => repo.lastStatus)).toEqual([
+			'unreachable',
+			'healthy'
+		]);
 	});
 
-	it('renders clickable issue links and warning details in the Warnings & errors card', () => {
-		expect(overviewPageSource).toContain('overview.stats.issues');
-		expect(overviewPageSource).toContain('href={issue.href}');
-		expect(overviewPageSource).toContain('Open run');
-		expect(overviewPageSource).toContain('issue.warnings');
-		expect(overviewPageSource).toContain('extraIssueMessage');
+	it('renders banners, KPIs, recent activity, repository storage and empty guide from the new contract', () => {
+		expect(overviewPageSource).toContain('overview.banner.failed');
+		expect(overviewPageSource).toContain('overview.banner.paused');
+		expect(overviewPageSource).toContain('overview.banner.pending');
+		expect(overviewPageSource).toContain('stats.pendingApprovals.length > 0');
+		expect(overviewPageSource).toContain('stats.pendingSyncCount > 0');
+		expect(overviewPageSource).toContain('href="/gitops"');
+		expect(overviewPageSource).toContain('href="/jobs"');
+		expect(overviewPageSource).toContain('/backups?status=failed');
+		expect(overviewPageSource).toContain("api.resumeAll()");
+		expect(overviewPageSource).toContain('overview.kpi.healthy');
+		expect(overviewPageSource).toContain('overview.kpi.storage');
+		expect(overviewPageSource).toContain('overview.kpi.runs');
+		expect(overviewPageSource).toContain('overview.kpi.next');
+		expect(overviewPageSource).toContain('stats.recentRuns');
+		expect(overviewPageSource).toContain('OverviewActivityRow');
+		expect(overviewPageSource).toContain('overview.storage.cachedHint');
+		expect(overviewPageSource).toContain('overview.empty.newBackup');
+		expect(overviewPageSource).toContain('overview.empty.addRepo');
 		expect(overviewPageSource).not.toContain('listSnapshots');
+		expect(overviewPageSource).not.toContain('RunsView');
 	});
 
 	it('surfaces completed_with_warnings runs and missing-path warnings from recent_runs', () => {
@@ -178,24 +367,6 @@ describe('overview state', () => {
 					finished_at: CREATED_AT,
 					cancelable: false
 				}
-			],
-			backups: [
-				{
-					id: 'backup-1',
-					name: 'nightly-source-backup',
-					repo_id: 'repo-1',
-					source_id: 'source-1',
-					managed_by: 'ui',
-					sources: ['/missing/path'],
-					excludes: [],
-					tags: [],
-					retention: {},
-					last_run_status: 'never_run',
-					last_snapshot_id: '',
-					last_snapshot_size: 0,
-					created_at: CREATED_AT,
-					updated_at: CREATED_AT
-				}
 			]
 		});
 
@@ -203,10 +374,10 @@ describe('overview state', () => {
 		const warningIssue = issues.find((issue) => issue.id === 'run-missing-path');
 		expect(warningIssue).toMatchObject({
 			kind: 'backup',
-			name: 'nightly-source-backup',
+			name: 'nightly',
 			status: 'completed_with_warnings',
 			tone: 'warning',
-			href: '/runs?run=run-missing-path'
+			href: '/backups/backup-1?run=run-missing-path'
 		});
 		expect(warningIssue?.warnings).toEqual(['source path does not exist: /missing/path']);
 		expect(warningIssue?.message).toContain('/missing/path');

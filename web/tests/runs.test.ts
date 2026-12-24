@@ -1,6 +1,4 @@
 import { describe, expect, it, vi } from 'vitest';
-import runsPageSource from '../src/lib/components/RunsView.svelte?raw';
-import runsRouteSource from '../src/routes/runs/+page.svelte?raw';
 import activityPageSource from '../src/routes/activity/+page.svelte?raw';
 import {
 	applyRunEvent,
@@ -476,12 +474,11 @@ describe('runs state and status handling', () => {
 		expect(selectedRun(state)?.cancelable).toBe(false);
 	});
 
-	it('refreshes the persisted run from connectRun after a terminal event', () => {
-		expect(runsRouteSource).toContain('RunsView');
-		expect(activityPageSource).toContain('RunsView');
-		expect(runsPageSource).toContain("from '$lib/runs/sse'");
-		expect(runsPageSource).toContain('sawTerminalEvent = true');
-		expect(runsPageSource).toContain('await refreshRun(runsState, api, runId)');
+	it('keeps the Activity dual-tab shell free of the retired RunsView', () => {
+		expect(activityPageSource).toContain('RunsTab');
+		expect(activityPageSource).toContain('AuditLogsView');
+		expect(activityPageSource).toContain("searchParams.get('tab') === 'audits'");
+		expect(activityPageSource).not.toContain('RunsView');
 	});
 
 	it('computes event progress from percent_done or byte counts', () => {
@@ -517,15 +514,6 @@ describe('runs state and status handling', () => {
 		expect(canRequestCancel({ status: 'failed', cancelable: true })).toBe(false);
 		expect(canRequestCancel({ status: 'canceled', cancelable: true })).toBe(false);
 		expect(canRequestCancel({ status: 'interrupted', cancelable: true })).toBe(false);
-	});
-
-	it('renders terminal progress at 100% and hides Cancel run for terminal runs', () => {
-		expect(runsPageSource).toContain('finalizeRunProgress');
-		expect(runsPageSource).toContain('selectedTerminal');
-		expect(runsPageSource).toContain('selectedSuccessTerminal');
-		expect(runsPageSource).toContain('{#if !selectedTerminal}');
-		expect(runsPageSource).toContain('canRequestCancel(selected)');
-		expect(runsPageSource).toContain('liveProgressPercent');
 	});
 
 	it('formats durations defensively', () => {

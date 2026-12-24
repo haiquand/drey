@@ -11,19 +11,26 @@
 	import CopyIcon from '@lucide/svelte/icons/copy';
 	import ArrowUpRightIcon from '@lucide/svelte/icons/arrow-up-right';
 	import ArrowRightIcon from '@lucide/svelte/icons/arrow-right';
+import HistoryIcon from '@lucide/svelte/icons/history';
 	import TriangleAlertIcon from '@lucide/svelte/icons/triangle-alert';
 	import * as Breadcrumb from '$lib/components/ui/breadcrumb';
 	import { Button } from '$lib/components/ui/button';
 	import * as Alert from '$lib/components/ui/alert';
 	import { i18n } from '$lib/i18n/index.svelte';
 	import { backupsV3Api as api } from '$lib/backups/v3/client';
-	import { isGitOpsManaged, type BackupRecord, type BackupRunRecord } from '$lib/backups/v3/model';
+	import {
+	isGitOpsManaged,
+	selectBackupRun,
+	type BackupRecord,
+	type BackupRunRecord
+} from '$lib/backups/v3/model';
 	import {
 		formatBytes,
 		formatDuration,
 		formatNumber
 	} from '$lib/backups/v3/format';
 	import { preferences } from '$lib/preferences.svelte';
+import { hasMissingPathWarning } from '$lib/runs/flow';
 	import { formatScheduleShort } from '$lib/backups/v3/cron';
 	import { retentionShortSummary } from '$lib/backups/v3/form';
 	import { isPausedForSchedule, resolveBackupDisplayStatus } from '$lib/backups/v3/status';
@@ -33,6 +40,7 @@
 	import { cn } from '$lib/utils';
 
 	const backupId = $derived(page.params.id ?? '');
+	const requestedRunId = $derived(page.url.searchParams.get('run') ?? '');
 
 	let loading = $state(true);
 	let error = $state<string | null>(null);
@@ -55,13 +63,47 @@
 		return resolveBackupDisplayStatus(record, backupsPaused);
 	}
 
-	const displayStatus = $derived(backup ? effectiveStatus(backup) : 'idle');
+	const selection = $derived(
+		backup ? selectBackupRun(backup, requestedRunId) : { run: undefined, historical: false }
+	);
+	const selectedRun = $derived(selection.run ?? null);
+	const historical = $derived(selection.historical);
+	const displayStatus = $derived.by<BackupRecord['status']>(() => {
+		if (!backup) return 'idle';
+		if (historical && selectedRun) {
+			if (selectedRun.status === 'running') return 'running';
+			if (selectedRun.status === 'failed') return 'failed';
+			return 'success';
+		}
+		return effectiveStatus(backup);
+	});
 	const gitops = $derived(backup ? isGitOpsManaged(backup.managed_by) : false);
-	const latestRun = $derived(backup?.last_run ?? null);
+	const latestRun = $derived(selectedRun ?? backup?.last_run ?? null);
 	const isRunning = $derived(displayStatus === 'running');
 	const isFailed = $derived(displayStatus === 'failed');
 	const pausedForSchedule = $derived(backup ? isPausedForSchedule(backup, backupsPaused) : false);
 	const failedRun = $derived(isFailed ? latestRun : null);
+	const selectedWarnings = $derived(latestRun?.warnings ?? []);
+	const selectedSnapshot = $derived.by(() => {
+		if (!backup) return null;
+		if (!historical) return backup.last_snapshot ?? null;
+		const snapshotId = latestRun?.summary?.snapshot_id;
+		if (!snapshotId) return null;
+		return (
+			backup.snapshots.find(
+				(snapshot) =>
+					snapshot.id === snapshotId ||
+					snapshot.short_id === snapshotId ||
+					snapshot.id.startsWith(snapshotId) ||
+					snapshotId.startsWith(snapshot.short_id)
+			) ?? null
+		);
+	});
+	const displaySnapshots = $derived.by(() => {
+		if (!backup) return [];
+		if (!historical) return backup.snapshots;
+		return selectedSnapshot ? [selectedSnapshot] : [];
+	});
 
 	function stopLogStream(): void {
 		logAbort?.abort();
@@ -85,8 +127,7 @@
 		}
 	}
 
-	function loadLog(record: BackupRecord | null): void {
-		const run = record?.last_run;
+	function loadLog(run: BackupRunRecord | null): void {
 		if (!run) {
 			stopLogStream();
 			logRunId = '';
@@ -144,7 +185,7 @@
 			const record = await api.getBackup(backupId);
 			backup = record;
 			error = null;
-			loadLog(record);
+			loadLog(selectBackupRun(record, requestedRunId).run ?? null);
 		} catch {
 			backup = null;
 			error = i18n.t('backups.detail.notFoundDescription');
@@ -176,6 +217,11 @@
 			clearInterval(clock);
 			stopLogStream();
 		};
+	});
+
+	$effect(() => {
+		if (!backup) return;
+		loadLog(selectedRun);
 	});
 
 	async function runNow(): Promise<void> {
@@ -314,6 +360,24 @@
 			</Breadcrumb.List>
 		</Breadcrumb.Root>
 
+		{#if historical && backup}
+			<div
+				class="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-amber-200 bg-amber-50/80 px-4 py-2.5 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/35 dark:text-amber-100"
+			>
+				<span class="flex items-center gap-2">
+					<HistoryIcon class="size-3.5 shrink-0" aria-hidden="true" />
+					<span class="font-medium">{i18n.t('backups.detail.viewingHistorical')}</span>
+					<span class="text-amber-800/70 dark:text-amber-300/70">·</span>
+					<a
+						href={`/backups/${encodeURIComponent(backup.id)}`}
+						class="font-medium underline-offset-2 hover:underline"
+					>
+						{i18n.t('backups.detail.backToLatest')}
+					</a>
+				</span>
+			</div>
+		{/if}
+
 		<div class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
 			<div>
 				<div class="flex flex-wrap items-center gap-2.5">
@@ -321,6 +385,29 @@
 					<BackupStatusBadge status={displayStatus} />
 					{#if gitops}
 						<GitOpsBadge label={i18n.t('backups.config.gitopsBadge')} />
+					{/if}
+					{#if latestRun?.parent_job_run}
+						{@const parentJobRun = latestRun.parent_job_run}
+						{#if parentJobRun.job_id}
+							<a
+								href={`/jobs/${encodeURIComponent(parentJobRun.job_id)}?run=${encodeURIComponent(parentJobRun.job_run_id)}`}
+								class="inline-flex items-center gap-1 rounded-full border border-sky-200 bg-sky-50 px-2.5 py-0.5 text-[11px] font-medium text-sky-700 transition-colors hover:bg-sky-100 dark:border-sky-800/60 dark:bg-sky-950/40 dark:text-sky-300 dark:hover:bg-sky-900/50"
+							>
+								{i18n.t('backups.detail.viaJob', {
+									name: parentJobRun.job_name || i18n.t('activity.runs.kind.job'),
+									number: parentJobRun.run_number
+								})}
+							</a>
+						{:else}
+							<span
+								class="inline-flex items-center rounded-full border border-sky-200 bg-sky-50 px-2.5 py-0.5 text-[11px] font-medium text-sky-700 dark:border-sky-800/60 dark:bg-sky-950/40 dark:text-sky-300"
+							>
+								{i18n.t('backups.detail.viaJob', {
+									name: parentJobRun.job_name || i18n.t('activity.runs.kind.job'),
+									number: parentJobRun.run_number
+								})}
+							</span>
+						{/if}
 					{/if}
 				</div>
 				<div class="mt-1.5 font-mono text-xs text-muted-foreground">
@@ -401,6 +488,23 @@
 			</div>
 		{/if}
 
+		{#if selectedWarnings.length > 0}
+			<div
+				class="rounded-2xl border border-l-[3px] border-amber-300 border-l-amber-500 bg-amber-50/90 px-5 py-4 dark:border-amber-900/60 dark:border-l-amber-500 dark:bg-amber-950/35"
+			>
+				<p class="text-xs font-semibold text-amber-950 dark:text-amber-100">
+					{hasMissingPathWarning(selectedWarnings)
+						? i18n.t('backups.detail.missingPathWarnings', { n: selectedWarnings.length })
+						: i18n.t('backups.detail.warningsTitle', { n: selectedWarnings.length })}
+				</p>
+				<ul class="mt-1.5 list-disc space-y-1 pl-4 text-xs text-amber-900/90 dark:text-amber-200/90">
+					{#each selectedWarnings as warning, warningIndex (warningIndex)}
+						<li class="break-words">{warning}</li>
+					{/each}
+				</ul>
+			</div>
+		{/if}
+
 		<div class="grid grid-cols-1 gap-4 sm:grid-cols-3">
 			<div class="rounded-2xl border border-border bg-card p-5">
 				<p class="text-xs text-muted-foreground">{i18n.t('backups.detail.card.lastRun')}</p>
@@ -426,13 +530,13 @@
 
 			<div class="rounded-2xl border border-border bg-card p-5">
 				<p class="text-xs text-muted-foreground">{i18n.t('backups.detail.card.snapshotSize')}</p>
-				{#if backup.last_snapshot}
+				{#if selectedSnapshot}
 					<p class="mt-2 font-mono text-xl font-semibold tabular-nums">
-						{formatBytes(backup.last_snapshot.size_bytes, i18n.locale)}
+						{formatBytes(selectedSnapshot.size_bytes, i18n.locale)}
 					</p>
 					<p class="mt-1 text-xs tabular-nums text-muted-foreground">
 						{i18n.t('backups.detail.card.files', {
-							n: formatNumber(backup.last_snapshot.files, i18n.locale)
+							n: formatNumber(selectedSnapshot.files, i18n.locale)
 						})}
 					</p>
 				{:else}
@@ -498,7 +602,9 @@
 		<div class="space-y-3 rounded-2xl border border-border bg-card p-5">
 			<div class="flex flex-wrap items-center justify-between gap-2">
 				<div class="flex items-center gap-2">
-					<h2 class="text-sm font-semibold">{i18n.t('backups.detail.log.title')}</h2>
+					<h2 class="text-sm font-semibold">{historical
+						? i18n.t('backups.detail.log.titleHistorical')
+						: i18n.t('backups.detail.log.title')}</h2>
 					{#if latestRun}
 						<span
 							class={cn(
@@ -551,16 +657,16 @@
 			<div class="flex items-center justify-between border-b border-border px-5 py-4">
 				<h2 class="text-sm font-semibold">{i18n.t('backups.detail.snapshots.title')}</h2>
 				<span class="text-xs tabular-nums text-muted-foreground">
-					{backup.snapshots.length}
+					{displaySnapshots.length}
 				</span>
 			</div>
-			{#if backup.snapshots.length === 0}
+			{#if displaySnapshots.length === 0}
 				<div class="px-5 py-8 text-center text-sm text-muted-foreground">
 					{i18n.t('backups.detail.snapshots.empty')}
 				</div>
 			{:else}
 				<div class="divide-y divide-border/80">
-					{#each backup.snapshots as snapshot (snapshot.id)}
+					{#each displaySnapshots as snapshot (snapshot.id)}
 						<div
 							class="flex flex-col gap-2 px-5 py-3.5 text-xs sm:flex-row sm:items-center sm:justify-between"
 						>
