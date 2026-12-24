@@ -32,12 +32,13 @@
 		isPathMissing,
 		isSourceDraftDirty,
 		parseConflictBackupNames,
+		resolveConflictBackupRefs,
 		parseExcludeLines,
 		selectTreePath,
 		sourcePathErrorCode,
 		sourceToCanonicalYaml,
 		sourceToDraft,
-		treeAncestorPaths,
+		loadTreeAncestorsWithinRoot,
 		treeSelectionOptions,
 		unselectTreePath,
 		validateSourceDraft,
@@ -98,6 +99,8 @@
 	let manualPath = $state('');
 	let manualPathError = $state<string | null>(null);
 	let localError = $state<string | null>(null);
+	let pathsTouched = $state(false);
+	let saveAttempted = $state(false);
 
 	let allowLeave = false;
 	let leaveDialogOpen = $state(false);
@@ -166,6 +169,8 @@
 				source = loaded;
 				draft = sourceToDraft(loaded);
 				initial = cloneSourceDraft(draft);
+				pathsTouched = false;
+				saveAttempted = false;
 				excludesText = excludesToText(draft.excludes);
 				missingPaths = [...(loaded.missing_paths ?? [])];
 				usedBy = backups.filter((backup) => backup.source_id === loaded.id);
@@ -173,6 +178,8 @@
 				source = null;
 				draft = emptySourceDraft();
 				initial = cloneSourceDraft(draft);
+				pathsTouched = false;
+				saveAttempted = false;
 				excludesText = '';
 				missingPaths = [];
 				usedBy = [];
@@ -247,6 +254,7 @@
 
 	function handleSelect(entry: FileTreeEntry, path: string, checked: boolean): void {
 		if (!editable) return;
+		pathsTouched = true;
 		const options = treeSelectionOptions(rootPath, truncatedPaths);
 		draft.paths = checked
 			? selectTreePath(draft.paths, path, childrenByPath, options)
@@ -256,6 +264,7 @@
 
 	function removePath(path: string): void {
 		if (!editable) return;
+		pathsTouched = true;
 		draft.paths = unselectTreePath(
 			draft.paths,
 			path,
@@ -289,6 +298,7 @@
 
 	function addManualPath(): void {
 		if (!editable) return;
+		pathsTouched = true;
 		const candidate = manualPath.trim();
 		if (!candidate) return;
 		const code = sourcePathErrorCode(candidate);
@@ -326,22 +336,19 @@
 	async function locateInTree(path: string): Promise<void> {
 		if (!editable || !canLocatePath(path, missingPaths)) return;
 		const canonical = canonicalTreePath(path);
-		const ancestors = treeAncestorPaths(canonical);
-		try {
-			for (const ancestor of ancestors) {
-				if (childrenByPath[ancestor] === undefined) {
-					const tree = await api.browseTree(ancestor, true);
-					childrenByPath = {
-						...childrenByPath,
-						[ancestor]: (tree.entries ?? []).map(mapEntry)
-					};
-				}
+		// Only request ancestors inside the active browse root; forbidden or
+		// missing ancestors are skipped individually instead of aborting locate.
+		const loaded = await loadTreeAncestorsWithinRoot(canonical, rootPath, (ancestor) =>
+			api.browseTree(ancestor, true)
+		);
+		if (Object.keys(loaded.childrenByPath).length > 0) {
+			const merged = { ...childrenByPath };
+			for (const [ancestor, entries] of Object.entries(loaded.childrenByPath)) {
+				merged[ancestor] = entries.map(mapEntry);
 			}
-		} catch {
-			// Missing remote paths still stay selectable; locating just cannot expand them.
-			return;
+			childrenByPath = merged;
 		}
-		expandedPaths = new Set([...expandedPaths, ...ancestors]);
+		expandedPaths = new Set([...expandedPaths, ...loaded.expandedPaths]);
 		highlightedPath = canonical;
 		await tick();
 		const escaped =
@@ -398,6 +405,7 @@
 	}
 
 	async function save(): Promise<void> {
+		saveAttempted = true;
 		if (!canSave) return;
 		saving = true;
 		localError = null;
@@ -446,7 +454,13 @@
 			const message = describeError(caught);
 			const names = parseConflictBackupNames(message);
 			if (names.length > 0) {
-				usedBy = names.map((name) => ({ id: name, name, source_id: sourceId }));
+				let currentBackups: SourceBackupRef[] = [];
+				try {
+					currentBackups = await api.listBackups();
+				} catch {
+					currentBackups = [];
+				}
+				usedBy = resolveConflictBackupRefs(names, currentBackups, sourceId);
 			}
 			deleteError = message;
 		} finally {
@@ -628,7 +642,7 @@
 							{#if manualPathError}
 								<p class="px-2 text-[11px] text-rose-600 dark:text-rose-400">{manualPathError}</p>
 							{/if}
-							{#if validation.pathsError}
+							{#if validation.pathsError && (mode === 'config' || pathsTouched || saveAttempted)}
 								<p class="px-2 text-[11px] text-rose-600 dark:text-rose-400">
 									{pathErrorText(validation.pathsErrorCode, validation.pathsErrorPath) ||
 										validation.pathsError}
@@ -739,13 +753,22 @@
 							</p>
 							{#if usedBy.length > 0}
 								<div class="flex flex-wrap gap-1.5 pt-1">
-									{#each usedBy as backup (backup.id)}
-										<a
-											href={`/backups/${encodeURIComponent(backup.id)}`}
-											class="rounded-full border border-rose-200 bg-card px-2 py-0.5 text-[11px] text-rose-700 dark:border-rose-800 dark:text-rose-300"
-										>
-											{backup.name}
-										</a>
+									{#each usedBy as backup (backup.id || `unresolved:${backup.name}`)}
+										{#if backup.id}
+											<a
+												href={`/backups/${encodeURIComponent(backup.id)}`}
+												class="rounded-full border border-rose-200 bg-card px-2 py-0.5 text-[11px] text-rose-700 dark:border-rose-800 dark:text-rose-300"
+											>
+												{backup.name}
+											</a>
+										{:else}
+											<span
+												class="rounded-full border border-rose-200 bg-muted/50 px-2 py-0.5 text-[11px] text-rose-700 dark:border-rose-800 dark:text-rose-300"
+												title={i18n.t('sources.config.danger.unresolved')}
+											>
+												{backup.name}
+											</span>
+										{/if}
 									{/each}
 								</div>
 							{/if}

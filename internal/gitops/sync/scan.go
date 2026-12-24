@@ -127,13 +127,10 @@ func scanBundle(ctx context.Context, workDir string, scanPaths []string, opts de
 	if err != nil {
 		if len(sopsFiles) > 0 {
 			clean := err.Error()
-			for _, value := range parseErrorStrings {
-				if value != "" {
-					clean = strings.ReplaceAll(clean, value, "***")
-				}
-			}
 			if red != nil {
-				clean = red.scrub(clean)
+				clean = red.scrubWith(clean, parseErrorStrings)
+			} else {
+				clean = scrubSecretValues(clean, parseErrorStrings)
 			}
 			err = wrapRedactedError(err, clean)
 		} else if red != nil {

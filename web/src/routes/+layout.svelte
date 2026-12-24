@@ -2,6 +2,8 @@
 	import '../app.css';
 	import { auth } from '$lib/auth.svelte';
 	import { theme } from '$lib/theme.svelte';
+	import { preferences } from '$lib/preferences.svelte';
+	import { createSettingsApi } from '$lib/settings/client';
 	import { i18n } from '$lib/i18n/index.svelte';
 	import AppShell from '$lib/components/AppShell.svelte';
 	import { Toaster } from '$lib/components/ui/sonner';
@@ -12,6 +14,8 @@
 
 	let { children }: { children: Snippet } = $props();
 	let booting = $state(true);
+	let authenticatedSession = false;
+	const settingsApi = createSettingsApi();
 
 	const path = $derived(page.url.pathname);
 	const isAuthRoute = $derived(path === '/setup' || path === '/login');
@@ -23,6 +27,12 @@
 			// flag is cleared no matter what.
 			theme.init();
 			await auth.restore();
+			if (auth.authenticated) {
+				authenticatedSession = true;
+				await preferences.activate(settingsApi);
+			} else {
+				preferences.resetUnauthenticated();
+			}
 		} finally {
 			booting = false;
 		}
@@ -30,9 +40,18 @@
 
 	$effect(() => {
 		if (booting) return;
+		if (auth.authenticated) {
+			if (!authenticatedSession) {
+				authenticatedSession = true;
+				void preferences.activate(settingsApi);
+			}
+		} else if (authenticatedSession) {
+			authenticatedSession = false;
+			preferences.resetForSignedOut();
+		}
 		if (isAuthRoute) {
 			if (auth.authenticated) {
-				void goto('/', { replaceState: true });
+				if (!preferences.loading) void goto('/', { replaceState: true });
 			} else if (path === '/setup' && auth.initialized) {
 				void goto('/login', { replaceState: true });
 			} else if (path === '/login' && !auth.initialized) {

@@ -470,6 +470,12 @@ func (c *agentClient) executeRun(runCtx context.Context, s *session, dispatch ag
 		Location: location,
 		Password: dispatch.ResticPassword,
 	}
+	if strings.TrimSpace(dispatch.RestUsername) != "" && dispatch.RestPassword != "" {
+		repo.Env = []string{
+			"RESTIC_REST_USERNAME=" + dispatch.RestUsername,
+			"RESTIC_REST_PASSWORD=" + dispatch.RestPassword,
+		}
+	}
 	sub := c.bus.SubscribeRun(runCtx, dispatch.RunID, 256)
 	defer sub.Close()
 

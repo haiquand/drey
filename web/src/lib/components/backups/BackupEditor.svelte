@@ -32,6 +32,7 @@
 	} from '$lib/backups/v3/model';
 	import {
 		cloneDraft,
+		defaultOverlapFromSettings,
 		draftFromBackup,
 		draftToCanonicalYaml,
 		draftToWriteInput,
@@ -51,10 +52,8 @@
 		timezoneOffsetLabel
 	} from '$lib/backups/v3/cron';
 	import { resolveDefaultTimezone } from '$lib/schedule';
-	import {
-		formatLocalShort,
-		formatRelativeTime
-	} from '$lib/backups/v3/format';
+	import { preferences } from '$lib/preferences.svelte';
+	import { createSettingsApi } from '$lib/settings/client';
 	import {
 		tokenizeYamlLine,
 		yamlTokenClass
@@ -194,10 +193,19 @@
 					return;
 				}
 			} else {
+				let overlapPolicy = defaultOverlapFromSettings(null);
+				try {
+					overlapPolicy = defaultOverlapFromSettings(
+						await createSettingsApi().getSystemSettings()
+					);
+				} catch {
+					// Settings are best-effort here; fall back to skip so a new backup can still be created.
+				}
 				draft = emptyDraft({
 					sourceId: state.sources[0]?.id ?? '',
 					repoId: state.repositories[0]?.id ?? '',
-					timezone: state.default_timezone
+					timezone: state.default_timezone,
+					overlapPolicy
 				});
 				initial = cloneDraft(draft);
 			}
@@ -375,12 +383,12 @@
 
 	const nextRunPreview = $derived(
 		draft.schedule.enabled && cronPreview.valid && cronPreview.nextRun
-			? formatRelativeTime(cronPreview.nextRun, new Date(), i18n.locale)
+			? preferences.formatTimestamp(cronPreview.nextRun)
 			: null
 	);
 	const nextRunExact = $derived(
 		draft.schedule.enabled && cronPreview.valid && cronPreview.nextRun
-			? formatLocalShort(cronPreview.nextRun, i18n.locale, draft.schedule.timezone)
+			? preferences.formatShort(cronPreview.nextRun)
 			: null
 	);
 

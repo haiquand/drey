@@ -9,6 +9,7 @@
 	import { createSnapshotsApi } from '$lib/snapshots/client';
 	import {
 		planRestore,
+		restoreErrorFeedback,
 		restorePlanErrorCode,
 		restoreTargetErrorCode,
 		type RestoreErrorCode,
@@ -87,8 +88,8 @@
 			message = i18n.t('snapshots.restore.started', { target: planning.plan.payload.target });
 			onStarted?.(planning.plan.payload.target);
 			open = false;
-		} catch {
-			error = i18n.t('snapshots.restore.failed');
+		} catch (caught) {
+			error = restoreErrorFeedback(caught, (key, params) => i18n.t(key, params));
 		} finally {
 			busy = false;
 		}

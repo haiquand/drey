@@ -10,9 +10,12 @@
 	import { Label } from '$lib/components/ui/label';
 	import * as Alert from '$lib/components/ui/alert';
 	import { auth } from '$lib/auth.svelte';
+	import { preferences } from '$lib/preferences.svelte';
+	import { createSettingsApi } from '$lib/settings/client';
 	import { i18n } from '$lib/i18n/index.svelte';
 	import { authErrorText } from '$lib/auth-validation';
 
+	const settingsApi = createSettingsApi();
 	let username = $state('');
 	let password = $state('');
 	let showPassword = $state(false);
@@ -32,7 +35,7 @@
 		submitted = true;
 		if (!canSubmit) return;
 		const ok = await auth.login(username, password);
-		if (ok) await goto('/', { replaceState: true });
+		if (ok) await preferences.activate(settingsApi);
 	}
 </script>
 

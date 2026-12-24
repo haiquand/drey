@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
+	"gopkg.in/yaml.v3"
 
 	"github.com/haiquand/drey/internal/core/job"
 	"github.com/haiquand/drey/internal/store"
@@ -218,7 +220,16 @@ func (s *Server) getJobYAML(ctx context.Context, in *jobIDInput) (*jobYAMLOutput
 	if err != nil {
 		return nil, apiError(err)
 	}
-	compiled, err := compiledJobFromStored(stored)
+	// Read-only YAML serialization strips inline HTTP secret fields and
+	// reduces inline URLs to scheme://host without mutating stored rows.
+	sanitizedStored := *stored
+	if sanitized, ok := redactInlineHTTPSecrets(stored.Definition).(map[string]any); ok {
+		sanitizedStored.Definition = sanitized
+	}
+	if sanitized, ok := redactInlineHTTPSecrets(stored.Hooks).(map[string]any); ok {
+		sanitizedStored.Hooks = sanitized
+	}
+	compiled, err := compiledJobFromStored(&sanitizedStored)
 	if err != nil {
 		return nil, huma.Error400BadRequest("job cannot be rendered as YAML: " + err.Error())
 	}
@@ -230,7 +241,69 @@ func (s *Server) getJobYAML(ctx context.Context, in *jobIDInput) (*jobYAMLOutput
 		}
 		return nil, huma.Error400BadRequest(message)
 	}
-	return &jobYAMLOutput{Body: jobYAMLResponse{YAML: string(rendered)}}, nil
+	sanitized, sanitizeErr := sanitizeJobYAMLInlineHTTPURLs(rendered)
+	if sanitizeErr != nil {
+		return nil, huma.Error400BadRequest("job YAML could not be sanitized")
+	}
+	return &jobYAMLOutput{Body: jobYAMLResponse{YAML: sanitized}}, nil
+}
+
+// sanitizeJobYAMLInlineHTTPURLs reduces inline http.url values in the read-only
+// Job YAML export to scheme://host so path/query tokens never leak. Stored
+// definitions and execution inputs remain untouched.
+func sanitizeJobYAMLInlineHTTPURLs(raw []byte) (string, error) {
+	decoder := yaml.NewDecoder(bytes.NewReader(raw))
+	var document yaml.Node
+	if err := decoder.Decode(&document); err != nil {
+		return "", err
+	}
+	changed := false
+	var walk func(node *yaml.Node)
+	walk = func(node *yaml.Node) {
+		if node == nil {
+			return
+		}
+		if node.Kind == yaml.MappingNode {
+			for i := 0; i+1 < len(node.Content); i += 2 {
+				key := node.Content[i]
+				value := node.Content[i+1]
+				if key != nil && key.Kind == yaml.ScalarNode && key.Value == "http" &&
+					value != nil && value.Kind == yaml.MappingNode {
+					for j := 0; j+1 < len(value.Content); j += 2 {
+						hk := value.Content[j]
+						hv := value.Content[j+1]
+						if hk != nil && hk.Kind == yaml.ScalarNode && hk.Value == "url" &&
+							hv != nil && hv.Kind == yaml.ScalarNode {
+							safe := sanitizeInlineHTTPURL(hv.Value)
+							if safe != hv.Value {
+								hv.Value = safe
+								changed = true
+							}
+						}
+					}
+				}
+				walk(value)
+			}
+			return
+		}
+		for _, child := range node.Content {
+			walk(child)
+		}
+	}
+	walk(&document)
+	if !changed {
+		return string(raw), nil
+	}
+	var buffer bytes.Buffer
+	encoder := yaml.NewEncoder(&buffer)
+	encoder.SetIndent(2)
+	if err := encoder.Encode(&document); err != nil {
+		return "", err
+	}
+	if err := encoder.Close(); err != nil {
+		return "", err
+	}
+	return buffer.String(), nil
 }
 
 func scheduleFromJobOn(on *job.JobOn) *store.Schedule {

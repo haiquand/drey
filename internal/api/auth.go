@@ -538,7 +538,8 @@ func isSessionRejection(err error) bool {
 }
 
 func isTokenRejection(err error) bool {
-	return errors.Is(err, store.ErrTokenInvalid) || errors.Is(err, store.ErrTokenRevoked)
+	return errors.Is(err, store.ErrTokenInvalid) || errors.Is(err, store.ErrTokenRevoked) ||
+		errors.Is(err, store.ErrTokenExpired)
 }
 
 func (s *Server) verifyOwnerSessionToken(ctx context.Context, token string) (*store.OwnerSession, string, error) {
@@ -622,9 +623,10 @@ type authCredentialsRequest struct {
 }
 
 type authSetupRequest struct {
-	Username   string `json:"username"`
-	Password   string `json:"password"`
-	SetupToken string `json:"setup_token,omitempty"`
+	Username    string              `json:"username"`
+	Password    string              `json:"password"`
+	SetupToken  string              `json:"setup_token,omitempty"`
+	Preferences *preferencesRequest `json:"preferences,omitempty"`
 }
 
 type authSetupInput struct {
@@ -703,6 +705,7 @@ func (s *Server) registerAuthOperations(api huma.API) {
 		MaxBodyBytes: MaxRequestBodyBytes,
 	}, s.changeOwnerPassword)
 	s.registerOwnerTokenOperations(api)
+	s.registerPreferencesOperations(api)
 }
 
 func (s *Server) getAuthStatus(ctx context.Context, _ *struct{}) (*authStatusOutput, error) {
@@ -766,9 +769,18 @@ func (s *Server) setupOwner(ctx context.Context, in *authSetupInput) (*authSessi
 	if err != nil {
 		return nil, huma.Error400BadRequest("password could not be hashed")
 	}
+	var initialPreferences *store.OwnerPreferences
+	if in.Body.Preferences != nil {
+		normalized, prefsErr := store.NormalizeOwnerPreferences(fromPreferencesRequest(*in.Body.Preferences))
+		if prefsErr != nil {
+			return nil, huma.Error400BadRequest(prefsErr.Error())
+		}
+		initialPreferences = &normalized
+	}
 	account, err := s.store.CreateOwnerAccount(ctx, store.CreateOwnerAccountParams{
 		Username:     username,
 		PasswordHash: string(passwordHash),
+		Preferences:  initialPreferences,
 	})
 	if err != nil {
 		if errors.Is(err, store.ErrConflict) {

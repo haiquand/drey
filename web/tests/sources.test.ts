@@ -40,8 +40,10 @@ import {
 	loadSources,
 	normalizeSourcePaths,
 	parseConflictBackupNames,
+	resolveConflictBackupRefs,
 	parseExcludeLines,
 	parseSourceList,
+	previewToggleAction,
 	selectedSource,
 	sortSources,
 	sourceDraftToPayload,
@@ -51,7 +53,9 @@ import {
 	sourceToCanonicalYaml,
 	sourceToDraft,
 	sourceToForm,
+	loadTreeAncestorsWithinRoot,
 	treeAncestorPaths,
+	treeAncestorPathsWithinRoot,
 	treeParentPath,
 	treeSelectionOptions,
 	validateSourceDraft,
@@ -309,9 +313,40 @@ describe('source draft validation, YAML and conflict parsing', () => {
 				'store: conflict: source "Core" is referenced by backups: home-documents'
 			)
 		).toEqual(['home-documents']);
+		expect(
+			parseConflictBackupNames(
+				'store: source "Core" is referenced by backups: store: "home-documents", \'media-library\''
+			)
+		).toEqual(['home-documents', 'media-library']);
 		expect(parseConflictBackupNames('conflict [alpha, beta]')).toEqual(['alpha', 'beta']);
 		expect(parseConflictBackupNames('')).toEqual([]);
 		expect(parseConflictBackupNames('referenced by 2 backup(s)')).toEqual([]);
+	});
+
+	it('resolves 409 backup names to real backup ids and leaves unknown names non-linkable', () => {
+		const backups: SourceBackupRef[] = [
+			{ id: 'bkp-uuid-1', name: 'home-documents', source_id: 'source-1', status: 'success' },
+			{ id: 'bkp-uuid-2', name: 'media-library', source_id: 'source-2' }
+		];
+		expect(resolveConflictBackupRefs(['home-documents', 'media-library'], backups, 'source-1')).toEqual([
+			{
+				id: 'bkp-uuid-1',
+				name: 'home-documents',
+				source_id: 'source-1',
+				status: 'success'
+			},
+			{ id: 'bkp-uuid-2', name: 'media-library', source_id: 'source-2' }
+		]);
+		expect(resolveConflictBackupRefs(['home-documents', 'ghost-backup'], backups, 'source-1')).toEqual([
+			{
+				id: 'bkp-uuid-1',
+				name: 'home-documents',
+				source_id: 'source-1',
+				status: 'success'
+			},
+			{ id: '', name: 'ghost-backup', source_id: 'source-1' }
+		]);
+		expect(resolveConflictBackupRefs([], backups)).toEqual([]);
 	});
 
 	it('detects missing paths and builds locate ancestor chains', () => {
@@ -321,12 +356,49 @@ describe('source draft validation, YAML and conflict parsing', () => {
 		expect(isPathMissing('/srv/data', undefined)).toBe(false);
 		expect(treeAncestorPaths('/srv/data/docs')).toEqual(['/srv', '/srv/data']);
 		expect(treeAncestorPaths('/')).toEqual([]);
+		expect(treeAncestorPathsWithinRoot('/srv/data/docs', '/srv')).toEqual(['/srv/data']);
+		expect(treeAncestorPathsWithinRoot('/srv/data/docs', '/tmp/root')).toEqual([]);
+		expect(treeAncestorPathsWithinRoot('/tmp/root/a/file.txt', '/tmp/root')).toEqual([
+			'/tmp/root/a'
+		]);
 		expect(treeParentPath('/srv/data/docs')).toBe('/srv/data');
 		expect(treeParentPath('/srv')).toBe('/');
 		expect(treeParentPath('/')).toBeNull();
 		expect(canLocatePath('/srv/data', [])).toBe(true);
 		expect(canLocatePath('/srv/missing', ['/srv/missing'])).toBe(false);
 		expect(flowCanonicalTreePath('/srv/data/')).toBe('/srv/data');
+	});
+
+	it('locates tree ancestors within the browse root and skips forbidden 403 ancestors', async () => {
+		const requested: string[] = [];
+		const result = await loadTreeAncestorsWithinRoot(
+			'/tmp/root/a/b/file.txt',
+			'/tmp/root',
+			async (path) => {
+				requested.push(path);
+				if (path === '/tmp/root/a') {
+					throw new SourceApiError('403 forbidden', 403);
+				}
+				return {
+					path,
+					entries: [
+						{ name: 'file.txt', path: `${path}/file.txt`, is_dir: false, has_children: false }
+					],
+					truncated: false
+				};
+			}
+		);
+		expect(requested).toEqual(['/tmp/root/a', '/tmp/root/a/b']);
+		expect(result.expandedPaths).toEqual(['/tmp/root/a/b']);
+		expect(result.childrenByPath['/tmp/root/a']).toBeUndefined();
+		expect(result.childrenByPath['/tmp/root/a/b']).toHaveLength(1);
+
+		const isolated = await loadTreeAncestorsWithinRoot('/tmp/other/a/b', '/tmp/root', async (path) => {
+			requested.push(path);
+			return { path, entries: [], truncated: false };
+		});
+		expect(isolated.expandedPaths).toEqual([]);
+		expect(requested).not.toContain('/tmp');
 	});
 
 	it('computes path summaries and sorts sources', () => {
@@ -728,6 +800,32 @@ describe('Source FileTree cascading selection', () => {
 	});
 });
 
+describe('source preview lazy loading (#169)', () => {
+	it('decides collapse, cache-hit expand and lazy load actions', () => {
+		expect(previewToggleAction('/srv/data', new Set(['/srv/data']), {})).toBe('collapse');
+		expect(previewToggleAction('/srv/data', new Set(), { '/srv/data': [] })).toBe('expand');
+		expect(previewToggleAction('/srv/data', new Set(), {})).toBe('load');
+	});
+
+	it('clears stale tree loading state in collapse and cache-hit branches', () => {
+		const body = sourceDetailSource.slice(
+			sourceDetailSource.indexOf('async function togglePreview'),
+			sourceDetailSource.indexOf('async function copyYaml')
+		);
+		expect(body).toContain('previewToggleAction');
+		expect(body).toContain("if (action === 'collapse')");
+		expect(body).toContain("if (action === 'expand')");
+		const collapseBranch = body.slice(
+			body.indexOf("if (action === 'collapse')"),
+			body.indexOf("if (action === 'expand')")
+		);
+		expect(collapseBranch).toContain('treeLoadingPath = null;');
+		const expandBranch = body.slice(body.indexOf("if (action === 'expand')"));
+		expect(expandBranch).toContain('treeLoadingPath = null;');
+		expect(sourceDetailSource).toContain('treeLoadingPath = null;');
+	});
+});
+
 describe('sources UI source contracts', () => {
 	it('keeps Sources in the six-item AppShell navigation', () => {
 		expect(appShellSource).toContain("href: '/sources'");
@@ -765,7 +863,9 @@ describe('sources UI source contracts', () => {
 		expect(sourceDetailSource).toContain('sources.detail.usedByDeleteTooltip');
 		expect(sourceDetailSource).toContain('sources.detail.usedByNotice');
 		expect(sourceDetailSource).toContain('DeleteSourceDialog');
-		expect(sourceDetailSource).toContain('DetachConfirmDialog');
+		expect(sourceDetailSource).not.toContain('DetachConfirmDialog');
+		expect(sourceDetailSource).not.toContain('sources.detail.detach');
+		expect(sourceDetailSource).toContain('gitManagedTitle');
 		expect(sourceDetailSource).toContain('EntityYamlDialog');
 		expect(sourceDetailSource).toContain('sourceToCanonicalYaml');
 		expect(sourceDetailSource).toContain('sources.config.gitopsBanner');
@@ -786,7 +886,7 @@ describe('sources UI source contracts', () => {
 		expect(sourceEditorSource).toContain('SourceTree');
 		expect(sourceEditorSource).toContain('selectTreePath');
 		expect(sourceEditorSource).toContain('unselectTreePath');
-		expect(sourceEditorSource).toContain('treeAncestorPaths');
+		expect(sourceEditorSource).toContain('loadTreeAncestorsWithinRoot');
 		expect(sourceEditorSource).toContain('locateInTree');
 		expect(sourceEditorSource).toContain('scrollIntoView');
 		expect(sourceEditorSource).toContain('sourceToCanonicalYaml');
@@ -809,6 +909,11 @@ describe('sources UI source contracts', () => {
 		expect(sourceEditorSource).toContain('sources.config.action.invalidExcludes');
 		expect(sourceEditorSource).toContain('validation.excludesError');
 		expect(sourceEditorSource).toContain('validation.pathsError');
+		expect(sourceEditorSource).toContain('pathsTouched');
+		expect(sourceEditorSource).toContain('saveAttempted');
+		expect(sourceEditorSource).toContain(
+			"validation.pathsError && (mode === 'config' || pathsTouched || saveAttempted)"
+		);
 		expect(sourceEditorSource).toContain('excludeErrorText');
 		expect(sourceEditorSource).toContain('pathErrorText');
 		expect(sourceEditorSource).toContain('sources.errors.pathRequired');
@@ -825,11 +930,12 @@ describe('sources UI source contracts', () => {
 		expect(sourceEditorSource).toContain('disabled={!editable}');
 		expect(sourceEditorSource).toContain('DeleteSourceDialog');
 		expect(sourceEditorSource).toContain('parseConflictBackupNames(message)');
-		expect(sourceEditorSource).toContain(
-			'usedBy = names.map((name) => ({ id: name, name, source_id: sourceId }))'
-		);
+		expect(sourceEditorSource).toContain('resolveConflictBackupRefs(names, currentBackups, sourceId)');
+		expect(sourceEditorSource).toContain('api.listBackups()');
+		expect(sourceEditorSource).not.toContain('id: name');
+		expect(sourceEditorSource).toContain('{#if backup.id}');
 		expect(sourceEditorSource).toContain('href={`/backups/${encodeURIComponent(backup.id)}`}');
-		expect(sourceEditorSource).toContain('{backup.name}');
+		expect(sourceEditorSource).toContain("{backup.name}");
 		expect(sourceEditorSource).toContain('xl:grid-cols-[minmax(0,1fr)_390px]');
 		expect(sourceEditorSource).not.toContain('type="number"');
 		expect(sourceEditorSource).not.toContain('SourceFormDialog');

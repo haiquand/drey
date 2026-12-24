@@ -35,6 +35,7 @@
 		"vitest": "^3.2.7"
 	},
 	"dependencies": {
+		"@dagrejs/dagre": "^3.1.5",
 		"bits-ui": "^2.24.0",
 		"clsx": "^2.1.1",
 		"cron-parser": "^5.11.0",

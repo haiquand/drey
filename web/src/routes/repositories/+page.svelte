@@ -11,11 +11,11 @@
 	import { Button } from '$lib/components/ui/button';
 	import { Skeleton } from '$lib/components/ui/skeleton';
 	import * as Table from '$lib/components/ui/table';
-	import DetachConfirmDialog from '$lib/components/DetachConfirmDialog.svelte';
 	import EntityYamlDialog from '$lib/components/EntityYamlDialog.svelte';
 	import { copyTextToClipboard } from '$lib/components/clipboard';
 	import { i18n } from '$lib/i18n/index.svelte';
-	import { formatBytes, formatExactTooltip, formatNumber, formatRelativeTime } from '$lib/backups/v3/format';
+	import { formatBytes, formatNumber } from '$lib/backups/v3/format';
+	import { preferences } from '$lib/preferences.svelte';
 	import { createRepositoriesApi } from '$lib/repositories/client';
 	import {
 		describeError,
@@ -24,16 +24,10 @@
 		sanitizeRepository,
 		type Repository
 	} from '$lib/repositories/flow';
-	import { createSyncsApi } from '$lib/syncs/client';
-	import {
-		describeError as describeSyncError,
-		gitManagedTitle,
-		isGitManaged
-	} from '$lib/syncs/flow';
+	import { gitManagedTitle, isGitManaged } from '$lib/syncs/flow';
 	import { cn } from '$lib/utils';
 
 	const api = createRepositoriesApi();
-	const syncClient = createSyncsApi();
 
 	type StatusFilter = 'all' | 'healthy' | 'unreachable' | 'never_checked';
 
@@ -46,10 +40,6 @@
 	let yamlOpen = $state(false);
 	let yamlMode = $state<'view' | 'edit' | 'import'>('import');
 	let yamlTarget = $state<Repository | null>(null);
-	let detachOpen = $state(false);
-	let detachTarget = $state<Repository | null>(null);
-	let detachBusy = $state(false);
-	let detachError = $state<string | null>(null);
 
 	const counts = $derived.by(() => {
 		const result = { all: repositories.length, healthy: 0, unreachable: 0, never_checked: 0 };
@@ -143,29 +133,6 @@
 
 	async function refreshAfterYaml(): Promise<void> {
 		await load();
-	}
-
-	function requestDetach(repo: Repository): void {
-		detachError = null;
-		detachTarget = repo;
-		detachOpen = true;
-	}
-
-	async function confirmDetach(): Promise<void> {
-		if (!detachTarget) return;
-		detachBusy = true;
-		detachError = null;
-		try {
-			await syncClient.detachRepository(detachTarget.id);
-			toast.success(i18n.t('repositories.toast.detached', { name: detachTarget.name }));
-			detachTarget = null;
-			detachOpen = false;
-			await load();
-		} catch (caught) {
-			detachError = describeSyncError(caught);
-		} finally {
-			detachBusy = false;
-		}
 	}
 
 	async function copyYaml(repo: Repository): Promise<void> {
@@ -285,7 +252,7 @@
 							{@const unreachable = repo.last_status === 'unreachable'}
 							{@const gitops = isGitManaged(repo.managed_by)}
 							{@const checked = repo.last_checked_at
-								? formatRelativeTime(repo.last_checked_at, now, i18n.locale)
+								? preferences.formatTimestamp(repo.last_checked_at, { now: new Date(now) })
 								: i18n.t('repositories.status.neverChecked')}
 							<Table.Row
 								class="h-[76px] cursor-pointer hover:bg-muted/40"
@@ -338,18 +305,6 @@
 										>
 											{i18n.t('repositories.list.editYaml')}
 										</button>
-										{#if gitops}
-											<button
-												type="button"
-												class="shrink-0 rounded-full border border-border px-2 py-0.5 text-[10px] font-medium hover:bg-muted"
-												onclick={(event) => {
-													event.stopPropagation();
-													requestDetach(repo);
-												}}
-											>
-												{i18n.t('repositories.list.detach')}
-											</button>
-										{/if}
 									</div>
 									<div
 										class="mt-1 truncate font-mono text-xs text-muted-foreground"
@@ -404,7 +359,7 @@
 												: 'text-muted-foreground'
 										)}
 										title={repo.last_checked_at
-											? formatExactTooltip(repo.last_checked_at, i18n.locale)
+											? preferences.formatTooltip(repo.last_checked_at)
 											: ''}
 									>
 										{checked}
@@ -426,14 +381,4 @@
 	entityId={yamlTarget?.id ?? null}
 	entityName={yamlTarget?.name ?? null}
 	onSaved={refreshAfterYaml}
-/>
-
-<DetachConfirmDialog
-	bind:open={detachOpen}
-	entityKind="repository"
-	entityName={detachTarget?.name ?? ''}
-	managedBy={detachTarget?.managed_by ?? ''}
-	busy={detachBusy}
-	error={detachError}
-	onConfirm={confirmDetach}
 />

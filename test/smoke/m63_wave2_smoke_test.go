@@ -288,8 +288,9 @@ func m63RequireStatusNoBody(t *testing.T, res *httpResult, want int) {
 }
 
 func m63TokenSummary(tok m63Token) string {
-	return fmt.Sprintf("{id=%s repo_id=%s name=%s prefix=%s masked=%s append_only=%v fingerprint_set=%v token_len=%d last_used_set=%v}",
-		tok.ID, tok.RepoID, tok.Name, tok.Prefix, tok.Masked, tok.AppendOnly,
+	return fmt.Sprintf("{id=%s repo_id=%s name=%s prefix_set=%v prefix_len=%d masked_set=%v masked_bullets=%v append_only=%v fingerprint_set=%v token_len=%d last_used_set=%v}",
+		tok.ID, tok.RepoID, tok.Name, tok.Prefix != "", len(tok.Prefix), tok.Masked != "",
+		strings.Contains(tok.Masked, "••••"), tok.AppendOnly,
 		tok.Fingerprint != "", len(tok.Token), tok.LastUsedAt != nil)
 }
 
@@ -366,7 +367,8 @@ func TestM63RESTAppendOnlyAndSnapshotCacheInvalidationSmoke(t *testing.T) {
 	}
 	wantMasked := "drey_rp_••••" + randomPart[:4]
 	if createdToken.Masked != wantMasked {
-		t.Fatalf("created token masked = %q, want %q", createdToken.Masked, wantMasked)
+		t.Fatalf("created token masked format mismatch: has_expected_prefix=%v masked_len=%d want_len=%d",
+			strings.HasPrefix(createdToken.Masked, "drey_rp_••••"), len(createdToken.Masked), len(wantMasked))
 	}
 	if createdToken.Prefix == "" || createdToken.Fingerprint == "" {
 		t.Fatalf("created token metadata incomplete: %s", m63TokenSummary(createdToken))
@@ -717,8 +719,8 @@ func TestM63RepositoryCheckSmoke(t *testing.T) {
 	var checkedRepo m63Repository
 	repoRes.decode(t, &checkedRepo)
 	if checkedRepo.LastStatus != "healthy" || checkedRepo.LastError != "" || checkedRepo.LastCheckedAt == nil {
-		t.Fatalf("repository after healthy check = last_status=%q last_error_empty=%v last_checked_at_set=%v password_mask=%q",
-			checkedRepo.LastStatus, checkedRepo.LastError == "", checkedRepo.LastCheckedAt != nil, checkedRepo.Password)
+		t.Fatalf("repository after healthy check = last_status=%q last_error_empty=%v last_checked_at_set=%v password_is_starred=%v",
+			checkedRepo.LastStatus, checkedRepo.LastError == "", checkedRepo.LastCheckedAt != nil, checkedRepo.Password == "***")
 	}
 
 	for _, subset := range []string{"abc", "0%", "101%"} {
@@ -940,7 +942,7 @@ func TestM63SecurityRegressionSmoke(t *testing.T) {
 	createRes.decode(t, &repo)
 	requireID(t, "repository", repo.ID)
 	if repo.Password != "***" {
-		t.Fatalf("created repository password mask = %q, want ***", repo.Password)
+		t.Fatalf("created repository password mask mismatch: is_starred=%v len=%d", repo.Password == "***", len(repo.Password))
 	}
 
 	listRepos := api(http.MethodGet, "/api/v1/repos", nil)
@@ -950,7 +952,7 @@ func TestM63SecurityRegressionSmoke(t *testing.T) {
 	var fetchedRepo m63Repository
 	getRepo.decode(t, &fetchedRepo)
 	if fetchedRepo.Password != "***" {
-		t.Fatalf("repository response password mask = %q, want ***", fetchedRepo.Password)
+		t.Fatalf("repository response password mask mismatch: is_starred=%v len=%d", fetchedRepo.Password == "***", len(fetchedRepo.Password))
 	}
 
 	yamlRes := api(http.MethodGet, "/api/v1/repos/"+url.PathEscape(repo.ID)+"/yaml", nil)
@@ -1034,7 +1036,9 @@ func TestM63SecurityRegressionSmoke(t *testing.T) {
 	}
 	wantMasked := "drey_rp_••••" + randomPart[:4]
 	if createdToken.Masked != wantMasked || !createdToken.AppendOnly {
-		t.Fatalf("created token = %s, want masked %q append_only true", m63TokenSummary(createdToken), wantMasked)
+		t.Fatalf("created token = %s, want masked_format_ok=%v append_only true",
+			m63TokenSummary(createdToken),
+			createdToken.Masked == wantMasked)
 	}
 
 	// Every non-creation response after this point must also avoid the token.
@@ -1176,8 +1180,8 @@ func TestM63RESTRepositoryBasicAuthSmoke(t *testing.T) {
 	if repoB.Name != "m63-rest-auth-attached" || repoB.Type != "rest" ||
 		repoB.Location != restLocation || !repoB.RestAuthEnabled ||
 		repoB.RestUsername != "drey" || repoB.Password != "***" {
-		t.Fatalf("attached REST repository create response = name=%q type=%q location=%q rest_auth_enabled=%v rest_username=%q password_mask=%q",
-			repoB.Name, repoB.Type, repoB.Location, repoB.RestAuthEnabled, repoB.RestUsername, repoB.Password)
+		t.Fatalf("attached REST repository create response = name=%q type=%q location=%q rest_auth_enabled=%v rest_username=%q password_is_starred=%v",
+			repoB.Name, repoB.Type, repoB.Location, repoB.RestAuthEnabled, repoB.RestUsername, repoB.Password == "***")
 	}
 
 	getRes := server.api(t, http.MethodGet, "/api/v1/repos/"+url.PathEscape(repoB.ID), nil)
@@ -1193,8 +1197,8 @@ func TestM63RESTRepositoryBasicAuthSmoke(t *testing.T) {
 	if fetchedRepoB.Type != "rest" || fetchedRepoB.Location != restLocation ||
 		!fetchedRepoB.RestAuthEnabled || fetchedRepoB.RestUsername != "drey" ||
 		fetchedRepoB.Password != "***" {
-		t.Fatalf("attached REST repository detail = type=%q location=%q rest_auth_enabled=%v rest_username=%q password_mask=%q",
-			fetchedRepoB.Type, fetchedRepoB.Location, fetchedRepoB.RestAuthEnabled, fetchedRepoB.RestUsername, fetchedRepoB.Password)
+		t.Fatalf("attached REST repository detail = type=%q location=%q rest_auth_enabled=%v rest_username=%q password_is_starred=%v",
+			fetchedRepoB.Type, fetchedRepoB.Location, fetchedRepoB.RestAuthEnabled, fetchedRepoB.RestUsername, fetchedRepoB.Password == "***")
 	}
 
 	yamlRes := server.api(t, http.MethodGet, "/api/v1/repos/"+url.PathEscape(repoB.ID)+"/yaml", nil)

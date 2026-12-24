@@ -12,7 +12,8 @@
 	import { Skeleton } from '$lib/components/ui/skeleton';
 	import * as Table from '$lib/components/ui/table';
 	import { i18n } from '$lib/i18n/index.svelte';
-	import { formatBytes, formatExactTooltip, formatNumber, formatRelativeTime } from '$lib/backups/v3/format';
+	import { formatBytes, formatNumber } from '$lib/backups/v3/format';
+	import { preferences } from '$lib/preferences.svelte';
 	import { createSnapshotsApi } from '$lib/snapshots/client';
 	import {
 		DEFAULT_SNAPSHOT_PAGE_LIMIT,
@@ -139,7 +140,7 @@
 	}
 
 	function relativeTime(value: string): string {
-		return formatRelativeTime(value, now, i18n.locale);
+		return preferences.formatTimestamp(value, { now: new Date(now) });
 	}
 </script>
 
@@ -319,7 +320,7 @@
 								</Table.Cell>
 								<Table.Cell
 									class="whitespace-nowrap pr-6 text-right text-xs tabular-nums text-muted-foreground"
-									title={formatExactTooltip(snapshot.time, i18n.locale)}
+									title={preferences.formatTooltip(snapshot.time)}
 								>
 									{relativeTime(snapshot.time)}
 								</Table.Cell>

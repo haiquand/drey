@@ -139,6 +139,7 @@ func (j JobSpec) ToJobYAML() job.JobYAML {
 // files. Entity slices preserve deterministic scan/declaration order.
 type Bundle struct {
 	Version      int
+	Description  string
 	Repositories []RepositorySpec
 	Sources      []SourceSpec
 	Backups      []BackupSpec

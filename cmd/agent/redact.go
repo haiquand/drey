@@ -97,5 +97,11 @@ func dispatchSecrets(agentToken string, dispatch agentproto.RunDispatchPayload) 
 		secrets = append(secrets, token, user+":"+token)
 		secrets = append(secrets, base64.StdEncoding.EncodeToString([]byte(user+":"+token)))
 	}
+	if dispatch.RestPassword != "" || dispatch.RestUsername != "" {
+		user := dispatch.RestUsername
+		password := dispatch.RestPassword
+		secrets = append(secrets, password, user+":"+password)
+		secrets = append(secrets, base64.StdEncoding.EncodeToString([]byte(user+":"+password)))
+	}
 	return secrets
 }

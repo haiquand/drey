@@ -243,6 +243,9 @@ func ParseFilesWithOptions(sources []YAMLSource, opts ValidationOptions) (*Bundl
 		if doc.LegacyJob || doc.EntityKind != "" {
 			standaloneDocs++
 		}
+		if merged.Description == "" && strings.TrimSpace(doc.Bundle.Description) != "" {
+			merged.Description = strings.TrimSpace(doc.Bundle.Description)
+		}
 		merged.Repositories = append(merged.Repositories, doc.Bundle.Repositories...)
 		merged.Sources = append(merged.Sources, doc.Bundle.Sources...)
 		merged.Backups = append(merged.Backups, doc.Bundle.Backups...)

@@ -102,6 +102,9 @@ test.describe.serial('Owner auth setup and login flow', () => {
 		await expect(page.getByRole('heading', { name: 'Overview', level: 1 })).toBeVisible();
 		await page.locator('button').filter({ hasText: OWNER_USERNAME }).last().click();
 		await page.getByRole('menuitem', { name: 'Log out', exact: true }).click();
+		const logoutDialog = page.locator('[data-slot="alert-dialog-content"]');
+		await expect(logoutDialog).toBeVisible();
+		await logoutDialog.getByRole('button', { name: 'Log out', exact: true }).click();
 		await expect(page).toHaveURL(/\/login$/);
 
 		// Logout is awaited: reload stays on /login, cookie is gone, and the old
@@ -329,6 +332,43 @@ backups:
 		await expect(page.getByRole('heading', { name: 'Recent Snapshots', level: 2 })).toBeVisible();
 		const detailText = await page.locator('body').innerText();
 		expect(detailText).not.toContain(backup.id);
+
+		// Setting the global default overlap in Settings → System applies to new backups.
+		await page.goto(`${server.baseURL}/settings?tab=system`);
+		await expect(page.getByRole('heading', { name: 'System', level: 1 })).toBeVisible();
+		await page.getByRole('button', { name: 'Queue', exact: true }).click();
+		const overlapPut = page.waitForResponse(
+			(response) =>
+				response.request().method() === 'PUT' &&
+				new URL(response.url()).pathname === '/api/v1/settings/system'
+		);
+		await page.getByRole('button', { name: 'Save changes', exact: true }).click();
+		expect((await overlapPut).status()).toBe(200);
+
+		await page.goto(`${server.baseURL}/backups/new`);
+		await expect(page.getByRole('heading', { name: 'New backup', level: 1 })).toBeVisible();
+		await expect(page.locator('[aria-readonly="true"]')).toContainText('overlap: queue');
+		await page.locator('#backup-name').fill('e2e-default-overlap');
+		await page.locator('#backup-cron').fill('0 3 * * *');
+		const createBackupResponse = page.waitForResponse(
+			(response) =>
+				response.request().method() === 'POST' &&
+				new URL(response.url()).pathname === '/api/v1/backups'
+		);
+		await page.getByRole('button', { name: 'Create backup', exact: true }).click();
+		const createdOverlapResponse = await createBackupResponse;
+		expect(createdOverlapResponse.status()).toBe(201);
+		const createdOverlap = (await createdOverlapResponse.json()) as {
+			id: string;
+			schedule?: { overlap_policy?: string };
+		};
+		expect(createdOverlap.schedule?.overlap_policy).toBe('queue');
+		const persistedOverlap = await apiRequest<{
+			schedule?: { overlap_policy?: string };
+		}>(server, 'GET', `/api/v1/backups/${createdOverlap.id}`);
+		expect(persistedOverlap.status).toBe(200);
+		expect(persistedOverlap.data.schedule?.overlap_policy).toBe('queue');
+		await expect(page).toHaveURL(new RegExp(`/backups/${createdOverlap.id}$`));
 
 		// New Backup dirty beforeNavigate AlertDialog: keep editing then discard.
 		await page.goto(`${server.baseURL}/backups/new`);

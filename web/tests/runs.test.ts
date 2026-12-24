@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
-import runsPageSource from '../src/routes/runs/+page.svelte?raw';
+import runsPageSource from '../src/lib/components/RunsView.svelte?raw';
+import runsRouteSource from '../src/routes/runs/+page.svelte?raw';
+import activityPageSource from '../src/routes/activity/+page.svelte?raw';
 import {
 	applyRunEvent,
 	canRequestCancel,
@@ -475,6 +477,8 @@ describe('runs state and status handling', () => {
 	});
 
 	it('refreshes the persisted run from connectRun after a terminal event', () => {
+		expect(runsRouteSource).toContain('RunsView');
+		expect(activityPageSource).toContain('RunsView');
 		expect(runsPageSource).toContain("from '$lib/runs/sse'");
 		expect(runsPageSource).toContain('sawTerminalEvent = true');
 		expect(runsPageSource).toContain('await refreshRun(runsState, api, runId)');

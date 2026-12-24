@@ -16,7 +16,7 @@
 	import * as Table from '$lib/components/ui/table';
 	import { copyTextToClipboard } from '$lib/components/clipboard';
 	import { i18n } from '$lib/i18n/index.svelte';
-	import { formatExact, formatExactTooltip, formatRelativeTime } from '$lib/backups/v3/format';
+	import { preferences } from '$lib/preferences.svelte';
 	import { createRepositoriesApi } from '$lib/repositories/client';
 	import {
 		activeTokens,
@@ -181,7 +181,7 @@
 
 	function lastUsedLabel(token: RepoToken): string {
 		if (!token.last_used_at) return i18n.t('repositories.tokens.never');
-		return formatRelativeTime(token.last_used_at, now, i18n.locale);
+		return preferences.formatTimestamp(token.last_used_at, { now: new Date(now) });
 	}
 </script>
 
@@ -380,12 +380,12 @@
 									{tokenMasked(token)}
 								</Table.Cell>
 								<Table.Cell class="whitespace-nowrap font-mono tabular-nums text-muted-foreground">
-									{formatExact(token.created_at, i18n.locale)}
+									{preferences.formatTimestamp(token.created_at)}
 								</Table.Cell>
 								<Table.Cell
 									class="whitespace-nowrap tabular-nums text-muted-foreground"
 									title={token.last_used_at
-										? formatExactTooltip(token.last_used_at, i18n.locale)
+										? preferences.formatTooltip(token.last_used_at)
 										: ''}
 								>
 									{lastUsedLabel(token)}

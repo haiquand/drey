@@ -141,6 +141,7 @@ type JobRun struct {
 	Status     JobRunStatus
 	ErrorMsg   string
 	Warnings   []JobRunWarning
+	RunNumber  int
 	StartedAt  time.Time
 	FinishedAt *time.Time
 }

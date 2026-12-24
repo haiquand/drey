@@ -90,7 +90,7 @@ func toJobRunResponse(run *store.JobRun, steps []store.JobStepRun) jobRunRespons
 		warnings = []store.JobRunWarning{}
 	}
 	return jobRunResponse{
-		ID: run.ID, JobID: run.JobID, ScheduleID: run.ScheduleID,
+		ID: run.ID, JobID: run.JobID, ScheduleID: run.ScheduleID, RunNumber: run.RunNumber,
 		Trigger: string(run.Trigger), Status: string(run.Status), ErrorMsg: run.ErrorMsg,
 		Warnings: warnings, StartedAt: run.StartedAt, FinishedAt: run.FinishedAt, Steps: stepOut,
 	}

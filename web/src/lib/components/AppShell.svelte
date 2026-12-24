@@ -5,9 +5,13 @@
 	import type { Snippet } from 'svelte';
 	import LayoutDashboardIcon from '@lucide/svelte/icons/layout-dashboard';
 	import ArchiveIcon from '@lucide/svelte/icons/archive';
+	import WorkflowIcon from '@lucide/svelte/icons/workflow';
 	import HistoryIcon from '@lucide/svelte/icons/history';
+	import ActivityIcon from '@lucide/svelte/icons/activity';
 	import FolderIcon from '@lucide/svelte/icons/folder';
 	import DatabaseIcon from '@lucide/svelte/icons/database';
+	import BotIcon from '@lucide/svelte/icons/bot';
+	import GitBranchIcon from '@lucide/svelte/icons/git-branch';
 	import SettingsIcon from '@lucide/svelte/icons/settings';
 	import ShieldCheckIcon from '@lucide/svelte/icons/shield-check';
 	import ChevronUpIcon from '@lucide/svelte/icons/chevron-up';
@@ -16,8 +20,10 @@
 	import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
 	import * as Avatar from '$lib/components/ui/avatar';
 	import { Button } from '$lib/components/ui/button';
+	import LogoutConfirmDialog from '$lib/components/LogoutConfirmDialog.svelte';
 
 	let { children }: { children: Snippet } = $props();
+	let logoutOpen = $state(false);
 
 	const navGroups = [
 		{
@@ -25,15 +31,22 @@
 			items: [
 				{ href: '/', labelKey: 'nav.overview' as const, icon: LayoutDashboardIcon },
 				{ href: '/backups', labelKey: 'nav.backups' as const, icon: ArchiveIcon },
-				{ href: '/snapshots', labelKey: 'nav.snapshots' as const, icon: HistoryIcon }
+				{ href: '/jobs', labelKey: 'nav.jobs' as const, icon: WorkflowIcon },
+				{ href: '/snapshots', labelKey: 'nav.snapshots' as const, icon: HistoryIcon },
+				{ href: '/activity', labelKey: 'nav.activity' as const, icon: ActivityIcon }
 			]
 		},
 		{
 			labelKey: 'nav.groups.resources' as const,
 			items: [
 				{ href: '/sources', labelKey: 'nav.sources' as const, icon: FolderIcon },
-				{ href: '/repositories', labelKey: 'nav.repositories' as const, icon: DatabaseIcon }
+				{ href: '/repositories', labelKey: 'nav.repositories' as const, icon: DatabaseIcon },
+				{ href: '/agents', labelKey: 'nav.agents' as const, icon: BotIcon }
 			]
+		},
+		{
+			labelKey: 'nav.groups.automation' as const,
+			items: [{ href: '/gitops', labelKey: 'nav.gitops' as const, icon: GitBranchIcon }]
 		},
 		{
 			labelKey: 'nav.groups.system' as const,
@@ -47,6 +60,8 @@
 
 	function isActive(href: string): boolean {
 		if (href === '/') return path === '/';
+		if (href === '/activity') return path === '/activity' || path.startsWith('/activity/') || path === '/runs' || path.startsWith('/runs/');
+		if (href === '/gitops') return path === '/gitops' || path.startsWith('/gitops/') || path === '/syncs' || path.startsWith('/syncs/');
 		return path === href || path.startsWith(`${href}/`);
 	}
 </script>
@@ -125,7 +140,7 @@
 					<DropdownMenu.Item
 						variant="destructive"
 						class="rounded-full px-3 py-2 text-xs font-medium"
-						onSelect={() => auth.logout()}
+						onSelect={() => (logoutOpen = true)}
 					>
 						<LogOutIcon class="size-3.5" aria-hidden="true" />
 						<span>{i18n.t('nav.logOut')}</span>
@@ -144,7 +159,7 @@
 					Drey
 				</span>
 			</div>
-			<Button variant="outline" size="sm" class="rounded-full" onclick={() => auth.logout()}>
+			<Button variant="outline" size="sm" class="rounded-full" onclick={() => (logoutOpen = true)}>
 				{i18n.t('nav.logOut')}
 			</Button>
 		</div>
@@ -153,3 +168,5 @@
 		</div>
 	</Sidebar.Inset>
 </Sidebar.Provider>
+
+<LogoutConfirmDialog bind:open={logoutOpen} />

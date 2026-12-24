@@ -118,6 +118,8 @@ type RunDispatchPayload struct {
 	Operation      string    `json:"operation"`
 	RepoURL        string    `json:"repo_url"`
 	RepoAuth       *RepoAuth `json:"repo_auth,omitempty"`
+	RestUsername   string    `json:"rest_username,omitempty"`
+	RestPassword   string    `json:"rest_password,omitempty"`
 	ResticPassword string    `json:"restic_password"`
 	Sources        []string  `json:"sources"`
 	Excludes       []string  `json:"excludes,omitempty"`
@@ -161,6 +163,9 @@ func (p RunDispatchPayload) Validate() error {
 			return err
 		}
 	}
+	if (strings.TrimSpace(p.RestUsername) == "") != (p.RestPassword == "") {
+		return errors.New("agentproto: run.dispatch external REST auth requires both rest_username and rest_password")
+	}
 	return nil
 }
 
@@ -170,8 +175,8 @@ func (p RunDispatchPayload) String() string {
 	if p.RepoAuth != nil {
 		auth = p.RepoAuth.String()
 	}
-	return fmt.Sprintf("{run_id:%q operation:%q repo_url:%q repo_auth:%s restic_password:*** sources:%v excludes:%v tags:%v}",
-		p.RunID, p.Operation, p.RepoURL, auth, p.Sources, p.Excludes, p.Tags)
+	return fmt.Sprintf("{run_id:%q operation:%q repo_url:%q repo_auth:%s rest_username:%q rest_password:*** restic_password:*** sources:%v excludes:%v tags:%v}",
+		p.RunID, p.Operation, p.RepoURL, auth, p.RestUsername, p.Sources, p.Excludes, p.Tags)
 }
 
 // GoString redacts credentials for %#v formatting.

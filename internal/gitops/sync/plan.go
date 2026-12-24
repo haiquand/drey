@@ -89,6 +89,7 @@ func (e *Engine) PlanWithRequest(ctx context.Context, req PlanRequest) (*SyncPla
 	commit := computed.commitSHA
 	if err := e.persistSyncState(ctx, cfg, store.UpdateGitSyncParams{
 		LastCommitSHA: &commit,
+		RemoteHeadSHA: &commit,
 		LastPlan:      &rawPlan,
 		LastStatus:    &status,
 		LastError:     &emptyErr,
@@ -116,6 +117,10 @@ func (e *Engine) Apply(ctx context.Context, req ApplyRequest) (*ApplyResult, err
 	if err != nil {
 		return nil, err
 	}
+	if err := e.beginApply(id, req.clearQueuedOnStart); err != nil {
+		return nil, err
+	}
+	defer e.endApply(id)
 	lock := e.lockFor(id)
 	lock.Lock()
 	defer lock.Unlock()
@@ -125,7 +130,11 @@ func (e *Engine) Apply(ctx context.Context, req ApplyRequest) (*ApplyResult, err
 	if err != nil {
 		return nil, err
 	}
+	e.setApplyingCommit(id, cfg.LastCommitSHA)
 	computed, red, planErr := e.computePlan(ctx, cfg)
+	if computed != nil && computed.plan != nil {
+		e.setApplyingCommit(id, computed.plan.CommitSHA)
+	}
 	now := e.timestamp()
 	duration := now.Sub(start).Milliseconds()
 	if planErr != nil {
@@ -163,6 +172,7 @@ func (e *Engine) Apply(ctx context.Context, req ApplyRequest) (*ApplyResult, err
 		syncedAt := e.timestamp()
 		params := store.UpdateGitSyncParams{
 			LastCommitSHA: &commit,
+			RemoteHeadSHA: &commit,
 			LastPlan:      &rawPlan,
 			LastStatus:    &status,
 			LastSyncedAt:  &syncedAt,
@@ -189,6 +199,7 @@ func (e *Engine) Apply(ctx context.Context, req ApplyRequest) (*ApplyResult, err
 			params := store.UpdateGitSyncParams{
 				LastStatus:    &syncStatus,
 				LastCommitSHA: &commit,
+				RemoteHeadSHA: &commit,
 				LastPlan:      &rawPlan,
 				LastSyncedAt:  &syncedAt,
 			}
@@ -439,7 +450,11 @@ func (e *Engine) computePlan(ctx context.Context, cfg *store.GitSync) (*computed
 	if err != nil {
 		return nil, red, red.err(err)
 	}
-	resolver, err := sops.NewResolver(pulled.WorkDir, e.sopsOptions)
+	sopsOpts, hasSOPSKey, keyErr := e.sopsOptionsForPlan(ctx, red)
+	if keyErr != nil {
+		return nil, red, red.err(keyErr)
+	}
+	resolver, err := sops.NewResolver(pulled.WorkDir, sopsOpts)
 	if err != nil {
 		return nil, red, red.err(wrapValidation(err))
 	}
@@ -449,7 +464,17 @@ func (e *Engine) computePlan(ctx context.Context, cfg *store.GitSync) (*computed
 		Resolver: recording,
 		Lookup:   lookup,
 		FilePreprocessor: func(preCtx context.Context, absPath string, raw []byte) ([]byte, error) {
-			return sops.DecryptBytesWithOptions(preCtx, absPath, raw, e.sopsOptions)
+			if !sops.IsSOPSYAML(raw) {
+				return raw, nil
+			}
+			if !hasSOPSKey {
+				return nil, fmt.Errorf("SOPS decryption requires an age private key; configure it under Settings → Credentials or set SOPS_AGE_KEY_FILE/SOPS_AGE_KEY")
+			}
+			decrypted, err := sops.DecryptBytesWithOptions(preCtx, absPath, raw, sopsOpts)
+			if err != nil {
+				return nil, fmt.Errorf("%w: cannot decrypt SOPS file; check the SOPS age private key under Settings → Credentials", err)
+			}
+			return decrypted, nil
 		},
 	}
 	bundle, sopsFiles, err := scanBundle(ctx, pulled.WorkDir, cfg.ScanPaths, opts, red)
@@ -507,10 +532,16 @@ func (e *Engine) buildPlan(ctx context.Context, cfg *store.GitSync, pulled git.P
 		SyncID:      cfg.ID,
 		SyncName:    cfg.Name,
 		ManagedBy:   managedByFor(cfg),
+		Description: bundle.Description,
 		CommitSHA:   pulled.CommitSHA,
 		GeneratedAt: e.timestamp(),
 		Items:       []PlanItem{},
 	}
+	aggregatedYAML, err := renderAggregatedBundleYAML(bundle, red)
+	if err != nil {
+		return nil, fmt.Errorf("gitops sync: render aggregated bundle YAML: %w", err)
+	}
+	plan.AggregatedYAML = aggregatedYAML
 	builder := &planBuilder{
 		ctx:           ctx,
 		engine:        e,

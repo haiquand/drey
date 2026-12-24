@@ -21,12 +21,8 @@
 		type BackupDisplayStatus,
 		type BackupRecord
 	} from '$lib/backups/v3/model';
-	import {
-		formatBytes,
-		formatClockTime,
-		formatExactTooltip,
-		formatRelativeTime
-	} from '$lib/backups/v3/format';
+	import { formatBytes } from '$lib/backups/v3/format';
+	import { preferences } from '$lib/preferences.svelte';
 	import { formatScheduleShort } from '$lib/backups/v3/cron';
 	import { retentionShortSummary } from '$lib/backups/v3/form';
 	import { resolveBackupDisplayStatus } from '$lib/backups/v3/status';
@@ -150,21 +146,17 @@
 		}
 		if (!gitops && backupsPaused) return i18n.t('backups.list.nextRunEmpty');
 		if (backup.status === 'running') return i18n.t('backups.list.nextRunEmpty');
-		return formatRelativeTime(backup.schedule.next_run_at, now, i18n.locale);
+		return preferences.formatTimestamp(backup.schedule.next_run_at, { now: new Date(now) });
 	}
 
 	function nextRunTooltip(backup: BackupRecord): string {
 		if (!backup.schedule?.next_run_at) return '';
-		return formatExactTooltip(backup.schedule.next_run_at, i18n.locale);
+		return preferences.formatTooltip(backup.schedule.next_run_at);
 	}
 
 	function failureLine(backup: BackupRecord): string {
 		const run = backup.last_run;
-		const time = formatClockTime(
-			run?.finished_at ?? run?.started_at,
-			i18n.locale,
-			backup.schedule?.timezone
-		);
+		const time = preferences.formatClock(run?.finished_at ?? run?.started_at);
 		return i18n.t('backups.list.failedAt', {
 			time,
 			message: run?.error ?? i18n.t('common.unknown')
@@ -174,7 +166,7 @@
 	function snapshotTooltip(backup: BackupRecord): string {
 		const snapshot = backup.last_snapshot;
 		if (!snapshot) return '';
-		const exact = formatExactTooltip(snapshot.time, i18n.locale);
+		const exact = preferences.formatTooltip(snapshot.time);
 		const logical = i18n.t('time.tooltip.logicalSize', {
 			size: formatBytes(snapshot.size_bytes, i18n.locale)
 		});
@@ -501,7 +493,7 @@
 													{...props}
 													class="text-xs tabular-nums text-muted-foreground"
 												>
-													{formatRelativeTime(snapshot.time, now, i18n.locale)} ·{' '}
+													{preferences.formatTimestamp(snapshot.time, { now: new Date(now) })} ·{' '}
 													<span class="font-mono">
 														{formatBytes(snapshot.size_bytes, i18n.locale)}
 													</span>

@@ -3,6 +3,7 @@ package sync
 import (
 	"context"
 	"regexp"
+	"sort"
 	"strings"
 	stdsync "sync"
 
@@ -32,21 +33,56 @@ func (r *redactor) add(secret string) {
 }
 
 func (r *redactor) scrub(message string) string {
-	if r == nil || message == "" {
+	return r.scrubWith(message, nil)
+}
+
+// scrubWith scrubs the redactor's registered secrets plus extra values
+// (for example every scalar parsed from a SOPS document on the parse-error
+// path) in one longest-first pass. Combining both lists before sorting prevents
+// a shorter value from corrupting a longer overlapping secret before it can be
+// matched.
+func (r *redactor) scrubWith(message string, extras []string) string {
+	if message == "" {
 		return message
 	}
-	r.mu.Lock()
-	secrets := append([]string(nil), r.secrets...)
-	r.mu.Unlock()
-	sanitized := message
-	for _, secret := range secrets {
-		if secret != "" {
-			sanitized = strings.ReplaceAll(sanitized, secret, "***")
-		}
+	var secrets []string
+	if r != nil {
+		r.mu.Lock()
+		secrets = append(secrets, r.secrets...)
+		r.mu.Unlock()
 	}
+	secrets = append(secrets, extras...)
+	sanitized := scrubSecretValues(message, secrets)
 	// Also remove generic Authorization header values that could appear in
 	// subprocess diagnostics.
 	sanitized = gitHeaderSanitizer.ReplaceAllString(sanitized, `${1}***`)
+	return sanitized
+}
+
+// scrubSecretValues replaces every registered value with "***" after
+// de-duplicating and sorting by descending length so overlapping secrets are
+// always matched as a whole, longest value first.
+func scrubSecretValues(message string, values []string) string {
+	if message == "" || len(values) == 0 {
+		return message
+	}
+	seen := make(map[string]struct{}, len(values))
+	ordered := make([]string, 0, len(values))
+	for _, value := range values {
+		if value == "" {
+			continue
+		}
+		if _, duplicate := seen[value]; duplicate {
+			continue
+		}
+		seen[value] = struct{}{}
+		ordered = append(ordered, value)
+	}
+	sort.SliceStable(ordered, func(i, j int) bool { return len(ordered[i]) > len(ordered[j]) })
+	sanitized := message
+	for _, value := range ordered {
+		sanitized = strings.ReplaceAll(sanitized, value, "***")
+	}
 	return sanitized
 }
 

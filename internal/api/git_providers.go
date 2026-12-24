@@ -20,6 +20,7 @@ type gitProviderResponse struct {
 	BaseURL       string    `json:"base_url"`
 	AuthType      string    `json:"auth_type"`
 	HasAuthSecret bool      `json:"has_auth_secret"`
+	UsedByCount   int       `json:"used_by_count"`
 	CreatedAt     time.Time `json:"created_at"`
 	UpdatedAt     time.Time `json:"updated_at"`
 }
@@ -83,7 +84,7 @@ func (s *Server) registerGitProviderOperations(api huma.API) {
 	}, s.deleteGitProvider)
 }
 
-func toGitProviderResponse(provider *store.GitProvider) gitProviderResponse {
+func toGitProviderResponse(provider *store.GitProvider, usedByCount int) gitProviderResponse {
 	return gitProviderResponse{
 		ID:            provider.ID,
 		Name:          provider.Name,
@@ -91,9 +92,29 @@ func toGitProviderResponse(provider *store.GitProvider) gitProviderResponse {
 		BaseURL:       provider.BaseURL,
 		AuthType:      string(provider.AuthType),
 		HasAuthSecret: provider.HasAuthSecret,
+		UsedByCount:   usedByCount,
 		CreatedAt:     provider.CreatedAt,
 		UpdatedAt:     provider.UpdatedAt,
 	}
+}
+
+func (s *Server) gitProviderResponseFor(ctx context.Context, provider *store.GitProvider) (gitProviderResponse, error) {
+	count, err := s.store.CountGitSyncsByProvider(ctx, provider.ID)
+	if err != nil {
+		return gitProviderResponse{}, apiError(err)
+	}
+	return toGitProviderResponse(provider, count), nil
+}
+
+func validateGitProviderAuthType(raw string) (store.GitSyncAuthType, error) {
+	authType := store.GitSyncAuthType(strings.TrimSpace(raw))
+	if authType == "" {
+		authType = store.GitSyncAuthNone
+	}
+	if authType != store.GitSyncAuthNone && authType != store.GitSyncAuthToken {
+		return "", huma.Error400BadRequest(`only Token (PAT) authentication is supported; auth_type must be "none" or "token"`)
+	}
+	return authType, nil
 }
 
 func validateGitProviderBaseURL(raw string) (string, error) {
@@ -134,7 +155,11 @@ func (s *Server) listGitProviders(ctx context.Context, _ *struct{}) (*gitProvide
 	}
 	out := make([]gitProviderResponse, 0, len(providers))
 	for i := range providers {
-		out = append(out, toGitProviderResponse(&providers[i]))
+		response, err := s.gitProviderResponseFor(ctx, &providers[i])
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, response)
 	}
 	return &gitProviderListOutput{Body: gitProviderListResponse{Providers: out}}, nil
 }
@@ -144,7 +169,11 @@ func (s *Server) getGitProvider(ctx context.Context, in *gitProviderIDInput) (*g
 	if err != nil {
 		return nil, apiError(err)
 	}
-	return &gitProviderOutput{Body: toGitProviderResponse(provider)}, nil
+	response, err := s.gitProviderResponseFor(ctx, provider)
+	if err != nil {
+		return nil, err
+	}
+	return &gitProviderOutput{Body: response}, nil
 }
 
 func (s *Server) createGitProvider(ctx context.Context, in *createGitProviderInput) (*gitProviderOutput, error) {
@@ -160,12 +189,9 @@ func (s *Server) createGitProvider(ctx context.Context, in *createGitProviderInp
 	if err != nil {
 		return nil, err
 	}
-	authType := store.GitSyncAuthType(strings.TrimSpace(in.Body.AuthType))
-	if authType == "" {
-		authType = store.GitSyncAuthNone
-	}
-	if authType != store.GitSyncAuthNone && authType != store.GitSyncAuthToken {
-		return nil, huma.Error400BadRequest(`auth_type must be "none" or "token"`)
+	authType, err := validateGitProviderAuthType(in.Body.AuthType)
+	if err != nil {
+		return nil, err
 	}
 	secret := strings.TrimSpace(in.Body.AuthSecret)
 	if authType == store.GitSyncAuthToken && secret == "" {
@@ -187,7 +213,11 @@ func (s *Server) createGitProvider(ctx context.Context, in *createGitProviderInp
 		"base_url": created.BaseURL, "auth_type": string(created.AuthType),
 		"has_auth_secret": created.HasAuthSecret,
 	})
-	return &gitProviderOutput{Body: toGitProviderResponse(created)}, nil
+	response, err := s.gitProviderResponseFor(ctx, created)
+	if err != nil {
+		return nil, err
+	}
+	return &gitProviderOutput{Body: response}, nil
 }
 
 func (s *Server) updateGitProvider(ctx context.Context, in *updateGitProviderInput) (*gitProviderOutput, error) {
@@ -223,12 +253,9 @@ func (s *Server) updateGitProvider(ctx context.Context, in *updateGitProviderInp
 	}
 	effectiveAuthType := current.AuthType
 	if in.Body.AuthType != nil {
-		authType := store.GitSyncAuthType(strings.TrimSpace(*in.Body.AuthType))
-		if authType == "" {
-			authType = store.GitSyncAuthNone
-		}
-		if authType != store.GitSyncAuthNone && authType != store.GitSyncAuthToken {
-			return nil, huma.Error400BadRequest(`auth_type must be "none" or "token"`)
+		authType, err := validateGitProviderAuthType(*in.Body.AuthType)
+		if err != nil {
+			return nil, err
 		}
 		params.AuthType = &authType
 		effectiveAuthType = authType
@@ -261,7 +288,11 @@ func (s *Server) updateGitProvider(ctx context.Context, in *updateGitProviderInp
 		"provider_type": string(updated.ProviderType), "base_url": updated.BaseURL,
 		"auth_type": string(updated.AuthType), "has_auth_secret": updated.HasAuthSecret,
 	})
-	return &gitProviderOutput{Body: toGitProviderResponse(updated)}, nil
+	response, err := s.gitProviderResponseFor(ctx, updated)
+	if err != nil {
+		return nil, err
+	}
+	return &gitProviderOutput{Body: response}, nil
 }
 
 func (s *Server) deleteGitProvider(ctx context.Context, in *gitProviderIDInput) (*deleteOutput, error) {

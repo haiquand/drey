@@ -360,7 +360,7 @@ func TestDreySmoke(t *testing.T) {
 			t.Fatalf("created repository = %+v", repo)
 		}
 		if repo.Password != "***" {
-			t.Fatalf("repository password = %q, want the masked value", repo.Password)
+			t.Fatalf("repository password mask mismatch: is_starred=%v len=%d", repo.Password == "***", len(repo.Password))
 		}
 		if strings.Contains(string(created.Body), smokeRepoPassword) {
 			t.Fatal("repository response leaked the plaintext password")

@@ -8,6 +8,7 @@ package agenthub
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -845,6 +846,19 @@ func (h *Hub) RunBackup(ctx context.Context, req RunRequest) (RunOutcome, error)
 	}
 	passwordString := string(password)
 	secrets := []string{passwordString}
+	var (
+		restUsername string
+		restPassword []byte
+	)
+	if repository.Type == store.RepoTypeREST && strings.TrimSpace(repository.RestUsername) != "" && !repository.RestPassword.Empty() {
+		restUsername = strings.TrimSpace(repository.RestUsername)
+		restPassword, err = h.cfg.Store.DecryptRepositoryRestPassword(repository)
+		if err != nil {
+			return h.failUnstartedRun(req, store.RunStatusFailed, "decrypt repository REST password failed", secrets...), err
+		}
+		basicPair := restUsername + ":" + string(restPassword)
+		secrets = append(secrets, string(restPassword), basicPair, base64.StdEncoding.EncodeToString([]byte(basicPair)))
+	}
 
 	var (
 		repoURL  string
@@ -877,6 +891,8 @@ func (h *Hub) RunBackup(ctx context.Context, req RunRequest) (RunOutcome, error)
 		Operation:      req.Operation,
 		RepoURL:        repoURL,
 		RepoAuth:       repoAuth,
+		RestUsername:   restUsername,
+		RestPassword:   string(restPassword),
 		ResticPassword: passwordString,
 		Sources:        append([]string(nil), req.Sources...),
 		Excludes:       append([]string(nil), req.Excludes...),
@@ -1519,11 +1535,24 @@ func runPersistFailureMessage(err error, secrets ...string) string {
 }
 
 func sanitizeSecrets(text string, secrets ...string) string {
-	out := text
+	if text == "" {
+		return text
+	}
+	unique := make([]string, 0, len(secrets))
+	seen := make(map[string]struct{}, len(secrets))
 	for _, secret := range secrets {
 		if secret == "" {
 			continue
 		}
+		if _, ok := seen[secret]; ok {
+			continue
+		}
+		seen[secret] = struct{}{}
+		unique = append(unique, secret)
+	}
+	sort.SliceStable(unique, func(i, j int) bool { return len(unique[i]) > len(unique[j]) })
+	out := text
+	for _, secret := range unique {
 		out = strings.ReplaceAll(out, secret, "***")
 	}
 	return out

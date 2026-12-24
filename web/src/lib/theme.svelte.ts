@@ -1,3 +1,5 @@
+export type ThemeMode = 'light' | 'dark' | 'system';
+
 const THEME_KEY = 'drey.theme';
 
 function prefersDark(): boolean {
@@ -40,22 +42,46 @@ function applyClass(dark: boolean): void {
 
 class ThemeStore {
 	dark = $state(false);
+	mode = $state<ThemeMode>('system');
 
 	init(): void {
 		if (typeof window === 'undefined') return;
 		const stored = readStoredTheme();
-		this.dark = stored ? stored === 'dark' : prefersDark();
+		if (stored === 'dark' || stored === 'light') {
+			this.mode = stored;
+			this.dark = stored === 'dark';
+		} else {
+			this.mode = 'system';
+			this.dark = prefersDark();
+		}
 		this.apply();
+	}
+
+	setMode(mode: ThemeMode, options: { persist?: boolean } = {}): void {
+		if (mode !== 'light' && mode !== 'dark' && mode !== 'system') mode = 'system';
+		this.mode = mode;
+		this.dark = mode === 'dark' ? true : mode === 'light' ? false : prefersDark();
+		this.apply(options.persist !== false);
+	}
+
+	clearStoredTheme(): void {
+		try {
+			if (typeof localStorage === 'undefined') return;
+			localStorage.removeItem(THEME_KEY);
+		} catch {
+			// Storage access can throw in restricted browsers; clearing is best-effort.
+		}
 	}
 
 	toggle(): void {
 		this.dark = !this.dark;
-		this.apply();
+		this.mode = this.dark ? 'dark' : 'light';
+		this.apply(true);
 	}
 
-	private apply(): void {
+	private apply(persist = true): void {
 		applyClass(this.dark);
-		persistTheme(this.dark);
+		if (persist) persistTheme(this.dark);
 	}
 }
 
