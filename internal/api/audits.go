@@ -32,6 +32,7 @@ type auditResponse struct {
 
 type auditListResponse struct {
 	Audits []auditResponse `json:"audits"`
+	Total  int             `json:"total"`
 }
 
 type auditListOutput struct{ Body auditListResponse }
@@ -41,6 +42,7 @@ type listAuditsInput struct {
 	ResourceID   string `query:"resource_id" doc:"Filter by resource id"`
 	Action       string `query:"action" doc:"Filter by action"`
 	Limit        string `query:"limit" doc:"Maximum number of audit records (1-500, default 100)"`
+	Offset       string `query:"offset" doc:"Number of matching records to skip (>=0, default 0)"`
 }
 
 type syncAuditInput struct {
@@ -84,6 +86,21 @@ func parseAuditLimit(value string) (int, error) {
 	return limit, nil
 }
 
+func parseAuditOffset(value string) (int, error) {
+	raw := strings.TrimSpace(value)
+	if raw == "" {
+		return 0, nil
+	}
+	offset, err := strconv.Atoi(raw)
+	if err != nil {
+		return 0, fmt.Errorf("offset must be an integer")
+	}
+	if offset < 0 {
+		return 0, fmt.Errorf("offset must be greater than or equal to 0")
+	}
+	return offset, nil
+}
+
 func (s *Server) registerAuditOperations(api huma.API) {
 	huma.Register(api, huma.Operation{
 		OperationID: "listAudits",
@@ -99,12 +116,22 @@ func (s *Server) listAudits(ctx context.Context, in *listAuditsInput) (*auditLis
 	if err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
 	}
-	entries, err := s.store.ListAudits(ctx, store.AuditFilter{
+	offset, err := parseAuditOffset(in.Offset)
+	if err != nil {
+		return nil, huma.Error400BadRequest(err.Error())
+	}
+	filter := store.AuditFilter{
 		ResourceType: in.ResourceType,
 		ResourceID:   in.ResourceID,
 		Action:       in.Action,
 		Limit:        limit,
-	})
+		Offset:       offset,
+	}
+	total, err := s.store.CountAudits(ctx, filter)
+	if err != nil {
+		return nil, apiError(err)
+	}
+	entries, err := s.store.ListAudits(ctx, filter)
 	if err != nil {
 		return nil, apiError(err)
 	}
@@ -112,7 +139,7 @@ func (s *Server) listAudits(ctx context.Context, in *listAuditsInput) (*auditLis
 	for i := range entries {
 		out = append(out, toAuditResponse(&entries[i]))
 	}
-	return &auditListOutput{Body: auditListResponse{Audits: out}}, nil
+	return &auditListOutput{Body: auditListResponse{Audits: out, Total: total}}, nil
 }
 
 func (s *Server) listSyncAudits(ctx context.Context, in *syncAuditInput) (*auditListOutput, error) {
@@ -123,11 +150,16 @@ func (s *Server) listSyncAudits(ctx context.Context, in *syncAuditInput) (*audit
 	if err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
 	}
-	entries, err := s.store.ListAudits(ctx, store.AuditFilter{
+	filter := store.AuditFilter{
 		ResourceType: "git_sync",
 		ResourceID:   strings.TrimSpace(in.ID),
 		Limit:        limit,
-	})
+	}
+	total, err := s.store.CountAudits(ctx, filter)
+	if err != nil {
+		return nil, apiError(err)
+	}
+	entries, err := s.store.ListAudits(ctx, filter)
 	if err != nil {
 		return nil, apiError(err)
 	}
@@ -135,7 +167,7 @@ func (s *Server) listSyncAudits(ctx context.Context, in *syncAuditInput) (*audit
 	for i := range entries {
 		out = append(out, toAuditResponse(&entries[i]))
 	}
-	return &auditListOutput{Body: auditListResponse{Audits: out}}, nil
+	return &auditListOutput{Body: auditListResponse{Audits: out, Total: total}}, nil
 }
 
 // recordAudit writes one control-plane audit entry. Callers must only pass

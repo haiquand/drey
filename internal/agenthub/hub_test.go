@@ -1078,7 +1078,7 @@ func TestPublicURLDerivationAndExternalRESTRepo(t *testing.T) {
 		t.Fatalf("CreateRepository(rest) error = %v", err)
 	}
 	if _, err := env.store.UpsertGrant(t.Context(), store.UpsertGrantParams{
-		AgentID: env.agent.ID, RepoID: restRepo.ID, Permission: store.GrantPermissionFull,
+		AgentID: env.agent.ID, RepoID: restRepo.ID, Permission: store.GrantPermissionAppendOnly,
 	}); err != nil {
 		t.Fatalf("UpsertGrant() error = %v", err)
 	}
@@ -1110,47 +1110,48 @@ func TestPublicURLDerivationAndExternalRESTRepo(t *testing.T) {
 	})
 	<-restDone
 
-	// Full grant flips append_only to false.
-	fullRepo, err := env.store.CreateRepository(t.Context(), store.CreateRepositoryParams{
-		Name: "full-repo", Type: store.RepoTypeLocal,
-		Location: filepath.Join(t.TempDir(), "full"), Origin: store.RepoOriginInit,
-		Password: []byte("full-pw"),
+	// Repository grants are locked to append_only: every local dispatch token
+	// must be issued with appendOnly=true.
+	lockedRepo, err := env.store.CreateRepository(t.Context(), store.CreateRepositoryParams{
+		Name: "locked-repo", Type: store.RepoTypeLocal,
+		Location: filepath.Join(t.TempDir(), "locked"), Origin: store.RepoOriginInit,
+		Password: []byte("locked-pw"),
 	})
 	if err != nil {
-		t.Fatalf("CreateRepository(full) error = %v", err)
+		t.Fatalf("CreateRepository(locked) error = %v", err)
 	}
 	if _, err := env.store.UpsertGrant(t.Context(), store.UpsertGrantParams{
-		AgentID: env.agent.ID, RepoID: fullRepo.ID, Permission: store.GrantPermissionFull,
+		AgentID: env.agent.ID, RepoID: lockedRepo.ID, Permission: store.GrantPermissionAppendOnly,
 	}); err != nil {
-		t.Fatalf("UpsertGrant(full) error = %v", err)
+		t.Fatalf("UpsertGrant(append_only) error = %v", err)
 	}
-	fullRun := env.createRun(env.agent.ID)
-	fullDone := make(chan RunOutcome, 1)
+	lockedRun := env.createRun(env.agent.ID)
+	lockedDone := make(chan RunOutcome, 1)
 	go func() {
 		out, _ := env.hub.RunBackup(context.Background(), RunRequest{
-			RunID: fullRun.ID, AgentID: env.agent.ID, RepoID: fullRepo.ID,
+			RunID: lockedRun.ID, AgentID: env.agent.ID, RepoID: lockedRepo.ID,
 			Operation: "backup", Sources: []string{"/data"},
 		})
-		fullDone <- out
+		lockedDone <- out
 	}()
-	fullFrame := env.read(conn, 2*time.Second)
-	fullDispatch, err := agentproto.DecodePayload[agentproto.RunDispatchPayload](fullFrame)
+	lockedFrame := env.read(conn, 2*time.Second)
+	lockedDispatch, err := agentproto.DecodePayload[agentproto.RunDispatchPayload](lockedFrame)
 	if err != nil {
-		t.Fatalf("decode full dispatch: %v", err)
+		t.Fatalf("decode locked dispatch: %v", err)
 	}
 	principal, err := env.ephemeral.Authenticate(t.Context(), restserver.Credentials{
-		Username: "drey", Password: fullDispatch.RepoAuth.Token,
+		Username: "drey", Password: lockedDispatch.RepoAuth.Token,
 	})
 	if err != nil {
-		t.Fatalf("Authenticate(full) error = %v", err)
+		t.Fatalf("Authenticate(locked) error = %v", err)
 	}
-	if principal.AppendOnly {
-		t.Fatal("full grant token must not be append_only")
+	if !principal.AppendOnly {
+		t.Fatal("agent repository token must always be append_only")
 	}
 	env.write(conn, agentproto.FrameRunResult, agentproto.RunResultPayload{
-		RunID: fullRun.ID, Status: "completed", ExitCode: 0,
+		RunID: lockedRun.ID, Status: "completed", ExitCode: 0,
 	})
-	<-fullDone
+	<-lockedDone
 }
 
 func TestHeartbeatTimeoutKicksSilentConnection(t *testing.T) {

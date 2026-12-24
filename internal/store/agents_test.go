@@ -237,14 +237,19 @@ func TestAgentGrants(t *testing.T) {
 		t.Fatal("grant created_at is zero")
 	}
 
-	updated, err := s.UpsertGrant(ctx, UpsertGrantParams{
+	if _, err := s.UpsertGrant(ctx, UpsertGrantParams{
 		AgentID: agent.ID, RepoID: repo.ID, Permission: GrantPermissionFull,
+	}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("UpsertGrant(full) error = %v, want ErrInvalid", err)
+	}
+	updated, err := s.UpsertGrant(ctx, UpsertGrantParams{
+		AgentID: agent.ID, RepoID: repo.ID, Permission: GrantPermissionAppendOnly,
 	})
 	if err != nil {
-		t.Fatalf("UpsertGrant(full) error = %v", err)
+		t.Fatalf("UpsertGrant(append_only) error = %v", err)
 	}
-	if updated.ID != grant.ID || updated.Permission != GrantPermissionFull || !updated.CreatedAt.Equal(createdAt) {
-		t.Fatalf("upserted grant = %+v, want same id and full permission", updated)
+	if updated.ID != grant.ID || updated.Permission != GrantPermissionAppendOnly || !updated.CreatedAt.Equal(createdAt) {
+		t.Fatalf("upserted grant = %+v, want same id and append_only permission", updated)
 	}
 	if _, err := s.UpsertGrant(ctx, UpsertGrantParams{
 		AgentID: agent.ID, RepoID: other.ID, Permission: "invalid",
@@ -275,7 +280,7 @@ func TestAgentGrants(t *testing.T) {
 	if loadedAgent.GrantedRepoCount != 2 {
 		t.Fatalf("GrantedRepoCount = %d, want 2", loadedAgent.GrantedRepoCount)
 	}
-	if got, err := s.GetGrant(ctx, agent.ID, repo.ID); err != nil || got.Permission != GrantPermissionFull {
+	if got, err := s.GetGrant(ctx, agent.ID, repo.ID); err != nil || got.Permission != GrantPermissionAppendOnly {
 		t.Fatalf("GetGrant() = %+v, %v", got, err)
 	}
 	if _, err := s.GetGrant(ctx, agent.ID, "missing"); !errors.Is(err, ErrNotFound) {

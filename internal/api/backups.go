@@ -7,24 +7,25 @@ import (
 )
 
 type backupResponse struct {
-	ID               string            `json:"id"`
-	Name             string            `json:"name"`
-	RepoID           string            `json:"repo_id,omitempty"`
-	SourceID         string            `json:"source_id,omitempty"`
-	AgentID          string            `json:"agent_id,omitempty"`
-	ManagedBy        string            `json:"managed_by"`
-	Sources          []string          `json:"sources"`
-	Excludes         []string          `json:"excludes"`
-	Tags             []string          `json:"tags"`
-	Retention        map[string]any    `json:"retention"`
-	Schedule         *scheduleResponse `json:"schedule,omitempty"`
-	LastRunID        string            `json:"last_run_id,omitempty"`
-	LastRunStatus    string            `json:"last_run_status"`
-	LastSnapshotID   string            `json:"last_snapshot_id"`
-	LastSnapshotSize int64             `json:"last_snapshot_size"`
-	LastRunAt        *time.Time        `json:"last_run_at,omitempty"`
-	CreatedAt        time.Time         `json:"created_at"`
-	UpdatedAt        time.Time         `json:"updated_at"`
+	ID               string                `json:"id"`
+	Name             string                `json:"name"`
+	RepoID           string                `json:"repo_id,omitempty"`
+	SourceID         string                `json:"source_id,omitempty"`
+	AgentID          string                `json:"agent_id,omitempty"`
+	ManagedBy        string                `json:"managed_by"`
+	Sources          []string              `json:"sources"`
+	Excludes         []string              `json:"excludes"`
+	Tags             []string              `json:"tags"`
+	Retention        map[string]any        `json:"retention"`
+	Schedule         *scheduleResponse     `json:"schedule,omitempty"`
+	LastRunID        string                `json:"last_run_id,omitempty"`
+	LastRunStatus    string                `json:"last_run_status"`
+	LastSnapshotID   string                `json:"last_snapshot_id"`
+	LastSnapshotSize int64                 `json:"last_snapshot_size"`
+	LastRunAt        *time.Time            `json:"last_run_at,omitempty"`
+	ParentJobRun     *parentJobRunResponse `json:"parent_job_run,omitempty"`
+	CreatedAt        time.Time             `json:"created_at"`
+	UpdatedAt        time.Time             `json:"updated_at"`
 }
 
 type backupListResponse struct {
