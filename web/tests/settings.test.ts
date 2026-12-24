@@ -221,6 +221,116 @@ describe('preferences normalization, mirroring and formatting', () => {
 		expect(JSON.parse(localStorage.getItem(PREFERENCES_STORAGE_KEY) ?? '{}').theme).toBe('dark');
 	});
 
+	it('serializes and coalesces concurrent preference changes so the latest document is persisted', async () => {
+		const store = new PreferencesStore();
+		store.prefs = normalizePreferences({
+			language: 'en',
+			theme: 'light',
+			time_display: 'relative',
+			time_format: '24h',
+			timezone: ''
+		});
+		const submitted: ReturnType<typeof defaultPreferences>[] = [];
+		const resolvers: Array<(doc: ReturnType<typeof defaultPreferences>) => void> = [];
+		const updatePreferences = vi.fn(
+			(input: Parameters<SettingsApi['updatePreferences']>[0]) => {
+				submitted.push(normalizePreferences(input));
+				return new Promise<ReturnType<typeof defaultPreferences>>((resolve) => {
+					resolvers.push(resolve);
+				});
+			}
+		);
+		const api: Pick<SettingsApi, 'getPreferences' | 'updatePreferences'> = {
+			getPreferences: vi.fn(async () => store.prefs),
+			updatePreferences
+		};
+
+		const first = store.update(api as SettingsApi, { language: 'zh' });
+		const second = store.update(api as SettingsApi, { theme: 'dark' });
+		const third = store.update(api as SettingsApi, { time_format: '12h' });
+		expect(updatePreferences).toHaveBeenCalledTimes(1);
+		expect(submitted[0]).toMatchObject({
+			language: 'zh',
+			theme: 'light',
+			time_format: '24h'
+		});
+		expect(store.prefs).toMatchObject({
+			language: 'zh',
+			theme: 'dark',
+			time_format: '12h'
+		});
+
+		resolvers[0](normalizePreferences(submitted[0]));
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(updatePreferences).toHaveBeenCalledTimes(2);
+		expect(submitted[1]).toMatchObject({
+			language: 'zh',
+			theme: 'dark',
+			time_format: '12h'
+		});
+		expect(store.saving).toBe(true);
+
+		resolvers[1](normalizePreferences(submitted[1]));
+		await expect(first).resolves.toEqual({ ok: true });
+		await expect(second).resolves.toEqual({ ok: true });
+		await expect(third).resolves.toEqual({ ok: true });
+		expect(store.prefs).toMatchObject({
+			language: 'zh',
+			theme: 'dark',
+			time_format: '12h'
+		});
+		expect(store.saving).toBe(false);
+		expect(JSON.parse(localStorage.getItem(PREFERENCES_STORAGE_KEY) ?? '{}')).toMatchObject({
+			language: 'zh',
+			theme: 'dark',
+			time_format: '12h'
+		});
+	});
+
+	it('rolls back queued optimistic changes to the last persisted document when a save fails', async () => {
+		const store = new PreferencesStore();
+		store.prefs = normalizePreferences({
+			language: 'en',
+			theme: 'light',
+			time_display: 'relative',
+			time_format: '24h',
+			timezone: ''
+		});
+		const submitted: ReturnType<typeof defaultPreferences>[] = [];
+		const pending = [deferred<ReturnType<typeof defaultPreferences>>(), deferred<ReturnType<typeof defaultPreferences>>()];
+		const updatePreferences = vi.fn(
+			(input: Parameters<SettingsApi['updatePreferences']>[0]) => {
+				submitted.push(normalizePreferences(input));
+				return pending[submitted.length - 1].promise;
+			}
+		);
+		const api: Pick<SettingsApi, 'getPreferences' | 'updatePreferences'> = {
+			getPreferences: vi.fn(async () => store.prefs),
+			updatePreferences
+		};
+
+		const first = store.update(api as SettingsApi, { language: 'zh' });
+		const second = store.update(api as SettingsApi, { theme: 'dark' });
+		expect(updatePreferences).toHaveBeenCalledTimes(1);
+		pending[0].resolve(normalizePreferences(submitted[0]));
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(updatePreferences).toHaveBeenCalledTimes(2);
+		expect(submitted[1]).toMatchObject({ language: 'zh', theme: 'dark' });
+
+		pending[1].reject(new Error('queued save failed'));
+		await expect(first).resolves.toEqual({ ok: true });
+		await expect(second).resolves.toEqual({
+			ok: false,
+			error: 'queued save failed'
+		});
+		expect(store.prefs).toMatchObject({ language: 'zh', theme: 'light' });
+		expect(JSON.parse(localStorage.getItem(PREFERENCES_STORAGE_KEY) ?? '{}')).toMatchObject({
+			language: 'zh',
+			theme: 'light'
+		});
+		expect(store.saving).toBe(false);
+	});
+
 	it('loads preferences from the backend and applies language and theme', async () => {
 		const store = new PreferencesStore();
 		const doc = normalizePreferences({

@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import backupEditorSource from '../src/lib/components/backups/BackupEditor.svelte?raw';
 import { MockBackupsApi } from './fixtures/mock/backups';
 import { MockAuthError, mockAuthApi, resetMockAuth, seedMockOwner } from './fixtures/mock/auth';
 import { ApiError, isGitOpsManaged, isUiEditable } from '../src/lib/backups/v3/model';
 import { isPausedForSchedule, resolveBackupDisplayStatus } from '../src/lib/backups/v3/status';
 import {
 	cloneDraft,
+	defaultOverlapFromSettings,
 	draftFromBackup,
 	draftToCanonicalYaml,
 	draftToWriteInput,
@@ -343,6 +345,41 @@ describe('Backups V3 form, cron and YAML helpers', () => {
 		expect(validateDraft(disabled, { backups: [] }).valid).toBe(true);
 		const payload = draftToWriteInput(disabled);
 		expect(payload.schedule.enabled).toBe(false);
+	});
+
+	it('seeds new-backup overlap from the system default and preserves existing config overlap', async () => {
+		expect(defaultOverlapFromSettings(null)).toBe('skip');
+		expect(defaultOverlapFromSettings({ default_overlap: 'queue' })).toBe('queue');
+		expect(defaultOverlapFromSettings({ default_overlap: 'unknown' })).toBe('skip');
+
+		const newDraft = emptyDraft({
+			sourceId: 'source-core',
+			repoId: 'repo-restic',
+			timezone: 'UTC',
+			overlapPolicy: defaultOverlapFromSettings({ default_overlap: 'queue' })
+		});
+		newDraft.name = 'new-from-settings';
+		newDraft.schedule.cronExpr = '0 3 * * *';
+		expect(newDraft.schedule.overlapPolicy).toBe('queue');
+		expect(draftToWriteInput(newDraft).schedule.overlap_policy).toBe('queue');
+		expect(emptyDraft().schedule.overlapPolicy).toBe('skip');
+
+		const api = new MockBackupsApi(FIXED_NOW);
+		const queueRecord = await api.getBackup('b2c3d4e5-2222-4f10-8e2a-1c9d0b44e303');
+		const queueDraft = draftFromBackup(queueRecord, 'UTC');
+		expect(queueDraft.schedule.overlapPolicy).toBe('queue');
+		const queuePayload = draftToWriteInput(queueDraft);
+		expect(queuePayload.schedule.overlap_policy).toBe('queue');
+
+		const skipRecord = await api.getBackup('b1a2c3d4-1111-4f10-8e2a-1c9d0b44e202');
+		const skipDraft = draftFromBackup(skipRecord, 'UTC');
+		expect(skipDraft.schedule.overlapPolicy).toBe('skip');
+		const skipPayload = draftToWriteInput(skipDraft);
+		expect(skipPayload.schedule.overlap_policy).toBe('skip');
+		api.reset(FIXED_NOW);
+
+		expect(backupEditorSource).toContain('getSystemSettings');
+		expect(backupEditorSource).toContain('defaultOverlapFromSettings');
 	});
 
 	it('summarizes retention in natural language and compact list form', () => {
