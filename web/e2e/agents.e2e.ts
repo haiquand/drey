@@ -256,6 +256,7 @@ test.describe.serial('Remote Agents UI', () => {
 		await expect(backupLink).toHaveAttribute('href', `/backups/${backupId}`);
 		// Bound sources use a neutral path-count pill, never Backup's Success badge.
 		await expect(sourceLink).not.toContainText('Success');
+		await expect(sourceLink).toContainText('Some paths are missing on the server host');
 
 		await page.getByRole('button', { name: 'Revoke', exact: true }).click();
 		const revokeDialog = page.locator('[data-slot="alert-dialog-content"]');

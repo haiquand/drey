@@ -136,17 +136,28 @@ func (s *Server) listSources(ctx context.Context, _ *struct{}) (*sourceListOutpu
 	return &sourceListOutput{Body: sourceListResponse{Sources: out}}, nil
 }
 
+// missingSourcePaths performs a best-effort local existence check for source
+// paths. It only reports paths that stat as non-existent; permission or other
+// transient stat failures are ignored so a detail read never fails because of
+// host filesystem quirks. Remote agents may legitimately use paths that do not
+// exist on the server host, so callers must treat this as a soft hint only.
+func missingSourcePaths(paths []string) []string {
+	var missing []string
+	for _, path := range paths {
+		if _, statErr := os.Stat(path); statErr != nil && os.IsNotExist(statErr) {
+			missing = append(missing, path)
+		}
+	}
+	return missing
+}
+
 func (s *Server) getSource(ctx context.Context, in *sourceIDInput) (*sourceOutput, error) {
 	source, err := s.store.GetSource(ctx, in.ID)
 	if err != nil {
 		return nil, apiError(err)
 	}
 	response := toSourceResponse(source)
-	for _, path := range source.Paths {
-		if _, statErr := os.Stat(path); statErr != nil && os.IsNotExist(statErr) {
-			response.MissingPaths = append(response.MissingPaths, path)
-		}
-	}
+	response.MissingPaths = missingSourcePaths(source.Paths)
 	return &sourceOutput{Body: response}, nil
 }
 

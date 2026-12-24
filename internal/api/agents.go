@@ -45,6 +45,11 @@ type agentBoundSourceResponse struct {
 	ID        string `json:"id"`
 	Name      string `json:"name"`
 	PathCount int    `json:"path_count"`
+	// MissingPaths is a best-effort hint computed with os.Stat on the server
+	// host (same check as GET /api/v1/sources/{id}). Remote Agent paths may be
+	// valid on the Agent host even when absent on the server, so consumers must
+	// treat this as advisory and never block operations on it.
+	MissingPaths []string `json:"missing_paths,omitempty" doc:"Best-effort local existence check (os.Stat) for source paths; remote Agent paths may legitimately not exist on the server host, so treat this as an advisory hint only."`
 }
 
 type agentBoundBackupResponse struct {
@@ -277,7 +282,10 @@ func (s *Server) getAgent(ctx context.Context, in *agentIDInput) (*agentDetailOu
 	boundSources := make([]agentBoundSourceResponse, 0, len(sources))
 	for _, source := range sources {
 		boundSources = append(boundSources, agentBoundSourceResponse{
-			ID: source.ID, Name: source.Name, PathCount: source.PathCount,
+			ID:           source.ID,
+			Name:         source.Name,
+			PathCount:    source.PathCount,
+			MissingPaths: missingSourcePaths(source.Paths),
 		})
 	}
 	boundBackups := make([]agentBoundBackupResponse, 0, len(backups))

@@ -92,7 +92,10 @@ export const zhCN: Record<MessageKey, string> = {
 	'backups.list.table.enabled': '启用',
 	'backups.list.table.run': '运行',
 	'backups.list.status.success': '成功',
+	'backups.list.status.warning': '警告',
 	'backups.list.status.failed': '失败',
+	'backups.list.status.canceled': '已取消',
+	'backups.list.status.interrupted': '已中断',
 	'backups.list.status.running': '运行中',
 	'backups.list.status.paused': '已暂停',
 	'backups.list.status.idle': '空闲',
@@ -825,7 +828,8 @@ export const zhCN: Record<MessageKey, string> = {
 
 	'overview.title': '概览',
 	'overview.error.title': '概览暂不可用',
-	'overview.banner.failed.title': '最近有 {n} 个备份失败',
+	'overview.banner.failed.titleOne': '最近有 {n} 个备份失败',
+	'overview.banner.failed.titleMany': '最近有 {n} 个备份失败',
 	'overview.banner.failed.description': '{names} 失败，请查看失败备份了解详情。',
 	'overview.banner.failed.action': '查看失败',
 	'overview.banner.paused.title': '全局调度已暂停',
@@ -1686,4 +1690,7 @@ export const zhCN: Record<MessageKey, string> = {
 	'agents.register.registeredToast': '已注册 Agent：{name}',
 	'agents.register.errorTitle': 'Agent 未创建',
 	'agents.register.cancel': '取消',
+	'agents.validation.nameRequired': '请填写 Agent 名称。',
+	'agents.validation.nameInvalid': 'Agent 名称仅允许小写字母、数字、连字符与下划线。',
+	'agents.validation.nameDuplicate': 'Agent 名称「{name}」已被使用。',
 };

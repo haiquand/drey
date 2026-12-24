@@ -570,6 +570,7 @@ steps:
 		await expect(page.getByRole('heading', { name: missingBackupName, level: 1 })).toBeVisible();
 		await expect(page.getByText('Viewing historical run', { exact: true })).toBeVisible();
 		await expect(page.getByRole('link', { name: 'Back to latest', exact: true })).toBeVisible();
+		await expect(page.getByText('Warning', { exact: true }).first()).toBeVisible();
 		await expect(page.getByText('Missing source path warnings (1)', { exact: true })).toBeVisible();
 		await expect(
 			page.getByText(`source path does not exist: ${missingPath}`, { exact: true }).first()

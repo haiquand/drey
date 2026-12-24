@@ -327,6 +327,7 @@ describe('Backups V3 source contracts', () => {
 		expect(backupDetailSource).toContain('api.getState()');
 		expect(backupDetailSource).toContain('state.backups_paused');
 		expect(backupDetailSource).toContain('resolveBackupDisplayStatus');
+		expect(backupDetailSource).toContain('runDisplayStatus');
 		expect(backupDetailSource).not.toContain('heartbeat');
 		expect(backupDetailSource).not.toContain('Sheet');
 		expect(backupDetailSource).not.toContain('{backup.id}');

@@ -127,8 +127,20 @@ function mapSchedule(raw: RealBackup['schedule'], defaultTimezone: string): Back
 
 function mapRunStatus(status: string): BackupRunStatus {
 	if (status === 'running') return 'running';
-	if (status === 'completed' || status === 'completed_with_warnings') return 'success';
-	return 'failed';
+	switch (status) {
+		case 'completed':
+		case 'success':
+			return 'success';
+		case 'completed_with_warnings':
+		case 'warning':
+			return 'warning';
+		case 'canceled':
+			return 'canceled';
+		case 'interrupted':
+			return 'interrupted';
+		default:
+			return 'failed';
+	}
 }
 
 function mapRunSummary(run: RealRun): BackupRunSummary | undefined {
@@ -283,6 +295,9 @@ function baseStatus(
 ): BackupRecord['status'] {
 	if (lastRun?.status === 'running') return 'running';
 	if (lastRun?.status === 'failed') return 'failed';
+	if (lastRun?.status === 'warning') return 'warning';
+	if (lastRun?.status === 'canceled') return 'canceled';
+	if (lastRun?.status === 'interrupted') return 'interrupted';
 	if (!schedule.enabled) return 'paused';
 	if (lastRun?.status === 'success') return 'success';
 	return 'idle';
@@ -540,7 +555,11 @@ function logEventLine(event: ReturnType<typeof parseRunEvent>): string | null {
 }
 
 function eventTerminalStatus(event: NonNullable<ReturnType<typeof parseRunEvent>>): BackupRunStatus {
-	if (event.type === 'run.completed') return 'success';
+	if (event.type === 'run.completed') {
+		return event.status === 'completed_with_warnings' ? 'warning' : 'success';
+	}
+	if (event.type === 'run.canceled') return 'canceled';
+	if (event.type === 'run.interrupted') return 'interrupted';
 	return 'failed';
 }
 
@@ -690,7 +709,12 @@ export function createBackupsV3Api(): BackupsV3Api {
 					if (!event) continue;
 					const line = logEventLine(event);
 					if (line) onEvent({ type: 'log', line });
-					if (event.type === 'run.completed' || event.type === 'run.failed') {
+					if (
+						event.type === 'run.completed' ||
+						event.type === 'run.failed' ||
+						event.type === 'run.canceled' ||
+						event.type === 'run.interrupted'
+					) {
 						onEvent({ type: 'done', status: eventTerminalStatus(event) });
 						return true;
 					}

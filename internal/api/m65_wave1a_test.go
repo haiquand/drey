@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -378,8 +379,10 @@ func TestAgentDetailBoundResourcesAndDeleteConflict(t *testing.T) {
 	agentRec := env.request(http.MethodPost, "/api/v1/agents", map[string]any{"name": "detail-agent"})
 	var agent agentResponse
 	decodeBody(t, agentRec, &agent)
+	existingPath := t.TempDir()
+	missingPath := filepath.Join(t.TempDir(), "gone")
 	sourceRec := env.request(http.MethodPost, "/api/v1/sources", map[string]any{
-		"name": "detail-source", "paths": []string{"/a", "/b", "/c"},
+		"name": "detail-source", "paths": []string{existingPath, missingPath},
 	})
 	if sourceRec.Code != http.StatusCreated {
 		t.Fatalf("source status = %d: %s", sourceRec.Code, sourceRec.Body.String())
@@ -404,10 +407,11 @@ func TestAgentDetailBoundResourcesAndDeleteConflict(t *testing.T) {
 	if detail.ID != agent.ID || detail.Name != "detail-agent" {
 		t.Fatalf("agent detail = %+v", detail)
 	}
-	if len(detail.BoundSources) != 1 || detail.BoundSources[0] != (agentBoundSourceResponse{
-		ID: source.ID, Name: "detail-source", PathCount: 3,
-	}) {
-		t.Fatalf("bound_sources = %+v", detail.BoundSources)
+	if len(detail.BoundSources) != 1 || detail.BoundSources[0].ID != source.ID ||
+		detail.BoundSources[0].Name != "detail-source" || detail.BoundSources[0].PathCount != 2 ||
+		len(detail.BoundSources[0].MissingPaths) != 1 ||
+		detail.BoundSources[0].MissingPaths[0] != missingPath {
+		t.Fatalf("bound_sources = %+v, want missing_paths [%s]", detail.BoundSources, missingPath)
 	}
 	if len(detail.BoundBackups) != 1 || detail.BoundBackups[0] != (agentBoundBackupResponse{
 		ID: backup.ID, Name: "detail-backup", LastStatus: store.BackupLastRunNever,
@@ -425,6 +429,36 @@ func TestAgentDetailBoundResourcesAndDeleteConflict(t *testing.T) {
 	}
 	if _, err := env.store.GetAgentByID(t.Context(), agent.ID); err != nil {
 		t.Fatalf("agent was deleted despite conflict: %v", err)
+	}
+}
+
+func TestAgentDetailBoundSourcesMissingPathsOmittedWhenAllExist(t *testing.T) {
+	env := newTestEnv(t)
+	repo := env.createRepositoryViaStore("agent-missing-repo", "/srv/restic/agent-missing", "pw")
+	agentRec := env.request(http.MethodPost, "/api/v1/agents", map[string]any{"name": "missing-agent"})
+	var agent agentResponse
+	decodeBody(t, agentRec, &agent)
+	existingPath := t.TempDir()
+	sourceRec := env.request(http.MethodPost, "/api/v1/sources", map[string]any{
+		"name": "existing-source", "paths": []string{existingPath},
+	})
+	if sourceRec.Code != http.StatusCreated {
+		t.Fatalf("source status = %d: %s", sourceRec.Code, sourceRec.Body.String())
+	}
+	var source sourceResponse
+	decodeBody(t, sourceRec, &source)
+	backupRec := env.request(http.MethodPost, "/api/v1/backups", map[string]any{
+		"name": "missing-backup", "repo_id": repo.ID, "source_id": source.ID, "agent_id": agent.ID,
+	})
+	if backupRec.Code != http.StatusCreated {
+		t.Fatalf("backup status = %d: %s", backupRec.Code, backupRec.Body.String())
+	}
+	detailRec := env.request(http.MethodGet, "/api/v1/agents/"+agent.ID, nil)
+	if detailRec.Code != http.StatusOK {
+		t.Fatalf("agent detail status = %d: %s", detailRec.Code, detailRec.Body.String())
+	}
+	if strings.Contains(detailRec.Body.String(), "missing_paths") {
+		t.Fatalf("all-existing paths should omit missing_paths: %s", detailRec.Body.String())
 	}
 }
 

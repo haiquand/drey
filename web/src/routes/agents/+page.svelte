@@ -42,9 +42,14 @@
 	let deleteBusy = $state(false);
 	let deleteError = $state<string | null>(null);
 	let deleteConflict = $state(false);
+	let now = $state(Date.now());
 
 	onMount(() => {
 		void loadAgents(agentsState, api);
+		const timer = setInterval(() => {
+			now = Date.now();
+		}, 30_000);
+		return () => clearInterval(timer);
 	});
 
 	function openCreate(): void {
@@ -118,7 +123,7 @@
 
 	function lastSeenLabel(agent: Agent): string {
 		if (!agent.last_seen_at) return i18n.t('agents.lastSeen.never');
-		return preferences.formatTimestamp(agent.last_seen_at);
+		return preferences.formatTimestamp(agent.last_seen_at, { now: new Date(now) });
 	}
 
 	function lastSeenTooltip(agent: Agent): string {

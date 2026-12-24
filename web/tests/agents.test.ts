@@ -7,12 +7,14 @@ import revokeAgentDialogSource from '../src/routes/agents/RevokeAgentDialog.svel
 import agentStatusPillSource from '../src/routes/agents/AgentStatusPill.svelte?raw';
 import agentsFlowSource from '../src/lib/agents/flow.ts?raw';
 import {
+	AGENT_NAME_ERROR_KEYS,
 	APPEND_ONLY_PERMISSION,
 	agentCliCommand,
 	agentDeleteBlockInfo,
 	agentDockerCommand,
 	agentHostSummary,
 	agentName,
+	agentNameErrorMessage,
 	agentStartupCommand,
 	agentStatusKind,
 	agentStatusMeta,
@@ -24,6 +26,7 @@ import {
 	deleteGrant,
 	grantPermissionLabel,
 	grantableRepositories,
+	hasMissingSourcePaths,
 	isAgentDeleteBlocked,
 	loadAgentDetail,
 	loadAgents,
@@ -35,12 +38,14 @@ import {
 	sanitizeAgentDetail,
 	saveGrant,
 	selectedGrant,
+	sourceMissingPaths,
 	validateAgentName,
 	type Agent,
 	type AgentApi,
 	type AgentDetail,
 	type AgentGrant
 } from '../src/lib/agents/flow';
+import { i18n } from '../src/lib/i18n/index.svelte';
 import { runNodeName } from '../src/lib/runs/flow';
 import {
 	buildBackupPayload,
@@ -274,12 +279,23 @@ describe('agent presentation helpers', () => {
 	it('maps bound backup statuses to shared display statuses', () => {
 		expect(boundBackupDisplayStatus('running')).toBe('running');
 		expect(boundBackupDisplayStatus('completed')).toBe('success');
-		expect(boundBackupDisplayStatus('completed_with_warnings')).toBe('success');
+		expect(boundBackupDisplayStatus('completed_with_warnings')).toBe('warning');
+		expect(boundBackupDisplayStatus('warning')).toBe('warning');
 		expect(boundBackupDisplayStatus('failed')).toBe('failed');
-		expect(boundBackupDisplayStatus('interrupted')).toBe('failed');
+		expect(boundBackupDisplayStatus('interrupted')).toBe('interrupted');
+		expect(boundBackupDisplayStatus('canceled')).toBe('canceled');
 		expect(boundBackupDisplayStatus('paused')).toBe('paused');
 		expect(boundBackupDisplayStatus('never_run')).toBe('idle');
 		expect(boundBackupDisplayStatus(undefined)).toBe('idle');
+	});
+
+	it('exposes advisory missing_paths from bound sources', () => {
+		expect(sourceMissingPaths(null)).toEqual([]);
+		expect(sourceMissingPaths({})).toEqual([]);
+		expect(sourceMissingPaths({ missing_paths: null })).toEqual([]);
+		expect(sourceMissingPaths({ missing_paths: ['/a', '', ' /b '] })).toEqual(['/a', ' /b ']);
+		expect(hasMissingSourcePaths({ missing_paths: ['/missing'] })).toBe(true);
+		expect(hasMissingSourcePaths({ missing_paths: [] })).toBe(false);
 	});
 
 	it('extracts delete-block reference counts and names', () => {
@@ -390,6 +406,38 @@ describe('agents state flow', () => {
 		expect(agentDeleteBlockInfo(state.details['agent-rev']).backupNames).toEqual(['bk-a']);
 	});
 
+	it('keeps revoked prefetch uncommitted until bound details settle', async () => {
+		const api = createFakeApi();
+		const revoked = agent({
+			id: 'agent-rev',
+			name: 'revoked-agent',
+			online: false,
+			revoked_at: CREATED_AT
+		});
+		vi.mocked(api.listAgents).mockResolvedValueOnce([revoked]);
+		const detail = deferred<AgentDetail>();
+		vi.mocked(api.getAgent).mockReturnValueOnce(detail.promise);
+		const state = createAgentsState();
+		const loading = loadAgents(state, api);
+		await Promise.resolve();
+		await Promise.resolve();
+		// No list committed while detail prefetch is pending, so the quick
+		// Delete button can never flash actionable before bound details arrive.
+		expect(state.loading).toBe(true);
+		expect(state.agents).toEqual([]);
+		expect(state.details).toEqual({});
+		detail.resolve(
+			agentDetail({
+				...revoked,
+				bound_sources: [{ id: 's1', name: 'src-a', path_count: 2 }]
+			})
+		);
+		await loading;
+		expect(state.loading).toBe(false);
+		expect(state.agents.map((item) => item.id)).toEqual(['agent-rev']);
+		expect(isAgentDeleteBlocked(state.details['agent-rev'])).toBe(true);
+	});
+
 	it('loads one agent detail with repositories and grants', async () => {
 		const api = createFakeApi();
 		const state = createAgentsState();
@@ -426,18 +474,41 @@ describe('agents state flow', () => {
 		expect(state.agents.map((item) => item.name)).toEqual(['edge-node', 'nas-backup']);
 	});
 
-	it('rejects empty, invalid and duplicate agent names before calling the API', async () => {
+	it('resolves empty, invalid and duplicate validation codes through i18n', async () => {
 		const api = createFakeApi();
 		const state = createAgentsState();
 		await loadAgents(state, api);
+		const previousLocale = i18n.locale;
 
-		expect(await createAgent(state, api, '  ')).toBeNull();
-		expect(state.error).toBe('Agent name is required.');
-		expect(await createAgent(state, api, 'Bad Name')).toBeNull();
-		expect(state.error).toContain('lowercase letters');
-		expect(await createAgent(state, api, 'nas-backup')).toBeNull();
-		expect(state.error).toContain('already in use');
-		expect(api.createAgent).not.toHaveBeenCalled();
+		try {
+			i18n.locale = 'en';
+			expect(AGENT_NAME_ERROR_KEYS).toEqual({
+				required: 'agents.validation.nameRequired',
+				invalid: 'agents.validation.nameInvalid',
+				duplicate: 'agents.validation.nameDuplicate'
+			});
+			expect(await createAgent(state, api, '  ')).toBeNull();
+			expect(state.error).toBe('Agent name is required.');
+			expect(await createAgent(state, api, 'Bad Name')).toBeNull();
+			expect(state.error).toBe(
+				'Agent name may only contain lowercase letters, digits, hyphens and underscores.'
+			);
+			expect(await createAgent(state, api, 'nas-backup')).toBeNull();
+			expect(state.error).toBe('Agent name "nas-backup" is already in use.');
+			expect(api.createAgent).not.toHaveBeenCalled();
+
+			i18n.locale = 'zh-CN';
+			expect(await createAgent(state, api, '  ')).toBeNull();
+			expect(state.error).toBe('请填写 Agent 名称。');
+			expect(await createAgent(state, api, 'Bad Name')).toBeNull();
+			expect(state.error).toBe('Agent 名称仅允许小写字母、数字、连字符与下划线。');
+			expect(await createAgent(state, api, 'nas-backup')).toBeNull();
+			expect(state.error).toBe('Agent 名称「nas-backup」已被使用。');
+			expect(state.error).not.toMatch(/Agent name/);
+			expect(agentNameErrorMessage('required', '', 'en')).toBe('Agent name is required.');
+		} finally {
+			i18n.locale = previousLocale;
+		}
 	});
 
 	it('loads, saves and deletes grants while keeping the granted count in sync', async () => {
@@ -776,6 +847,12 @@ describe('agents UI source contracts', () => {
 		expect(agentsPageSource).toContain('DeleteAgentDialog');
 		expect(agentsPageSource).toContain('$lib/components/ui/');
 		expect(agentsPageSource).toContain('preferences.');
+		expect(agentsPageSource).toContain('setInterval');
+		expect(agentsPageSource).toContain('clearInterval');
+		expect(agentsPageSource).toContain('30_000');
+		expect(agentsPageSource).toContain('new Date(now)');
+		expect(agentDetailPageSource).toContain('hasMissingSourcePaths');
+		expect(agentDetailPageSource).toContain('agents.bound.missingPathsHint');
 		expect(agentDetailPageSource).toContain('RevokeAgentDialog');
 		expect(agentDetailPageSource).toContain('DeleteAgentDialog');
 		expect(agentDetailPageSource).toContain('$lib/components/ui/');
@@ -789,6 +866,9 @@ describe('agents UI source contracts', () => {
 		expect(agentsFlowSource).toContain('createLatestRequestGuard');
 		expect(agentsFlowSource).toContain('APPEND_ONLY_PERMISSION');
 		expect(agentsFlowSource).not.toContain("'full'");
+		expect(agentsFlowSource).not.toContain('Agent name is required.');
+		expect(agentsFlowSource).not.toContain('is already in use.');
+		expect(agentsFlowSource).toContain('agentNameErrorMessage');
 	});
 
 	it('renders a two-step reveal dialog with CLI/Docker commands and close guard', () => {

@@ -2,16 +2,15 @@ import type { components } from '$lib/api/schema';
 import { createLatestRequestGuard, type LatestRequestGuard } from '$lib/async/latest-request';
 import type { Repository } from '$lib/backups/flow';
 import type { BackupDisplayStatus } from '$lib/backups/v3/model';
+import { i18n, translate, type Locale } from '$lib/i18n/index.svelte';
+import type { MessageKey } from '$lib/i18n/en';
 
 export type Agent = components['schemas']['AgentResponse'];
 export type AgentGrant = components['schemas']['GrantResponse'];
 export type CreateAgentRequest = components['schemas']['CreateAgentRequest'];
 export type UpsertGrantRequest = components['schemas']['UpsertGrantRequest'];
 type SchemaAgentDetail = components['schemas']['AgentDetailResponse'];
-export type AgentBoundSource = components['schemas']['AgentBoundSourceResponse'] & {
-	/** Optional neutral hint from newer contracts; not part of the frozen detail response yet. */
-	missing_paths?: string[];
-};
+export type AgentBoundSource = components['schemas']['AgentBoundSourceResponse'];
 export type AgentBoundBackup = components['schemas']['AgentBoundBackupResponse'];
 
 /** Agent repository access is strictly locked to append-only at every layer. */
@@ -30,6 +29,22 @@ export type AgentStatusLabelKey =
 	| 'agents.status.waiting'
 	| 'agents.status.revoked';
 export type AgentNameValidationCode = 'ok' | 'required' | 'invalid' | 'duplicate';
+export type AgentNameErrorCode = Exclude<AgentNameValidationCode, 'ok'>;
+
+export const AGENT_NAME_ERROR_KEYS: Record<AgentNameErrorCode, MessageKey> = {
+	required: 'agents.validation.nameRequired',
+	invalid: 'agents.validation.nameInvalid',
+	duplicate: 'agents.validation.nameDuplicate'
+};
+
+/** Resolves a validation code through the shared i18n dictionary (zh/en symmetric). */
+export function agentNameErrorMessage(
+	code: AgentNameErrorCode,
+	name = '',
+	locale: Locale = i18n.locale
+): string {
+	return translate(locale, AGENT_NAME_ERROR_KEYS[code], { name: name.trim() });
+}
 
 export interface AgentTokenCreation {
 	/** Sanitised agent metadata; never contains the one-time plaintext token. */
@@ -251,6 +266,21 @@ export function hasAgentHostInfo(
 	);
 }
 
+/** Normalizes the server's advisory `missing_paths` hint from a bound source. */
+export function sourceMissingPaths(
+	source: Pick<AgentBoundSource, 'missing_paths'> | null | undefined
+): string[] {
+	const raw = source?.missing_paths;
+	if (!Array.isArray(raw)) return [];
+	return raw.filter((path): path is string => typeof path === 'string' && path.trim() !== '');
+}
+
+export function hasMissingSourcePaths(
+	source: Pick<AgentBoundSource, 'missing_paths'> | null | undefined
+): boolean {
+	return sourceMissingPaths(source).length > 0;
+}
+
 /** Normalises the site root URL and strips an accidentally appended WS path. */
 export function normalizeServerOrigin(origin: string): string {
 	let value = origin.trim().replace(/\/+$/, '');
@@ -380,10 +410,11 @@ export function isAgentDeleteBlocked(
 export function boundBackupDisplayStatus(lastStatus: string | null | undefined): BackupDisplayStatus {
 	const status = (lastStatus ?? '').trim().toLowerCase();
 	if (status === 'running') return 'running';
-	if (status === 'failed' || status === 'interrupted') return 'failed';
-	if (status === 'completed' || status === 'completed_with_warnings' || status === 'success') {
-		return 'success';
-	}
+	if (status === 'failed') return 'failed';
+	if (status === 'interrupted') return 'interrupted';
+	if (status === 'canceled') return 'canceled';
+	if (status === 'completed_with_warnings' || status === 'warning') return 'warning';
+	if (status === 'completed' || status === 'success') return 'success';
 	if (status === 'paused') return 'paused';
 	return 'idle';
 }
@@ -397,13 +428,11 @@ export async function loadAgents(state: AgentsState, api: AgentApi): Promise<voi
 			api.listRepositories()
 		]);
 		const safeAgents = sortAgents(agents.map(sanitizeAgent));
-		state.agents = safeAgents;
-		state.repositories = [...repositories].sort((left, right) =>
-			left.name.localeCompare(right.name)
-		);
 
 		// The list contract has no bound-resource fields; fetch detail for revoked
-		// agents so quick-delete can be disabled with a precise tooltip.
+		// agents so quick-delete can be disabled with a precise tooltip. Keep the
+		// list uncommitted until every prefetch settles so there is no render
+		// window where a bound revoked row briefly offers an actionable delete.
 		const revoked = safeAgents.filter((agent) => Boolean(agent.revoked_at));
 		const details: Record<string, AgentDetail> = {};
 		await Promise.all(
@@ -414,6 +443,10 @@ export async function loadAgents(state: AgentsState, api: AgentApi): Promise<voi
 					// Detail fetch failure keeps delete actionable; the backend 409 is handled.
 				}
 			})
+		);
+		state.agents = safeAgents;
+		state.repositories = [...repositories].sort((left, right) =>
+			left.name.localeCompare(right.name)
 		);
 		state.details = details;
 	} catch (error) {
@@ -463,18 +496,9 @@ export async function createAgent(
 	name: string
 ): Promise<AgentTokenCreation | null> {
 	const trimmed = name.trim();
-	if (!trimmed) {
-		state.error = 'Agent name is required.';
-		return null;
-	}
 	const validation = validateAgentName(trimmed, state.agents);
-	if (validation === 'invalid') {
-		state.error =
-			'Agent name may only contain lowercase letters, digits, hyphens and underscores.';
-		return null;
-	}
-	if (validation === 'duplicate') {
-		state.error = `Agent name "${trimmed}" is already in use.`;
+	if (validation !== 'ok') {
+		state.error = agentNameErrorMessage(validation, trimmed);
 		return null;
 	}
 	state.mutating = true;

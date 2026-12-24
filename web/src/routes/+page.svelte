@@ -134,7 +134,12 @@
 							</span>
 							<div class="min-w-0">
 								<p class="text-sm font-semibold text-rose-800 dark:text-rose-200">
-									{i18n.t('overview.banner.failed.title', { n: failedBackupCount })}
+									{i18n.t(
+										failedBackupCount === 1
+											? 'overview.banner.failed.titleOne'
+											: 'overview.banner.failed.titleMany',
+										{ n: failedBackupCount }
+									)}
 								</p>
 								<p class="mt-0.5 text-xs leading-relaxed text-rose-700/80 dark:text-rose-300/80">
 									{i18n.t('overview.banner.failed.description', {

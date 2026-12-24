@@ -8,7 +8,11 @@ import {
 	isUiEditable,
 	selectBackupRun
 } from '../src/lib/backups/v3/model';
-import { isPausedForSchedule, resolveBackupDisplayStatus } from '../src/lib/backups/v3/status';
+import {
+	isPausedForSchedule,
+	resolveBackupDisplayStatus,
+	runDisplayStatus
+} from '../src/lib/backups/v3/status';
 import {
 	cloneDraft,
 	defaultOverlapFromSettings,
@@ -220,7 +224,15 @@ describe('Backups V3 test fixture contract', () => {
 			job_run_id: 'job-run-core-7',
 			run_number: 7
 		});
+		expect(historical?.status).toBe('warning');
 		expect(historical?.warnings).toEqual(['source path does not exist: /home/kai/old-archive']);
+		expect(record.runs.find((run) => run.status === 'canceled')).toBeTruthy();
+		expect(record.runs.find((run) => run.status === 'interrupted')).toBeTruthy();
+		expect(runDisplayStatus('warning')).toBe('warning');
+		expect(runDisplayStatus('canceled')).toBe('canceled');
+		expect(runDisplayStatus('interrupted')).toBe('interrupted');
+		expect(runDisplayStatus('success')).toBe('success');
+		expect(runDisplayStatus('failed')).toBe('failed');
 		const snapshot = record.snapshots.find(
 			(entry) => entry.short_id === historical?.summary?.snapshot_id
 		);
@@ -587,6 +599,9 @@ describe('Backups V3 form, cron and YAML helpers', () => {
 		expect(resolveBackupDisplayStatus(base, false)).toBe('success');
 		expect(resolveBackupDisplayStatus(base, true)).toBe('paused');
 		expect(resolveBackupDisplayStatus({ ...base, status: 'failed' }, true)).toBe('failed');
+		expect(resolveBackupDisplayStatus({ ...base, status: 'warning' }, true)).toBe('warning');
+		expect(resolveBackupDisplayStatus({ ...base, status: 'canceled' }, true)).toBe('canceled');
+		expect(resolveBackupDisplayStatus({ ...base, status: 'interrupted' }, true)).toBe('interrupted');
 		expect(resolveBackupDisplayStatus({ ...base, status: 'running' }, true)).toBe('running');
 		expect(
 			resolveBackupDisplayStatus({ ...base, managed_by: 'git:config-sync' }, true)

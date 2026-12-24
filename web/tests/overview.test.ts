@@ -548,6 +548,8 @@ describe('overview state', () => {
 
 	it('renders banners, KPIs, recent activity, repository storage and empty guide from the new contract', () => {
 		expect(overviewPageSource).toContain('overview.banner.failed');
+		expect(overviewPageSource).toContain('overview.banner.failed.titleOne');
+		expect(overviewPageSource).toContain('overview.banner.failed.titleMany');
 		expect(overviewPageSource).toContain('overview.banner.paused');
 		expect(overviewPageSource).toContain('overview.banner.pending');
 		expect(overviewPageSource).toContain('stats.pendingApprovals.length > 0');

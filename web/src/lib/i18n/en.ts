@@ -93,7 +93,10 @@ export const en = {
 	'backups.list.table.enabled': 'Enabled',
 	'backups.list.table.run': 'Run',
 	'backups.list.status.success': 'Success',
+	'backups.list.status.warning': 'Warning',
 	'backups.list.status.failed': 'Failed',
+	'backups.list.status.canceled': 'Canceled',
+	'backups.list.status.interrupted': 'Interrupted',
 	'backups.list.status.running': 'Running',
 	'backups.list.status.paused': 'Paused',
 	'backups.list.status.idle': 'Idle',
@@ -831,7 +834,8 @@ export const en = {
 
 	'overview.title': 'Overview',
 	'overview.error.title': 'Overview unavailable',
-	'overview.banner.failed.title': '{n} backups failed recently',
+	'overview.banner.failed.titleOne': '{n} backup failed recently',
+	'overview.banner.failed.titleMany': '{n} backups failed recently',
 	'overview.banner.failed.description': '{names} failed. Review the failed backups for details.',
 	'overview.banner.failed.action': 'View failures',
 	'overview.banner.paused.title': 'Global scheduling paused',
@@ -1701,6 +1705,10 @@ export const en = {
 	'agents.register.registeredToast': 'Agent registered: {name}',
 	'agents.register.errorTitle': 'Agent not created',
 	'agents.register.cancel': 'Cancel',
+	'agents.validation.nameRequired': 'Agent name is required.',
+	'agents.validation.nameInvalid':
+		'Agent name may only contain lowercase letters, digits, hyphens and underscores.',
+	'agents.validation.nameDuplicate': 'Agent name "{name}" is already in use.',
 } as const;
 
 export type MessageKey = keyof typeof en;

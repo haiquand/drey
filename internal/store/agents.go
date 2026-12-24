@@ -142,11 +142,13 @@ func (s *Store) RevokeAgent(ctx context.Context, id string) error {
 }
 
 // AgentBoundSource is one source referenced by a source-bound backup that is
-// bound to an agent. PathCount is len(Source.Paths).
+// bound to an agent. PathCount is len(Source.Paths); Paths carries the raw
+// source paths so the API can perform a best-effort missing-path check.
 type AgentBoundSource struct {
 	ID        string
 	Name      string
 	PathCount int
+	Paths     []string
 }
 
 // AgentBoundBackup is one backup bound to an agent.
@@ -207,6 +209,7 @@ func (s *Store) GetAgentBoundResources(ctx context.Context, agentID string) ([]A
 			return nil, nil, err
 		}
 		source.PathCount = len(paths)
+		source.Paths = paths
 		sources = append(sources, source)
 	}
 	if err := sourceRows.Err(); err != nil {

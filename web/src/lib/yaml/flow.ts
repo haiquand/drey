@@ -1,95 +1,51 @@
 import type { components } from '$lib/api/schema';
 import type { LatestRequestGuard } from '$lib/async/latest-request';
 
-export type EntityYamlKind = 'repos' | 'sources' | 'backups' | 'hooks';
+export type HookYamlKind = 'hooks';
 export type YamlDialogMode = 'view' | 'edit' | 'import';
 export type ImportScope = 'entity' | 'bundle';
 
-export type YamlDocumentResponse = components['schemas']['YamlDocumentResponse'];
-export type EntityYAMLRequest = components['schemas']['EntityYAMLRequest'];
-export type PlanYAMLRequest = components['schemas']['PlanYAMLRequest'];
-export type ApplyYAMLRequest = components['schemas']['ApplyYAMLRequest'];
 export type YamlPlanResponse = components['schemas']['YamlPlanResponse'];
 export type YamlPlanWarning = components['schemas']['YamlPlanWarning'];
 export type YamlApplyResponse = components['schemas']['YamlApplyResponse'];
 
-export interface EntityYamlKindMeta {
-	kind: EntityYamlKind;
-	/** Lowercase singular noun, e.g. "repository". */
+export interface HookYamlMeta {
+	kind: HookYamlKind;
+	/** Lowercase singular noun, e.g. "hook". */
 	label: string;
-	/** Capitalized singular noun, e.g. "Repository". */
+	/** Capitalized singular noun, e.g. "Hook". */
 	title: string;
 	plural: string;
-	/** Bundle section key. */
-	section: 'repositories' | 'sources' | 'backups' | 'hooks';
-	secretField: 'password' | 'secret' | null;
-	secretNotice: string | null;
+	secretNotice: string;
 }
 
-export const ENTITY_YAML_KINDS: Record<EntityYamlKind, EntityYamlKindMeta> = {
-	repos: {
-		kind: 'repos',
-		label: 'repository',
-		title: 'Repository',
-		plural: 'Repositories',
-		section: 'repositories',
-		secretField: 'password',
-		secretNotice:
-			'The repository password is never exported. Leave password out when editing to keep the existing sealed repository password.'
-	},
-	sources: {
-		kind: 'sources',
-		label: 'source',
-		title: 'Source',
-		plural: 'Sources',
-		section: 'sources',
-		secretField: null,
-		secretNotice: null
-	},
-	backups: {
-		kind: 'backups',
-		label: 'backup',
-		title: 'Backup',
-		plural: 'Backups',
-		section: 'backups',
-		secretField: null,
-		secretNotice: null
-	},
-	hooks: {
-		kind: 'hooks',
-		label: 'hook',
-		title: 'Hook',
-		plural: 'Hooks',
-		section: 'hooks',
-		secretField: 'secret',
-		secretNotice:
-			'The hook secret is never exported. Leave secret out when editing to keep the existing sealed hook secret.'
-	}
+export const HOOK_YAML_META: HookYamlMeta = {
+	kind: 'hooks',
+	label: 'hook',
+	title: 'Hook',
+	plural: 'Hooks',
+	secretNotice:
+		'The hook secret is never exported. Leave secret out when editing to keep the existing sealed hook secret.'
 };
 
-export interface EntityYamlApi {
-	getEntityYaml(kind: EntityYamlKind, id: string): Promise<string>;
-	importEntityYaml(kind: EntityYamlKind, yaml: string, confirmRepoName?: string): Promise<void>;
-	updateEntityYaml(
-		kind: EntityYamlKind,
-		id: string,
-		yaml: string,
-		confirmRepoName?: string
-	): Promise<void>;
+export interface HookYamlApi {
+	getHookYaml(id: string): Promise<string>;
+	importHookYaml(yaml: string, confirmRepoName?: string): Promise<void>;
+	updateHookYaml(id: string, yaml: string, confirmRepoName?: string): Promise<void>;
 	formatYaml(yaml: string): Promise<string>;
 	planYaml(yaml: string): Promise<YamlPlanResponse>;
 	applyYaml(yaml: string, confirmRepoNames?: string[]): Promise<YamlApplyResponse>;
 	getAllowInitNonemptyDir?(): Promise<boolean>;
 }
 
-export interface EntityYamlDocumentState {
+export interface HookYamlDocumentState {
 	loading: boolean;
 	error: string | null;
 	yaml: string;
 	key: string | null;
 }
 
-export function createEntityYamlDocumentState(): EntityYamlDocumentState {
+export function createHookYamlDocumentState(): HookYamlDocumentState {
 	return { loading: false, error: null, yaml: '', key: null };
 }
 
@@ -126,42 +82,18 @@ export function describeError(error: unknown): string {
 	return 'The request failed. Check the connection and try again.';
 }
 
-export function secretOmissionNotice(kind: EntityYamlKind): string | null {
-	return ENTITY_YAML_KINDS[kind].secretNotice;
+export function hookSecretNotice(): string {
+	return HOOK_YAML_META.secretNotice;
 }
 
-export function entityYamlTemplate(kind: EntityYamlKind): string {
-	switch (kind) {
-		case 'repos':
-			return `version: 1
-name: nightly-repo
-type: local
-location: /srv/restic/nightly-repo
-password: change-me
-`;
-		case 'sources':
-			return `version: 1
-name: documents
-paths:
-  - /srv/documents
-`;
-		case 'backups':
-			return `version: 1
-name: nightly-documents
-repo_name: nightly-repo
-source_name: documents
-tags:
-  - nightly
-`;
-		case 'hooks':
-			return `version: 1
+export function hookYamlTemplate(): string {
+	return `version: 1
 name: notify
 enabled: true
 http:
   url: https://hooks.example/notify
   method: POST
 `;
-	}
 }
 
 export function bundleYamlTemplate(): string {
@@ -352,14 +284,13 @@ export function describeApply(result: YamlApplyResponse): string {
 	return `Applied YAML: ${created} create${created === 1 ? '' : 's'}, ${updated} update${updated === 1 ? '' : 's'}${warnings > 0 ? `, ${warnings} warning${warnings === 1 ? '' : 's'}` : ''}.`;
 }
 
-export async function loadEntityYamlDocument(
-	state: EntityYamlDocumentState,
-	api: EntityYamlApi,
+export async function loadHookYamlDocument(
+	state: HookYamlDocumentState,
+	api: HookYamlApi,
 	guard: LatestRequestGuard,
-	kind: EntityYamlKind,
 	id: string
 ): Promise<string | null> {
-	const key = `${kind}:${id}`;
+	const key = `hooks:${id}`;
 	const { token } = guard.next();
 	const isCurrent = () => state.key === key && guard.isLatest(token);
 	if (state.key !== key) {
@@ -369,7 +300,7 @@ export async function loadEntityYamlDocument(
 	state.loading = true;
 	state.error = null;
 	try {
-		const yaml = await api.getEntityYaml(kind, id);
+		const yaml = await api.getHookYaml(id);
 		if (!isCurrent()) return null;
 		state.yaml = yaml;
 		return yaml;
@@ -384,9 +315,8 @@ export async function loadEntityYamlDocument(
 	}
 }
 
-export async function importEntityYamlDocument(
-	api: EntityYamlApi,
-	kind: EntityYamlKind,
+export async function importHookYamlDocument(
+	api: HookYamlApi,
 	yaml: string,
 	confirmRepoName = ''
 ): Promise<YamlMutationResult> {
@@ -395,7 +325,7 @@ export async function importEntityYamlDocument(
 	}
 	const confirmation = confirmRepoName.trim();
 	try {
-		await api.importEntityYaml(kind, yaml, confirmation || undefined);
+		await api.importHookYaml(yaml, confirmation || undefined);
 		return { ok: true };
 	} catch (error) {
 		return {
@@ -406,9 +336,8 @@ export async function importEntityYamlDocument(
 	}
 }
 
-export async function updateEntityYamlDocument(
-	api: EntityYamlApi,
-	kind: EntityYamlKind,
+export async function updateHookYamlDocument(
+	api: HookYamlApi,
 	id: string,
 	yaml: string,
 	confirmRepoName = ''
@@ -418,7 +347,7 @@ export async function updateEntityYamlDocument(
 	}
 	const confirmation = confirmRepoName.trim();
 	try {
-		await api.updateEntityYaml(kind, id, yaml, confirmation || undefined);
+		await api.updateHookYaml(id, yaml, confirmation || undefined);
 		return { ok: true };
 	} catch (error) {
 		return {
@@ -430,7 +359,7 @@ export async function updateEntityYamlDocument(
 }
 
 export async function planDeclarativeYaml(
-	api: EntityYamlApi,
+	api: HookYamlApi,
 	yaml: string
 ): Promise<YamlPlanResult> {
 	if (yaml.trim() === '') {
@@ -450,7 +379,7 @@ export async function planDeclarativeYaml(
 }
 
 export async function applyDeclarativeYaml(
-	api: EntityYamlApi,
+	api: HookYamlApi,
 	yaml: string,
 	confirmRepoNames: string[] = []
 ): Promise<YamlApplyResult> {
@@ -470,7 +399,7 @@ export async function applyDeclarativeYaml(
 	}
 }
 
-export async function formatEntityYaml(api: EntityYamlApi, yaml: string): Promise<string> {
+export async function formatHookYaml(api: HookYamlApi, yaml: string): Promise<string> {
 	if (yaml.trim() === '') throw new Error('Paste a YAML document first.');
 	return api.formatYaml(yaml);
 }
