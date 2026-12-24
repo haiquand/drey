@@ -459,8 +459,10 @@ jobs:
 		await expect(page.getByRole('heading', { name: sourceName, level: 1 })).toBeVisible();
 		await expect(page.getByText(`git:${syncName}`, { exact: true }).first()).toBeVisible();
 		await expect(page.getByRole('button', { name: 'Detach to UI', exact: true })).toHaveCount(0);
-		const editYamlButton = page.getByRole('button', { name: 'Edit YAML', exact: true });
-		await expect(editYamlButton).toBeDisabled();
+		await expect(page.getByRole('button', { name: 'View YAML', exact: true })).toHaveCount(0);
+		await expect(page.getByRole('button', { name: 'Edit YAML', exact: true })).toHaveCount(0);
+		await expect(page.getByRole('button', { name: 'Import YAML', exact: true })).toHaveCount(0);
+		await expect(page.getByRole('button', { name: 'Copy YAML', exact: true }).first()).toBeVisible();
 		await expect(page.getByRole('button', { name: 'Delete', exact: true })).toHaveCount(0);
 		const detachResponse = await fetch(
 			`${serverRef.baseURL}/api/v1/sources/${managedSource?.id}/detach`,

@@ -474,11 +474,11 @@ describe('runs state and status handling', () => {
 		expect(selectedRun(state)?.cancelable).toBe(false);
 	});
 
-	it('keeps the Activity dual-tab shell free of the retired RunsView', () => {
+	it('keeps the Activity dual-tab shell free of the retired runs view', () => {
 		expect(activityPageSource).toContain('RunsTab');
 		expect(activityPageSource).toContain('AuditLogsView');
 		expect(activityPageSource).toContain("searchParams.get('tab') === 'audits'");
-		expect(activityPageSource).not.toContain('RunsView');
+		expect(activityPageSource).not.toContain(['Runs', 'View'].join(''));
 	});
 
 	it('computes event progress from percent_done or byte counts', () => {

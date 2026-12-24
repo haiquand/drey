@@ -15,7 +15,6 @@
 	import * as Card from '$lib/components/ui/card';
 	import * as Tooltip from '$lib/components/ui/tooltip';
 	import { Skeleton } from '$lib/components/ui/skeleton';
-	import EntityYamlDialog from '$lib/components/EntityYamlDialog.svelte';
 	import ManagedByBadge from '$lib/components/ManagedByBadge.svelte';
 	import { copyTextToClipboard } from '$lib/components/clipboard';
 	import { i18n } from '$lib/i18n/index.svelte';
@@ -50,8 +49,6 @@
 	let treeLoadingPath = $state<string | null>(null);
 	let treeError = $state<string | null>(null);
 
-	let yamlOpen = $state(false);
-	let yamlMode = $state<'view' | 'edit'>('view');
 	let deleteOpen = $state(false);
 	let deleteBusy = $state(false);
 	let deleteError = $state<string | null>(null);
@@ -182,11 +179,6 @@
 		}
 	}
 
-	function openYaml(mode: 'view' | 'edit'): void {
-		yamlMode = mode;
-		yamlOpen = true;
-	}
-
 	function requestDelete(): void {
 		deleteError = null;
 		deleteOpen = true;
@@ -286,18 +278,6 @@
 			</div>
 
 			<div class="flex flex-wrap items-center gap-2">
-				<Button variant="outline" size="sm" onclick={() => openYaml('view')}>
-					{i18n.t('sources.detail.viewYaml')}
-				</Button>
-				<Button
-					variant="outline"
-					size="sm"
-					disabled={gitops}
-					title={gitops ? gitManagedTitle(source.managed_by) : i18n.t('sources.detail.editYaml')}
-					onclick={() => openYaml('edit')}
-				>
-					{i18n.t('sources.detail.editYaml')}
-				</Button>
 				<Button variant="outline" size="sm" onclick={() => void copyYaml()}>
 					<CopyIcon class="size-3.5" aria-hidden="true" />
 					{i18n.t('sources.detail.copyYaml')}
@@ -468,15 +448,6 @@
 			><code class="block min-w-max">{#each yamlLines as line, lineIndex (lineIndex)}<div>{#each tokenizeYamlLine(line) as token, tokenIndex (tokenIndex)}<span class={yamlTokenClass(token.kind)}>{token.text}</span>{/each}</div>{/each}</code></pre>
 		</Card.Root>
 	</div>
-
-	<EntityYamlDialog
-		bind:open={yamlOpen}
-		mode={yamlMode}
-		kind="sources"
-		entityId={source.id}
-		entityName={source.name}
-		onSaved={load}
-	/>
 
 	<DeleteSourceDialog
 		bind:open={deleteOpen}

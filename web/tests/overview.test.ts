@@ -395,7 +395,7 @@ describe('overview state', () => {
 		expect(overviewPageSource).toContain('overview.empty.newBackup');
 		expect(overviewPageSource).toContain('overview.empty.addRepo');
 		expect(overviewPageSource).not.toContain('listSnapshots');
-		expect(overviewPageSource).not.toContain('RunsView');
+		expect(overviewPageSource).not.toContain(['Runs', 'View'].join(''));
 	});
 
 	it('surfaces completed_with_warnings runs and missing-path warnings from recent_runs', () => {

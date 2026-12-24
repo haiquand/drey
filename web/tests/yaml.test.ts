@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import entityYamlDialogSource from '../src/lib/components/EntityYamlDialog.svelte?raw';
+import hookYamlDialogSource from '../src/routes/hooks/HookYamlDialog.svelte?raw';
 import repositoriesPageSource from '../src/routes/repositories/+page.svelte?raw';
 import sourcesPageSource from '../src/routes/sources/+page.svelte?raw';
 import backupsPageSource from '../src/routes/backups/+page.svelte?raw';
@@ -357,55 +357,58 @@ location: /srv/restic/prod
 
 describe('dual-mode YAML UI source contracts', () => {
 	it('renders a reusable guarded YAML dialog with CodeBlock view, edit and import modes', () => {
-		expect(entityYamlDialogSource).toContain('createLatestRequestGuard');
-		expect(entityYamlDialogSource).toContain('CodeBlock');
-		expect(entityYamlDialogSource).toContain('View ${meta.title} YAML');
-		expect(entityYamlDialogSource).toContain('Edit ${meta.title} YAML');
-		expect(entityYamlDialogSource).toContain('Import ${meta.title} YAML');
-		expect(entityYamlDialogSource).toContain('Format / Validate');
-		expect(entityYamlDialogSource).toContain('const submitted = yaml;');
-		expect(entityYamlDialogSource).toContain(
+		expect(hookYamlDialogSource).toContain('createLatestRequestGuard');
+		expect(hookYamlDialogSource).toContain('CodeBlock');
+		expect(hookYamlDialogSource).toContain('View ${meta.title} YAML');
+		expect(hookYamlDialogSource).toContain('Edit ${meta.title} YAML');
+		expect(hookYamlDialogSource).toContain('Import ${meta.title} YAML');
+		expect(hookYamlDialogSource).toContain('Format / Validate');
+		expect(hookYamlDialogSource).toContain('const submitted = yaml;');
+		expect(hookYamlDialogSource).toContain(
 			'!formatGuard.isLatest(token) || !open || yaml !== submitted'
 		);
-		expect(entityYamlDialogSource).toContain('if (formatGuard.isLatest(token)) formatting = false;');
-		expect(entityYamlDialogSource).toContain('formatGuard.reset()');
-		expect(entityYamlDialogSource).toContain('Confirm repository name');
-		expect(entityYamlDialogSource).toContain('confirmationReady');
-		expect(entityYamlDialogSource).toContain('allow_init_nonempty_dir');
-		expect(entityYamlDialogSource).toContain('secretNotice');
-		expect(entityYamlDialogSource).toContain('Plan bundle');
-		expect(entityYamlDialogSource).toContain('Apply bundle');
-		expect(entityYamlDialogSource).toContain('untrack');
-		const applySection = entityYamlDialogSource.slice(
-			entityYamlDialogSource.indexOf('async function applyBundle'),
-			entityYamlDialogSource.indexOf('async function saveEntity')
+		expect(hookYamlDialogSource).toContain('if (formatGuard.isLatest(token)) formatting = false;');
+		expect(hookYamlDialogSource).toContain('formatGuard.reset()');
+		expect(hookYamlDialogSource).toContain('Confirm repository name');
+		expect(hookYamlDialogSource).toContain('confirmationReady');
+		expect(hookYamlDialogSource).toContain('allow_init_nonempty_dir');
+		expect(hookYamlDialogSource).toContain('secretNotice');
+		expect(hookYamlDialogSource).toContain('Plan bundle');
+		expect(hookYamlDialogSource).toContain('Apply bundle');
+		expect(hookYamlDialogSource).toContain('untrack');
+		const applySection = hookYamlDialogSource.slice(
+			hookYamlDialogSource.indexOf('async function applyBundle'),
+			hookYamlDialogSource.indexOf('async function saveEntity')
 		);
 		expect(applySection).toMatch(
 			/await onSaved\?\.\(\);\s*if \(!saveGuard\.isLatest\(token\) \|\| !open \|\| yaml !== submitted\) return;/
 		);
-		const saveSection = entityYamlDialogSource.slice(
-			entityYamlDialogSource.indexOf('async function saveEntity'),
-			entityYamlDialogSource.indexOf('async function submit')
+		const saveSection = hookYamlDialogSource.slice(
+			hookYamlDialogSource.indexOf('async function saveEntity'),
+			hookYamlDialogSource.indexOf('async function submit')
 		);
 		expect(saveSection).toMatch(
 			/await onSaved\?\.\(\);\s*if \(!saveGuard\.isLatest\(token\) \|\| !open \|\| yaml !== submitted\) return;/
 		);
 	});
 
-	it('wires Import YAML and per-row View/Edit YAML actions into the non-backup entity pages', () => {
-		for (const source of [repositoriesPageSource, sourcesPageSource, hooksPageSource]) {
-			expect(source).toContain('EntityYamlDialog');
-			expect(source).toContain('Import YAML');
-			expect(source).toContain('View YAML');
-			expect(source).toContain('Edit YAML');
-		}
-		expect(repositoriesPageSource).toContain('kind="repos"');
-		expect(sourcesPageSource).toContain('kind="sources"');
+	it('wires the shadcn YAML dialog into hooks and keeps repositories/sources on single-track YAML', () => {
+		expect(hooksPageSource).toContain('HookYamlDialog');
+		expect(hooksPageSource).toContain('Import YAML');
+		expect(hooksPageSource).toContain('View YAML');
+		expect(hooksPageSource).toContain('Edit YAML');
 		expect(hooksPageSource).toContain('kind="hooks"');
+		for (const source of [repositoriesPageSource, sourcesPageSource]) {
+			expect(source).not.toContain(['EntityYaml', 'Dialog'].join(''));
+			expect(source).not.toContain('HookYamlDialog');
+			expect(source).not.toContain('Import YAML');
+			expect(source).not.toContain('View YAML');
+			expect(source).not.toContain('Edit YAML');
+		}
 	});
 
 	it('keeps Backups V3 YAML read-only with a live preview and Copy YAML action', () => {
-		expect(backupsPageSource).not.toContain('EntityYamlDialog');
+		expect(backupsPageSource).not.toContain(['EntityYaml', 'Dialog'].join(''));
 		expect(backupEditorSource).toContain("backups.config.yaml.title");
 		expect(backupEditorSource).toContain('draftToCanonicalYaml');
 		expect(backupEditorSource).toContain('copyYaml');

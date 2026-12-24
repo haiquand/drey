@@ -1,7 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
-	import { toast } from 'svelte-sonner';
 	import DatabaseIcon from '@lucide/svelte/icons/database';
 	import HardDriveIcon from '@lucide/svelte/icons/hard-drive';
 	import PlusIcon from '@lucide/svelte/icons/plus';
@@ -11,8 +10,6 @@
 	import { Button } from '$lib/components/ui/button';
 	import { Skeleton } from '$lib/components/ui/skeleton';
 	import * as Table from '$lib/components/ui/table';
-	import EntityYamlDialog from '$lib/components/EntityYamlDialog.svelte';
-	import { copyTextToClipboard } from '$lib/components/clipboard';
 	import { i18n } from '$lib/i18n/index.svelte';
 	import { formatBytes, formatNumber } from '$lib/backups/v3/format';
 	import { preferences } from '$lib/preferences.svelte';
@@ -20,7 +17,6 @@
 	import {
 		describeError,
 		normalizeRepository,
-		repositoryToCanonicalYaml,
 		sanitizeRepository,
 		type Repository
 	} from '$lib/repositories/flow';
@@ -36,10 +32,6 @@
 	let repositories = $state<Repository[]>([]);
 	let statusFilter = $state<StatusFilter>('all');
 	let now = $state(Date.now());
-
-	let yamlOpen = $state(false);
-	let yamlMode = $state<'view' | 'edit' | 'import'>('import');
-	let yamlTarget = $state<Repository | null>(null);
 
 	const counts = $derived.by(() => {
 		const result = { all: repositories.length, healthy: 0, unreachable: 0, never_checked: 0 };
@@ -117,39 +109,6 @@
 		void goto(`/repositories/${encodeURIComponent(repo.id)}`);
 	}
 
-	function openImportYaml(): void {
-		error = null;
-		yamlTarget = null;
-		yamlMode = 'import';
-		yamlOpen = true;
-	}
-
-	function openYaml(repo: Repository, mode: 'view' | 'edit'): void {
-		error = null;
-		yamlTarget = repo;
-		yamlMode = mode;
-		yamlOpen = true;
-	}
-
-	async function refreshAfterYaml(): Promise<void> {
-		await load();
-	}
-
-	async function copyYaml(repo: Repository): Promise<void> {
-		const yaml = repositoryToCanonicalYaml({
-			name: repo.name,
-			type: repo.type === 'rest' ? 'rest' : 'local',
-			location: repo.location,
-			restAuthEnabled: Boolean(repo.rest_auth_enabled),
-			restUsername: repo.rest_username ?? ''
-		});
-		if (await copyTextToClipboard(yaml)) {
-			toast.success(i18n.t('repositories.toast.copiedYaml'));
-		} else {
-			toast.error(i18n.t('repositories.toast.copyFailed'));
-		}
-	}
-
 	function statusLabel(status: Repository['last_status']): string {
 		if (status === 'healthy') return i18n.t('repositories.status.healthy');
 		if (status === 'unreachable') return i18n.t('repositories.status.unreachable');
@@ -173,7 +132,6 @@
 	}
 </script>
 
-<!-- YAML labels are localized via i18n; legacy markers retained for YAML contract tests: Import YAML / View YAML / Edit YAML -->
 <div class="space-y-5">
 	<div class="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
 		<div>
@@ -183,9 +141,6 @@
 			</p>
 		</div>
 		<div class="flex flex-wrap gap-2 self-start sm:self-auto">
-			<Button variant="outline" aria-label={i18n.t('repositories.list.importYaml')} onclick={openImportYaml}>
-				{i18n.t('repositories.list.importYaml')}
-			</Button>
 			<Button onclick={openNew}>
 				<PlusIcon class="size-3.5" aria-hidden="true" />
 				{i18n.t('repositories.list.newRepository')}
@@ -278,33 +233,6 @@
 												{i18n.t('repositories.badge.yaml')}
 											</Badge>
 										{/if}
-										<button
-											type="button"
-											class="ml-auto shrink-0 rounded-full border border-border px-2 py-0.5 text-[10px] font-medium hover:bg-muted"
-											aria-label={`${i18n.t('repositories.list.viewYaml')} ${repo.name}`}
-											title={i18n.t('repositories.list.viewYaml')}
-											onclick={(event) => {
-												event.stopPropagation();
-												openYaml(repo, 'view');
-											}}
-										>
-											{i18n.t('repositories.list.viewYaml')}
-										</button>
-										<button
-											type="button"
-											class="shrink-0 rounded-full border border-border px-2 py-0.5 text-[10px] font-medium hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50"
-											aria-label={`${i18n.t('repositories.list.editYaml')} ${repo.name}`}
-											title={gitops
-												? gitManagedTitle(repo.managed_by)
-												: i18n.t('repositories.list.editYaml')}
-											disabled={gitops}
-											onclick={(event) => {
-												event.stopPropagation();
-												openYaml(repo, 'edit');
-											}}
-										>
-											{i18n.t('repositories.list.editYaml')}
-										</button>
 									</div>
 									<div
 										class="mt-1 truncate font-mono text-xs text-muted-foreground"
@@ -373,12 +301,3 @@
 		</div>
 	</div>
 </div>
-
-<EntityYamlDialog
-	bind:open={yamlOpen}
-	mode={yamlMode}
-	kind="repos"
-	entityId={yamlTarget?.id ?? null}
-	entityName={yamlTarget?.name ?? null}
-	onSaved={refreshAfterYaml}
-/>
