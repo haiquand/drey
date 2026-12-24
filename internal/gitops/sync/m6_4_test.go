@@ -664,34 +664,40 @@ func TestQueuedWebhookAfterRefreshPullTriggersFollowUpApply(t *testing.T) {
 		t.Fatal("webhook arriving while refreshRunning was not accepted as queued")
 	}
 	close(puller.release)
+	// Apply persists the succeeded sync state before writing the sync.apply
+	// audit row, so under load the state can be visible before the audit is.
+	// Wait for both convergence and the matching audit in a single deadline
+	// loop instead of asserting on a one-shot ListAudits after state settles.
 	deadline := time.Now().Add(5 * time.Second)
+	var stored *store.GitSync
+	appliedNewer := false
 	for {
-		stored, err := env.st.GetGitSyncByID(env.ctx, cfg.ID)
+		var err error
+		stored, err = env.st.GetGitSyncByID(env.ctx, cfg.ID)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if stored.LastCommitSHA == commit2 && stored.LastStatus == store.GitSyncStatusSucceeded {
+		audits, err := env.st.ListAudits(env.ctx, store.AuditFilter{Limit: 200})
+		if err != nil {
+			t.Fatal(err)
+		}
+		appliedNewer = false
+		for _, audit := range audits {
+			if audit.ResourceID == cfg.ID && audit.Action == "sync.apply" &&
+				audit.Trigger == store.AuditTriggerWebhook && audit.Actor == "webhook:queued" &&
+				audit.Status == store.AuditStatusSucceeded &&
+				audit.Detail["commit_sha"] == commit2 {
+				appliedNewer = true
+				break
+			}
+		}
+		if stored.LastCommitSHA == commit2 && stored.LastStatus == store.GitSyncStatusSucceeded && appliedNewer {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("follow-up apply did not converge newer commit: last_commit=%q status=%q",
-				stored.LastCommitSHA, stored.LastStatus)
+			t.Fatalf("follow-up apply did not converge with webhook auto-apply audit for newer commit %s: last_commit=%q status=%q audit_found=%v",
+				commit2, stored.LastCommitSHA, stored.LastStatus, appliedNewer)
 		}
 		time.Sleep(20 * time.Millisecond)
-	}
-	audits, err := env.st.ListAudits(env.ctx, store.AuditFilter{Limit: 200})
-	if err != nil {
-		t.Fatal(err)
-	}
-	appliedNewer := false
-	for _, audit := range audits {
-		if audit.ResourceID == cfg.ID && audit.Action == "sync.apply" &&
-			audit.Trigger == store.AuditTriggerWebhook && audit.Actor == "webhook:queued" &&
-			audit.Detail["commit_sha"] == commit2 {
-			appliedNewer = true
-		}
-	}
-	if !appliedNewer {
-		t.Fatalf("no webhook auto-apply audit found for newer commit %s", commit2)
 	}
 }
