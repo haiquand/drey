@@ -1,26 +1,35 @@
 <script lang="ts">
+	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import AuditLogsView from './AuditLogsView.svelte';
-	import RunsView from '$lib/components/RunsView.svelte';
 	import { i18n } from '$lib/i18n/index.svelte';
 	import { cn } from '$lib/utils';
+	import AuditLogsView from './AuditLogsView.svelte';
+	import RunsTab from './RunsTab.svelte';
 
 	type ActivityTab = 'runs' | 'audits';
-	const initialTab: ActivityTab =
-		page.url.searchParams.get('tab') === 'audits' || page.url.searchParams.get('run')
-			? page.url.searchParams.get('tab') === 'audits'
-				? 'audits'
-				: 'runs'
-			: 'runs';
-	let activeTab = $state<ActivityTab>(initialTab);
+	const activeTab = $derived<ActivityTab>(
+		page.url.searchParams.get('tab') === 'audits' ? 'audits' : 'runs'
+	);
 
 	const tabs: Array<{ value: ActivityTab; labelKey: 'activity.tab.runs' | 'activity.tab.audits' }> = [
 		{ value: 'runs', labelKey: 'activity.tab.runs' },
 		{ value: 'audits', labelKey: 'activity.tab.audits' }
 	];
+
+	function selectTab(tab: ActivityTab): void {
+		const params = new URLSearchParams(page.url.searchParams);
+		if (tab === 'audits') params.set('tab', 'audits');
+		else params.delete('tab');
+		const qs = params.toString();
+		void goto(qs ? `/activity?${qs}` : '/activity', {
+			replaceState: true,
+			noScroll: true,
+			keepFocus: true
+		});
+	}
 </script>
 
-<div class="space-y-6">
+<div class="space-y-5">
 	<div class="flex flex-wrap items-start justify-between gap-4">
 		<div>
 			<h1 class="text-2xl font-semibold tracking-tight">{i18n.t('activity.title')}</h1>
@@ -48,7 +57,7 @@
 							? 'bg-primary text-primary-foreground shadow-sm'
 							: 'text-muted-foreground hover:bg-muted hover:text-foreground'
 					)}
-					onclick={() => (activeTab = tab.value)}
+					onclick={() => selectTab(tab.value)}
 				>
 					{i18n.t(tab.labelKey)}
 				</button>
@@ -57,7 +66,7 @@
 	</div>
 
 	{#if activeTab === 'runs'}
-		<RunsView embedded />
+		<RunsTab />
 	{:else}
 		<AuditLogsView />
 	{/if}

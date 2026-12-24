@@ -10,7 +10,7 @@ import snapshotDetailSource from '../src/routes/snapshots/[repoId]/[snapId]/+pag
 import repositoriesPageSource from '../src/routes/repositories/+page.svelte?raw';
 import repositoryDetailSource from '../src/routes/repositories/[id]/+page.svelte?raw';
 import repositoryTokensSource from '../src/routes/repositories/RepositoryTokensCard.svelte?raw';
-import runsViewSource from '../src/lib/components/RunsView.svelte?raw';
+import runsTabSource from '../src/routes/activity/RunsTab.svelte?raw';
 import jobsPageSource from '../src/routes/jobs/+page.svelte?raw';
 import jobDetailSource from '../src/routes/jobs/[id]/+page.svelte?raw';
 import approvalDialogSource from '../src/routes/jobs/runs/[id]/ApprovalDialog.svelte?raw';
@@ -358,6 +358,7 @@ describe('time display preferences across primary screens', () => {
 			repositoryDetailSource,
 			repositoryTokensSource,
 			overviewPageSource,
+			runsTabSource,
 			agentsPageSource,
 			hooksPageSource,
 			auditLogsSource,
@@ -369,7 +370,7 @@ describe('time display preferences across primary screens', () => {
 			expect(source).not.toContain('new Intl.DateTimeFormat');
 			expect(source).not.toContain('toLocaleString');
 		}
-		expect(runsViewSource).toContain('formatRunTime');
+		expect(runsTabSource).toContain('preferences.');
 		for (const source of [runsFlowSource, jobsFlowSource, syncsFlowSource, pathsSource]) {
 			expect(source).toContain('preferences.formatTimestamp');
 		}
