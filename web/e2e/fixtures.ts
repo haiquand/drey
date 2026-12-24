@@ -133,6 +133,7 @@ export const test = base.extend<
 		serverM65: DreyServer;
 		serverM65Empty: DreyServer;
 		serverWave2A: DreyServer;
+		serverWave2AOverview: DreyServer;
 	}
 >({
 	server: [
@@ -257,6 +258,17 @@ export const test = base.extend<
 		{ scope: 'worker' }
 	],
 	serverWave2A: [
+		async ({}, use) => {
+			const { server, cleanup } = await launchServer();
+			try {
+				await use(server);
+			} finally {
+				await cleanup();
+			}
+		},
+		{ scope: 'worker' }
+	],
+	serverWave2AOverview: [
 		async ({}, use) => {
 			const { server, cleanup } = await launchServer();
 			try {

@@ -26,13 +26,18 @@
 	import { preferences } from '$lib/preferences.svelte';
 	import { formatScheduleShort } from '$lib/backups/v3/cron';
 	import { retentionShortSummary } from '$lib/backups/v3/form';
-	import { resolveBackupDisplayStatus } from '$lib/backups/v3/status';
+	import {
+		matchesBackupListFilter,
+		resolveBackupDisplayStatus,
+		summarizeBackupListStatuses,
+		type BackupListFilter
+	} from '$lib/backups/v3/status';
 	import BackupStatusBadge from '$lib/components/backups/BackupStatusBadge.svelte';
 	import GitOpsBadge from '$lib/components/backups/GitOpsBadge.svelte';
 	import PauseAllConfirm from '$lib/components/backups/PauseAllConfirm.svelte';
 	import { cn } from '$lib/utils';
 
-	type FilterId = 'all' | 'success' | 'failed' | 'running' | 'paused';
+	type FilterId = BackupListFilter;
 
 	let loading = $state(true);
 	let error = $state<string | null>(null);
@@ -40,7 +45,15 @@
 	let backupsPaused = $state(false);
 	function initialFilter(): FilterId {
 		const raw = page.url.searchParams.get('status');
-		if (raw === 'success' || raw === 'failed' || raw === 'running' || raw === 'paused') return raw;
+		if (
+			raw === 'success' ||
+			raw === 'warning' ||
+			raw === 'failed' ||
+			raw === 'running' ||
+			raw === 'paused'
+		) {
+			return raw;
+		}
 		return 'all';
 	}
 
@@ -59,23 +72,9 @@
 		return !gitops && (backupsPaused || !backup.schedule?.enabled || effectiveStatus(backup) === 'paused');
 	}
 
-	const counts = $derived.by(() => {
-		const result: Record<FilterId, number> = {
-			all: backups.length,
-			success: 0,
-			failed: 0,
-			running: 0,
-			paused: 0
-		};
-		for (const backup of backups) {
-			const status = effectiveStatus(backup);
-			if (status === 'success') result.success += 1;
-			if (status === 'failed') result.failed += 1;
-			if (status === 'running') result.running += 1;
-			if (status === 'paused') result.paused += 1;
-		}
-		return result;
-	});
+	const counts = $derived(
+		summarizeBackupListStatuses(backups.map((backup) => effectiveStatus(backup)))
+	);
 
 	const filterPills = $derived.by(() => {
 		const pills: { id: FilterId; labelKey: Parameters<typeof i18n.t>[0]; count: number }[] = [
@@ -83,6 +82,13 @@
 			{ id: 'success', labelKey: 'backups.list.filter.success', count: counts.success },
 			{ id: 'failed', labelKey: 'backups.list.filter.failed', count: counts.failed }
 		];
+		if (counts.warning > 0) {
+			pills.push({
+				id: 'warning',
+				labelKey: 'backups.list.filter.warning',
+				count: counts.warning
+			});
+		}
 		if (counts.running > 0) {
 			pills.push({
 				id: 'running',
@@ -101,7 +107,7 @@
 	});
 
 	const filtered = $derived(
-		filter === 'all' ? backups : backups.filter((backup) => effectiveStatus(backup) === filter)
+		backups.filter((backup) => matchesBackupListFilter(effectiveStatus(backup), filter))
 	);
 
 	// Mirrors backend `countScheduledBackupScopes`: only active schedules

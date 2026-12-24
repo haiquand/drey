@@ -83,6 +83,7 @@ export const en = {
 		'UI-managed backups will not run on schedule. GitOps-managed backups are unaffected.',
 	'backups.list.filter.all': 'All',
 	'backups.list.filter.success': 'Success',
+	'backups.list.filter.warning': 'Warning',
 	'backups.list.filter.failed': 'Failed',
 	'backups.list.filter.running': 'Running',
 	'backups.list.filter.paused': 'Paused',

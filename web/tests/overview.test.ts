@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import overviewPageSource from '../src/routes/+page.svelte?raw';
+import { FAILED_BACKUP_STATUSES } from '../src/lib/backups/v3/status';
 import {
 	createOverviewState,
 	loadOverview,
@@ -337,11 +338,36 @@ describe('overview state', () => {
 			recent_issues: [],
 			recent_runs: []
 		});
+		expect(FAILED_BACKUP_STATUSES).toEqual(['failed', 'canceled', 'interrupted']);
 		expect(overviewBackupHealth(snapshot).failed).toBe(2);
 		expect(overviewFailedBackupNames(snapshot)).toEqual([
 			'canceled-backup',
 			'interrupted-backup'
 		]);
+		const allFailed = state({
+			backups: FAILED_BACKUP_STATUSES.map((status) => ({
+				id: `backup-${status}`,
+				name: `backup-${status}`,
+				repo_id: 'repo-1',
+				source_id: 'source-1',
+				managed_by: 'ui',
+				sources: ['/data'],
+				excludes: [],
+				tags: [],
+				retention: {},
+				last_run_status: status,
+				last_snapshot_id: '',
+				last_snapshot_size: 0,
+				created_at: CREATED_AT,
+				updated_at: CREATED_AT
+			})),
+			recent_issues: [],
+			recent_runs: []
+		});
+		expect(overviewBackupHealth(allFailed).failed).toBe(FAILED_BACKUP_STATUSES.length);
+		expect(overviewFailedBackupNames(allFailed)).toEqual(
+			FAILED_BACKUP_STATUSES.map((status) => `backup-${status}`)
+		);
 		const overview = createOverviewState();
 		await loadOverview(overview, fakeApi(snapshot));
 		expect(overview.stats.backupHealth.failed).toBe(2);

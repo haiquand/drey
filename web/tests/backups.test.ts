@@ -312,6 +312,9 @@ describe('Backups V3 source contracts', () => {
 		expect(backupsPageSource).toContain('href={`/backups/${encodeURIComponent(backup.id)}`}');
 		expect(backupsPageSource).not.toContain('tabindex={0}');
 		expect(backupsPageSource).toContain('resolveBackupDisplayStatus');
+		expect(backupsPageSource).toContain('matchesBackupListFilter');
+		expect(backupsPageSource).toContain('summarizeBackupListStatuses');
+		expect(backupsPageSource).toContain('backups.list.filter.warning');
 	});
 
 	it('renders the detail page with breadcrumb, 3 latest-run cards, log stream and collapsed snapshots', () => {

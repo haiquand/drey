@@ -51,12 +51,20 @@ async function waitForJobRun(
 	throw new Error(`timed out waiting for job run ${jobRunId}`);
 }
 
+/**
+ * White-box fixture helper: rewrites the persisted run status (and the owning
+ * backup's cached last_run_status when this is its latest run) to exercise how
+ * persisted canceled/interrupted states render in Backup list/detail/Overview.
+ * This intentionally does not claim to cover the full cancel/disconnect
+ * execution lifecycle, which is exercised by the smoke/unit suites.
+ */
 function setRunStatus(server: DreyServer, runId: string, status: string): void {
 	const dbPath = path.join(server.dataDir, 'data', 'drey.db');
 	const script = `const { DatabaseSync } = require('node:sqlite');
 const db = new DatabaseSync(${JSON.stringify(dbPath)});
 db.exec('PRAGMA busy_timeout = 5000');
 db.prepare('UPDATE runs SET status = ? WHERE id = ?').run(${JSON.stringify(status)}, ${JSON.stringify(runId)});
+db.prepare('UPDATE backups SET last_run_status = ? WHERE last_run_id = ?').run(${JSON.stringify(status)}, ${JSON.stringify(runId)});
 db.close();`;
 	execFileSync(process.execPath, ['-e', script], { stdio: 'pipe' });
 }
@@ -290,5 +298,125 @@ steps:
 		);
 		await expect(page.getByRole('heading', { name: jobName, level: 1 })).toBeVisible();
 		await expect(page.locator('[data-job-status="completed"]').first()).toBeVisible();
+	});
+
+	test('Overview View failures matches Backup list Failed group and Warning pill coverage', async ({
+		page,
+		serverWave2AOverview
+	}) => {
+		const server = serverWave2AOverview;
+		await login(page, server);
+		const repo = await createRepo(server, 'wave2a-filter-repo');
+
+		const createSource = async (name: string, paths: string[]) => {
+			const response = await apiRequest<{ id: string }>(server, 'POST', '/api/v1/sources', {
+				name,
+				paths
+			});
+			expect(response.status).toBe(201);
+			return response.data;
+		};
+		const createBackup = async (name: string, sourceId: string) => {
+			const response = await apiRequest<{ id: string }>(server, 'POST', '/api/v1/backups', {
+				name,
+				repo_id: repo.id,
+				source_id: sourceId,
+				schedule: { enabled: false, cron_expr: '', timezone: 'UTC', overlap_policy: 'skip' }
+			});
+			expect(response.status).toBe(201);
+			return response.data;
+		};
+		const triggerBackup = async (backupId: string): Promise<RunRecord> => {
+			const response = await apiRequest<RunRecord>(
+				server,
+				'POST',
+				`/api/v1/backups/${backupId}/backup`
+			);
+			expect(response.status).toBe(202);
+			return waitForRun(server, response.data.id);
+		};
+
+		const makeDirSource = async (label: string, dirName: string) => {
+			const dir = path.join(server.tempDir, dirName);
+			await fs.mkdir(dir, { recursive: true });
+			await fs.writeFile(path.join(dir, 'payload.txt'), `${label} payload\n`);
+			return { dir, source: await createSource(`wave2a-filter-${label}-source`, [dir]) };
+		};
+
+		const successFixture = await makeDirSource('success', 'wave2a-filter-success');
+		const successBackup = await createBackup('wave2a-filter-success-backup', successFixture.source.id);
+		expect((await triggerBackup(successBackup.id)).status).toBe('completed');
+
+		const warningDir = path.join(server.tempDir, 'wave2a-filter-warning');
+		await fs.mkdir(warningDir, { recursive: true });
+		await fs.writeFile(path.join(warningDir, 'payload.txt'), 'warning payload\n');
+		const warningSource = await createSource('wave2a-filter-warning-source', [
+			warningDir,
+			path.join(server.tempDir, 'wave2a-filter-warning-missing')
+		]);
+		const warningBackup = await createBackup('wave2a-filter-warning-backup', warningSource.id);
+		expect((await triggerBackup(warningBackup.id)).status).toBe('completed_with_warnings');
+
+		const canceledFixture = await makeDirSource('canceled', 'wave2a-filter-canceled');
+		const canceledBackup = await createBackup('wave2a-filter-canceled-backup', canceledFixture.source.id);
+		const canceledRun = await triggerBackup(canceledBackup.id);
+		setRunStatus(server, canceledRun.id, 'canceled');
+
+		const interruptedFixture = await makeDirSource('interrupted', 'wave2a-filter-interrupted');
+		const interruptedBackup = await createBackup(
+			'wave2a-filter-interrupted-backup',
+			interruptedFixture.source.id
+		);
+		const interruptedRun = await triggerBackup(interruptedBackup.id);
+		setRunStatus(server, interruptedRun.id, 'interrupted');
+
+		const failFixture = await makeDirSource('failed', 'wave2a-filter-failed');
+		const failedBackup = await createBackup('wave2a-filter-failed-backup', failFixture.source.id);
+		await fs.rm(failFixture.dir, { recursive: true, force: true });
+		expect((await triggerBackup(failedBackup.id)).status).toBe('failed');
+
+		const { data: state } = await apiRequest<{
+			backups: { name: string; last_run_status?: string }[];
+		}>(server, 'GET', '/api/v1/state');
+		const failedNames = state.backups
+			.filter((backup) => ['failed', 'canceled', 'interrupted'].includes(backup.last_run_status ?? ''))
+			.map((backup) => backup.name)
+			.sort();
+		expect(failedNames).toEqual([
+			'wave2a-filter-canceled-backup',
+			'wave2a-filter-failed-backup',
+			'wave2a-filter-interrupted-backup'
+		]);
+
+		await page.goto(`${server.baseURL}/`);
+		await expect(page.getByRole('heading', { name: 'Overview', level: 1 })).toBeVisible();
+		const main = page.getByRole('main');
+		await expect(
+			main.getByText(`${failedNames.length} backups failed recently`, { exact: true })
+		).toBeVisible({ timeout: 15_000 });
+		await main.getByRole('link', { name: 'View failures', exact: true }).click();
+		await expect(page).toHaveURL(/\/backups\?status=failed$/);
+		await expect(
+			page.getByRole('button', { name: `Failed (${failedNames.length})`, exact: true })
+		).toBeVisible();
+		for (const name of failedNames) {
+			await expect(page.getByRole('link', { name, exact: true })).toBeVisible();
+		}
+		await expect(
+			page.getByRole('link', { name: 'wave2a-filter-success-backup', exact: true })
+		).toHaveCount(0);
+		await expect(
+			page.getByRole('link', { name: 'wave2a-filter-warning-backup', exact: true })
+		).toHaveCount(0);
+
+		const warningPill = page.getByRole('button', { name: 'Warning (1)', exact: true });
+		await expect(warningPill).toBeVisible();
+		await warningPill.click();
+		await expect(
+			page.getByRole('link', { name: 'wave2a-filter-warning-backup', exact: true })
+		).toBeVisible();
+		await expect(
+			page.getByRole('link', { name: 'wave2a-filter-failed-backup', exact: true })
+		).toHaveCount(0);
 	});
 });

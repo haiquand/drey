@@ -9,9 +9,13 @@ import {
 	selectBackupRun
 } from '../src/lib/backups/v3/model';
 import {
+	FAILED_BACKUP_STATUSES,
+	isFailedBackupStatus,
 	isPausedForSchedule,
+	matchesBackupListFilter,
 	resolveBackupDisplayStatus,
-	runDisplayStatus
+	runDisplayStatus,
+	summarizeBackupListStatuses
 } from '../src/lib/backups/v3/status';
 import {
 	cloneDraft,
@@ -583,6 +587,42 @@ describe('Backups V3 form, cron and YAML helpers', () => {
 			formatRelativeTime('2026-12-22T16:41:00Z', '2026-12-22T13:00:00Z', 'zh-CN')
 		).toContain('3小时41分');
 		expect(formatExactTooltip('2026-12-22T13:00:00Z', 'en')).toContain('UTC');
+	});
+
+	it('shares one failed group for Overview and Backup list filtering/counts', () => {
+		expect(FAILED_BACKUP_STATUSES).toEqual(['failed', 'canceled', 'interrupted']);
+		for (const status of FAILED_BACKUP_STATUSES) {
+			expect(isFailedBackupStatus(status)).toBe(true);
+			expect(matchesBackupListFilter(status, 'failed')).toBe(true);
+		}
+		for (const status of ['success', 'warning', 'running', 'paused', 'idle'] as const) {
+			expect(isFailedBackupStatus(status)).toBe(false);
+			expect(matchesBackupListFilter(status, 'failed')).toBe(false);
+		}
+		expect(matchesBackupListFilter('warning', 'warning')).toBe(true);
+		expect(matchesBackupListFilter('failed', 'all')).toBe(true);
+		expect(matchesBackupListFilter('canceled', 'all')).toBe(true);
+
+		const counts = summarizeBackupListStatuses([
+			'success',
+			'warning',
+			'failed',
+			'canceled',
+			'interrupted',
+			'running',
+			'paused'
+		]);
+		expect(counts).toEqual({
+			all: 7,
+			success: 1,
+			warning: 1,
+			failed: 3,
+			running: 1,
+			paused: 1
+		});
+		expect(counts.success + counts.warning + counts.failed + counts.running + counts.paused).toBe(
+			counts.all
+		);
 	});
 
 	it('resolves global-pause display status without hiding failed runs or GitOps', () => {

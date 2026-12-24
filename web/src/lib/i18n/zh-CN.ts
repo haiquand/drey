@@ -82,6 +82,7 @@ export const zhCN: Record<MessageKey, string> = {
 	'backups.list.pausedBannerDescription': 'UI 托管的备份不会按计划运行；GitOps 托管备份不受影响。',
 	'backups.list.filter.all': '全部',
 	'backups.list.filter.success': '成功',
+	'backups.list.filter.warning': '警告',
 	'backups.list.filter.failed': '失败',
 	'backups.list.filter.running': '运行中',
 	'backups.list.filter.paused': '已暂停',

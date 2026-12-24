@@ -6,6 +6,57 @@ import {
 } from './model';
 
 /**
+ * Display statuses counted as "failed" by both Overview and the Backups list.
+ * Keeping one shared definition prevents the Overview failure banner / count
+ * from drifting away from `/backups?status=failed`.
+ */
+export const FAILED_BACKUP_STATUSES = ['failed', 'canceled', 'interrupted'] as const;
+
+const FAILED_BACKUP_STATUS_SET = new Set<string>(FAILED_BACKUP_STATUSES);
+
+export function isFailedBackupStatus(status: string | null | undefined): boolean {
+	return FAILED_BACKUP_STATUS_SET.has((status ?? '').trim().toLowerCase());
+}
+
+export type BackupListFilter =
+	| 'all'
+	| 'success'
+	| 'warning'
+	| 'failed'
+	| 'running'
+	| 'paused';
+
+export function matchesBackupListFilter(
+	status: BackupDisplayStatus,
+	filter: BackupListFilter
+): boolean {
+	if (filter === 'all') return true;
+	if (filter === 'failed') return isFailedBackupStatus(status);
+	return status === filter;
+}
+
+export function summarizeBackupListStatuses(
+	statuses: readonly BackupDisplayStatus[]
+): Record<BackupListFilter, number> {
+	const counts: Record<BackupListFilter, number> = {
+		all: statuses.length,
+		success: 0,
+		warning: 0,
+		failed: 0,
+		running: 0,
+		paused: 0
+	};
+	for (const status of statuses) {
+		if (status === 'success') counts.success += 1;
+		else if (isFailedBackupStatus(status)) counts.failed += 1;
+		else if (status === 'warning') counts.warning += 1;
+		else if (status === 'running') counts.running += 1;
+		else if (status === 'paused') counts.paused += 1;
+	}
+	return counts;
+}
+
+/**
  * Resolves the status shown in the UI from the persisted backup status plus the
  * global scheduling pause flag.
  *

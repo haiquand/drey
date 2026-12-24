@@ -10,20 +10,16 @@ export type YamlPlanWarning = components['schemas']['YamlPlanWarning'];
 export type YamlApplyResponse = components['schemas']['YamlApplyResponse'];
 
 export interface HookYamlMeta {
-	kind: HookYamlKind;
 	/** Lowercase singular noun, e.g. "hook". */
 	label: string;
 	/** Capitalized singular noun, e.g. "Hook". */
 	title: string;
-	plural: string;
 	secretNotice: string;
 }
 
 export const HOOK_YAML_META: HookYamlMeta = {
-	kind: 'hooks',
 	label: 'hook',
 	title: 'Hook',
-	plural: 'Hooks',
 	secretNotice:
 		'The hook secret is never exported. Leave secret out when editing to keep the existing sealed hook secret.'
 };

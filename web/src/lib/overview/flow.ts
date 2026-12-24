@@ -1,4 +1,5 @@
 import type { components } from '$lib/api/schema';
+import { isFailedBackupStatus } from '$lib/backups/v3/status';
 import type { ActivityRunItem } from '$lib/runs/activity';
 import { runWarnings } from '$lib/runs/flow';
 
@@ -232,12 +233,6 @@ export function overviewErrors(state: StateResponse): string[] {
 		.map((issue) => `${issue.name} ${issue.status}: ${issue.message}`);
 }
 
-const FAILED_BACKUP_STATUSES = new Set(['failed', 'interrupted', 'canceled']);
-
-function isFailedBackupStatus(status: string | null | undefined): boolean {
-	return FAILED_BACKUP_STATUSES.has((status ?? '').trim().toLowerCase());
-}
-
 export function overviewBackupHealth(state: StateResponse): OverviewBackupHealth {
 	const backups = state.backups ?? [];
 	const health: OverviewBackupHealth = {
@@ -261,8 +256,9 @@ export function overviewBackupHealth(state: StateResponse): OverviewBackupHealth
 
 /**
  * Names of backups currently counted as failed by `overviewBackupHealth()`.
- * The source of truth is `state.backups` only (last_run_status in
- * failed/interrupted/canceled), matching the `/backups?status=failed` list.
+ * The source of truth is `state.backups` only (last_run_status in the shared
+ * failed group: failed/interrupted/canceled), matching the
+ * `/backups?status=failed` list via `isFailedBackupStatus`.
  * Historical failed runs, retried successes and non-backup failures
  * (check/restore/forget) must not leak into the failure banner.
  */

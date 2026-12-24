@@ -554,12 +554,16 @@ function logEventLine(event: ReturnType<typeof parseRunEvent>): string | null {
 	}
 }
 
+/**
+ * The backend run event stream only emits run.completed / run.failed terminal
+ * events (internal/api/events.go). Persisted canceled/interrupted runs are
+ * loaded through REST detail/state instead, so SSE terminal mapping stays
+ * limited to completed (success or warning) versus failed.
+ */
 function eventTerminalStatus(event: NonNullable<ReturnType<typeof parseRunEvent>>): BackupRunStatus {
 	if (event.type === 'run.completed') {
 		return event.status === 'completed_with_warnings' ? 'warning' : 'success';
 	}
-	if (event.type === 'run.canceled') return 'canceled';
-	if (event.type === 'run.interrupted') return 'interrupted';
 	return 'failed';
 }
 
@@ -709,12 +713,7 @@ export function createBackupsV3Api(): BackupsV3Api {
 					if (!event) continue;
 					const line = logEventLine(event);
 					if (line) onEvent({ type: 'log', line });
-					if (
-						event.type === 'run.completed' ||
-						event.type === 'run.failed' ||
-						event.type === 'run.canceled' ||
-						event.type === 'run.interrupted'
-					) {
+					if (event.type === 'run.completed' || event.type === 'run.failed') {
 						onEvent({ type: 'done', status: eventTerminalStatus(event) });
 						return true;
 					}

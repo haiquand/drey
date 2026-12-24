@@ -95,11 +95,11 @@ password: secret
 describe('entity YAML templates, hints and parsing helpers', () => {
 	it('builds hooks-only entity and multi-entity bundle templates', () => {
 		expect(HOOK_YAML_META).toMatchObject({
-			kind: 'hooks',
 			label: 'hook',
-			title: 'Hook',
-			plural: 'Hooks'
+			title: 'Hook'
 		});
+		expect('kind' in HOOK_YAML_META).toBe(false);
+		expect('plural' in HOOK_YAML_META).toBe(false);
 		const hookTemplate = hookYamlTemplate();
 		expect(hookTemplate).toContain('version: 1');
 		expect(hookTemplate).toContain('name: notify');
