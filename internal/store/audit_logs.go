@@ -86,6 +86,7 @@ type AuditFilter struct {
 	ResourceID   string
 	Action       string
 	Limit        int
+	Offset       int
 }
 
 // RecordAudit appends one audit record and returns the stored row.
@@ -152,26 +153,18 @@ func (s *Store) ListAudits(ctx context.Context, filter AuditFilter) ([]AuditLog,
 	if limit <= 0 {
 		limit = DefaultAuditListLimit
 	}
-	var conditions []string
-	var args []any
-	if value := strings.TrimSpace(filter.ResourceType); value != "" {
-		conditions = append(conditions, "resource_type = ?")
-		args = append(args, value)
+	offset := filter.Offset
+	if offset < 0 {
+		offset = 0
 	}
-	if value := strings.TrimSpace(filter.ResourceID); value != "" {
-		conditions = append(conditions, "resource_id = ?")
-		args = append(args, value)
-	}
-	if value := strings.TrimSpace(filter.Action); value != "" {
-		conditions = append(conditions, "action = ?")
-		args = append(args, value)
-	}
-	query := `SELECT ` + auditLogColumns + ` FROM audit_logs`
-	if len(conditions) > 0 {
-		query += ` WHERE ` + strings.Join(conditions, " AND ")
-	}
-	query += ` ORDER BY created_at DESC, id DESC LIMIT ?`
+	where, args := auditFilterWhere(filter)
+	query := `SELECT ` + auditLogColumns + ` FROM audit_logs` + where +
+		` ORDER BY created_at DESC, id DESC LIMIT ?`
 	args = append(args, limit)
+	if offset > 0 {
+		query += ` OFFSET ?`
+		args = append(args, offset)
+	}
 
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -191,6 +184,38 @@ func (s *Store) ListAudits(ctx context.Context, filter AuditFilter) ([]AuditLog,
 		return nil, fmt.Errorf("store: list audits: %w", err)
 	}
 	return logs, nil
+}
+
+// CountAudits returns how many audit records match the filter, ignoring Limit
+// and Offset. It powers the paginated /api/v1/audits total field.
+func (s *Store) CountAudits(ctx context.Context, filter AuditFilter) (int, error) {
+	where, args := auditFilterWhere(filter)
+	var total int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_logs`+where, args...).Scan(&total); err != nil {
+		return 0, fmt.Errorf("store: count audits: %w", classifyError(err))
+	}
+	return total, nil
+}
+
+func auditFilterWhere(filter AuditFilter) (string, []any) {
+	var conditions []string
+	var args []any
+	if value := strings.TrimSpace(filter.ResourceType); value != "" {
+		conditions = append(conditions, "resource_type = ?")
+		args = append(args, value)
+	}
+	if value := strings.TrimSpace(filter.ResourceID); value != "" {
+		conditions = append(conditions, "resource_id = ?")
+		args = append(args, value)
+	}
+	if value := strings.TrimSpace(filter.Action); value != "" {
+		conditions = append(conditions, "action = ?")
+		args = append(args, value)
+	}
+	if len(conditions) == 0 {
+		return "", args
+	}
+	return " WHERE " + strings.Join(conditions, " AND "), args
 }
 
 func scanAuditLog(row scanner, id string) (*AuditLog, error) {

@@ -39,6 +39,40 @@ type agentListResponse struct {
 	Agents []agentResponse `json:"agents"`
 }
 
+// agentBoundSourceResponse / agentBoundBackupResponse power the detail page's
+// Bound Resources card. Sources are those referenced by the agent's backups.
+type agentBoundSourceResponse struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	PathCount int    `json:"path_count"`
+}
+
+type agentBoundBackupResponse struct {
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	LastStatus string `json:"last_status"`
+}
+
+type agentDetailResponse struct {
+	ID               string                     `json:"id"`
+	Name             string                     `json:"name"`
+	TokenPrefix      string                     `json:"token_prefix"`
+	TokenFingerprint string                     `json:"token_fingerprint"`
+	Masked           string                     `json:"masked"`
+	Hostname         string                     `json:"hostname"`
+	OS               string                     `json:"os"`
+	Arch             string                     `json:"arch"`
+	Version          string                     `json:"version"`
+	Online           bool                       `json:"online"`
+	LastSeenAt       *time.Time                 `json:"last_seen_at,omitempty"`
+	RevokedAt        *time.Time                 `json:"revoked_at,omitempty"`
+	GrantedRepoCount int                        `json:"granted_repo_count"`
+	CreatedAt        time.Time                  `json:"created_at"`
+	UpdatedAt        time.Time                  `json:"updated_at"`
+	BoundSources     []agentBoundSourceResponse `json:"bound_sources"`
+	BoundBackups     []agentBoundBackupResponse `json:"bound_backups"`
+}
+
 type createAgentRequest struct {
 	Name     string `json:"name"`
 	Hostname string `json:"hostname,omitempty"`
@@ -48,6 +82,7 @@ type createAgentRequest struct {
 }
 
 type agentOutput struct{ Body agentResponse }
+type agentDetailOutput struct{ Body agentDetailResponse }
 
 type agentListOutput struct{ Body agentListResponse }
 
@@ -74,7 +109,7 @@ type grantListResponse struct {
 type grantListOutput struct{ Body grantListResponse }
 
 type upsertGrantRequest struct {
-	Permission string `json:"permission,omitempty" doc:"append_only (default) or full"`
+	Permission string `json:"permission,omitempty" doc:"Repository permission; only append_only is supported (default append_only)"`
 }
 
 type upsertGrantInput struct {
@@ -118,7 +153,7 @@ func (s *Server) registerAgentsOperations(api huma.API) {
 		OperationID:   "deleteAgent",
 		Method:        http.MethodDelete,
 		Path:          apiPrefix + "/agents/{agentID}",
-		Summary:       "Delete an unbound agent (409 when bound to a backup)",
+		Summary:       "Delete an unbound agent (409 when bound to a source or backup)",
 		Tags:          []string{"agents"},
 		DefaultStatus: http.StatusNoContent,
 	}, s.deleteAgent)
@@ -140,7 +175,7 @@ func (s *Server) registerAgentsOperations(api huma.API) {
 		OperationID:  "upsertAgentGrant",
 		Method:       http.MethodPut,
 		Path:         apiPrefix + "/agents/{agentID}/grants/{repoID}",
-		Summary:      "Grant or update an agent's repository permission",
+		Summary:      "Grant or update an agent's repository permission (append_only only)",
 		Tags:         []string{"agents"},
 		MaxBodyBytes: MaxRequestBodyBytes,
 	}, s.upsertAgentGrant)
@@ -230,12 +265,47 @@ func (s *Server) createAgent(ctx context.Context, in *createAgentInput) (*agentO
 	return &agentOutput{Body: response}, nil
 }
 
-func (s *Server) getAgent(ctx context.Context, in *agentIDInput) (*agentOutput, error) {
+func (s *Server) getAgent(ctx context.Context, in *agentIDInput) (*agentDetailOutput, error) {
 	agent, err := s.store.GetAgentByID(ctx, in.AgentID)
 	if err != nil {
 		return nil, apiError(err)
 	}
-	return &agentOutput{Body: s.toAgentResponse(agent)}, nil
+	sources, backups, err := s.store.GetAgentBoundResources(ctx, agent.ID)
+	if err != nil {
+		return nil, apiError(err)
+	}
+	boundSources := make([]agentBoundSourceResponse, 0, len(sources))
+	for _, source := range sources {
+		boundSources = append(boundSources, agentBoundSourceResponse{
+			ID: source.ID, Name: source.Name, PathCount: source.PathCount,
+		})
+	}
+	boundBackups := make([]agentBoundBackupResponse, 0, len(backups))
+	for _, backup := range backups {
+		boundBackups = append(boundBackups, agentBoundBackupResponse{
+			ID: backup.ID, Name: backup.Name, LastStatus: backup.LastStatus,
+		})
+	}
+	base := s.toAgentResponse(agent)
+	return &agentDetailOutput{Body: agentDetailResponse{
+		ID:               base.ID,
+		Name:             base.Name,
+		TokenPrefix:      base.TokenPrefix,
+		TokenFingerprint: base.TokenFingerprint,
+		Masked:           base.Masked,
+		Hostname:         base.Hostname,
+		OS:               base.OS,
+		Arch:             base.Arch,
+		Version:          base.Version,
+		Online:           base.Online,
+		LastSeenAt:       base.LastSeenAt,
+		RevokedAt:        base.RevokedAt,
+		GrantedRepoCount: base.GrantedRepoCount,
+		CreatedAt:        base.CreatedAt,
+		UpdatedAt:        base.UpdatedAt,
+		BoundSources:     boundSources,
+		BoundBackups:     boundBackups,
+	}}, nil
 }
 
 func (s *Server) deleteAgent(ctx context.Context, in *agentIDInput) (*deleteOutput, error) {
@@ -300,8 +370,8 @@ func (s *Server) upsertAgentGrant(ctx context.Context, in *upsertGrantInput) (*g
 	if permission == "" {
 		permission = store.GrantPermissionAppendOnly
 	}
-	if permission != store.GrantPermissionAppendOnly && permission != store.GrantPermissionFull {
-		return nil, huma.Error400BadRequest("permission must be append_only or full")
+	if permission != store.GrantPermissionAppendOnly {
+		return nil, huma.Error400BadRequest("permission must be append_only")
 	}
 	grant, err := s.store.UpsertGrant(ctx, store.UpsertGrantParams{
 		AgentID:    in.AgentID,

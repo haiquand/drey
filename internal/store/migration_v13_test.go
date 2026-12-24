@@ -102,8 +102,8 @@ func TestMigrationV13UpgradesBackfillsAndIsIdempotent(t *testing.T) {
 		t.Fatalf("Open() after v12 error = %v", err)
 	}
 	defer s.Close()
-	if version, err := s.SchemaVersion(ctx); err != nil || version != 13 {
-		t.Fatalf("SchemaVersion() = %d, %v, want 13", version, err)
+	if version, err := s.SchemaVersion(ctx); err != nil || version != len(migrations) {
+		t.Fatalf("SchemaVersion() = %d, %v, want %d", version, err, len(migrations))
 	}
 	for _, tc := range []struct{ table, column string }{
 		{"owner_account", "preferences_json"},

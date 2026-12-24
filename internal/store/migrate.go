@@ -678,6 +678,30 @@ var migrations = []migration{
 		name:    "preferences, PAT expiry, git sync flags and job run numbers",
 		data:    migrateV13Data,
 	},
+	{
+		version: 14,
+		name:    "lock agent repository grants to append_only",
+		statements: []string{
+			// Normalize any legacy full grants to append_only and tighten the
+			// CHECK constraint so the database itself rejects re-introducing
+			// full access. Rebuilding the table is lossless and idempotent.
+			`DROP TABLE IF EXISTS agent_repo_grants_v14`,
+			`CREATE TABLE agent_repo_grants_v14 (
+				id         TEXT PRIMARY KEY,
+				agent_id   TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+				repo_id    TEXT NOT NULL REFERENCES repositories(id) ON DELETE CASCADE,
+				permission TEXT NOT NULL CHECK (permission = 'append_only'),
+				created_at TEXT NOT NULL,
+				UNIQUE (agent_id, repo_id)
+			)`,
+			`INSERT INTO agent_repo_grants_v14 (id, agent_id, repo_id, permission, created_at)
+			 SELECT id, agent_id, repo_id, 'append_only', created_at FROM agent_repo_grants`,
+			`DROP TABLE agent_repo_grants`,
+			`ALTER TABLE agent_repo_grants_v14 RENAME TO agent_repo_grants`,
+			`CREATE INDEX IF NOT EXISTS idx_agent_repo_grants_agent_id ON agent_repo_grants(agent_id)`,
+			`CREATE INDEX IF NOT EXISTS idx_agent_repo_grants_repo_id ON agent_repo_grants(repo_id)`,
+		},
+	},
 }
 
 // migrateV8Data adds managed_by to the backups and hooks tables. SQLite has no

@@ -72,8 +72,8 @@ func TestMigrationV9CreatesOwnerSettingsAndRunLogs(t *testing.T) {
 	if version, err := s.SchemaVersion(ctx); err != nil || version != len(migrations) {
 		t.Fatalf("SchemaVersion() = %d, %v, want %d", version, err, len(migrations))
 	}
-	if len(migrations) != 13 {
-		t.Fatalf("len(migrations) = %d, want 13", len(migrations))
+	if len(migrations) != 14 {
+		t.Fatalf("len(migrations) = %d, want 14", len(migrations))
 	}
 	for _, table := range []string{"owner_account", "owner_sessions", "app_settings", "run_logs"} {
 		var name string

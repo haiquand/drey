@@ -301,6 +301,7 @@ func (r *remoteJobStepRunner) RunStep(ctx context.Context, invocation job.StepIn
 	if err != nil {
 		return job.StepResult{Status: job.StepFailed, Error: err.Error(), Err: err}, err
 	}
+	linkJobStepLegacyRun(ctx, r.st, r.log(), invocation, legacyRun.ID)
 	outcome, runErr := r.hub.RunBackup(ctx, agenthub.RunRequest{
 		RunID:      legacyRun.ID,
 		BackupID:   backup.ID,
@@ -1032,6 +1033,38 @@ func (r *jobStepRunner) cleanupRunLogsAfterForget(ctx context.Context, repo *sto
 	}
 }
 
+// linkJobStepLegacyRun associates a legacy runs row with its executing job
+// step immediately after creation so top-level Activity/state queries never
+// double-count an in-flight child run. FinishStep keeps the same link as an
+// idempotent fallback.
+func linkJobStepLegacyRun(ctx context.Context, st *store.Store, logger *slog.Logger, invocation job.StepInvocation, legacyRunID string) {
+	if st == nil {
+		return
+	}
+	jobRunID := strings.TrimSpace(invocation.RunID)
+	stepID := strings.TrimSpace(invocation.StepID)
+	legacyRunID = strings.TrimSpace(legacyRunID)
+	if jobRunID == "" || stepID == "" || legacyRunID == "" {
+		return
+	}
+	step, err := st.GetJobStepRunByStep(ctx, jobRunID, stepID)
+	if err != nil {
+		if logger != nil {
+			logger.Warn("link job step legacy run failed",
+				"job_run_id", jobRunID, "step_id", stepID, "run_id", legacyRunID, "error", err)
+		}
+		return
+	}
+	if step.RunID != nil && strings.TrimSpace(*step.RunID) == legacyRunID {
+		return
+	}
+	runID := legacyRunID
+	if _, err := st.UpdateJobStepRun(ctx, step.ID, store.UpdateJobStepRunParams{RunID: &runID}); err != nil && logger != nil {
+		logger.Warn("link job step legacy run failed",
+			"job_run_id", jobRunID, "step_id", stepID, "run_id", legacyRunID, "error", err)
+	}
+}
+
 func (r *jobStepRunner) RunStep(ctx context.Context, invocation job.StepInvocation) (job.StepResult, error) {
 	params := invocation.Params
 	switch invocation.Action {
@@ -1098,6 +1131,7 @@ func (r *jobStepRunner) RunStep(ctx context.Context, invocation job.StepInvocati
 		if err != nil {
 			return job.StepResult{Status: job.StepFailed, Error: err.Error(), Err: err}, err
 		}
+		linkJobStepLegacyRun(ctx, r.st, r.log(), invocation, legacyRun.ID)
 		opts.RunID = legacyRun.ID
 		pathStatus := core.CheckBackupPaths(opts.Paths)
 		missingWarnings := core.MissingPathWarnings(pathStatus.Missing)
@@ -1169,6 +1203,7 @@ func (r *jobStepRunner) RunStep(ctx context.Context, invocation job.StepInvocati
 		if err != nil {
 			return job.StepResult{Status: job.StepFailed, Error: err.Error(), Err: err}, err
 		}
+		linkJobStepLegacyRun(ctx, r.st, r.log(), invocation, legacyRun.ID)
 		result, err := r.runner.Check(ctx, target, core.CheckOptions{
 			RunID:          legacyRun.ID,
 			ReadDataSubset: paramString(params, "read_data_subset"),
@@ -1256,6 +1291,7 @@ func (r *jobStepRunner) RunStep(ctx context.Context, invocation job.StepInvocati
 		if err != nil {
 			return job.StepResult{Status: job.StepFailed, Error: err.Error(), Err: err}, err
 		}
+		linkJobStepLegacyRun(ctx, r.st, r.log(), invocation, legacyRun.ID)
 		opts := core.ForgetOptions{
 			RunID:  legacyRun.ID,
 			Host:   paramString(params, "host"),

@@ -13,20 +13,30 @@ import (
 	"github.com/haiquand/drey/internal/store"
 )
 
+// parentJobRunResponse links a run back to the job run whose step triggered it,
+// supporting the Backup detail "via Job <name> #<no>" label.
+type parentJobRunResponse struct {
+	JobID     *string `json:"job_id"`
+	JobName   string  `json:"job_name"`
+	JobRunID  string  `json:"job_run_id"`
+	RunNumber int     `json:"run_number"`
+}
+
 type runResponse struct {
-	ID         string          `json:"id"`
-	BackupID   *string         `json:"backup_id,omitempty"`
-	RepoID     string          `json:"repo_id"`
-	AgentID    string          `json:"agent_id,omitempty"`
-	Operation  string          `json:"operation"`
-	Status     string          `json:"status"`
-	ExitCode   *int            `json:"exit_code,omitempty"`
-	SnapshotID string          `json:"snapshot_id,omitempty"`
-	Summary    json.RawMessage `json:"summary"`
-	Error      string          `json:"error,omitempty"`
-	StartedAt  time.Time       `json:"started_at"`
-	FinishedAt *time.Time      `json:"finished_at,omitempty"`
-	Cancelable bool            `json:"cancelable"`
+	ID           string                `json:"id"`
+	BackupID     *string               `json:"backup_id,omitempty"`
+	RepoID       string                `json:"repo_id"`
+	AgentID      string                `json:"agent_id,omitempty"`
+	Operation    string                `json:"operation"`
+	Status       string                `json:"status"`
+	ExitCode     *int                  `json:"exit_code,omitempty"`
+	SnapshotID   string                `json:"snapshot_id,omitempty"`
+	Summary      json.RawMessage       `json:"summary"`
+	Error        string                `json:"error,omitempty"`
+	StartedAt    time.Time             `json:"started_at"`
+	FinishedAt   *time.Time            `json:"finished_at,omitempty"`
+	Cancelable   bool                  `json:"cancelable"`
+	ParentJobRun *parentJobRunResponse `json:"parent_job_run,omitempty"`
 }
 
 type runListResponse struct {
@@ -34,11 +44,15 @@ type runListResponse struct {
 }
 
 func toRunResponse(run *store.Run, cancelable bool) runResponse {
+	return toRunResponseWithParent(run, cancelable, nil)
+}
+
+func toRunResponseWithParent(run *store.Run, cancelable bool, parent *store.ParentJobRun) runResponse {
 	summary := run.Summary
 	if len(summary) == 0 {
 		summary = json.RawMessage("{}")
 	}
-	return runResponse{
+	response := runResponse{
 		ID:         run.ID,
 		BackupID:   run.BackupID,
 		RepoID:     run.RepoID,
@@ -52,6 +66,20 @@ func toRunResponse(run *store.Run, cancelable bool) runResponse {
 		StartedAt:  run.StartedAt,
 		FinishedAt: run.FinishedAt,
 		Cancelable: cancelable && run.Status == store.RunStatusRunning,
+	}
+	response.ParentJobRun = toParentJobRunResponse(parent)
+	return response
+}
+
+func toParentJobRunResponse(parent *store.ParentJobRun) *parentJobRunResponse {
+	if parent == nil {
+		return nil
+	}
+	return &parentJobRunResponse{
+		JobID:     parent.JobID,
+		JobName:   parent.JobName,
+		JobRunID:  parent.JobRunID,
+		RunNumber: parent.RunNumber,
 	}
 }
 

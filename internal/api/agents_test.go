@@ -193,16 +193,22 @@ func TestAgentGrantsAPI(t *testing.T) {
 		t.Fatalf("grant = %+v, want append_only", grant)
 	}
 
-	updatedRec := env.request(http.MethodPut, "/api/v1/agents/"+agent.ID+"/grants/"+repository.ID, map[string]any{
+	// full is no longer accepted: the API is locked to append_only.
+	if fullRec := env.request(http.MethodPut, "/api/v1/agents/"+agent.ID+"/grants/"+repository.ID, map[string]any{
 		"permission": "full",
+	}); fullRec.Code != http.StatusBadRequest {
+		t.Fatalf("full grant status = %d, want 400: %s", fullRec.Code, fullRec.Body.String())
+	}
+	updatedRec := env.request(http.MethodPut, "/api/v1/agents/"+agent.ID+"/grants/"+repository.ID, map[string]any{
+		"permission": "append_only",
 	})
 	if updatedRec.Code != http.StatusOK {
 		t.Fatalf("update grant status = %d: %s", updatedRec.Code, updatedRec.Body.String())
 	}
 	var updated grantResponse
 	decodeBody(t, updatedRec, &updated)
-	if updated.ID != grant.ID || updated.Permission != "full" {
-		t.Fatalf("updated grant = %+v, want same id and full", updated)
+	if updated.ID != grant.ID || updated.Permission != "append_only" {
+		t.Fatalf("updated grant = %+v, want same id and append_only", updated)
 	}
 
 	if rec := env.request(http.MethodPut, "/api/v1/agents/"+agent.ID+"/grants/"+other.ID, map[string]any{
@@ -223,7 +229,7 @@ func TestAgentGrantsAPI(t *testing.T) {
 	}
 	var grants grantListResponse
 	decodeBody(t, list, &grants)
-	if len(grants.Grants) != 1 || grants.Grants[0].Permission != "full" {
+	if len(grants.Grants) != 1 || grants.Grants[0].Permission != "append_only" {
 		t.Fatalf("grants = %+v", grants.Grants)
 	}
 	agentGot := env.request(http.MethodGet, "/api/v1/agents/"+agent.ID, nil)

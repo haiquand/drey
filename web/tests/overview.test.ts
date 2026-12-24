@@ -84,6 +84,12 @@ function state(overrides: Partial<StateResponse> = {}): StateResponse {
 			job_runs: 1,
 			snapshots: 5
 		},
+		runs_last_24h: {
+			total: 0,
+			succeeded: 0,
+			warnings: 0,
+			failed: 0
+		},
 		...overrides
 	};
 }

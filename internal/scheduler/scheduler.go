@@ -472,6 +472,57 @@ func (s *Scheduler) BackupsPaused() bool {
 	return s.pausedFlag.Load()
 }
 
+// NextBackupRun is the earliest upcoming backup schedule activation known to
+// the running scheduler.
+type NextBackupRun struct {
+	BackupID   string
+	BackupName string
+	NextRunAt  time.Time
+}
+
+// NextBackupRun returns the real next trigger time among registered backup
+// schedules, evaluated from the cron spec in the schedule's timezone. It
+// returns ok=false when the scheduler is not started or has no active backup
+// schedule. Global pause handling is left to the caller so the scheduler keeps
+// reporting truthful times while paused.
+func (s *Scheduler) NextBackupRun() (NextBackupRun, bool) {
+	if s == nil {
+		return NextBackupRun{}, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.started || s.cron == nil {
+		return NextBackupRun{}, false
+	}
+	now := s.now()
+	var (
+		best  NextBackupRun
+		found bool
+	)
+	for _, e := range s.entries {
+		if e == nil || e.target.kind != targetBackup || e.target.backup == nil {
+			continue
+		}
+		if !e.target.schedule.Active() {
+			continue
+		}
+		next := locatedSchedule{base: e.spec, loc: e.loc, testTick: s.testTickInterval}.Next(now)
+		if next.IsZero() {
+			continue
+		}
+		if !found || next.Before(best.NextRunAt) ||
+			(next.Equal(best.NextRunAt) && e.target.id() < best.BackupID) {
+			best = NextBackupRun{
+				BackupID:   e.target.id(),
+				BackupName: e.target.name(),
+				NextRunAt:  next,
+			}
+			found = true
+		}
+	}
+	return best, found
+}
+
 func backupPauseApplies(target target) bool {
 	managedBy := ""
 	switch target.kind {
