@@ -704,3 +704,69 @@ func TestApprovalManagerCleansUpWhenWaitingPersistenceFails(t *testing.T) {
 		t.Fatalf("Approve() after persistence failure error = %v, want ErrApprovalNotPending", err)
 	}
 }
+
+type signalingWaitingState struct {
+	waited chan struct{}
+	once   sync.Once
+}
+
+func (s *signalingWaitingState) MarkWaitingApproval(context.Context, job.ApprovalRequest) error {
+	s.once.Do(func() { close(s.waited) })
+	return nil
+}
+
+func (s *signalingWaitingState) MarkApprovalOutcome(context.Context, job.ApprovalRequest, job.ApprovalOutcome) error {
+	return nil
+}
+
+// TestApprovalManagerWaitingEventNeverFollowsDecisionEvent stresses a decision
+// racing with the waiting-event publication path. The waiting event must either
+// be skipped or appear strictly before the approved event, never after it.
+func TestApprovalManagerWaitingEventNeverFollowsDecisionEvent(t *testing.T) {
+	const iterations = 100
+	for i := 0; i < iterations; i++ {
+		runID := fmt.Sprintf("run-wait-race-%d", i)
+		bus := core.NewEventBus()
+		sub := bus.SubscribeRun(context.Background(), runID, 16)
+		state := &signalingWaitingState{waited: make(chan struct{})}
+		manager := job.NewApprovalManager(job.ApprovalManagerConfig{Events: bus, State: state})
+
+		await := make(chan error, 1)
+		go func() {
+			decision, err := manager.AwaitApproval(context.Background(), job.ApprovalRequest{
+				RunID: runID, StepID: "approve", Deadline: time.Now().Add(time.Hour),
+			})
+			if err == nil && decision != job.ApprovalApproved {
+				err = fmt.Errorf("decision = %q, want approved", decision)
+			}
+			await <- err
+		}()
+
+		approveErr := make(chan error, 1)
+		go func() {
+			<-state.waited
+			approveErr <- manager.Approve(runID, "approve", "alice")
+		}()
+
+		if err := <-approveErr; err != nil {
+			t.Fatalf("iteration %d Approve() error = %v", i, err)
+		}
+		if err := <-await; err != nil {
+			t.Fatalf("iteration %d AwaitApproval() error = %v", i, err)
+		}
+		if manager.PendingCount() != 0 {
+			t.Fatalf("iteration %d left %d pending approvals", i, manager.PendingCount())
+		}
+		types := approvalEventTypes(drainApprovalEvents(t, sub))
+		switch {
+		case len(types) == 1 && types[0] == core.EventApprovalApproved:
+		case len(types) == 2 && types[0] == core.EventApprovalWaiting && types[1] == core.EventApprovalApproved:
+		default:
+			sub.Close()
+			bus.Close()
+			t.Fatalf("iteration %d events = %v, want [approved] or [waiting approved]", i, types)
+		}
+		sub.Close()
+		bus.Close()
+	}
+}
