@@ -9,6 +9,7 @@
 		HOOK_TRIGGERS,
 		jobHookStripItems,
 		type Job,
+		type JobHookCatalogEntry,
 		type JobHookStripItem,
 		type JobRun
 	} from '$lib/jobs/flow';
@@ -17,12 +18,20 @@
 	interface Props {
 		job: Pick<Job, 'hooks'>;
 		run?: JobRun | null;
+		hookCatalog?: ReadonlyArray<JobHookCatalogEntry> | null;
+		catalogError?: boolean;
 		class?: string;
 	}
 
-	let { job, run = null, class: className = '' }: Props = $props();
+	let {
+		job,
+		run = null,
+		hookCatalog = null,
+		catalogError = false,
+		class: className = ''
+	}: Props = $props();
 
-	const items = $derived(jobHookStripItems(job, run));
+	const items = $derived(jobHookStripItems(job, run, hookCatalog));
 	const grouped = $derived(
 		HOOK_TRIGGERS.map((trigger) => ({
 			trigger,
@@ -51,6 +60,10 @@
 		}
 	}
 
+	function displayLabel(item: JobHookStripItem): string {
+		return item.unresolved ? i18n.t('jobs.hooks.unresolved') : item.label;
+	}
+
 	function toneClass(item: JobHookStripItem): string {
 		switch (item.status) {
 			case 'success':
@@ -76,13 +89,18 @@
 	<span class="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
 		{i18n.t('jobs.hooks.title')}
 	</span>
+	{#if catalogError}
+		<span class="text-[11px] text-amber-600 dark:text-amber-400">
+			{i18n.t('jobs.hooks.catalogUnavailable')}
+		</span>
+	{/if}
 	{#if grouped.length === 0}
 		<span class="text-xs text-muted-foreground">{i18n.t('jobs.hooks.empty')}</span>
 	{:else}
 		{#each grouped as group (group.trigger)}
 			<div class="flex flex-wrap items-center gap-2">
 				<span class="font-mono text-[11px] text-muted-foreground">{triggerLabel(group.trigger)}</span>
-				{#each group.items as item (`${item.trigger}:${item.label}:${item.kind}`)}
+				{#each group.items as item (`${item.trigger}:${item.kind}:${item.hookId ?? item.label}`)}
 					{@const pillClass = cn(
 						'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium',
 						toneClass(item)
@@ -95,7 +113,7 @@
 										{...props}
 										class={pillClass}
 										title={item.tooltip}
-										data-hook-label={item.label}
+										data-hook-label={displayLabel(item)}
 										data-hook-status={item.status}
 									>
 										{#if item.status === 'warning'}
@@ -103,7 +121,7 @@
 										{:else}
 											<CheckIcon class="size-3.5 shrink-0" aria-hidden="true" />
 										{/if}
-										<span class="font-mono">{item.label}</span>
+										<span class="font-mono">{displayLabel(item)}</span>
 										<span class="sr-only">{statusLabel(item)}</span>
 									</span>
 								{/snippet}
@@ -113,8 +131,8 @@
 					{:else}
 						<span
 							class={pillClass}
-							title={`${item.label} · ${statusLabel(item)}`}
-							data-hook-label={item.label}
+							title={`${displayLabel(item)} · ${statusLabel(item)}`}
+							data-hook-label={displayLabel(item)}
 							data-hook-status={item.status}
 						>
 							{#if item.status === 'success'}
@@ -126,7 +144,7 @@
 							{:else}
 								<MinusIcon class="size-3.5 shrink-0" aria-hidden="true" />
 							{/if}
-							<span class="font-mono">{item.label}</span>
+							<span class="font-mono">{displayLabel(item)}</span>
 							<span class="sr-only">{statusLabel(item)}</span>
 						</span>
 					{/if}

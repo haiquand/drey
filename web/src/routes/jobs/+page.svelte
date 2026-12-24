@@ -333,7 +333,6 @@
 							{@const running = isRunningJobRunStatus(status)}
 							{@const waiting = isWaitingJobRunStatus(status)}
 							{@const failedStep = firstFailedStep(latest)}
-							{@const gitManaged = isGitManaged(job.managed_by)}
 							{@const modeKey = jobModeShortKey(job)}
 							{@const runButton = runButtonState(job)}
 							<Table.Row
@@ -344,6 +343,7 @@
 								tabindex={0}
 								onclick={() => openJob(job)}
 								onkeydown={(event) => {
+									if (event.target !== event.currentTarget) return;
 									if (event.key === 'Enter' || event.key === ' ') {
 										event.preventDefault();
 										openJob(job);
@@ -359,17 +359,15 @@
 										>{job.name}</a
 										>
 										<JobRunStatusPill status={status || null} />
-										{#if gitManaged}
-											<a
-												href={`/jobs/${encodeURIComponent(job.id)}/yaml`}
-												class="inline-flex items-center gap-1 rounded-full border border-border bg-card px-2 py-0.5 text-[10px] font-semibold tracking-wide text-muted-foreground transition-colors hover:text-foreground"
-												title={i18n.t('jobs.badge.yamlTitle')}
-												onclick={(event) => event.stopPropagation()}
-											>
-												<LockIcon class="size-3" aria-hidden="true" />
-												{i18n.t('jobs.badge.yaml')}
-											</a>
-										{/if}
+										<a
+											href={`/jobs/${encodeURIComponent(job.id)}/yaml`}
+											class="inline-flex items-center gap-1 rounded-full border border-border bg-card px-2 py-0.5 text-[10px] font-semibold tracking-wide text-muted-foreground transition-colors hover:text-foreground"
+											title={i18n.t('jobs.badge.yamlTitle')}
+											onclick={(event) => event.stopPropagation()}
+										>
+											<LockIcon class="size-3" aria-hidden="true" />
+											{i18n.t('jobs.badge.yaml')}
+										</a>
 									</div>
 									<p class="mt-1 truncate text-[11px] text-muted-foreground">{jobFlowSummary(job)}</p>
 									<p class="mt-0.5 truncate font-mono text-[11px] text-muted-foreground" title={jobFlowChain(job)}>

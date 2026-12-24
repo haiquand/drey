@@ -28,6 +28,7 @@
 	import { i18n } from '$lib/i18n/index.svelte';
 	import { preferences } from '$lib/preferences.svelte';
 	import { createJobsApi } from '$lib/jobs/client';
+	import { createHooksApi } from '$lib/hooks/client';
 	import {
 		assembleStepLogLines,
 		cancelJobRun as cancelRunState,
@@ -52,11 +53,14 @@
 		jobRunWarnings,
 		pollJobRunDetail,
 		recentRunsForDropdown,
+		runBelongsToJob,
 		sanitizeStepOutput,
 		sanitizeWarningMessage,
 		sortJobRunsNewestFirst,
 		stepStatusKey,
+		visibleStepLog,
 		type Job,
+		type JobHookCatalogEntry,
 		type JobRun,
 		type JobRunLog,
 		type JobRunPoller,
@@ -73,6 +77,7 @@
 	import ConfirmDialog from '../ConfirmDialog.svelte';
 
 	const api = createJobsApi();
+	const hooksApi = createHooksApi();
 	const syncsApi = createSyncsApi();
 	const cancelRunStateHolder = $state<JobRunState>(createJobRunState());
 
@@ -90,8 +95,8 @@
 	let rightTab = $state<'log' | 'params'>('log');
 	let logQuery = $state('');
 	let runLog = $state<JobRunLog | null>(null);
-	let logForRunId = $state('');
-	let logRequestedRunId = '';
+	let logRequestedRunId = $state('');
+	let logLoadedRunId = $state('');
 	let logLoading = $state(false);
 	let logError = $state<string | null>(null);
 	let logContainer = $state<HTMLDivElement | null>(null);
@@ -99,6 +104,8 @@
 
 	let syncName = $state('');
 	let syncId = $state('');
+	let hooksCatalog = $state<JobHookCatalogEntry[]>([]);
+	let hooksCatalogError = $state(false);
 
 	let runBusy = $state(false);
 	let cancelOpen = $state(false);
@@ -154,7 +161,14 @@
 	);
 	const warnings = $derived(jobRunWarnings(selectedRun));
 	const syncHref = $derived(syncId ? `/gitops/${encodeURIComponent(syncId)}` : '/gitops');
-	const activeLog = $derived(logForRunId === selectedStepRunId ? runLog : null);
+	const activeLog = $derived(
+		visibleStepLog({
+			selectedStepRunId,
+			requestedRunId: logRequestedRunId,
+			loadedRunId: logLoadedRunId,
+			log: runLog
+		})
+	);
 	const logLines = $derived(
 		assembleStepLogLines({
 			persistedLog: activeLog,
@@ -201,7 +215,7 @@
 		if (!runId) {
 			untrack(() => {
 				logRequestedRunId = '';
-				logForRunId = '';
+				logLoadedRunId = '';
 				runLog = null;
 				logLoading = false;
 				logError = null;
@@ -209,7 +223,6 @@
 			return;
 		}
 		if (runId !== untrack(() => logRequestedRunId)) {
-			logRequestedRunId = runId;
 			untrack(() => {
 				void loadStepLog(runId);
 			});
@@ -239,12 +252,14 @@
 		rightTab = 'log';
 		logQuery = '';
 		runLog = null;
-		logForRunId = '';
 		logRequestedRunId = '';
+		logLoadedRunId = '';
 		logLoading = false;
 		logError = null;
 		syncId = '';
 		syncName = '';
+		hooksCatalog = [];
+		hooksCatalogError = false;
 		actionError = null;
 		approvalError = null;
 		approvalOpen = false;
@@ -260,14 +275,22 @@
 		loadError = null;
 		resetState();
 		try {
-			const [jobData, runList, syncList] = await Promise.all([
+			const [jobData, runList, syncList, hookList] = await Promise.all([
 				api.getJob(id),
 				api.listRuns({ jobId: id, limit: 50 }),
-				syncsApi.listSyncs().catch(() => [])
+				syncsApi.listSyncs().catch(() => []),
+				hooksApi.listHooks().catch(() => null)
 			]);
 			if (seq !== requestSeq || id !== jobId) return;
 			job = jobData;
 			runs = sortJobRunsNewestFirst(runList);
+			if (Array.isArray(hookList)) {
+				hooksCatalog = hookList.map((hook) => ({ id: hook.id, name: hook.name }));
+				hooksCatalogError = false;
+			} else {
+				hooksCatalog = [];
+				hooksCatalogError = true;
+			}
 			if (isGitManaged(jobData.managed_by)) {
 				const owner = gitSyncOwnerName(jobData.managed_by);
 				syncName = owner;
@@ -277,24 +300,27 @@
 			const requested = page.url.searchParams.get('run')?.trim() || '';
 			const initialId = requested || runs[0]?.id || null;
 			if (initialId) {
-				let loadedRun: JobRun | null = null;
-				try {
-					loadedRun = await api.getRun(initialId);
-				} catch {
-					loadedRun = null;
-				}
-				if (seq !== requestSeq || id !== jobId) return;
-				if (!loadedRun && requested && runs[0]) {
+				const loadOwnedRun = async (runId: string | null | undefined): Promise<JobRun | null> => {
+					const target = (runId ?? '').trim();
+					if (!target) return null;
 					try {
-						loadedRun = await api.getRun(runs[0].id);
+						const candidate = await api.getRun(target);
+						return runBelongsToJob(candidate, id) ? candidate : null;
 					} catch {
-						loadedRun = null;
+						return null;
 					}
+				};
+				let loadedRun = await loadOwnedRun(initialId);
+				if (seq !== requestSeq || id !== jobId) return;
+				if (!loadedRun && runs[0] && runs[0].id !== initialId) {
+					loadedRun = await loadOwnedRun(runs[0].id);
 				}
 				if (seq !== requestSeq || id !== jobId) return;
 				if (loadedRun) {
 					selectedRunId = loadedRun.id;
 					selectedRun = loadedRun;
+				} else if (runs[0]) {
+					selectedRunId = runs[0].id;
 				}
 			}
 			if (seq !== requestSeq || id !== jobId) return;
@@ -350,6 +376,7 @@
 			if (targetId) {
 				const fresh = await api.getRun(targetId);
 				if (jobId !== loadedId) return;
+				if (!runBelongsToJob(fresh, jobId)) return;
 				selectedRunId = fresh.id;
 				selectedRun = fresh;
 				const stepExists = fresh.steps?.some((step) => step.step_id === selectedStepId);
@@ -427,18 +454,31 @@
 	async function loadStepLog(runId: string, force = false): Promise<void> {
 		const id = runId.trim();
 		if (!id) return;
-		if (logLoading && logForRunId === id) return;
-		if (!force && logForRunId === id && runLog) return;
+		if (logLoading && logRequestedRunId === id) return;
+		if (!force && logRequestedRunId === id && logLoadedRunId === id && runLog) return;
 		const seq = ++logSeq;
-		logForRunId = id;
+		if (logLoadedRunId !== id) {
+			// Never flash the previous step's log while the next one loads.
+			runLog = null;
+			logLoadedRunId = '';
+		}
+		logRequestedRunId = id;
 		logLoading = true;
 		logError = null;
 		try {
 			const data = await fetchJobRunLog(api, id);
 			if (seq !== logSeq || destroyed) return;
-			if (data) runLog = data;
+			if (data) {
+				runLog = data;
+				logLoadedRunId = id;
+			} else {
+				runLog = null;
+				logLoadedRunId = '';
+			}
 		} catch (error) {
 			if (seq !== logSeq || destroyed) return;
+			runLog = null;
+			logLoadedRunId = '';
 			logError = describeError(error);
 		} finally {
 			if (seq === logSeq) logLoading = false;
@@ -469,6 +509,10 @@
 		actionError = null;
 		try {
 			const fresh = await api.getRun(run.id);
+			if (!runBelongsToJob(fresh, jobId)) {
+				actionError = i18n.t('jobs.errors.generic');
+				return;
+			}
 			selectedRunId = fresh.id;
 			selectedRun = fresh;
 			selectedStepId = pickDefaultStep(jobSteps, fresh);
@@ -1092,12 +1136,15 @@
 							class="h-[420px] overflow-auto px-3 py-3 font-mono text-[11.5px] leading-[1.75] text-slate-200"
 							data-step-log
 						>
+							{#if logError}
+								<p class="mb-2 rounded-xl border border-rose-800/60 bg-rose-950/40 px-3 py-2 text-rose-300" data-log-error>{logError}</p>
+							{/if}
 							{#if selectedStepRunId && logLoading && logLines.length === 0}
 								<p class="text-slate-400">{i18n.t('jobs.detail.logLoading')}</p>
-							{:else if logError && logLines.length === 0}
-								<p class="text-rose-300">{logError}</p>
 							{:else if logLines.length === 0}
-								<p class="text-slate-400">{i18n.t('jobs.detail.logEmpty')}</p>
+								{#if !logError}
+									<p class="text-slate-400">{i18n.t('jobs.detail.logEmpty')}</p>
+								{/if}
 							{:else if filteredLog.length === 0}
 								<p class="text-slate-400">{i18n.t('jobs.detail.logNoMatch', { query: logQuery })}</p>
 							{:else}
@@ -1166,7 +1213,7 @@
 			</div>
 		</div>
 
-		<JobHooksStrip job={job} run={selectedRun} />
+		<JobHooksStrip job={job} run={selectedRun} hookCatalog={hooksCatalog} catalogError={hooksCatalogError} />
 	</div>
 {/if}
 

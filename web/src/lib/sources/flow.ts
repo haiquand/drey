@@ -469,6 +469,42 @@ export function parseConflictBackupNames(message: string): string[] {
 	return names;
 }
 
+/**
+ * Maps parsed 409 conflict backup names onto real backup records so chips link
+ * to `/backups/[id]` with the actual primary key. Unresolved names keep an
+ * empty id so the editor renders a non-link chip instead of a dead route.
+ */
+export function resolveConflictBackupRefs(
+	names: readonly string[],
+	backups: readonly SourceBackupRef[],
+	sourceId = ''
+): SourceBackupRef[] {
+	const byName = new Map<string, SourceBackupRef>();
+	for (const backup of backups) {
+		const key = (backup.name ?? '').trim();
+		if (key && !byName.has(key)) byName.set(key, backup);
+	}
+	const resolved: SourceBackupRef[] = [];
+	const seen = new Set<string>();
+	for (const rawName of names) {
+		const name = String(rawName ?? '').trim();
+		if (!name || seen.has(name)) continue;
+		seen.add(name);
+		const match = byName.get(name);
+		if (match && (match.id ?? '').trim()) {
+			resolved.push({
+				...match,
+				id: match.id.trim(),
+				name,
+				source_id: match.source_id || sourceId
+			});
+		} else {
+			resolved.push({ id: '', name, source_id: sourceId });
+		}
+	}
+	return resolved;
+}
+
 export function isPathMissing(path: string, missingPaths: readonly string[] | undefined): boolean {
 	if (!missingPaths || missingPaths.length === 0) return false;
 	const canonical = canonicalTreePath(path);

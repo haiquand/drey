@@ -40,6 +40,7 @@ import {
 	loadSources,
 	normalizeSourcePaths,
 	parseConflictBackupNames,
+	resolveConflictBackupRefs,
 	parseExcludeLines,
 	parseSourceList,
 	previewToggleAction,
@@ -320,6 +321,32 @@ describe('source draft validation, YAML and conflict parsing', () => {
 		expect(parseConflictBackupNames('conflict [alpha, beta]')).toEqual(['alpha', 'beta']);
 		expect(parseConflictBackupNames('')).toEqual([]);
 		expect(parseConflictBackupNames('referenced by 2 backup(s)')).toEqual([]);
+	});
+
+	it('resolves 409 backup names to real backup ids and leaves unknown names non-linkable', () => {
+		const backups: SourceBackupRef[] = [
+			{ id: 'bkp-uuid-1', name: 'home-documents', source_id: 'source-1', status: 'success' },
+			{ id: 'bkp-uuid-2', name: 'media-library', source_id: 'source-2' }
+		];
+		expect(resolveConflictBackupRefs(['home-documents', 'media-library'], backups, 'source-1')).toEqual([
+			{
+				id: 'bkp-uuid-1',
+				name: 'home-documents',
+				source_id: 'source-1',
+				status: 'success'
+			},
+			{ id: 'bkp-uuid-2', name: 'media-library', source_id: 'source-2' }
+		]);
+		expect(resolveConflictBackupRefs(['home-documents', 'ghost-backup'], backups, 'source-1')).toEqual([
+			{
+				id: 'bkp-uuid-1',
+				name: 'home-documents',
+				source_id: 'source-1',
+				status: 'success'
+			},
+			{ id: '', name: 'ghost-backup', source_id: 'source-1' }
+		]);
+		expect(resolveConflictBackupRefs([], backups)).toEqual([]);
 	});
 
 	it('detects missing paths and builds locate ancestor chains', () => {
@@ -903,11 +930,12 @@ describe('sources UI source contracts', () => {
 		expect(sourceEditorSource).toContain('disabled={!editable}');
 		expect(sourceEditorSource).toContain('DeleteSourceDialog');
 		expect(sourceEditorSource).toContain('parseConflictBackupNames(message)');
-		expect(sourceEditorSource).toContain(
-			'usedBy = names.map((name) => ({ id: name, name, source_id: sourceId }))'
-		);
+		expect(sourceEditorSource).toContain('resolveConflictBackupRefs(names, currentBackups, sourceId)');
+		expect(sourceEditorSource).toContain('api.listBackups()');
+		expect(sourceEditorSource).not.toContain('id: name');
+		expect(sourceEditorSource).toContain('{#if backup.id}');
 		expect(sourceEditorSource).toContain('href={`/backups/${encodeURIComponent(backup.id)}`}');
-		expect(sourceEditorSource).toContain('{backup.name}');
+		expect(sourceEditorSource).toContain("{backup.name}");
 		expect(sourceEditorSource).toContain('xl:grid-cols-[minmax(0,1fr)_390px]');
 		expect(sourceEditorSource).not.toContain('type="number"');
 		expect(sourceEditorSource).not.toContain('SourceFormDialog');

@@ -463,6 +463,11 @@ test.describe.serial('Drey golden paths', () => {
 			await expect(hookRow).toBeVisible();
 			await hookRow.getByRole('button', { name: 'Test', exact: true }).click();
 			await expect(page.getByText('Hook operation failed')).toBeVisible();
+			const { data: hooksCatalog } = await apiRequest<{
+				hooks: { id: string; name: string }[];
+			}>(server, 'GET', '/api/v1/hooks');
+			const createdHook = (hooksCatalog.hooks ?? []).find((hook) => hook.name === hookName);
+			if (!createdHook?.id) throw new Error('created hook missing from catalog');
 
 			const jobYaml = `version: 1
 name: ${jobName}
@@ -482,6 +487,10 @@ steps:
 				{ yaml: jobYaml }
 			);
 			expect(importStatus).toBe(201);
+			const { data: storedJob } = await apiRequest<
+				JobResponse & { hooks?: Record<string, unknown> | null }
+			>(server, 'GET', `/api/v1/jobs/${job.id}`);
+			expect(JSON.stringify(storedJob.hooks ?? {})).toContain(createdHook.id);
 			await page.goto(`${server.baseURL}/jobs`);
 			const row = page.getByRole('row').filter({ hasText: jobName }).first();
 			await expect(row).toBeVisible();
@@ -508,6 +517,10 @@ steps:
 			await expect(page.getByText('Hook warnings (1)', { exact: true })).toBeVisible();
 			await expect(page.getByText(/HTTP 500|non-2xx|hook returned/i).first()).toBeVisible();
 			await expect(page.locator('body')).not.toContainText(hookURL);
+			const hookPill = page.locator(`[data-hook-label="${hookName}"]`).first();
+			await expect(hookPill).toBeVisible();
+			await expect(hookPill).toHaveAttribute('data-hook-status', 'warning');
+			await expect(page.locator('body')).not.toContainText(createdHook.id);
 		} finally {
 			await new Promise<void>((resolve, reject) => webhook.close((error) => (error ? reject(error) : resolve())));
 		}
@@ -610,10 +623,9 @@ steps:
 		await page.goto(`${server.baseURL}/jobs`);
 		const jobRow = page.getByRole('row').filter({ hasText: yamlJobName }).first();
 		await expect(jobRow).toBeVisible();
-		await jobRow.getByRole('link', { name: yamlJobName, exact: true }).click();
-		await expect(page).toHaveURL(new RegExp(`/jobs/${importedJob.id}$`));
-		await expect(page.getByRole('heading', { name: yamlJobName, level: 1 })).toBeVisible();
-		await page.getByRole('link', { name: 'YAML', exact: true }).click();
+		const listYamlLink = jobRow.getByRole('link', { name: 'YAML', exact: true });
+		await expect(listYamlLink).toBeVisible();
+		await listYamlLink.click();
 		await expect(page).toHaveURL(new RegExp(`/jobs/${importedJob.id}/yaml$`));
 		await expect(page.getByRole('heading', { name: yamlJobName, level: 1 })).toBeVisible();
 

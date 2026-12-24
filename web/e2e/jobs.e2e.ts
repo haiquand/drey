@@ -333,10 +333,32 @@ steps:
 				expect(['completed', 'completed_with_warnings']).toContain(finished.status);
 			}
 
-			await page.goto(`${server.baseURL}/jobs/${job.id}`);
+			// A crafted ?run= from another job is ignored in favor of this job's latest run.
+			const otherJob = await createJob(
+				server,
+				`version: 1
+name: e2e-jobs-other
+steps:
+  - id: other_gate
+    uses: approval
+    with:
+      timeout: 1h
+`
+			);
+			const otherRunId = await triggerJob(server, otherJob.id);
+			await waitForRunId(server, otherRunId, ['waiting_approval']);
+
+			await page.goto(`${server.baseURL}/jobs/${job.id}?run=${otherRunId}`);
 			await expect(page.getByRole('heading', { name: 'e2e-jobs-dag', level: 1 })).toBeVisible();
 			const runSelector = page.getByRole('button', { name: 'Run history selector' });
 			await expect(runSelector).toContainText('Run #6');
+			await expect(page.getByText('Waiting for approval', { exact: true })).toHaveCount(0);
+			await apiRequest<unknown>(
+				server,
+				'POST',
+				`/api/v1/job-runs/${encodeURIComponent(otherRunId)}/cancel`
+			);
+			await waitForRunId(server, otherRunId, ['canceled']);
 
 			// DAG nodes + SVG edges, click node to synchronize selection.
 			await expect(page.locator('[data-flow-node]')).toHaveCount(3);

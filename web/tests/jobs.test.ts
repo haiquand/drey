@@ -58,6 +58,7 @@ import {
 	pollJobRunDetail,
 	recentRunsForDropdown,
 	rejectJobStep,
+	runBelongsToJob,
 	runJob,
 	runStatusMeta,
 	sanitizeStepOutput,
@@ -65,8 +66,10 @@ import {
 	selectJobRun,
 	sortJobRunsNewestFirst,
 	stepStatusMeta,
+	UNRESOLVED_HOOK_LABEL,
 	updateJob,
 	updateJobYaml,
+	visibleStepLog,
 	type Job,
 	type JobApi,
 	type JobRun,
@@ -241,6 +244,8 @@ describe('Jobs Wave 3 source contracts', () => {
 		expect(jobsPageSource).not.toContain('Edit job');
 		expect(jobsPageSource).not.toContain('toLocaleString');
 		expect(jobsPageSource).not.toContain('new Intl');
+		expect(jobsPageSource).not.toContain('{#if gitManaged}');
+		expect(jobsPageSource).toContain('event.target !== event.currentTarget');
 	});
 
 	it('renders the detail DAG, run history dropdown, logs filter, approval banner and hooks strip', () => {
@@ -266,6 +271,14 @@ describe('Jobs Wave 3 source contracts', () => {
 		expect(jobFlowDagSource).toContain('<svg');
 		expect(jobFlowDagSource).toContain('data-flow-node');
 		expect(jobHooksStripSource).toContain('jobHookStripItems');
+		expect(jobHooksStripSource).toContain('hookCatalog');
+		expect(jobHooksStripSource).toContain('catalogError');
+		expect(jobDetailSource).toContain('createHooksApi');
+		expect(jobDetailSource).toContain('hooksApi.listHooks()');
+		expect(jobDetailSource).toContain('logLoadedRunId');
+		expect(jobDetailSource).toContain('visibleStepLog');
+		expect(jobDetailSource).toContain('data-log-error');
+		expect(jobDetailSource).toContain('runBelongsToJob');
 	});
 
 	it('renders the read-only YAML page with highlighting and copy, and redirects legacy run links', () => {
@@ -1073,11 +1086,11 @@ describe('Jobs Wave 3 flow helpers', () => {
 		expect(layoutJobGraph(broken).nodes).toHaveLength(3);
 	});
 
-	it('labels named hooks and masks inline HTTP hook paths/queries/secrets', () => {
+	it('resolves named hook IDs to names and masks inline HTTP hook paths/queries/secrets', () => {
 		const hookJob = {
 			...job(),
 			hooks: {
-				on_start: ['uptime-kuma'],
+				on_start: ['hook-uuid-uptime'],
 				on_success: [
 					{
 						http: {
@@ -1092,35 +1105,62 @@ describe('Jobs Wave 3 flow helpers', () => {
 						http: { url: 'https://hooks.example.com/step', method: 'PUT' }
 					}
 				],
-				on_failure: [{ http: { url: 'https://alerts.example.com/path', method: 'GET' } }]
+				on_failure: [
+					{ http: { url: 'https://alerts.example.com/path', method: 'GET' } },
+					'hook-uuid-missing'
+				]
 			}
 		} as Job;
-		const displays = jobHookDisplays(hookJob);
-		expect(displays.on_start[0]).toMatchObject({ label: 'uptime-kuma', kind: 'named' });
+		const catalog = [{ id: 'hook-uuid-uptime', name: 'uptime-kuma' }];
+		const displays = jobHookDisplays(hookJob, catalog);
+		expect(displays.on_start[0]).toMatchObject({
+			label: 'uptime-kuma',
+			kind: 'named',
+			hookId: 'hook-uuid-uptime'
+		});
 		expect(displays.on_success[0]).toMatchObject({ label: 'POST hooks.example.com', kind: 'inline' });
 		expect(displays.on_success[1]).toMatchObject({ label: 'named-inline', enabled: false });
 		expect(displays.on_failure[0]).toMatchObject({ label: 'GET alerts.example.com' });
-		const raw = JSON.stringify(displays);
+		expect(displays.on_failure[1]).toMatchObject({
+			label: UNRESOLVED_HOOK_LABEL,
+			hookId: 'hook-uuid-missing',
+			unresolved: true
+		});
+		expect(displays.on_failure[1].label).not.toContain('hook-uuid-missing');
+		const raw = JSON.stringify(Object.values(displays).flat().map((item) => item.label));
 		expect(raw).not.toContain('/secret/path');
 		expect(raw).not.toContain('super-secret');
 		expect(raw).not.toContain('never-render');
+		expect(raw).not.toContain('hook-uuid-uptime');
 		expect(inlineHookLabel({ url: 'https://user:pass@hooks.example.com/path?x=1' })).toBe(
 			'POST hooks.example.com'
 		);
 	});
 
-	it('derives hook strip status and sanitized warning tooltips from run state', () => {
+	it('derives hook strip status by hook_id first and sanitizes warning tooltips', () => {
 		const hookJob = {
 			...job(),
 			hooks: {
-				on_start: ['start-hook'],
+				on_start: ['hook-start-id'],
 				on_success: [{ http: { url: 'https://hooks.example.com/hook', method: 'POST' } }],
-				on_failure: ['failure-hook']
+				on_failure: ['hook-fail-id']
 			}
 		} as Job;
+		const catalog = [
+			{ id: 'hook-start-id', name: 'start-hook' },
+			{ id: 'hook-fail-id', name: 'failure-hook' }
+		];
 		const warningsRun = run({
 			status: 'completed_with_warnings',
 			warnings: [
+				{
+					hook_id: 'hook-start-id',
+					hook_name: 'old-hook-label',
+					trigger: 'on_start',
+					status_code: 502,
+					message: 'start delivery failed https://hooks.example.com/start?token=start-secret',
+					at: CREATED_AT
+				},
 				{
 					hook_id: 'inline',
 					hook_name: 'POST hooks.example.com',
@@ -1131,15 +1171,25 @@ describe('Jobs Wave 3 flow helpers', () => {
 				}
 			]
 		});
-		const items = jobHookStripItems(hookJob, warningsRun);
-		expect(items.find((item) => item.label === 'start-hook')?.status).toBe('success');
+		const items = jobHookStripItems(hookJob, warningsRun, catalog);
+		const startItem = items.find((item) => item.label === 'start-hook');
+		expect(startItem?.hookId).toBe('hook-start-id');
+		expect(startItem?.status).toBe('warning');
+		expect(startItem?.tooltip).toContain('HTTP 502');
+		expect(startItem?.tooltip).not.toContain('token=start-secret');
+		expect(startItem?.tooltip).not.toContain('/start');
 		const warning = items.find((item) => item.label === 'POST hooks.example.com');
 		expect(warning?.status).toBe('warning');
 		expect(warning?.tooltip).toContain('HTTP 500');
 		expect(warning?.tooltip).not.toContain('token=abc');
 		expect(warning?.tooltip).not.toContain('.com/hook');
 		expect(items.find((item) => item.label === 'failure-hook')?.status).toBe('not_applicable');
-		expect(jobHookStripItems(hookJob, null).every((item) => item.status === 'pending')).toBe(true);
+		expect(jobHookStripItems(hookJob, null, catalog).every((item) => item.status === 'pending')).toBe(true);
+		const unresolvedItems = jobHookStripItems(hookJob, null, []);
+		expect(unresolvedItems.every((item) => !item.label.includes('hook-'))).toBe(true);
+		expect(
+			unresolvedItems.filter((item) => item.kind === 'named').every((item) => item.unresolved)
+		).toBe(true);
 		expect(sanitizeWarningMessage('failed https://hooks.example.com/a/b?secret=1')).toBe(
 			'failed https://hooks.example.com'
 		);
@@ -1223,5 +1273,73 @@ describe('Jobs Wave 3 flow helpers', () => {
 		expect(isHistoryRun(terminal.run, terminal.runs[0])).toBe(true);
 		expect(await fetchJobRunLog(api, historical.id)).toMatchObject({ available: true, content: 'log' });
 		expect(await fetchJobRunLog(api, '')).toBeNull();
+	});
+});
+
+
+describe('Jobs review regression helpers', () => {
+	it('only accepts deep-linked runs that belong to the current job', () => {
+		expect(runBelongsToJob(run({ job_id: 'proc-1' }), 'proc-1')).toBe(true);
+		expect(runBelongsToJob(run({ job_id: 'other-job' }), 'proc-1')).toBe(false);
+		expect(runBelongsToJob(run({ job_id: undefined }), 'proc-1')).toBe(false);
+		expect(runBelongsToJob(run({ job_id: 'proc-1' }), '')).toBe(false);
+		expect(runBelongsToJob(null, 'proc-1')).toBe(false);
+	});
+
+	it('hides stale step logs until requested and loaded run ids both match selection', () => {
+		const fetched = {
+			run_id: 'run-new',
+			available: true,
+			content: 'fresh log',
+			size_bytes: 9
+		};
+		expect(
+			visibleStepLog({
+				selectedStepRunId: 'run-new',
+				requestedRunId: 'run-new',
+				loadedRunId: 'run-new',
+				log: fetched
+			})
+		).toEqual(fetched);
+		expect(
+			visibleStepLog({
+				selectedStepRunId: 'run-new',
+				requestedRunId: 'run-new',
+				loadedRunId: 'run-old',
+				log: { ...fetched, run_id: 'run-old', content: 'stale log' }
+			})
+		).toBeNull();
+		expect(
+			visibleStepLog({
+				selectedStepRunId: 'run-new',
+				requestedRunId: 'run-old',
+				loadedRunId: 'run-new',
+				log: fetched
+			})
+		).toBeNull();
+		expect(
+			visibleStepLog({
+				selectedStepRunId: 'run-new',
+				requestedRunId: 'run-new',
+				loadedRunId: '',
+				log: null
+			})
+		).toBeNull();
+		expect(
+			visibleStepLog({
+				selectedStepRunId: '',
+				requestedRunId: 'run-new',
+				loadedRunId: 'run-new',
+				log: fetched
+			})
+		).toBeNull();
+	});
+
+	it('guards list keydown and shows YAML badges for all jobs', () => {
+		expect(jobsPageSource).toContain('event.target !== event.currentTarget');
+		expect(jobsPageSource).toContain("href={`/jobs/${encodeURIComponent(job.id)}/yaml`}");
+		expect(jobsPageSource).not.toContain('{#if gitManaged}');
+		expect(jobDetailSource).toContain('logLoadedRunId');
+		expect(jobDetailSource).toContain('data-log-error');
 	});
 });

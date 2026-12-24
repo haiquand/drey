@@ -1655,6 +1655,13 @@ export function layoutJobGraph(
 // Inline/named hook presentation and hook strip status
 // ---------------------------------------------------------------------------
 
+export interface JobHookCatalogEntry {
+	id: string;
+	name: string;
+}
+
+export const UNRESOLVED_HOOK_LABEL = 'Unresolved hook';
+
 export interface JobHookDisplay {
 	trigger: HookTrigger;
 	label: string;
@@ -1662,6 +1669,9 @@ export interface JobHookDisplay {
 	enabled: boolean;
 	method?: string;
 	host?: string;
+	/** Stored hook id for named references (never rendered directly). */
+	hookId?: string;
+	unresolved?: boolean;
 }
 
 export type HookStripStatus = 'pending' | 'success' | 'warning' | 'not_applicable';
@@ -1701,7 +1711,8 @@ export function inlineHookLabel(http: Record<string, unknown> | null | undefined
 
 /** Parses the stored `job.hooks` map into named and inline display labels. */
 export function jobHookDisplays(
-	job: Pick<Job, 'hooks'> | null | undefined
+	job: Pick<Job, 'hooks'> | null | undefined,
+	hookCatalog: ReadonlyArray<JobHookCatalogEntry> | null | undefined = null
 ): Record<HookTrigger, JobHookDisplay[]> {
 	const result: Record<HookTrigger, JobHookDisplay[]> = {
 		on_start: [],
@@ -1710,14 +1721,29 @@ export function jobHookDisplays(
 	};
 	const hooks = asRecord(job?.hooks);
 	if (!hooks) return result;
+	const catalog = new Map<string, string>();
+	for (const entry of hookCatalog ?? []) {
+		const id = (entry?.id ?? '').trim();
+		const name = (entry?.name ?? '').trim();
+		if (id && name) catalog.set(id, name);
+	}
 	for (const trigger of HOOK_TRIGGERS) {
 		const value = hooks[trigger];
 		const items = Array.isArray(value) ? value : value === undefined || value === null ? [] : [value];
 		for (const item of items) {
 			if (typeof item === 'string') {
-				const label = item.trim();
-				if (!label) continue;
-				result[trigger].push({ trigger, label, kind: 'named', enabled: true });
+				const hookId = item.trim();
+				if (!hookId) continue;
+				const resolvedName = catalog.get(hookId) ?? '';
+				const label = resolvedName || UNRESOLVED_HOOK_LABEL;
+				result[trigger].push({
+					trigger,
+					label,
+					kind: 'named',
+					enabled: true,
+					hookId,
+					...(resolvedName ? {} : { unresolved: true })
+				});
 				continue;
 			}
 			const record = asRecord(item);
@@ -1763,8 +1789,12 @@ export function jobRunWarnings(run: JobRun | null | undefined): JobRunWarning[] 
 function warningMatchesHook(warning: JobRunWarning, item: JobHookDisplay): boolean {
 	const trigger = (warning.trigger ?? '').trim();
 	if (trigger && trigger !== item.trigger) return false;
+	const warningId = (warning.hook_id ?? '').trim();
+	const itemId = (item.hookId ?? '').trim();
+	if (warningId && itemId) return warningId === itemId;
 	const name = (warning.hook_name ?? '').trim();
 	if (!name) return true;
+	if (item.unresolved) return false;
 	return name.toLowerCase() === item.label.toLowerCase();
 }
 
@@ -1811,9 +1841,10 @@ function hookStatusFor(
 
 export function jobHookStripItems(
 	job: Pick<Job, 'hooks'> | null | undefined,
-	run: JobRun | null | undefined
+	run: JobRun | null | undefined,
+	hookCatalog: ReadonlyArray<JobHookCatalogEntry> | null | undefined = null
 ): JobHookStripItem[] {
-	const displays = jobHookDisplays(job);
+	const displays = jobHookDisplays(job, hookCatalog);
 	const warnings = jobRunWarnings(run);
 	const items: JobHookStripItem[] = [];
 	for (const trigger of HOOK_TRIGGERS) {
@@ -1995,4 +2026,34 @@ export function isHistoryRun(
 ): boolean {
 	if (!selected || !current) return false;
 	return selected.id !== current.id;
+}
+/** True only when the run belongs to the requested job id. */
+export function runBelongsToJob(
+	run: Pick<JobRun, 'job_id'> | null | undefined,
+	jobId: string | null | undefined
+): boolean {
+	const target = (jobId ?? '').trim();
+	const runJob = (run?.job_id ?? '').trim();
+	return Boolean(target && runJob && runJob === target);
+}
+
+export interface VisibleStepLogInput {
+	selectedStepRunId: string | null | undefined;
+	requestedRunId: string | null | undefined;
+	loadedRunId: string | null | undefined;
+	log: JobRunLog | null | undefined;
+}
+
+/**
+ * Exposes a fetched step log only when both the requested and loaded run ids
+ * match the currently selected step's run id. Prevents flashing a previous
+ * step's log while loading or after a failed request.
+ */
+export function visibleStepLog(input: VisibleStepLogInput): JobRunLog | null {
+	const selected = (input.selectedStepRunId ?? '').trim();
+	const requested = (input.requestedRunId ?? '').trim();
+	const loaded = (input.loadedRunId ?? '').trim();
+	if (!selected || !requested || !loaded || !input.log) return null;
+	if (requested !== selected || loaded !== selected) return null;
+	return input.log;
 }

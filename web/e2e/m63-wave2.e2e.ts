@@ -450,12 +450,15 @@ test.describe.serial('M6.3 Wave 2 integration', () => {
 		await expect(backupChip).toBeVisible();
 		await expect(backupChip).toHaveAttribute(
 			'href',
-			`/backups/${encodeURIComponent(raceBackup.name)}`
+			`/backups/${encodeURIComponent(raceBackup.id)}`
 		);
 		await expect(raceDialog.getByText(/referenced by backups/i).first()).toBeVisible();
 		await raceDialog.getByRole('button', { name: 'Cancel', exact: true }).click();
 		await expect(raceDialog).toBeHidden();
 		await expect(raceDeleteButton).toBeDisabled();
+		await backupChip.click();
+		await expect(page).toHaveURL(new RegExp(`/backups/${raceBackup.id}$`));
+		await expect(page.getByRole('heading', { name: raceBackup.name, level: 1 })).toBeVisible();
 
 		// New source page: tree tri-state, presets, live YAML, copy and unsaved guard.
 		const pickerDir = path.join(server.tempDir, 'wave2-picker-src');
