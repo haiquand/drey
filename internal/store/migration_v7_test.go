@@ -61,6 +61,7 @@ func buildV6Database(t *testing.T) (*sql.DB, string) {
 }
 
 func TestMigrationV7UpgradesFromV6AndEnforcesFKs(t *testing.T) {
+	t.Parallel()
 	raw, path := buildV6Database(t)
 	if err := raw.Close(); err != nil {
 		t.Fatalf("close v6 database error = %v", err)
@@ -170,6 +171,7 @@ func TestMigrationV7UpgradesFromV6AndEnforcesFKs(t *testing.T) {
 }
 
 func TestMigrationV7IsIdempotent(t *testing.T) {
+	t.Parallel()
 	raw, _ := buildV6Database(t)
 	defer raw.Close()
 	ctx := context.Background()

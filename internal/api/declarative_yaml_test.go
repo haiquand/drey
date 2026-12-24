@@ -51,6 +51,7 @@ func issue96AssertFmtIdempotent(t *testing.T, raw string) {
 }
 
 func TestIssue96DeclarativeEntityYAMLRoundTrip(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ctx := context.Background()
 	dir := filepath.Join(t.TempDir(), "repo-one")
@@ -166,6 +167,7 @@ func TestIssue96DeclarativeEntityYAMLRoundTrip(t *testing.T) {
 }
 
 func TestIssue96DeclarativeYAMLUpdatePreservesSealedSecrets(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ctx := context.Background()
 
@@ -278,6 +280,7 @@ hooks:
 }
 
 func TestIssue96RepositoryDeclarativeSmartOnboardingBranches(t *testing.T) {
+	t.Parallel()
 	t.Run("missing path init", func(t *testing.T) {
 		env := newTestEnv(t)
 		location := filepath.Join(t.TempDir(), "missing", "repo")
@@ -463,6 +466,7 @@ func TestIssue96RepositoryDeclarativeSmartOnboardingBranches(t *testing.T) {
 }
 
 func TestIssue96DeclarativeMultifileBundlePlanApplyAndRoundTrip(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ctx := context.Background()
 	root := t.TempDir()
@@ -680,6 +684,7 @@ jobs:
 }
 
 func TestIssue96DeclarativeSecretsNotLeakedInErrorsOrLogs(t *testing.T) {
+	t.Parallel()
 	const secret = "never-leak-this-password"
 	var logs syncBuffer
 	logger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
@@ -716,6 +721,7 @@ func TestIssue96DeclarativeSecretsNotLeakedInErrorsOrLogs(t *testing.T) {
 }
 
 func TestIssue96StateExposesAllowInitNonemptyDir(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	rec := env.request(http.MethodGet, "/api/v1/state", nil)
 	if rec.Code != http.StatusOK {
@@ -735,6 +741,7 @@ func TestIssue96StateExposesAllowInitNonemptyDir(t *testing.T) {
 }
 
 func TestIssue96RepositoryTypeDriftRejected(t *testing.T) {
+	t.Parallel()
 	directions := []struct {
 		name        string
 		original    store.RepoType
@@ -848,6 +855,7 @@ func TestIssue96RepositoryTypeDriftRejected(t *testing.T) {
 }
 
 func TestIssue96BundlePreflightRejectsDanglingExplicitIDs(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name      string
 		jobYAML   string

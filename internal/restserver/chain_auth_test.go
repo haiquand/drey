@@ -47,6 +47,7 @@ func (a *staticAuthenticator) callCount() int {
 }
 
 func TestChainAuthenticatorEphemeralFirstAndFallback(t *testing.T) {
+	t.Parallel()
 	clock := newTestClock(time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC))
 	ephemeral := NewEphemeralTokenStore(WithEphemeralClock(clock.Now))
 	ephemeralToken, err := ephemeral.Issue("run-1", "agent-1", "repo-ep", "prod", true, time.Minute)
@@ -111,6 +112,7 @@ func TestChainAuthenticatorEphemeralFirstAndFallback(t *testing.T) {
 }
 
 func TestChainAuthenticatorDegenerateInputs(t *testing.T) {
+	t.Parallel()
 	clock := newTestClock(time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC))
 	ephemeral := NewEphemeralTokenStore(WithEphemeralClock(clock.Now))
 	token, err := ephemeral.Issue("run-1", "agent-1", "repo-1", "prod", false, time.Minute)
@@ -153,6 +155,7 @@ func TestChainAuthenticatorDegenerateInputs(t *testing.T) {
 }
 
 func TestChainAuthenticatorExpiryAndRevocation(t *testing.T) {
+	t.Parallel()
 	clock := newTestClock(time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC))
 	ephemeral := NewEphemeralTokenStore(WithEphemeralClock(clock.Now))
 	persistent := &staticAuthenticator{}
@@ -195,6 +198,7 @@ func TestChainAuthenticatorExpiryAndRevocation(t *testing.T) {
 }
 
 func TestEphemeralTokenHandlerAntiEnumeration(t *testing.T) {
+	t.Parallel()
 	clock := newTestClock(time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC))
 	ephemeral := NewEphemeralTokenStore(WithEphemeralClock(clock.Now))
 	prodToken, err := ephemeral.Issue("run-1", "agent-1", "repo-prod", "prod", true, time.Hour)
@@ -323,6 +327,7 @@ func TestEphemeralTokenHandlerAntiEnumeration(t *testing.T) {
 }
 
 func TestEphemeralTokenAppendOnlyDeleteSemantics(t *testing.T) {
+	t.Parallel()
 	repositoryDir := filepath.Join(t.TempDir(), "restic-repository")
 	repository := &Repo{ID: "repo-prod", Name: testRepoName, Type: RepoTypeLocal, Location: repositoryDir}
 
@@ -519,6 +524,10 @@ func TestEphemeralTokenAppendOnlyDeleteSemantics(t *testing.T) {
 }
 
 func TestResticEphemeralTokenIntegration(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping restic integration test in -short mode")
+	}
+	t.Parallel()
 	resticBin, err := exec.LookPath("restic")
 	if err != nil {
 		t.Skip("restic binary not found in PATH; skipping CLI integration test")

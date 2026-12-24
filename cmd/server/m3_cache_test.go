@@ -2,26 +2,23 @@ package main
 
 import (
 	"context"
-	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/haiquand/drey/internal/core"
 	"github.com/haiquand/drey/internal/secret"
 	"github.com/haiquand/drey/internal/store"
+	"github.com/haiquand/drey/internal/store/storetest"
 )
 
 func TestJobStepRunnerFinishLegacyRunInvalidatesSnapshotCache(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	key, err := secret.NewKey([]byte("0123456789abcdef0123456789abcdef"))
 	if err != nil {
 		t.Fatalf("secret.NewKey() error = %v", err)
 	}
-	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "drey.db"), store.WithSecretKey(key))
-	if err != nil {
-		t.Fatalf("store.Open() error = %v", err)
-	}
-	defer st.Close()
+	st := storetest.OpenContext(t, ctx, store.WithSecretKey(key))
 
 	repo, err := st.CreateRepository(ctx, store.CreateRepositoryParams{
 		Name: "cache-job-repo", Type: store.RepoTypeLocal, Location: "/srv/restic/cache-job",
@@ -72,16 +69,13 @@ func TestJobStepRunnerFinishLegacyRunInvalidatesSnapshotCache(t *testing.T) {
 }
 
 func TestGitOpsRepoChangedHandlerInvalidatesSnapshotCacheAfterRepositoryDelete(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	key, err := secret.NewKey([]byte("0123456789abcdef0123456789abcdef"))
 	if err != nil {
 		t.Fatalf("secret.NewKey() error = %v", err)
 	}
-	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "drey.db"), store.WithSecretKey(key))
-	if err != nil {
-		t.Fatalf("store.Open() error = %v", err)
-	}
-	defer st.Close()
+	st := storetest.OpenContext(t, ctx, store.WithSecretKey(key))
 
 	repo, err := st.CreateRepository(ctx, store.CreateRepositoryParams{
 		Name: "gitops-delete-repo", Type: store.RepoTypeLocal, Location: "/srv/restic/gitops-delete",

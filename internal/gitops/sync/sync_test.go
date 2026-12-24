@@ -18,6 +18,7 @@ import (
 	"github.com/haiquand/drey/internal/gitops/sops"
 	"github.com/haiquand/drey/internal/secret"
 	"github.com/haiquand/drey/internal/store"
+	"github.com/haiquand/drey/internal/store/storetest"
 )
 
 func runSyncGit(t *testing.T, dir string, args ...string) string {
@@ -36,9 +37,15 @@ type syncTestRepo struct {
 	work string
 }
 
+func TestMain(m *testing.M) {
+	// All sync unit tests use local bare git repos in t.TempDir(); enabling this
+	// once in TestMain avoids per-test t.Setenv calls so tests can run in parallel.
+	_ = os.Setenv("DREY_GITOPS_ALLOW_LOCAL_REPOS", "true")
+	os.Exit(m.Run())
+}
+
 func newSyncTestRepo(t *testing.T) *syncTestRepo {
 	t.Helper()
-	t.Setenv("DREY_GITOPS_ALLOW_LOCAL_REPOS", "true")
 	root := t.TempDir()
 	bare := filepath.Join(root, "repo.git")
 	work := filepath.Join(root, "work")
@@ -179,11 +186,7 @@ func newSyncEnv(t *testing.T) *syncEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
-	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "drey.db"), store.WithSecretKey(key))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
+	st := storetest.OpenContext(t, ctx, store.WithSecretKey(key))
 	return &syncEnv{
 		t:       t,
 		ctx:     ctx,
@@ -281,6 +284,7 @@ func assertNoSecretsInAudits(t *testing.T, st *store.Store, secrets ...string) {
 }
 
 func TestFullFiveEntityLifecyclePlanApplyNoopUpdateDelete(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	params := defaultFullBundle(t)
 	sha1 := env.gitRepo.commit(t, map[string]string{"bundle.yaml": renderFullBundle(params)})
@@ -574,6 +578,7 @@ func TestFullFiveEntityLifecyclePlanApplyNoopUpdateDelete(t *testing.T) {
 }
 
 func TestGitOpsApplyRejectsLocalRepositoryLocationChange(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	oldLocation := filepath.Join(t.TempDir(), "existing-local-repo")
 	if err := os.MkdirAll(oldLocation, 0o750); err != nil {
@@ -623,6 +628,7 @@ func TestGitOpsApplyRejectsLocalRepositoryLocationChange(t *testing.T) {
 }
 
 func TestManagedByUICollisionAndNonOwnedEntitiesProtected(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	uiRepo, err := env.st.CreateRepository(env.ctx, store.CreateRepositoryParams{
 		Name: "ui-repo", Type: store.RepoTypeLocal, Location: "/tmp/ui-repo",
@@ -712,6 +718,7 @@ func TestManagedByUICollisionAndNonOwnedEntitiesProtected(t *testing.T) {
 }
 
 func TestNonEmptyDirectoryWarningAndConfirmation(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	dir := t.TempDir()
 	sentinel := filepath.Join(dir, "existing.txt")
@@ -786,6 +793,7 @@ func TestNonEmptyDirectoryWarningAndConfirmation(t *testing.T) {
 }
 
 func TestAutoApplyDowngradesDeletesAndHonorsAutoApplyDeletes(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	params := defaultFullBundle(t)
 	sha1 := env.gitRepo.commit(t, map[string]string{"bundle.yaml": renderFullBundle(params)})
@@ -840,6 +848,7 @@ func TestAutoApplyDowngradesDeletesAndHonorsAutoApplyDeletes(t *testing.T) {
 }
 
 func TestExpectedCommitSHAMismatchRejected(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	params := defaultFullBundle(t)
 	sha1 := env.gitRepo.commit(t, map[string]string{"bundle.yaml": renderFullBundle(params)})
@@ -876,6 +885,7 @@ func TestExpectedCommitSHAMismatchRejected(t *testing.T) {
 }
 
 func TestInvalidYAMLAndCrossFileErrorsAbortPlanWithoutTouchingDB(t *testing.T) {
+	t.Parallel()
 	cases := map[string]string{
 		"syntax error": "version: 1\nrepositories: [\n",
 		"cross-file error": "version: 1\n" +
@@ -935,6 +945,7 @@ func TestInvalidYAMLAndCrossFileErrorsAbortPlanWithoutTouchingDB(t *testing.T) {
 }
 
 func TestPlanRejectsScanPathTraversalAndSymlinkEscape(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	params := defaultFullBundle(t)
 	env.gitRepo.commit(t, map[string]string{"bundle.yaml": renderFullBundle(params)})
@@ -969,6 +980,7 @@ func TestPlanRejectsScanPathTraversalAndSymlinkEscape(t *testing.T) {
 }
 
 func TestPlanAndApplyAuditLogsRecordZeroSecrets(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	params := defaultFullBundle(t)
 	params.repoPassword = "audit-repo-password-donotlog"
@@ -1012,6 +1024,7 @@ func TestPlanAndApplyAuditLogsRecordZeroSecrets(t *testing.T) {
 }
 
 func TestRepositoryAttachExistingResticRepo(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	resticDir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(resticDir, "config"), []byte("restic-config"), 0o640); err != nil {
@@ -1051,6 +1064,7 @@ func TestRepositoryAttachExistingResticRepo(t *testing.T) {
 }
 
 func TestDeleteOwnedRepoAndSourceBlockedByForeignManagedBackup(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	params := defaultFullBundle(t)
 	sha1 := env.gitRepo.commit(t, map[string]string{"bundle.yaml": renderFullBundle(params)})
@@ -1115,6 +1129,7 @@ func TestDeleteOwnedRepoAndSourceBlockedByForeignManagedBackup(t *testing.T) {
 }
 
 func TestReqAutoApplyCannotBypassStoredAutoApplyFalse(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	params := defaultFullBundle(t)
 	sha1 := env.gitRepo.commit(t, map[string]string{"bundle.yaml": renderFullBundle(params)})
@@ -1284,6 +1299,7 @@ jobs:
 }
 
 func TestHookHeadersAndBodyTemplateMaskedInFieldDiff(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	repoLocation := filepath.Join(t.TempDir(), "restic-repo")
 	sourcePath := filepath.Join(t.TempDir(), "photos")
@@ -1696,6 +1712,7 @@ backups:
 }
 
 func TestRedactedErrorPreservesSentinelErrors(t *testing.T) {
+	t.Parallel()
 	red := &redactor{}
 	red.add("super-secret-value")
 	sentinels := []error{
@@ -1722,6 +1739,7 @@ func TestRedactedErrorPreservesSentinelErrors(t *testing.T) {
 }
 
 func TestRepositoryDeleteCallbackCarriesRepositoryID(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	const repoName = "delete-callback-repo"
 	location := filepath.Join(t.TempDir(), "restic-repo")
@@ -1867,6 +1885,7 @@ hooks:
 }
 
 func TestConflictCarriesFileLineAndFieldDiff(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	if _, err := env.st.CreateRepository(env.ctx, store.CreateRepositoryParams{
 		Name: "ui-repo", Type: store.RepoTypeLocal, Location: "/tmp/ui-repo",
@@ -1933,6 +1952,7 @@ sources:
 }
 
 func TestGitProviderSecretWorksWhenBoundToSync(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	params := defaultFullBundle(t)
 	env.gitRepo.commit(t, map[string]string{"bundle.yaml": renderFullBundle(params)})
@@ -2014,6 +2034,7 @@ jobs:
 }
 
 func TestSOPSRedactNestedStringMapSecrets(t *testing.T) {
+	t.Parallel()
 	fields := []FieldDiff{{
 		Field: "hooks",
 		New: map[string]any{
@@ -2041,6 +2062,7 @@ func (p *recordingSyncPuller) Sync(_ context.Context, req git.PullRequest) (git.
 }
 
 func TestGitProviderAuthNoneDoesNotUseStoredProviderSecret(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	provider, err := env.st.CreateGitProvider(env.ctx, store.CreateGitProviderParams{
 		Name: "provider-mode-test", ProviderType: store.GitProviderGeneric,

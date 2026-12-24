@@ -140,6 +140,7 @@ func newSyncAPIEnv(t *testing.T, extra ...func(*Config)) (*testEnv, *fakeGitSync
 }
 
 func TestGitSyncCRUDWebhookSecretRotateAndRenameRejection(t *testing.T) {
+	t.Parallel()
 	env, _, cleaner, notifier := newSyncAPIEnv(t)
 	const pat = "ghp_test_sync_pat_secret_1234567890"
 
@@ -284,6 +285,7 @@ func TestGitSyncCRUDWebhookSecretRotateAndRenameRejection(t *testing.T) {
 }
 
 func TestGitSyncPlanApplyAuditsAndPendingState(t *testing.T) {
+	t.Parallel()
 	env, engine, _, _ := newSyncAPIEnv(t)
 	created, err := env.store.CreateGitSync(context.Background(), store.CreateGitSyncParams{
 		Name: "prod", RepoURL: "https://example.com/infra.git",
@@ -404,6 +406,7 @@ func TestGitSyncPlanApplyAuditsAndPendingState(t *testing.T) {
 }
 
 func TestEntityDetachAndGitManagedReadOnlyLock(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ctx := context.Background()
 
@@ -521,6 +524,7 @@ func TestEntityDetachAndGitManagedReadOnlyLock(t *testing.T) {
 }
 
 func TestUnifiedAuditInstrumentationIsSecretFree(t *testing.T) {
+	t.Parallel()
 	runtime := &fakeJobRuntime{}
 	env := newTestEnv(t, func(cfg *Config) { cfg.Jobs = runtime })
 	ctx := context.Background()
@@ -640,6 +644,7 @@ func TestUnifiedAuditInstrumentationIsSecretFree(t *testing.T) {
 }
 
 func TestGitSyncValidationRejectsUnsafeURLAndBranch(t *testing.T) {
+	t.Parallel()
 	env, _, _, _ := newSyncAPIEnv(t)
 
 	invalidCreates := map[string]map[string]any{
@@ -710,6 +715,7 @@ func TestGitSyncValidationRejectsUnsafeURLAndBranch(t *testing.T) {
 }
 
 func TestGitSyncUpdateAuthSecretRules(t *testing.T) {
+	t.Parallel()
 	env, _, _, _ := newSyncAPIEnv(t)
 	rec := env.request(http.MethodPost, "/api/v1/syncs", map[string]any{
 		"name": "auth-rules", "repo_url": "https://example.com/infra.git",
@@ -788,6 +794,7 @@ func TestGitSyncUpdateAuthSecretRules(t *testing.T) {
 }
 
 func TestGitSyncConfigChangeClearsStalePlanState(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	cases := []struct {
 		name    string

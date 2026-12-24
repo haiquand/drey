@@ -14,6 +14,7 @@ import (
 // every affected table populated, applies migration v5 through Open, and checks
 // both the data and the foreign-key semantics.
 func TestMigrationV5RenamesSchemaAndPreservesRows(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "legacy-v4.db")
 

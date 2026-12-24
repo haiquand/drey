@@ -14,6 +14,7 @@ import (
 // wrapper cannot reject valid restic traffic or let through something upstream
 // would misparse.
 func TestPathValidationMatchesUpstreamProtocol(t *testing.T) {
+	t.Parallel()
 	if len(objectTypes) != len(upstreamrepo.ObjectTypes) {
 		t.Fatalf("object type count = %d, want %d (upstream)", len(objectTypes), len(upstreamrepo.ObjectTypes))
 	}
@@ -68,6 +69,7 @@ func TestPathValidationMatchesUpstreamProtocol(t *testing.T) {
 }
 
 func TestLocalRepoHandlerFactoryValidation(t *testing.T) {
+	t.Parallel()
 	factory := LocalRepoHandlerFactory{}
 
 	if _, err := factory.NewRepoHandler(nil, false); err == nil {
@@ -98,6 +100,7 @@ func TestLocalRepoHandlerFactoryValidation(t *testing.T) {
 // on: append-only forbids DELETE with 403, except under locks/ so that
 // `restic unlock` keeps working.
 func TestUpstreamAppendOnlyContract(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	appendOnly, err := upstreamrepo.New(dir, upstreamrepo.Options{AppendOnly: true})
 	if err != nil {

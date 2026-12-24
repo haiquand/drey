@@ -8,6 +8,7 @@ import (
 )
 
 func TestBackupCreateRoundTrip(t *testing.T) {
+	t.Parallel()
 	s := openTestStore(t)
 	ctx := context.Background()
 	repository := createTestRepo(t, s, "backup-repo")
@@ -62,6 +63,7 @@ func TestBackupCreateRoundTrip(t *testing.T) {
 }
 
 func TestBackupDefaults(t *testing.T) {
+	t.Parallel()
 	s := openTestStore(t)
 	ctx := context.Background()
 	repository := createTestRepo(t, s, "backup-defaults")
@@ -91,6 +93,7 @@ func TestBackupDefaults(t *testing.T) {
 }
 
 func TestBackupValidation(t *testing.T) {
+	t.Parallel()
 	s := openTestStore(t)
 	ctx := context.Background()
 	repository := createTestRepo(t, s, "backup-validation")
@@ -130,6 +133,7 @@ func TestBackupValidation(t *testing.T) {
 }
 
 func TestBackupList(t *testing.T) {
+	t.Parallel()
 	s := openTestStore(t)
 	ctx := context.Background()
 	alpha := createTestRepo(t, s, "backup-list-alpha")
@@ -162,6 +166,7 @@ func TestBackupList(t *testing.T) {
 }
 
 func TestBackupUpdate(t *testing.T) {
+	t.Parallel()
 	frozen := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
 	clock := frozen
 	s := openTestStore(t, WithClock(func() time.Time { return clock }))
@@ -228,6 +233,7 @@ func TestBackupUpdate(t *testing.T) {
 }
 
 func TestBackupDeletePreservesRuns(t *testing.T) {
+	t.Parallel()
 	s := openTestStore(t)
 	ctx := context.Background()
 	repository := createTestRepo(t, s, "backup-delete")
@@ -293,6 +299,7 @@ func backupNames(backups []Backup) []string {
 }
 
 func TestFinishRunSummarySizeGateAndStartedAtGuard(t *testing.T) {
+	t.Parallel()
 	s := openTestStore(t)
 	ctx := context.Background()
 	repo := createTestRepo(t, s, "summary-guard-repo")

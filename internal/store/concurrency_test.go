@@ -13,6 +13,7 @@ import (
 // several goroutines write while others read, and no operation may fail with a
 // database lock error (the writer waits instead of returning SQLITE_BUSY).
 func TestConcurrentReadsAndWrites(t *testing.T) {
+	t.Parallel()
 	s := openTestStore(t)
 	ctx := context.Background()
 	repository := createTestRepo(t, s, "concurrent")
@@ -231,6 +232,7 @@ func TestConcurrentReadsAndWrites(t *testing.T) {
 // loser of the race finds the migration applied and becomes a no-op, and the
 // SQLITE_BUSY retry in Open absorbs the lock contention.
 func TestConcurrentOpenMigratesOnce(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	path := testDBPath(t)
 
@@ -280,6 +282,7 @@ func TestConcurrentOpenMigratesOnce(t *testing.T) {
 // and revoked. Verification must never return a plaintext-derived partial
 // result: it either succeeds or fails with the documented sentinel.
 func TestConcurrentTokenVerification(t *testing.T) {
+	t.Parallel()
 	s := openTestStore(t)
 	ctx := context.Background()
 	repository := createTestRepo(t, s, "concurrent-token")
@@ -352,6 +355,7 @@ func isTokenSentinel(err error) bool {
 // commit a successful delete that silently removes a concurrently created
 // backup.
 func TestConcurrentDeleteRepositoryAndCreateBackupNeverCascades(t *testing.T) {
+	t.Parallel()
 	s := openTestStore(t)
 	ctx := context.Background()
 	const iterations = 80
@@ -436,6 +440,7 @@ func TestConcurrentDeleteRepositoryAndCreateBackupNeverCascades(t *testing.T) {
 // the concurrent backup and return ErrConflict naming it, or win first so the
 // insert fails; it must never delete while leaving a dangling/unbound backup.
 func TestConcurrentDeleteSourceAndCreateBackupNeverCascades(t *testing.T) {
+	t.Parallel()
 	s := openTestStore(t)
 	ctx := context.Background()
 	repo := createTestRepo(t, s, "race-source-delete-repo")

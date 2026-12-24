@@ -17,6 +17,7 @@ import (
 )
 
 func TestStateRunsLast24hAndNextScheduledRun(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
 	env := newTestEnvWithStore(t, newTestStoreWithClock(t, func() time.Time { return now }))
 	ctx := context.Background()
@@ -110,6 +111,7 @@ func (f fakeNextBackupProvider) NextBackupRun() (scheduler.NextBackupRun, bool) 
 }
 
 func TestStateNextScheduledRunUsesSchedulerProvider(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
 	next := now.Add(90 * time.Minute)
 	provider := fakeNextBackupProvider{next: scheduler.NextBackupRun{
@@ -130,6 +132,7 @@ func TestStateNextScheduledRunUsesSchedulerProvider(t *testing.T) {
 }
 
 func TestActivityRunsAPIContractFiltersAndPagination(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ctx := context.Background()
 	repo := env.createRepositoryViaStore("activity-api-repo", "/srv/restic/activity-api", "pw")
@@ -251,6 +254,7 @@ func TestActivityRunsAPIContractFiltersAndPagination(t *testing.T) {
 }
 
 func TestActivityRunsCancelableForLocalAndRemoteRuns(t *testing.T) {
+	t.Parallel()
 	// Local running run is cancelable through the server's cancel registry.
 	env := newTestEnv(t)
 	repo := env.createRepositoryViaStore("activity-cancel-repo", "/srv/restic/activity-cancel", "pw")
@@ -330,6 +334,7 @@ func TestActivityRunsCancelableForLocalAndRemoteRuns(t *testing.T) {
 }
 
 func TestAuditsOffsetAndTotal(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ctx := context.Background()
 	for i := range 5 {
@@ -374,6 +379,7 @@ func TestAuditsOffsetAndTotal(t *testing.T) {
 }
 
 func TestAgentDetailBoundResourcesAndDeleteConflict(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	repo := env.createRepositoryViaStore("agent-detail-repo", "/srv/restic/agent-detail", "pw")
 	agentRec := env.request(http.MethodPost, "/api/v1/agents", map[string]any{"name": "detail-agent"})
@@ -433,6 +439,7 @@ func TestAgentDetailBoundResourcesAndDeleteConflict(t *testing.T) {
 }
 
 func TestAgentDetailBoundSourcesMissingPathsOmittedWhenAllExist(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	repo := env.createRepositoryViaStore("agent-missing-repo", "/srv/restic/agent-missing", "pw")
 	agentRec := env.request(http.MethodPost, "/api/v1/agents", map[string]any{"name": "missing-agent"})
@@ -463,6 +470,7 @@ func TestAgentDetailBoundSourcesMissingPathsOmittedWhenAllExist(t *testing.T) {
 }
 
 func TestRunParentJobRunAPI(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ctx := context.Background()
 	repo := env.createRepositoryViaStore("parent-api-repo", "/srv/restic/parent-api", "pw")
@@ -535,6 +543,7 @@ func TestRunParentJobRunAPI(t *testing.T) {
 }
 
 func TestAgentGrantFullRejectedAndOpenAPIHasNoFullEnum(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	repo := env.createRepositoryViaStore("grant-full-repo", "/srv/restic/grant-full", "pw")
 	agentRec := env.request(http.MethodPost, "/api/v1/agents", map[string]any{"name": "grant-full-agent"})
@@ -552,6 +561,7 @@ func TestAgentGrantFullRejectedAndOpenAPIHasNoFullEnum(t *testing.T) {
 }
 
 func TestActivityAndStateDoNotDoubleCountRunningLinkedJobStepRun(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
 	env := newTestEnvWithStore(t, newTestStoreWithClock(t, func() time.Time { return now }))
 	ctx := context.Background()

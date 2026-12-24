@@ -11,6 +11,7 @@ import (
 )
 
 func TestSourceCRUD(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 
 	created := env.request(http.MethodPost, "/api/v1/sources", map[string]any{
@@ -82,6 +83,7 @@ func TestSourceCRUD(t *testing.T) {
 }
 
 func TestSourceValidation(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 
 	if got := env.request(http.MethodPost, "/api/v1/sources", map[string]any{
@@ -134,6 +136,7 @@ func TestSourceValidation(t *testing.T) {
 }
 
 func TestSourceUpdateCrossFieldInvariants(t *testing.T) {
+	t.Parallel()
 	type sourceFields struct {
 		name      string
 		paths     []string
@@ -235,6 +238,7 @@ func TestSourceUpdateCrossFieldInvariants(t *testing.T) {
 }
 
 func TestSourceDeleteConflictsWhenReferencedByBackup(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	repository := env.createRepositoryViaStore("source-delete-ref", "/srv/restic/source-ref", "p")
 
@@ -273,6 +277,7 @@ func TestSourceDeleteConflictsWhenReferencedByBackup(t *testing.T) {
 }
 
 func TestBackupSupportsSourceIDAndLegacyFallback(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	repository := env.createRepositoryViaStore("backup-source-repo", "/srv/restic/bs", "p")
 
@@ -346,6 +351,7 @@ func TestBackupSupportsSourceIDAndLegacyFallback(t *testing.T) {
 }
 
 func TestUpdateBackupRejectsManualSourcesForBoundBackup(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	repository := env.createRepositoryViaStore("bound-patch-repo", "/srv/restic/bp", "p")
 

@@ -10,6 +10,7 @@ import (
 )
 
 func TestBackupCRUD(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	repository := env.createRepositoryViaStore("backup-repo", "/srv/restic/backup", "p")
 
@@ -75,6 +76,7 @@ func TestBackupCRUD(t *testing.T) {
 }
 
 func TestBackupValidation(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	repository := env.createRepositoryViaStore("backup-validation", "/srv/restic/pv", "p")
 	env.createBackupViaStore("taken", repository)
@@ -112,6 +114,7 @@ func TestBackupValidation(t *testing.T) {
 }
 
 func TestBackupUpdateCrossFieldInvariants(t *testing.T) {
+	t.Parallel()
 	type backupFixture struct {
 		repositoryID string
 		sourceA      sourceResponse
@@ -273,6 +276,7 @@ func TestBackupUpdateCrossFieldInvariants(t *testing.T) {
 }
 
 func TestSnapshotsEndpoint(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	const password = "snapshot-password"
 	repository := env.createRepositoryViaStore("snapshots", "/srv/restic/snapshots", password)
@@ -311,6 +315,7 @@ func TestSnapshotsEndpoint(t *testing.T) {
 }
 
 func TestSnapshotsEndpointSortsNewestFirstAndMarksLatest(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	repository := env.createRepositoryViaStore("snapshots-sorted", "/srv/restic/sorted", "p")
 	env.restic.snapshotsOut = &core.SnapshotsResult{

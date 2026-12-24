@@ -12,6 +12,7 @@ import (
 )
 
 func TestTokenCreateAndVerify(t *testing.T) {
+	t.Parallel()
 	s := openTestStore(t)
 	ctx := context.Background()
 	repository := createTestRepo(t, s, "token-create")
@@ -76,6 +77,7 @@ func TestTokenCreateAndVerify(t *testing.T) {
 }
 
 func TestTokenVerifyRejectsUnknown(t *testing.T) {
+	t.Parallel()
 	s := openTestStore(t)
 	ctx := context.Background()
 	repository := createTestRepo(t, s, "token-unknown")
@@ -93,6 +95,7 @@ func TestTokenVerifyRejectsUnknown(t *testing.T) {
 }
 
 func TestTokenCreateValidation(t *testing.T) {
+	t.Parallel()
 	s := openTestStore(t)
 	ctx := context.Background()
 	repository := createTestRepo(t, s, "token-validation")
@@ -109,6 +112,7 @@ func TestTokenCreateValidation(t *testing.T) {
 }
 
 func TestTokenNameUniquePerRepo(t *testing.T) {
+	t.Parallel()
 	s := openTestStore(t)
 	ctx := context.Background()
 	first := createTestRepo(t, s, "token-unique-a")
@@ -126,6 +130,7 @@ func TestTokenNameUniquePerRepo(t *testing.T) {
 }
 
 func TestTokenListMasksSecrets(t *testing.T) {
+	t.Parallel()
 	s := openTestStore(t)
 	ctx := context.Background()
 	repository := createTestRepo(t, s, "token-list")
@@ -176,6 +181,7 @@ func TestTokenListMasksSecrets(t *testing.T) {
 }
 
 func TestTokenRotate(t *testing.T) {
+	t.Parallel()
 	s := openTestStore(t)
 	ctx := context.Background()
 	repository := createTestRepo(t, s, "token-rotate")
@@ -217,6 +223,7 @@ func TestTokenRotate(t *testing.T) {
 }
 
 func TestTokenRevoke(t *testing.T) {
+	t.Parallel()
 	s := openTestStore(t)
 	ctx := context.Background()
 	repository := createTestRepo(t, s, "token-revoke")
@@ -255,6 +262,7 @@ func TestTokenRevoke(t *testing.T) {
 }
 
 func TestTokenCascadeOnRepositoryDelete(t *testing.T) {
+	t.Parallel()
 	s := openTestStore(t)
 	ctx := context.Background()
 	repository := createTestRepo(t, s, "token-cascade")
@@ -274,6 +282,7 @@ func TestTokenCascadeOnRepositoryDelete(t *testing.T) {
 }
 
 func TestWave1AImplRepoTouchLastUsedThrottle(t *testing.T) {
+	t.Parallel()
 	s := openTestStore(t)
 	ctx := context.Background()
 	repository := createTestRepo(t, s, "token-touch")
@@ -331,6 +340,7 @@ func TestWave1AImplRepoTouchLastUsedThrottle(t *testing.T) {
 }
 
 func TestWave1AImplRepoTokenMaskedLegacyAndNewScheme(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		prefix string
 		want   string
@@ -347,6 +357,7 @@ func TestWave1AImplRepoTokenMaskedLegacyAndNewScheme(t *testing.T) {
 }
 
 func TestWave1AImplSourceDeleteConflictListsBackupNames(t *testing.T) {
+	t.Parallel()
 	s := openTestStore(t)
 	ctx := context.Background()
 	repository := createTestRepo(t, s, "source-named")
@@ -371,6 +382,7 @@ func TestWave1AImplSourceDeleteConflictListsBackupNames(t *testing.T) {
 }
 
 func TestWave1AImplListSnapshotRunsFiltersAndOrders(t *testing.T) {
+	t.Parallel()
 	s := openTestStore(t)
 	ctx := context.Background()
 	repo := createTestRepo(t, s, "snapshot-runs")

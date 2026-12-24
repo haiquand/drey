@@ -3,6 +3,7 @@ package main
 import "testing"
 
 func TestLoadConfigPublicURL(t *testing.T) {
+	t.Parallel()
 	cfg, err := loadConfig(nil, envMap(map[string]string{"DREY_PUBLIC_URL": "https://drey.example.com/"}))
 	if err != nil {
 		t.Fatalf("loadConfig(env public url) error = %v", err)

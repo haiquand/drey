@@ -18,6 +18,7 @@ import (
 )
 
 func TestBackupSummaryColumnsUpdatedAtomicallyAndExposedWithoutRestic(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ctx := context.Background()
 	repo := env.createRepositoryViaStore("summary-repo", "/srv/restic/summary", "pw")
@@ -87,6 +88,7 @@ func TestBackupSummaryColumnsUpdatedAtomicallyAndExposedWithoutRestic(t *testing
 }
 
 func TestGlobalPauseCoversUIScheduledBackupsAndJobs(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ctx := context.Background()
 	repo := env.createRepositoryViaStore("pause-jobs-repo", "/srv/restic/pause-jobs", "pw")
@@ -133,6 +135,7 @@ func TestGlobalPauseCoversUIScheduledBackupsAndJobs(t *testing.T) {
 }
 
 func TestManualOnlyBackupYAMLExportOmitsOn(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ctx := context.Background()
 	repo := env.createRepositoryViaStore("manual-yaml-repo", "/srv/restic/manual-yaml", "pw")
@@ -161,6 +164,7 @@ func TestManualOnlyBackupYAMLExportOmitsOn(t *testing.T) {
 }
 
 func TestUpdateRepositoryPasswordRotatesResticKeyAndSyncsDB(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	const oldPassword = "old-repository-secret"
 	const newPassword = "new-repository-secret"
@@ -193,6 +197,7 @@ func TestUpdateRepositoryPasswordRotatesResticKeyAndSyncsDB(t *testing.T) {
 }
 
 func TestUpdateRepositoryPasswordFailureLeavesDatabaseUnchanged(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	const oldPassword = "old-repository-secret"
 	const newPassword = "new-repository-secret"
@@ -224,6 +229,7 @@ func TestUpdateRepositoryPasswordFailureLeavesDatabaseUnchanged(t *testing.T) {
 }
 
 func TestGitProviderCRUDAndSyncBinding(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ctx := context.Background()
 	create := env.request(http.MethodPost, "/api/v1/git-providers", map[string]any{
@@ -335,6 +341,7 @@ func (c *notificationCapture) wait(t *testing.T, want int) []capturedNotificatio
 }
 
 func TestGlobalNotificationSettingsAPIAndDispatch(t *testing.T) {
+	t.Parallel()
 	capture := &notificationCapture{}
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		capture.add(r)
@@ -472,6 +479,7 @@ func TestGlobalNotificationSettingsAPIAndDispatch(t *testing.T) {
 }
 
 func TestNotificationDispatchFailureDoesNotAffectRunOutcome(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t, func(cfg *Config) {
 		cfg.HookAllowedHosts = hooks.AllowedHostsLoopback
 	})
@@ -502,6 +510,7 @@ func TestNotificationDispatchFailureDoesNotAffectRunOutcome(t *testing.T) {
 }
 
 func TestJobInlineHookYAMLImportRenderRoundTrip(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	repo := env.createRepositoryViaStore("inline-job-repo", "/srv/restic/inline-job", "pw")
 	env.createBackupViaStore("inline-job-backup", repo, t.TempDir())
@@ -573,6 +582,7 @@ steps:
 }
 
 func TestRunLogCleanupRequiresSuccessfulDirectSnapshots(t *testing.T) {
+	t.Parallel()
 	clock := time.Date(2026, 10, 1, 10, 0, 0, 0, time.UTC)
 	env := newTestEnvWithStore(t, newTestStoreWithClock(t, func() time.Time { return clock }))
 	ctx := context.Background()
@@ -743,6 +753,7 @@ steps:
 }
 
 func TestNotificationSettingsPUTValidatesHookConfig(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	put := env.request(http.MethodPut, "/api/v1/settings/notifications", map[string]any{
 		"enabled": true, "url": "ftp://example.com/hook",
@@ -771,6 +782,7 @@ func TestNotificationSettingsPUTValidatesHookConfig(t *testing.T) {
 }
 
 func TestUpdateRepositoryPasswordStoreFailureRollsBackKeyWithDetachedContext(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	const oldPassword = "old-rollback-secret"
 	const newPassword = "new-rollback-secret"
@@ -804,6 +816,7 @@ func TestUpdateRepositoryPasswordStoreFailureRollsBackKeyWithDetachedContext(t *
 }
 
 func TestGitProviderBoundSyncValidatesEffectiveAuthHTTPS(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	createProvider := env.request(http.MethodPost, "/api/v1/git-providers", map[string]any{
 		"name": "token-provider", "provider_type": "generic", "base_url": "https://example.com",

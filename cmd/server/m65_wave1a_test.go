@@ -13,6 +13,7 @@ import (
 )
 
 func TestJobStepRunnerLinksLegacyRunBeforeStepCompletes(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := newGuardTestStore(t)
 	for _, action := range []job.Action{job.ActionBackup, job.ActionCheck, job.ActionForget} {
@@ -77,6 +78,7 @@ func TestJobStepRunnerLinksLegacyRunBeforeStepCompletes(t *testing.T) {
 }
 
 func TestRemoteJobStepLinksLegacyRunBeforeDispatchCompletes(t *testing.T) {
+	t.Parallel()
 	env := newRemoteJobLogEnv(t)
 	dispatch := env.startJobAndReadDispatch()
 

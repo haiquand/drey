@@ -12,6 +12,7 @@ import (
 )
 
 func TestHookCRUDAndSecretLifecycle(t *testing.T) {
+	t.Parallel()
 	s := openTestStore(t)
 	ctx := context.Background()
 	const plaintext = "hook-signing-secret-value"
@@ -127,6 +128,7 @@ func TestHookCRUDAndSecretLifecycle(t *testing.T) {
 }
 
 func TestHookSecretIsBoundToRowAndTamperResistant(t *testing.T) {
+	t.Parallel()
 	s := openTestStore(t)
 	ctx := context.Background()
 	first := createTestHook(t, s, "first", []byte("first-secret"))
@@ -161,6 +163,7 @@ func TestHookSecretIsBoundToRowAndTamperResistant(t *testing.T) {
 }
 
 func TestHookRequiresSecretKeyOnlyWhenSealing(t *testing.T) {
+	t.Parallel()
 	s, err := Open(context.Background(), testDBPath(t))
 	if err != nil {
 		t.Fatalf("Open() error = %v", err)

@@ -17,6 +17,7 @@ import (
 )
 
 func TestStartBackupCompletes(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	repository := env.createRepositoryViaStore("run-complete", "/srv/restic/run", "run-password")
 	firstSource, secondSource := t.TempDir(), t.TempDir()
@@ -92,6 +93,7 @@ func TestStartBackupCompletes(t *testing.T) {
 }
 
 func TestStartBackupWarningsExitCode3(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	repository := env.createRepositoryViaStore("run-warn", "/srv/restic/warn", "p")
 	backup := env.createBackupViaStore("run-warn-backup", repository, t.TempDir())
@@ -126,6 +128,7 @@ func TestStartBackupWarningsExitCode3(t *testing.T) {
 }
 
 func TestStartBackupFailureIsSanitized(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	const password = "run-failure-password"
 	repository := env.createRepositoryViaStore("run-fail", "/srv/restic/fail", password)
@@ -167,6 +170,7 @@ func TestStartBackupFailureIsSanitized(t *testing.T) {
 }
 
 func TestCancelRun(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	repository := env.createRepositoryViaStore("run-cancel", "/srv/restic/cancel", "p")
 	backup := env.createBackupViaStore("run-cancel-backup", repository, t.TempDir())
@@ -215,6 +219,7 @@ func TestCancelRun(t *testing.T) {
 }
 
 func TestCancelRunConflicts(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	repository := env.createRepositoryViaStore("run-conflict", "/srv/restic/conflict", "p")
 
@@ -249,6 +254,7 @@ func TestCancelRunConflicts(t *testing.T) {
 }
 
 func TestStartBackupValidation(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	repository := env.createRepositoryViaStore("run-validation", "/srv/restic/rv", "p")
 	emptyBackup, err := env.store.CreateBackup(t.Context(), store.CreateBackupParams{Name: "empty-backup", RepoID: repository.ID})
@@ -269,6 +275,7 @@ func TestStartBackupValidation(t *testing.T) {
 }
 
 func TestStartBackupAfterShutdown(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	repository := env.createRepositoryViaStore("run-shutdown", "/srv/restic/shutdown", "p")
 	backup := env.createBackupViaStore("run-shutdown-backup", repository, t.TempDir())
@@ -280,6 +287,7 @@ func TestStartBackupAfterShutdown(t *testing.T) {
 }
 
 func TestListRuns(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	first := env.createRepositoryViaStore("run-list-a", "/srv/restic/la", "p")
 	second := env.createRepositoryViaStore("run-list-b", "/srv/restic/lb", "p")
@@ -356,6 +364,7 @@ func TestListRuns(t *testing.T) {
 }
 
 func TestGetRunNotFound(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	if got := env.request(http.MethodGet, "/api/v1/runs/missing", nil).Code; got != http.StatusNotFound {
 		t.Fatalf("status = %d, want 404", got)
@@ -363,6 +372,7 @@ func TestGetRunNotFound(t *testing.T) {
 }
 
 func TestConcurrentStartBackupAndClose(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	repository := env.createRepositoryViaStore("run-close-race", "/srv/restic/close-race", "p")
 	backup := env.createBackupViaStore("run-close-race-backup", repository, t.TempDir())
@@ -442,6 +452,7 @@ func TestConcurrentStartBackupAndClose(t *testing.T) {
 }
 
 func TestBackupPanicDoesNotLeakPasswordToLogs(t *testing.T) {
+	t.Parallel()
 	logs := &syncBuffer{}
 	env := newTestEnv(t, func(cfg *Config) {
 		cfg.Logger = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
@@ -479,6 +490,7 @@ func TestBackupPanicDoesNotLeakPasswordToLogs(t *testing.T) {
 }
 
 func TestStartBackupRejectsInvalidStoredBackup(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	repository := env.createRepositoryViaStore("run-invalid-backup", "/srv/restic/invalid-backup", "p")
 

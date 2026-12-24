@@ -7,6 +7,7 @@ import (
 )
 
 func TestSourceCRUDRoundTrip(t *testing.T) {
+	t.Parallel()
 	s := openTestStore(t)
 	ctx := context.Background()
 
@@ -96,6 +97,7 @@ func TestSourceCRUDRoundTrip(t *testing.T) {
 }
 
 func TestSourceValidationAndConflicts(t *testing.T) {
+	t.Parallel()
 	s := openTestStore(t)
 	ctx := context.Background()
 	valid := CreateSourceParams{Name: "unique", Paths: []string{"/data"}}
@@ -139,6 +141,7 @@ func TestSourceValidationAndConflicts(t *testing.T) {
 }
 
 func TestSourceDeleteConflictWhenReferencedByBackup(t *testing.T) {
+	t.Parallel()
 	s := openTestStore(t)
 	ctx := context.Background()
 	repository := createTestRepo(t, s, "source-ref-repo")
@@ -196,6 +199,7 @@ func TestSourceDeleteConflictWhenReferencedByBackup(t *testing.T) {
 }
 
 func TestBackupRejectsUnknownSource(t *testing.T) {
+	t.Parallel()
 	s := openTestStore(t)
 	ctx := context.Background()
 	repository := createTestRepo(t, s, "source-unknown-repo")

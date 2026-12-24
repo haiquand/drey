@@ -9,6 +9,7 @@ import (
 )
 
 func TestRunLast24hStatsTopLevelOnly(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
 	s := openTestStore(t, WithClock(func() time.Time { return now }))
 	ctx := context.Background()
@@ -95,6 +96,7 @@ func TestRunLast24hStatsTopLevelOnly(t *testing.T) {
 }
 
 func TestActivityRunsTopLevelMergeAndFilters(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
 	s := openTestStore(t, WithClock(func() time.Time { return now }))
 	ctx := context.Background()
@@ -232,6 +234,7 @@ func TestActivityRunsTopLevelMergeAndFilters(t *testing.T) {
 }
 
 func TestRunParentJobRun(t *testing.T) {
+	t.Parallel()
 	s := openTestStore(t)
 	ctx := context.Background()
 	repo := createTestRepo(t, s, "parent-repo")
@@ -272,6 +275,7 @@ func TestRunParentJobRun(t *testing.T) {
 }
 
 func TestAgentBoundResourcesAndTransactionalDelete(t *testing.T) {
+	t.Parallel()
 	s := openTestStore(t)
 	ctx := context.Background()
 	repo := createTestRepo(t, s, "bound-repo")
@@ -316,6 +320,7 @@ func TestAgentBoundResourcesAndTransactionalDelete(t *testing.T) {
 }
 
 func TestCleanupRunLogsNonSnapshotMaxAgeFallback(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
 	s := openTestStore(t, WithClock(func() time.Time { return now }))
 	ctx := context.Background()
@@ -382,6 +387,7 @@ func TestCleanupRunLogsNonSnapshotMaxAgeFallback(t *testing.T) {
 }
 
 func TestCleanupRunLogsRestoreWithSnapshotUsesThirtyDayFallback(t *testing.T) {
+	t.Parallel()
 	clock := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
 	s := openTestStore(t, WithClock(func() time.Time { return clock }))
 	ctx := context.Background()

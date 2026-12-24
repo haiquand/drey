@@ -25,6 +25,7 @@ import (
 	"github.com/haiquand/drey/internal/restserver"
 	"github.com/haiquand/drey/internal/secret"
 	"github.com/haiquand/drey/internal/store"
+	"github.com/haiquand/drey/internal/store/storetest"
 )
 
 type remoteJobLogBuffer struct {
@@ -66,11 +67,7 @@ func newRemoteJobLogEnv(t *testing.T) *remoteJobLogEnv {
 	if err != nil {
 		t.Fatalf("secret.NewKey() error = %v", err)
 	}
-	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "drey.db"), store.WithSecretKey(key))
-	if err != nil {
-		t.Fatalf("store.Open() error = %v", err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
+	st := storetest.OpenContext(t, ctx, store.WithSecretKey(key))
 
 	const password = "remote-job-log-repo-password"
 	repo, err := st.CreateRepository(ctx, store.CreateRepositoryParams{
@@ -304,6 +301,7 @@ func (e *remoteJobLogEnv) runLogForJobStep(run *store.JobRun) (runID string, bod
 }
 
 func TestRemoteJobStepPersistsRunLogSecretFreeAndWarns(t *testing.T) {
+	t.Parallel()
 	env := newRemoteJobLogEnv(t)
 	dispatch := env.startJobAndReadDispatch()
 
@@ -347,6 +345,7 @@ func TestRemoteJobStepPersistsRunLogSecretFreeAndWarns(t *testing.T) {
 }
 
 func TestRemoteJobStepRunLogFallsBackToSanitizedError(t *testing.T) {
+	t.Parallel()
 	env := newRemoteJobLogEnv(t)
 	dispatch := env.startJobAndReadDispatch()
 
@@ -385,6 +384,7 @@ func installRemoteJobRunLogFailure(t *testing.T, st *store.Store) {
 }
 
 func TestRemoteJobStepFailsWhenRunLogPersistenceFails(t *testing.T) {
+	t.Parallel()
 	env := newRemoteJobLogEnv(t)
 	dispatch := env.startJobAndReadDispatch()
 	installRemoteJobRunLogFailure(t, env.st)

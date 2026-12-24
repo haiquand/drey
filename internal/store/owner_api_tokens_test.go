@@ -12,6 +12,7 @@ import (
 )
 
 func TestOwnerAPITokenCreateVerifyListAndRevoke(t *testing.T) {
+	t.Parallel()
 	frozen := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 	s := openTestStore(t, WithClock(func() time.Time { return frozen }))
 	ctx := context.Background()
@@ -93,6 +94,7 @@ func TestOwnerAPITokenCreateVerifyListAndRevoke(t *testing.T) {
 }
 
 func TestOwnerAPITokenNameUniqueAndValidation(t *testing.T) {
+	t.Parallel()
 	s := openTestStore(t)
 	ctx := context.Background()
 	if _, _, err := s.CreateOwnerAPIToken(ctx, " "); !errors.Is(err, ErrInvalid) {
@@ -107,6 +109,7 @@ func TestOwnerAPITokenNameUniqueAndValidation(t *testing.T) {
 }
 
 func TestUpdateOwnerPasswordRevokesAllSessions(t *testing.T) {
+	t.Parallel()
 	s := openTestStore(t)
 	ctx := context.Background()
 	if _, err := s.CreateOwnerAccount(ctx, CreateOwnerAccountParams{Username: "owner", PasswordHash: "old-hash"}); err != nil {
@@ -133,6 +136,7 @@ func TestUpdateOwnerPasswordRevokesAllSessions(t *testing.T) {
 }
 
 func TestVerifyOwnerAPITokenRejectsLegacyPreOwnerToken(t *testing.T) {
+	t.Parallel()
 	clock := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 	s := openTestStore(t, WithClock(func() time.Time { return clock }))
 	ctx := context.Background()

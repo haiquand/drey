@@ -15,6 +15,7 @@ import (
 )
 
 func TestWave1AImplListAllSnapshotsAggregationAndFilters(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ctx := context.Background()
 	repoA := env.createRepositoryViaStore("snap-list-a", "/srv/restic/snap-a", "pass-a")
@@ -162,6 +163,7 @@ func TestWave1AImplListAllSnapshotsAggregationAndFilters(t *testing.T) {
 }
 
 func TestWave1AImplListAllSnapshotsOfflineIsolationAndPanic(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	const repoBPassword = "offline-repo-secret"
 	repoA := env.createRepositoryViaStore("snap-online", "/srv/restic/online", "pass-a")
@@ -217,6 +219,7 @@ func TestWave1AImplListAllSnapshotsOfflineIsolationAndPanic(t *testing.T) {
 }
 
 func TestWave1AImplCheckRepositorySuccessLogStatusAndAudit(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ctx := context.Background()
 	const (
@@ -281,6 +284,7 @@ func TestWave1AImplCheckRepositorySuccessLogStatusAndAudit(t *testing.T) {
 }
 
 func TestWave1AImplCheckRepositorySubsetValidationAndFailures(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ctx := context.Background()
 	repository := env.createRepositoryViaStore("check-validation", "/srv/restic/check-val", "check-password")
@@ -388,6 +392,7 @@ func TestWave1AImplCheckRepositorySubsetValidationAndFailures(t *testing.T) {
 }
 
 func TestWave1AImplPassiveRepositoryStatusAndSilentRefresh(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ctx := context.Background()
 	const password = "passive-secret-password"
@@ -448,6 +453,7 @@ func TestWave1AImplPassiveRepositoryStatusAndSilentRefresh(t *testing.T) {
 }
 
 func TestWave1AImplSnapshotRefreshRecoversPanicsAndStopsOnClose(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ctx := context.Background()
 	repoGood := env.createRepositoryViaStore("refresh-good", "/srv/restic/good", "p")
@@ -504,6 +510,7 @@ func TestWave1AImplSnapshotRefreshRecoversPanicsAndStopsOnClose(t *testing.T) {
 }
 
 func TestWave1AImplCanceledOperationsPreserveRepositoryHealth(t *testing.T) {
+	t.Parallel()
 	seedHealthy := func(t *testing.T, env *testEnv, repoID string) time.Time {
 		t.Helper()
 		ctx := context.Background()

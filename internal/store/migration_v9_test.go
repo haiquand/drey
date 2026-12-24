@@ -58,6 +58,7 @@ func buildV8Database(t *testing.T) (*sql.DB, string) {
 }
 
 func TestMigrationV9CreatesOwnerSettingsAndRunLogs(t *testing.T) {
+	t.Parallel()
 	raw, path := buildV8Database(t)
 	if err := raw.Close(); err != nil {
 		t.Fatalf("close v8 database error = %v", err)
@@ -117,6 +118,7 @@ func TestMigrationV9CreatesOwnerSettingsAndRunLogs(t *testing.T) {
 }
 
 func TestMigrationV9IsIdempotent(t *testing.T) {
+	t.Parallel()
 	raw, _ := buildV8Database(t)
 	defer raw.Close()
 	ctx := context.Background()

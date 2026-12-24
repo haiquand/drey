@@ -20,6 +20,7 @@ import (
 )
 
 func TestPlanDescriptionAndAggregatedYAMLStaySecretFree(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	params := defaultFullBundle(t)
 	bundle := strings.Replace(renderFullBundle(params), "version: 1\n", "version: 1\ndescription: Production stack overview\n", 1)
@@ -117,6 +118,7 @@ func TestEngineUsesStoredSopsAgeKeyAndSafeMissingKeyError(t *testing.T) {
 }
 
 func TestApplyLockRejectsConcurrentApplyAndQueuesWebhooks(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	params := defaultFullBundle(t)
 	env.gitRepo.commit(t, map[string]string{"bundle.yaml": renderFullBundle(params)})
@@ -196,6 +198,7 @@ func TestApplyLockRejectsConcurrentApplyAndQueuesWebhooks(t *testing.T) {
 }
 
 func TestAggregatedYAMLAndLastPlanSanitizeInlineHTTPURLs(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	const (
 		hookToken = "inline-hook-path-token-2026"
@@ -269,6 +272,7 @@ func (p *scriptedBlockingPuller) Sync(ctx context.Context, req git.PullRequest) 
 }
 
 func TestPlanDoesNotMarkApplyingOrQueueWebhooks(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	params := defaultFullBundle(t)
 	env.gitRepo.commit(t, map[string]string{"bundle.yaml": renderFullBundle(params)})
@@ -309,6 +313,7 @@ func TestPlanDoesNotMarkApplyingOrQueueWebhooks(t *testing.T) {
 }
 
 func TestQueuedRefreshCoalescesRacingWebhookAndConcurrentPlan(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	params := defaultFullBundle(t)
 	env.gitRepo.commit(t, map[string]string{"bundle.yaml": renderFullBundle(params)})
@@ -418,6 +423,7 @@ func TestQueuedRefreshCoalescesRacingWebhookAndConcurrentPlan(t *testing.T) {
 }
 
 func TestQueuedRefreshWorkerStopsOnEngineClose(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	params := defaultFullBundle(t)
 	env.gitRepo.commit(t, map[string]string{"bundle.yaml": renderFullBundle(params)})
@@ -486,6 +492,7 @@ func TestQueuedRefreshWorkerStopsOnEngineClose(t *testing.T) {
 }
 
 func TestPlanSanitizesDeclarativeHookURLTokens(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	const token = "declarative-hook-url-token-2026"
 	bundle := fmt.Sprintf(`version: 1
@@ -564,6 +571,7 @@ func (p *afterPullBlockingPuller) Sync(ctx context.Context, req git.PullRequest)
 }
 
 func TestQueuedWebhookAfterRefreshPullTriggersFollowUpRefresh(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	params := defaultFullBundle(t)
 	commit1 := env.gitRepo.commit(t, map[string]string{"bundle.yaml": renderFullBundle(params)})
@@ -637,6 +645,7 @@ func TestQueuedWebhookAfterRefreshPullTriggersFollowUpRefresh(t *testing.T) {
 }
 
 func TestQueuedWebhookAfterRefreshPullTriggersFollowUpApply(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	params := defaultFullBundle(t)
 	env.gitRepo.commit(t, map[string]string{"bundle.yaml": renderFullBundle(params)})

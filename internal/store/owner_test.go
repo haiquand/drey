@@ -9,6 +9,7 @@ import (
 )
 
 func TestOwnerAccountCRUD(t *testing.T) {
+	t.Parallel()
 	s := openTestStore(t)
 	ctx := context.Background()
 
@@ -45,6 +46,7 @@ func TestOwnerAccountCRUD(t *testing.T) {
 }
 
 func TestOwnerSessionCRUDAndExpiry(t *testing.T) {
+	t.Parallel()
 	frozen := time.Date(2026, 9, 1, 10, 0, 0, 0, time.UTC)
 	s := openTestStore(t, WithClock(func() time.Time { return frozen }))
 	ctx := context.Background()
@@ -74,6 +76,7 @@ func TestOwnerSessionCRUDAndExpiry(t *testing.T) {
 }
 
 func TestAppSettingsAndBackupsPaused(t *testing.T) {
+	t.Parallel()
 	s := openTestStore(t)
 	ctx := context.Background()
 	if paused, err := s.GetBackupsPaused(ctx); err != nil || paused {

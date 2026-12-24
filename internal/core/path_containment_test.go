@@ -8,6 +8,7 @@ import (
 )
 
 func TestValidateSourceContainmentRejectsOverlapAndAllowsSiblings(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	dataDir := filepath.Join(base, "drey-data")
 	repoDir := filepath.Join(base, "repos", "target")
@@ -36,6 +37,7 @@ func TestValidateSourceContainmentRejectsOverlapAndAllowsSiblings(t *testing.T) 
 }
 
 func TestValidateSourceContainmentErrorNamesConflict(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	err := ValidateSourceContainment([]string{dir}, []string{filepath.Join(dir, "repo")})
 	if err == nil || !strings.Contains(err.Error(), "conflicts with protected Drey state path") {

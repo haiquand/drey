@@ -9,6 +9,7 @@ import (
 )
 
 func TestBackupLimiterEnforcesCapQueuesAndReleases(t *testing.T) {
+	t.Parallel()
 	limiter := NewBackupLimiter(2)
 	release1, err := limiter.Acquire(context.Background())
 	if err != nil {
@@ -68,6 +69,7 @@ func TestBackupLimiterEnforcesCapQueuesAndReleases(t *testing.T) {
 }
 
 func TestBackupLimiterDynamicLimitUpdates(t *testing.T) {
+	t.Parallel()
 	limiter := NewBackupLimiter(1)
 	first, err := limiter.Acquire(context.Background())
 	if err != nil {
@@ -111,6 +113,7 @@ func TestBackupLimiterDynamicLimitUpdates(t *testing.T) {
 }
 
 func TestSanitizeSecretsLongestFirstHandlesOverlap(t *testing.T) {
+	t.Parallel()
 	short := "hunter2"
 	long := "hunter2-and-more-secret"
 	// Shorter first would turn the long secret into "***-and-more-secret".

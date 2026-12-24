@@ -21,6 +21,7 @@ func wave1aImplEnvContains(repoEnv []string, want string) bool {
 }
 
 func TestWave1AImplRepositoryRESTAuthCreateUpdateAndEnv(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	const (
 		repoPassword  = "repo-master-secret"
@@ -155,6 +156,7 @@ func TestWave1AImplRepositoryRESTAuthCreateUpdateAndEnv(t *testing.T) {
 }
 
 func TestWave1AImplRepositoryRESTAuthValidationAndSanitization(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	localCases := []map[string]any{
 		{"name": "l1", "type": "local", "location": "/srv/restic/l1", "origin": "init", "password": "p", "rest_auth_enabled": true},
@@ -216,6 +218,7 @@ func TestWave1AImplRepositoryRESTAuthValidationAndSanitization(t *testing.T) {
 }
 
 func TestWave1AImplRepositoryTokenAlwaysAppendOnlyAndMasked(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	repository := env.createRepositoryViaStore("token-append-only", "/srv/restic/tokens", "p")
 	rec := env.request(http.MethodPost, "/api/v1/repos/"+repository.ID+"/tokens", map[string]any{
@@ -250,6 +253,7 @@ func TestWave1AImplRepositoryTokenAlwaysAppendOnlyAndMasked(t *testing.T) {
 }
 
 func TestWave1AImplSourceMissingPathsOnlyOnDetail(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	existing := t.TempDir()
 	missing := filepath.Join(t.TempDir(), "does-not-exist")
@@ -287,6 +291,7 @@ func TestWave1AImplSourceMissingPathsOnlyOnDetail(t *testing.T) {
 }
 
 func TestWave1AImplFSTreeRegularFileSizes(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	if err := os.Mkdir(filepath.Join(root, "dir"), 0o755); err != nil {
 		t.Fatal(err)
@@ -471,6 +476,7 @@ rest_password: ` + restPass + `
 }
 
 func TestWave1AImplUpdateRepositoryYAMLLocalLocationLocked(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	existingLocation := "/srv/restic/yaml-local-lock"
 	repository := env.createRepositoryViaStore("yaml-local-lock", existingLocation, "p")

@@ -11,6 +11,7 @@ import (
 )
 
 func TestAuditsMultiTypeAndKeywordFilters(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ctx := context.Background()
 	records := []store.RecordAuditParams{

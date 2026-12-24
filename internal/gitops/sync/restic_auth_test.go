@@ -41,6 +41,7 @@ func followupEnvHas(repoEnv []string, want string) bool {
 }
 
 func TestFollowupGitOpsRESTAuthCreateUpdatePreserveDisable(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	location := "https://restic.example.com/gitops-rest"
 	const (
@@ -193,6 +194,7 @@ func TestFollowupGitOpsRESTAuthEnvReferenceAndRedaction(t *testing.T) {
 }
 
 func TestFollowupGitOpsRESTAuthInitFailureRedactsSecrets(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	location := "https://restic.example.com/gitops-fail"
 	const (
@@ -227,6 +229,7 @@ func TestFollowupGitOpsRESTAuthInitFailureRedactsSecrets(t *testing.T) {
 }
 
 func TestFollowupGitOpsLocalRepoRejectsRESTAuthFields(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	location := filepath.Join(t.TempDir(), "local-rest-invalid")
 	bundle := fmt.Sprintf(`version: 1
@@ -251,6 +254,7 @@ repositories:
 }
 
 func TestFollowupGitOpsRESTAuthCredentialsRequireEnabled(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	location := "https://restic.example.com/gitops-flag-missing"
 	// Bundle has rest_username/rest_password but omits rest_auth_enabled: true.

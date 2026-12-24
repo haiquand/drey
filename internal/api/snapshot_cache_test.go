@@ -34,6 +34,7 @@ func cachedSnapshotsResult() *core.SnapshotsResult {
 }
 
 func TestStateSnapshotCacheHitTTLAndAvailability(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	cache := core.NewSnapshotCache(core.DefaultSnapshotCacheTTL, func() time.Time { return now })
 	env := newTestEnv(t, func(cfg *Config) { cfg.SnapshotCache = cache })
@@ -94,6 +95,7 @@ func TestStateSnapshotCacheHitTTLAndAvailability(t *testing.T) {
 }
 
 func TestDefaultSnapshotRefreshIntervalShorterThanCacheTTL(t *testing.T) {
+	t.Parallel()
 	if DefaultSnapshotRefreshInterval <= 0 {
 		t.Fatalf("DefaultSnapshotRefreshInterval = %v, want positive", DefaultSnapshotRefreshInterval)
 	}
@@ -104,6 +106,7 @@ func TestDefaultSnapshotRefreshIntervalShorterThanCacheTTL(t *testing.T) {
 }
 
 func TestRefreshCachedSnapshotsRefreshesBeforeExpiry(t *testing.T) {
+	t.Parallel()
 	initial := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	now := initial
 	cache := core.NewSnapshotCache(core.DefaultSnapshotCacheTTL, func() time.Time { return now })
@@ -155,6 +158,7 @@ func TestRefreshCachedSnapshotsRefreshesBeforeExpiry(t *testing.T) {
 }
 
 func TestRefreshCachedSnapshotsEvictsDeletedRepository(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ctx := context.Background()
 	repository := env.createRepositoryViaStore("refresh-deleted", "/srv/restic/refresh-deleted", "pw")
@@ -183,6 +187,7 @@ func TestRefreshCachedSnapshotsEvictsDeletedRepository(t *testing.T) {
 }
 
 func TestStateSnapshotFailureMarksUnavailableWithoutLeakingPassword(t *testing.T) {
+	t.Parallel()
 	const password = "state-snapshot-secret-pw"
 	env := newTestEnv(t)
 	repository := env.createRepositoryViaStore("cache-failure", "/srv/restic/cache-failure", password)
@@ -207,6 +212,7 @@ func TestStateSnapshotFailureMarksUnavailableWithoutLeakingPassword(t *testing.T
 }
 
 func TestSnapshotCacheInvalidationOnRepositoryLifecycle(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	env.restic.snapshotsOut = cachedSnapshotsResult()
 
@@ -265,6 +271,7 @@ func TestSnapshotCacheInvalidationOnRepositoryLifecycle(t *testing.T) {
 }
 
 func TestSnapshotCacheInvalidatedOnBackupRestoreUnlockCompletion(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	repository := env.createRepositoryViaStore("run-cache", "/srv/restic/run-cache", "pw")
 	backup := env.createBackupViaStore("run-cache-backup", repository, t.TempDir())
@@ -333,6 +340,7 @@ func TestSnapshotCacheInvalidatedOnBackupRestoreUnlockCompletion(t *testing.T) {
 }
 
 func TestSnapshotCacheStaleLoadAfterInvalidationDoesNotPopulate(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	repository := env.createRepositoryViaStore("stale-load", "/srv/restic/stale-load", "pw")
 
@@ -403,6 +411,7 @@ func TestSnapshotCacheStaleLoadAfterInvalidationDoesNotPopulate(t *testing.T) {
 }
 
 func TestSnapshotCacheCoalescesConcurrentColdMisses(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	repository := env.createRepositoryViaStore("coalesce-load", "/srv/restic/coalesce-load", "pw")
 
@@ -465,6 +474,7 @@ func TestSnapshotCacheCoalescesConcurrentColdMisses(t *testing.T) {
 }
 
 func TestSnapshotCacheSingleflightLeaderPanicDoesNotWedgeLaterRequests(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	repository := env.createRepositoryViaStore("panic-load", "/srv/restic/panic-load", "pw")
 

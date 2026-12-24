@@ -3,12 +3,12 @@ package restserver
 import (
 	"context"
 	"errors"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/haiquand/drey/internal/secret"
 	"github.com/haiquand/drey/internal/store"
+	"github.com/haiquand/drey/internal/store/storetest"
 )
 
 func openTestStore(t *testing.T) *store.Store {
@@ -21,17 +21,7 @@ func openTestStore(t *testing.T) *store.Store {
 	if err != nil {
 		t.Fatalf("secret.NewKey() error = %v", err)
 	}
-	path := filepath.Join(t.TempDir(), "drey.db")
-	s, err := store.Open(context.Background(), path, store.WithSecretKey(key))
-	if err != nil {
-		t.Fatalf("store.Open() error = %v", err)
-	}
-	t.Cleanup(func() {
-		if err := s.Close(); err != nil {
-			t.Errorf("store.Close() error = %v", err)
-		}
-	})
-	return s
+	return storetest.Open(t, store.WithSecretKey(key))
 }
 
 func createTestRepository(t *testing.T, s *store.Store, name, location string) *store.Repository {
@@ -59,6 +49,7 @@ func createTestToken(t *testing.T, s *store.Store, repoID, name string, appendOn
 }
 
 func TestStoreAdapterAuthenticate(t *testing.T) {
+	t.Parallel()
 	s := openTestStore(t)
 	adapter := NewStoreAdapter(s)
 	ctx := context.Background()
@@ -129,6 +120,7 @@ func TestStoreAdapterAuthenticate(t *testing.T) {
 }
 
 func TestStoreAdapterLookupRepository(t *testing.T) {
+	t.Parallel()
 	s := openTestStore(t)
 	adapter := NewStoreAdapter(s)
 	ctx := context.Background()
@@ -183,6 +175,7 @@ func TestStoreAdapterLookupRepository(t *testing.T) {
 }
 
 func TestStoreAdapterErrorsDoNotLeakTokens(t *testing.T) {
+	t.Parallel()
 	s := openTestStore(t)
 	adapter := NewStoreAdapter(s)
 	ctx := context.Background()

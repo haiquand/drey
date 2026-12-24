@@ -23,6 +23,7 @@ import (
 	"github.com/haiquand/drey/internal/restserver"
 	"github.com/haiquand/drey/internal/secret"
 	"github.com/haiquand/drey/internal/store"
+	"github.com/haiquand/drey/internal/store/storetest"
 )
 
 func envMap(values map[string]string) func(string) string {
@@ -65,6 +66,7 @@ func (stubRestic) KeyPasswd(context.Context, core.Repository, core.KeyPasswdOpti
 }
 
 func TestLoadConfigDefaults(t *testing.T) {
+	t.Parallel()
 	cfg, err := loadConfig(nil, envMap(nil))
 	if err != nil {
 		t.Fatalf("loadConfig() error = %v", err)
@@ -85,6 +87,7 @@ func TestLoadConfigDefaults(t *testing.T) {
 }
 
 func TestLoadConfigDataDirResolution(t *testing.T) {
+	t.Parallel()
 	dataDir := filepath.Join(t.TempDir(), "drey-data")
 	cfg, err := loadConfig([]string{"-data-dir", dataDir}, envMap(nil))
 	if err != nil {
@@ -122,6 +125,7 @@ func TestLoadConfigDataDirResolution(t *testing.T) {
 }
 
 func TestEnsureDBDirCreatesParent(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "nested", "data", "drey.db")
 	if err := ensureDBDir(path); err != nil {
 		t.Fatalf("ensureDBDir() error = %v", err)
@@ -151,6 +155,7 @@ func assertDirCreatedWithMode(t *testing.T, path string) {
 }
 
 func TestEnsureDataDirsCreatesReservedDirectories(t *testing.T) {
+	t.Parallel()
 	dataDir := filepath.Join(t.TempDir(), "drey-data")
 	cfg := config{
 		dataDir:   dataDir,
@@ -170,6 +175,7 @@ func TestEnsureDataDirsCreatesReservedDirectories(t *testing.T) {
 }
 
 func TestRunServerCreatesDataDirectories(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	root := t.TempDir()
@@ -212,6 +218,7 @@ func TestRunServerCreatesDataDirectories(t *testing.T) {
 }
 
 func TestLoadConfigEnvAndFlags(t *testing.T) {
+	t.Parallel()
 	env := envMap(map[string]string{
 		"DREY_LISTEN":      "127.0.0.1:9000",
 		"DREY_DB_PATH":     "/var/lib/drey/env.db",
@@ -239,6 +246,7 @@ func TestLoadConfigEnvAndFlags(t *testing.T) {
 }
 
 func TestLoadConfigInvalid(t *testing.T) {
+	t.Parallel()
 	tests := map[string][]string{
 		"unknown flag":  {"-nope"},
 		"blank listen":  {"-listen", ""},
@@ -256,6 +264,7 @@ func TestLoadConfigInvalid(t *testing.T) {
 }
 
 func TestNewMuxMountsRESTAPIAndSPASeparately(t *testing.T) {
+	t.Parallel()
 	var apiCalls, restCalls, spaCalls int
 	apiHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		apiCalls++
@@ -306,16 +315,13 @@ func TestNewMuxMountsRESTAPIAndSPASeparately(t *testing.T) {
 }
 
 func TestNewHandlerServesControlPlaneAndREST(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	key, err := secret.NewKey([]byte(strings.Repeat("k", secret.KeySize)))
 	if err != nil {
 		t.Fatalf("secret.NewKey() error = %v", err)
 	}
-	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "drey.db"), store.WithSecretKey(key))
-	if err != nil {
-		t.Fatalf("store.Open() error = %v", err)
-	}
-	defer st.Close()
+	st := storetest.OpenContext(t, ctx, store.WithSecretKey(key))
 
 	bus := core.NewEventBus()
 	defer bus.Close()
@@ -407,6 +413,7 @@ func TestNewHandlerServesControlPlaneAndREST(t *testing.T) {
 }
 
 func TestRunRequiresMasterKey(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	err := run(ctx, []string{"-listen", "127.0.0.1:0", "-db", filepath.Join(t.TempDir(), "drey.db")}, envMap(nil))
@@ -432,6 +439,7 @@ func freeLoopbackAddr(t *testing.T) string {
 }
 
 func TestRunShutsDownGracefully(t *testing.T) {
+	t.Parallel()
 	addr := freeLoopbackAddr(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -486,16 +494,13 @@ func TestRunShutsDownGracefully(t *testing.T) {
 }
 
 func TestNewHandlerProtectsAPIPrefixWithOwnerAuth(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	key, err := secret.NewKey([]byte(strings.Repeat("t", secret.KeySize)))
 	if err != nil {
 		t.Fatalf("secret.NewKey() error = %v", err)
 	}
-	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "drey.db"), store.WithSecretKey(key))
-	if err != nil {
-		t.Fatalf("store.Open() error = %v", err)
-	}
-	defer st.Close()
+	st := storetest.OpenContext(t, ctx, store.WithSecretKey(key))
 
 	bus := core.NewEventBus()
 	defer bus.Close()
@@ -567,6 +572,7 @@ func TestNewHandlerProtectsAPIPrefixWithOwnerAuth(t *testing.T) {
 }
 
 func TestRunStartupRecoveryExposedInState(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "drey.db")
 	keyBytes, err := hex.DecodeString(testMasterKeyHex())

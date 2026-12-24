@@ -11,6 +11,7 @@ import (
 )
 
 func TestJobYAMLImportAndRenderRoundTrip(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ctx := context.Background()
 	repo := env.createRepositoryViaStore("repo", "/data/repo", "secret")
@@ -109,6 +110,7 @@ steps:
 }
 
 func TestJobYAMLImportValidationErrors(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ctx := context.Background()
 	repo := env.createRepositoryViaStore("repo", "/data/repo", "secret")
@@ -154,6 +156,7 @@ func TestJobYAMLImportValidationErrors(t *testing.T) {
 }
 
 func TestJobYAMLImportResolvesExplicitBackupID(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	repo := env.createRepositoryViaStore("repo", "/data/repo", "secret")
 	backup := env.createBackupViaStore("by-id", repo, "/data/photos")
@@ -176,6 +179,7 @@ func TestJobYAMLImportResolvesExplicitBackupID(t *testing.T) {
 }
 
 func TestJobYAMLImportPreservesExplicitDAGNeeds(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	repo := env.createRepositoryViaStore("repo", "/data/repo", "secret")
 	env.createBackupViaStore("docs-daily", repo, "/data/docs")
@@ -217,6 +221,7 @@ steps:
 }
 
 func TestJobYAMLImportCanonicalizesOnDefaults(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	repo := env.createRepositoryViaStore("repo", "/data/repo", "secret")
 	env.createBackupViaStore("photos-daily", repo, "/data/photos")
@@ -296,6 +301,7 @@ steps:
 }
 
 func TestJobYAMLUpdateAndFormatAllActionsRoundTrip(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ctx := context.Background()
 	repo := env.createRepositoryViaStore("repo-daily", "/data/repo", "secret")

@@ -11,6 +11,7 @@ import (
 )
 
 func TestGitSyncCRUDDefaultsAndSecrets(t *testing.T) {
+	t.Parallel()
 	s := openTestStore(t)
 	ctx := context.Background()
 
@@ -214,6 +215,7 @@ func TestGitSyncCRUDDefaultsAndSecrets(t *testing.T) {
 }
 
 func TestGitSyncValidationAndNoSecretKey(t *testing.T) {
+	t.Parallel()
 	s := openTestStore(t)
 	ctx := context.Background()
 	valid := CreateGitSyncParams{Name: "valid", RepoURL: "/srv/git/repo"}

@@ -11,6 +11,7 @@ import (
 )
 
 func TestJobRunCRUDAndTransitions(t *testing.T) {
+	t.Parallel()
 	s := openTestStore(t)
 	ctx := context.Background()
 	job := createTestJob(t, s, "run-job")
@@ -133,6 +134,7 @@ func TestJobRunCRUDAndTransitions(t *testing.T) {
 }
 
 func TestJobRunTerminalStatusCannotBeReopened(t *testing.T) {
+	t.Parallel()
 	s := openTestStore(t)
 	ctx := context.Background()
 	job := createTestJob(t, s, "terminal-guard")
@@ -160,6 +162,7 @@ func TestJobRunTerminalStatusCannotBeReopened(t *testing.T) {
 }
 
 func TestUpdateJobRunStatusUnlessTerminalIsIdempotentForFinishedRuns(t *testing.T) {
+	t.Parallel()
 	s := openTestStore(t)
 	ctx := context.Background()
 	job := createTestJob(t, s, "status-conditional")
@@ -202,6 +205,7 @@ func TestUpdateJobRunStatusUnlessTerminalIsIdempotentForFinishedRuns(t *testing.
 }
 
 func TestJobStepTerminalStatusCannotBeReopened(t *testing.T) {
+	t.Parallel()
 	s := openTestStore(t)
 	ctx := context.Background()
 	job := createTestJob(t, s, "step-terminal-guard")
@@ -239,6 +243,7 @@ func TestJobStepTerminalStatusCannotBeReopened(t *testing.T) {
 }
 
 func TestMarkWaitingApprovalTransitions(t *testing.T) {
+	t.Parallel()
 	deadline := time.Date(2026, 6, 1, 12, 30, 0, 0, time.UTC)
 	for _, tc := range []struct {
 		name          string
@@ -299,6 +304,7 @@ func TestMarkWaitingApprovalTransitions(t *testing.T) {
 }
 
 func TestMarkWaitingApprovalDoesNotRegressNonRunningStep(t *testing.T) {
+	t.Parallel()
 	oldDeadline := time.Date(2026, 5, 1, 9, 0, 0, 0, time.UTC)
 	newDeadline := time.Date(2026, 6, 1, 12, 30, 0, 0, time.UTC)
 	for _, tc := range []struct {
@@ -358,6 +364,7 @@ func TestMarkWaitingApprovalDoesNotRegressNonRunningStep(t *testing.T) {
 }
 
 func TestMarkWaitingApprovalDoesNotModifyNonRunningRun(t *testing.T) {
+	t.Parallel()
 	deadline := time.Date(2026, 6, 1, 12, 30, 0, 0, time.UTC)
 	for _, status := range []JobRunStatus{
 		JobRunWaitingApproval, JobRunCompleted, JobRunFailed, JobRunCanceled,
@@ -411,6 +418,7 @@ func TestMarkWaitingApprovalDoesNotModifyNonRunningRun(t *testing.T) {
 }
 
 func TestJobStepRunCRUDAndTransitions(t *testing.T) {
+	t.Parallel()
 	s := openTestStore(t)
 	ctx := context.Background()
 	job := createTestJob(t, s, "step-job")
@@ -550,6 +558,7 @@ func TestJobStepRunCRUDAndTransitions(t *testing.T) {
 }
 
 func TestJobRunForeignKeysPreserveHistory(t *testing.T) {
+	t.Parallel()
 	s := openTestStore(t)
 	ctx := context.Background()
 	job := createTestJob(t, s, "fk-job")
@@ -614,6 +623,7 @@ func TestJobRunForeignKeysPreserveHistory(t *testing.T) {
 }
 
 func TestMarkInterruptedJobRuns(t *testing.T) {
+	t.Parallel()
 	s := openTestStore(t)
 	ctx := context.Background()
 	job := createTestJob(t, s, "recovery")
@@ -703,6 +713,7 @@ func TestMarkInterruptedJobRuns(t *testing.T) {
 }
 
 func TestConcurrentJobWrites(t *testing.T) {
+	t.Parallel()
 	s := openTestStore(t)
 	ctx := context.Background()
 	job := createTestJob(t, s, "concurrent-job")

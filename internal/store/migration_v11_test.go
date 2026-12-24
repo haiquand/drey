@@ -41,6 +41,7 @@ func buildV10Database(t *testing.T) (*sql.DB, string) {
 }
 
 func TestMigrationV11BackfillsBackupsAndGitProviders(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	key := testKey(t)
 	raw, path := buildV10Database(t)
@@ -208,6 +209,7 @@ func TestMigrationV11BackfillsBackupsAndGitProviders(t *testing.T) {
 }
 
 func TestMigrationV11IsIdempotentStatements(t *testing.T) {
+	t.Parallel()
 	raw, _ := buildV10Database(t)
 	defer raw.Close()
 	ctx := context.Background()
@@ -237,7 +239,8 @@ func TestMigrationV11IsIdempotentStatements(t *testing.T) {
 }
 
 func TestJobStepHTTPActionOnFreshDatabase(t *testing.T) {
-	s := openTestStore(t)
+	t.Parallel()
+	s := openFreshTestStore(t)
 	ctx := context.Background()
 	run, err := s.CreateJobRun(ctx, CreateJobRunParams{Trigger: JobTriggerManual})
 	if err != nil {
@@ -255,6 +258,7 @@ func TestJobStepHTTPActionOnFreshDatabase(t *testing.T) {
 }
 
 func TestMigrationV11FailsLoudlyWhenLegacySecretCannotBeResealed(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	raw, path := buildV10Database(t)
 	if _, err := raw.ExecContext(ctx, `INSERT INTO git_syncs

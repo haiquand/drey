@@ -319,7 +319,11 @@ func dsn(path string) string {
 // retryOnBusy retries fn with exponential backoff while it fails with a
 // SQLITE_BUSY/SQLITE_LOCKED error. It bounds the retries and honours ctx.
 func retryOnBusy(ctx context.Context, fn func() error) error {
-	delay := busyRetryBaseDelay
+	return retryOnBusyWithDelay(ctx, busyRetryBaseDelay, fn)
+}
+
+func retryOnBusyWithDelay(ctx context.Context, baseDelay time.Duration, fn func() error) error {
+	delay := baseDelay
 	var err error
 	for attempt := 0; attempt < busyRetryAttempts; attempt++ {
 		if err = fn(); err == nil || !isBusyError(err) {

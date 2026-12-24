@@ -10,6 +10,7 @@ import (
 )
 
 func TestUICreateRejectsGitManagedBySpoofing(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	repo := env.createRepositoryViaStore("spoof-target", "/srv/restic/spoof-target", "p")
 	cases := []struct {
@@ -96,6 +97,7 @@ func TestUICreateRejectsGitManagedBySpoofing(t *testing.T) {
 }
 
 func TestUIUpdateRejectsGitManagedBySpoofing(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ctx := context.Background()
 	repo := env.createRepositoryViaStore("update-spoof-repo", "/srv/restic/update-spoof", "p")
