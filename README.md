@@ -30,7 +30,7 @@ The repository ships an out-of-the-box [`docker-compose.yml`](./docker-compose.y
    docker compose up -d
    ```
 
-   The server listens on port `8000`, stores state in the `drey-data` volume mounted at `/data`, and keeps restic cache/database/repositories under that volume.
+   The server listens on port `8000` and persists its SQLite database (`/data/data/drey.db`), managed local restic repositories (`/data/restic-repos`), and GitOps working tree state (`/data/gitops`) in the `drey-data` volume mounted at `/data`. The restic cache remains inside the container filesystem (`/root/.cache/restic`) and is not part of the volume.
 
 3. Open `http://<host>:8000`.
 
@@ -45,7 +45,7 @@ The repository ships an out-of-the-box [`docker-compose.yml`](./docker-compose.y
    docker compose logs -f server
    ```
 
-   The server image includes its own `HEALTHCHECK` using `drey-server healthcheck`; the Dockerfile installs pinned `restic`, `git`, `sops`, and `age` binaries at build time.
+   The server image includes its own `HEALTHCHECK` using `drey-server healthcheck`. At build time, `restic`, `sops`, and `age` are pinned to explicit versions and verified by SHA-256; `git` is installed from Alpine `apk` repositories without a pinned version.
 
 ## Configuration Reference
 
@@ -155,7 +155,7 @@ sudo journalctl -u drey-agent -f
 
 - **Authentication**: Single-owner authentication with an HttpOnly `SameSite=Lax` `drey_session` cookie. Mutating cookie-authenticated `/api/v1` requests are protected by Go's `CrossOriginProtection`. Cookie-only admin routes (password change and personal API token CRUD) reject Bearer session tokens and `drey_pat_` personal access tokens with `403`. Personal access tokens are stored hashed and are shown in plaintext once at creation.
 - **Append-only REST Server**: The restic REST backend mounted by `drey-server` is append-only. Repository tokens (`drey_rp_`) and remote Agent repository grants are always `append_only`; Agents can create snapshots but cannot delete or prune repository data through the REST backend. Run-scoped ephemeral `drey_ep_` credentials are short-lived and revoked immediately when the Agent disconnects, interrupting in-flight work.
-- **Sealed credentials at rest**: Repository passwords, Agent tokens, webhook secrets, Git provider secrets, and optional stored SOPS keys are sealed with **AES-256-GCM** under the master key from `DREY_MASTER_KEY`/`DREY_MASTER_KEY_FILE`. Plaintext secrets are never returned by the API, written to logs, or persisted in the clear. Only a short master-key fingerprint is logged at startup.
+- **Sealed credentials at rest**: Repository passwords, Agent tokens, webhook secrets, Git provider secrets, and optional stored SOPS keys are sealed with **AES-256-GCM** under the master key from `DREY_MASTER_KEY`/`DREY_MASTER_KEY_FILE`. Plaintext secrets are never written to logs or persisted in the clear. One-time secrets (such as Agent tokens, webhook secrets, and personal access tokens) are returned in plaintext only at creation or rotation and are never returned again; all later API views expose only masked or fingerprint metadata. Repository passwords, Git provider secrets, and stored SOPS keys are never returned at all. Only a short master-key fingerprint is logged at startup.
 - **SOPS in-memory decryption**: GitOps bundles using SOPS are decrypted with the age key from `SOPS_AGE_KEY_FILE` / `SOPS_AGE_KEY` or the sealed key stored under Settings → Credentials. Decrypted documents are processed in memory for validation/planning and are not written back to the Git workspace or returned unmasked; secrets are redacted in plans, YAML previews, logs, and audit records.
 - **Sanitized DEBUG logs**: `DREY_LOG_LEVEL=debug` (`DREY_LOG_LEVEL: debug` in compose) emits external command traces with executable, sanitized arguments, working directory, duration, and exit code. It never prints environment variable values (`RESTIC_PASSWORD`, `RESTIC_REST_PASSWORD`, `SOPS_AGE_KEY`, `DREY_AGENT_TOKEN`, `DREY_MASTER_KEY`, `drey_pat_`, `drey_ag_`, `drey_ep_`, Git PATs), and credential-bearing URLs are redacted.
 - **Fail-closed defaults**: External HTTP hooks block private, loopback, and metadata/link-local targets by default (`DREY_HOOK_ALLOWED_HOSTS=external`). Local GitOps repositories are disabled unless explicitly opted in. Local repository locations are immutable after creation. Self-backups that would include Drey's own state or repository directories are rejected. Feature/audit responses mask passwords as `***`, and env secret references are restricted to the `DREY_SECRET_*` allowlist.
