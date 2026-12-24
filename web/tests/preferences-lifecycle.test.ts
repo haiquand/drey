@@ -12,7 +12,7 @@ import repositoryDetailSource from '../src/routes/repositories/[id]/+page.svelte
 import repositoryTokensSource from '../src/routes/repositories/RepositoryTokensCard.svelte?raw';
 import runsViewSource from '../src/lib/components/RunsView.svelte?raw';
 import jobsPageSource from '../src/routes/jobs/+page.svelte?raw';
-import jobRunSource from '../src/routes/jobs/runs/[id]/+page.svelte?raw';
+import jobDetailSource from '../src/routes/jobs/[id]/+page.svelte?raw';
 import approvalDialogSource from '../src/routes/jobs/runs/[id]/ApprovalDialog.svelte?raw';
 import overviewPageSource from '../src/routes/+page.svelte?raw';
 import agentsPageSource from '../src/routes/agents/+page.svelte?raw';
@@ -374,6 +374,6 @@ describe('time display preferences across primary screens', () => {
 			expect(source).toContain('preferences.formatTimestamp');
 		}
 		expect(jobsPageSource).toContain('formatTimestamp');
-		expect(jobRunSource).toContain('formatTimestamp');
+		expect(jobDetailSource).toContain('formatTimestamp');
 	});
 });
