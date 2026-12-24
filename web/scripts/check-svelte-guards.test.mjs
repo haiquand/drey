@@ -58,4 +58,89 @@ describe('check-svelte-guards', () => {
 			)
 		).toEqual([]);
 	});
+
+	it('flags bare localStorage access outside safeStorage.ts', () => {
+		expect(
+			checkSvelteSource('src/lib/foo.svelte.ts', 'const v = localStorage.getItem("k");').map(
+				(v) => v.rule
+			)
+		).toEqual(['no-bare-local-storage']);
+		expect(
+			checkSvelteSource('src/routes/x.svelte', '<script>globalThis.localStorage.removeItem("k");</script>').map(
+				(v) => v.rule
+			)
+		).toEqual(['no-bare-local-storage']);
+	});
+
+	it('allows localStorage inside safeStorage.ts and in comments', () => {
+		expect(
+			checkSvelteSource('src/lib/safeStorage.ts', 'export const s = globalThis.localStorage;')
+		).toEqual([]);
+		expect(
+			checkSvelteSource('src/lib/other.ts', '// avoid localStorage directly\nexport const x = 1;')
+		).toEqual([]);
+	});
+
+	it('flags Sheet usage outside the mobile sidebar allowlist', () => {
+		expect(
+			checkSvelteSource(
+				'src/routes/activity/+page.svelte',
+				'<script>import * as Sheet from "$lib/components/ui/sheet/index.js";</script><Sheet.Root />'
+			).map((v) => v.rule)
+		).toEqual(['no-sheet-component']);
+		expect(
+			checkSvelteSource(
+				'src/lib/components/ui/sidebar/sidebar.svelte',
+				'<script>import * as Sheet from "$lib/components/ui/sheet/index.js";</script><Sheet.Root />'
+			)
+		).toEqual([]);
+		expect(
+			checkSvelteSource(
+				'src/lib/components/ui/sheet/index.ts',
+				'export { default as Sheet } from "./sheet.svelte";'
+			)
+		).toEqual([]);
+	});
+
+	it('flags legacy hand-rolled primitive imports but allows shadcn-svelte ui primitives', () => {
+		expect(
+			checkSvelteSource(
+				'src/routes/x.svelte',
+				'<script>import Button from "$lib/components/Button.svelte";</script>'
+			).map((v) => v.rule)
+		).toEqual(['no-legacy-primitives']);
+		expect(
+			checkSvelteSource(
+				'src/routes/x.svelte',
+				'<script>import { Button } from "$lib/components/ui/button/index.js";</script>'
+			)
+		).toEqual([]);
+	});
+
+	it('flags toast.error using success-state i18n keys while allowing catch-block delete errors', () => {
+		expect(
+			checkSvelteSource(
+				'src/routes/sources/[id]/+page.svelte',
+				"toast.error(i18n.t('sources.toast.deleted', { name }));"
+			).map((v) => v.rule)
+		).toEqual(['no-error-toast-on-success']);
+		expect(
+			checkSvelteSource(
+				'src/routes/backups/+page.svelte',
+				"toast.error(i18n.t('backups.pauseDialog.toastUndone'));"
+			).map((v) => v.rule)
+		).toEqual(['no-error-toast-on-success']);
+		expect(
+			checkSvelteSource(
+				'src/routes/settings/CredentialsTab.svelte',
+				'toast.error(providerDeleteError);'
+			)
+		).toEqual([]);
+		expect(
+			checkSvelteSource(
+				'src/routes/backups/+page.svelte',
+				"toast.error(i18n.t('backups.list.error.action'));"
+			)
+		).toEqual([]);
+	});
 });

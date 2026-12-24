@@ -1,4 +1,4 @@
-.PHONY: test smoke-test e2e-test dev-server build-server build-agent build-desktop build-all web-test web-check web-build docker-smoke check-arch check-contracts clean
+.PHONY: test smoke-test e2e-test dev-server build-server build-agent build-desktop build-all web-test web-check web-build docker-smoke check-arch check-contracts check-version-sync clean
 
 BIN_DIR ?= bin
 
@@ -58,6 +58,9 @@ web-build:
 # containers and verifies HEALTHCHECK, pinned tool versions and agent minimalism.
 docker-smoke:
 	./scripts/docker-smoke.sh
+
+check-version-sync:
+	./scripts/check-version-sync.sh
 
 # --- Architecture guards (issue #3) ----------------------------------------
 # A forbidden import can hide behind a build tag (`//go:build windows`), only

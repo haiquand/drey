@@ -14,11 +14,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
 	"strings"
 	"time"
 
 	"github.com/haiquand/drey/internal/execobs"
+	"github.com/haiquand/drey/internal/redact"
 )
 
 const (
@@ -898,30 +898,7 @@ func sanitize(text, password string) string {
 }
 
 func sanitizeSecrets(text string, secrets ...string) string {
-	if text == "" {
-		return text
-	}
-	// Replace longest secrets first after de-duplication so a shorter secret
-	// that is a prefix/substring of a longer one cannot leave fragments of the
-	// longer value behind in logs or events.
-	unique := make([]string, 0, len(secrets))
-	seen := make(map[string]struct{}, len(secrets))
-	for _, secret := range secrets {
-		if secret == "" {
-			continue
-		}
-		if _, ok := seen[secret]; ok {
-			continue
-		}
-		seen[secret] = struct{}{}
-		unique = append(unique, secret)
-	}
-	sort.SliceStable(unique, func(i, j int) bool { return len(unique[i]) > len(unique[j]) })
-	out := text
-	for _, secret := range unique {
-		out = strings.ReplaceAll(out, secret, "***")
-	}
-	return out
+	return redact.Secrets(text, secrets...)
 }
 
 func sanitizeWarnings(warnings []Warning, secrets ...string) []Warning {
@@ -1005,23 +982,8 @@ func (r *Runner) secretValues(repo Repository) []string {
 	return collectSecretValues(repo.Password, env)
 }
 
-type sanitizedError struct {
-	msg   string
-	cause error
-}
-
-func (e *sanitizedError) Error() string { return e.msg }
-func (e *sanitizedError) Unwrap() error { return e.cause }
-
 func sanitizeError(err error, secrets ...string) error {
-	if err == nil {
-		return nil
-	}
-	clean := sanitizeSecrets(err.Error(), secrets...)
-	if clean == err.Error() {
-		return err
-	}
-	return &sanitizedError{msg: clean, cause: err}
+	return redact.Error(err, secrets...)
 }
 
 func sanitizeEvent(ev Event, secrets ...string) Event {

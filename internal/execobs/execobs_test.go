@@ -22,8 +22,10 @@ func TestSanitizeArgsRedactsCredentials(t *testing.T) {
 		"sops://secrets/db.yaml#password",
 		"drey_ag_agent_token_123",
 		"drey_ep_ephemeral_token_456",
+		"drey_pat_owner_token_789",
+		"drey_sess_session_token_012",
 		"ghp_1234567890abcdefghijklmnop",
-		"Authorization: Bearer header-secret",
+		"Authorization: Bearer header-secret second-part",
 		"RESTIC_PASSWORD=env-secret",
 		"SOPS_AGE_KEY=age-env-secret",
 		"--", "/data/normal/path",
@@ -33,7 +35,8 @@ func TestSanitizeArgsRedactsCredentials(t *testing.T) {
 	for _, leaked := range []string{
 		"super-secret", "repo-password", "token-value", "api-value", "secret-value",
 		"age-private-value", "secrets/db.yaml", "drey_ag_agent_token_123",
-		"drey_ep_ephemeral_token_456", "ghp_1234567890abcdefghijklmnop", "header-secret",
+		"drey_ep_ephemeral_token_456", "drey_pat_owner_token_789", "drey_sess_session_token_012",
+		"ghp_1234567890abcdefghijklmnop", "header-secret", "second-part",
 	} {
 		if strings.Contains(joined, leaked) {
 			t.Fatalf("SanitizeArgs leaked %q in %q", leaked, joined)

@@ -12,6 +12,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/haiquand/drey/internal/hooks"
+	"github.com/haiquand/drey/internal/redact"
 	"github.com/haiquand/drey/internal/store"
 )
 
@@ -208,21 +209,7 @@ func (s *Server) notificationSender() *hooks.Dispatcher {
 }
 
 func sanitizeNotificationError(message, rawURL, secret string) string {
-	cleaned := strings.TrimSpace(message)
-	if rawURL != "" {
-		cleaned = strings.ReplaceAll(cleaned, rawURL, "***")
-		if parsed, err := url.Parse(rawURL); err == nil {
-			if parsed.RawQuery != "" {
-				cleaned = strings.ReplaceAll(cleaned, parsed.RawQuery, "***")
-			}
-			if parsed.Path != "" && parsed.Path != "/" {
-				cleaned = strings.ReplaceAll(cleaned, parsed.Path, "***")
-			}
-		}
-	}
-	if secret != "" {
-		cleaned = strings.ReplaceAll(cleaned, secret, "***")
-	}
+	cleaned := strings.TrimSpace(redact.SanitizeURLError(message, rawURL, secret))
 	if len(cleaned) > 256 {
 		cleaned = cleaned[:256]
 	}

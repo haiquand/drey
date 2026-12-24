@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Deterministic static guards for Svelte 5 patterns that are easy to regress
-// (issue #77, Spec §2). Pure Node ESM with zero external dependencies.
+// Deterministic static guards for Svelte 5 and WebUI conventions
+// (issue #77, #226). Pure Node ESM with zero external dependencies.
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -11,10 +11,40 @@ const EFFECT_RE = /\$effect\s*\(/;
 const UNTRACK_RE = /\buntrack\s*\(/;
 const SET_TIMEOUT_RE = /\bsetTimeout\s*\(/;
 const CLEAR_TIMEOUT_RE = /\bclearTimeout\s*\(/;
+const BARE_LOCAL_STORAGE_RE = /\b(?:globalThis\.|window\.)?localStorage\b/;
+const SHEET_IMPORT_RE = /from\s+['"][^'"]*components\/ui\/sheet(?:\/index(?:\.js|\.ts)?)?['"]/;
+const SHEET_TAG_RE = /<Sheet\./;
+const LEGACY_PRIMITIVE_IMPORT_RE =
+	/from\s+['"][^'"]*components\/(?:Alert|Badge|Button|Card|Dialog|Input|RunsView|EntityYamlDialog|JobYamlDialog)\.svelte['"]/;
+const TOAST_ERROR_SUCCESS_KEY_RE =
+	/\btoast\.error\s*\([^;\n]*['"][^'"]*(?:\.deleted|\.delete\.success|\.toastDeleted|\.toastRevoked|\.toastUndone|\.canceled|\.resumed|\.saved|\.created|\.copied|\.copySuccess|\.applySuccess|\.rotateSuccess)['"]/;
 const IGNORE_MARKER = '// svelte-guard-ignore';
 
+function normalizeSlash(filePath) {
+	return filePath.split(path.sep).join('/');
+}
+
+function stripComments(source) {
+	return source
+		.replace(/<!--[\s\S]*?-->/g, '')
+		.replace(/\/\*[\s\S]*?\*\//g, '')
+		.replace(/(^|[^:])\/\/.*$/gm, '$1');
+}
+
+function isSafeStorageFile(normPath) {
+	return normPath.endsWith('/lib/safeStorage.ts') || normPath === 'src/lib/safeStorage.ts';
+}
+
+function isSheetAllowedFile(normPath) {
+	return (
+		normPath.includes('/components/ui/sheet/') ||
+		normPath.startsWith('src/lib/components/ui/sheet/') ||
+		normPath.endsWith('/components/ui/sidebar/sidebar.svelte')
+	);
+}
+
 /**
- * Check one Svelte source file and return its guard violations.
+ * Check one source file (`.svelte` or `.ts`) and return its guard violations.
  *
  * @param {string} filePath
  * @param {string} source
@@ -22,41 +52,90 @@ const IGNORE_MARKER = '// svelte-guard-ignore';
  */
 export function checkSvelteSource(filePath, source) {
 	const violations = [];
+	const norm = normalizeSlash(filePath);
 	const base = path.basename(filePath);
+	const isSvelte = filePath.endsWith('.svelte');
+	const code = stripComments(source);
 
-	if (NUMBER_INPUT_RE.test(source) && BIND_VALUE_RE.test(source)) {
+	if (isSvelte) {
+		if (NUMBER_INPUT_RE.test(code) && BIND_VALUE_RE.test(code)) {
+			violations.push({
+				file: filePath,
+				rule: 'number-input-bind-value',
+				reason:
+					'file combines type="number" with bind:value; use a text input with inputmode="numeric" and parse explicitly'
+			});
+		}
+
+		if (base.endsWith('Dialog.svelte')) {
+			if (EFFECT_RE.test(code) && !UNTRACK_RE.test(code) && !source.includes(IGNORE_MARKER)) {
+				violations.push({
+					file: filePath,
+					rule: 'dialog-effect-without-untrack',
+					reason:
+						'dialog uses $effect( without untrack(; wrap non-reactive reads in untrack() or annotate with // svelte-guard-ignore'
+				});
+			}
+			if (SET_TIMEOUT_RE.test(code) && !CLEAR_TIMEOUT_RE.test(code)) {
+				violations.push({
+					file: filePath,
+					rule: 'dialog-timeout-without-clear',
+					reason:
+						'dialog uses setTimeout( without clearTimeout; ensure timers are cleared on teardown/reset'
+				});
+			}
+		}
+	}
+
+	if (
+		!isSafeStorageFile(norm) &&
+		BARE_LOCAL_STORAGE_RE.test(code) &&
+		!source.includes(IGNORE_MARKER)
+	) {
 		violations.push({
 			file: filePath,
-			rule: 'number-input-bind-value',
+			rule: 'no-bare-local-storage',
 			reason:
-				'file combines type="number" with bind:value; use a text input with inputmode="numeric" and parse explicitly'
+				'direct localStorage access is forbidden; use getStorageItem/setStorageItem/removeStorageItem from $lib/safeStorage'
 		});
 	}
 
-	if (base.endsWith('Dialog.svelte')) {
-		if (EFFECT_RE.test(source) && !UNTRACK_RE.test(source) && !source.includes(IGNORE_MARKER)) {
-			violations.push({
-				file: filePath,
-				rule: 'dialog-effect-without-untrack',
-				reason:
-					'dialog uses $effect( without untrack(; wrap non-reactive reads in untrack() or annotate with // svelte-guard-ignore'
-			});
-		}
-		if (SET_TIMEOUT_RE.test(source) && !CLEAR_TIMEOUT_RE.test(source)) {
-			violations.push({
-				file: filePath,
-				rule: 'dialog-timeout-without-clear',
-				reason:
-					'dialog uses setTimeout( without clearTimeout; ensure timers are cleared on teardown/reset'
-			});
-		}
+	if (
+		!isSheetAllowedFile(norm) &&
+		(SHEET_IMPORT_RE.test(code) || SHEET_TAG_RE.test(code)) &&
+		!source.includes(IGNORE_MARKER)
+	) {
+		violations.push({
+			file: filePath,
+			rule: 'no-sheet-component',
+			reason:
+				'Sheet is forbidden in feature UI (DESIGN.md); use a centered Dialog instead (mobile ui/sidebar drawer is allowlisted)'
+		});
+	}
+
+	if (LEGACY_PRIMITIVE_IMPORT_RE.test(code)) {
+		violations.push({
+			file: filePath,
+			rule: 'no-legacy-primitives',
+			reason:
+				'legacy hand-rolled primitive import is forbidden; use shadcn-svelte primitives under $lib/components/ui/*'
+		});
+	}
+
+	if (TOAST_ERROR_SUCCESS_KEY_RE.test(code)) {
+		violations.push({
+			file: filePath,
+			rule: 'no-error-toast-on-success',
+			reason:
+				'toast.error() references a success-state i18n key; use toast.success() for successful delete/undo/revoke/action paths'
+		});
 	}
 
 	return violations;
 }
 
 /**
- * Recursively collect `.svelte` files under a directory.
+ * Recursively collect `.svelte` and non-test `.ts` files under a directory.
  *
  * @param {string} root
  * @returns {Promise<string[]>}
@@ -78,15 +157,24 @@ export async function collectSvelteFiles(root) {
 		const entryPath = path.join(root, entry.name);
 		if (entry.isDirectory()) {
 			files.push(...(await collectSvelteFiles(entryPath)));
-		} else if (entry.isFile() && entry.name.endsWith('.svelte')) {
-			files.push(entryPath);
+		} else if (entry.isFile()) {
+			const name = entry.name;
+			if (
+				name.endsWith('.svelte') ||
+				(name.endsWith('.ts') &&
+					!name.endsWith('.d.ts') &&
+					!name.endsWith('.test.ts') &&
+					!name.endsWith('.spec.ts'))
+			) {
+				files.push(entryPath);
+			}
 		}
 	}
 	return files;
 }
 
 /**
- * Scan a directory tree of `.svelte` files.
+ * Scan a directory tree of `.svelte` and `.ts` files.
  *
  * @param {string} root
  * @returns {Promise<{ files: string[]; violations: { file: string; rule: string; reason: string }[] }>}
@@ -117,7 +205,7 @@ async function main() {
 	}
 
 	console.log(
-		`check-svelte-guards: OK (${files.length} Svelte files scanned; number-input, dialog $effect/untrack and setTimeout/clearTimeout guards passed)`
+		`check-svelte-guards: OK (${files.length} source files scanned; number-input, dialog $effect/untrack, setTimeout/clearTimeout, safeStorage, Sheet, legacy-primitives and toast guards passed)`
 	);
 }
 

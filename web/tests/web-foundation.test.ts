@@ -93,7 +93,9 @@ describe('cookie-only auth production code', () => {
 			expect(source, name).not.toContain('getStoredToken');
 		}
 		// Auth init only removes the legacy key once; it never reads or writes it.
-		expect(authStoreSource).toContain('removeItem(LEGACY_TOKEN_KEY)');
+		expect(authStoreSource).toContain('removeStorageItem(LEGACY_TOKEN_KEY)');
+		expect(authStoreSource).not.toContain('getStorageItem');
+		expect(authStoreSource).not.toContain('setStorageItem');
 		expect(authStoreSource).not.toContain('getItem');
 		expect(authStoreSource).not.toContain('setItem');
 		expect(authStoreSource).not.toContain('getStoredToken');

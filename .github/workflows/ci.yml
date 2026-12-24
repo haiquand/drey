@@ -6,8 +6,9 @@ on:
   pull_request:
     branches: [main, dev]
 
-# External tool versions locked for the Docker runtime images. Keep in sync
-# with Dockerfile.server / Dockerfile.agent (and their SHA-256 pins).
+# External tool versions locked for the Docker runtime images. Enforced against
+# mise.toml, Dockerfile.server and Dockerfile.agent by scripts/check-version-sync.sh.
+# Keep SHA-256 pins in the Dockerfiles updated whenever these change.
 env:
   # renovate: datasource=github-releases depName=restic/restic
   RESTIC_VERSION: "0.18.1"
@@ -25,14 +26,28 @@ jobs:
       - uses: jdx/mise-action@v5
         with:
           install: true
+      - name: Check external tool version sync
+        run: ./scripts/check-version-sync.sh
       - name: Verify C compiler is available (required by -race)
         run: gcc --version
       - name: Run Go tests
         # The race detector requires cgo; make the requirement explicit instead
-        # of relying on the runner's default toolchain detection.
+        # of relying on the runner's default toolchain detection. Emit JSON so
+        # the follow-up step can report the slowest tests even on failure while
+        # preserving the test exit code via pipefail.
         env:
           CGO_ENABLED: "1"
-        run: go test -race -timeout 15m ./...
+        run: |
+          set -o pipefail
+          go test -race -timeout 15m -json ./... > /tmp/go-test.jsonl
+      - name: Report slowest Go tests
+        if: always()
+        run: |
+          if [ -s /tmp/go-test.jsonl ]; then
+            node scripts/report-slow-tests.mjs /tmp/go-test.jsonl
+          else
+            echo "No /tmp/go-test.jsonl produced."
+          fi
       - name: Check architecture boundaries
         run: make check-arch
       - name: Build entrypoints
