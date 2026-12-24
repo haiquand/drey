@@ -832,7 +832,7 @@ describe('sources UI source contracts', () => {
 		expect(appShellSource).toContain("labelKey: 'nav.sources'");
 	});
 
-	it('renders the prototype 4-column list Source/Paths/Excludes/Used By with YAML import', () => {
+	it('renders the prototype 4-column list Source/Paths/Excludes/Used By without dual-track YAML import', () => {
 		expect(sourcesPageSource).toContain('createSourcesApi');
 		expect(sourcesPageSource).toContain('sources.list.colSource');
 		expect(sourcesPageSource).toContain('sources.list.colPaths');
@@ -841,13 +841,11 @@ describe('sources UI source contracts', () => {
 		expect(sourcesPageSource).not.toContain('sources.list.colActions');
 		expect(sourcesPageSource).toContain('{backup.name}');
 		expect(sourcesPageSource).toContain('sources.badge.yaml');
-		expect(sourcesPageSource).toContain('EntityYamlDialog');
-		expect(sourcesPageSource).toContain('kind="sources"');
-		expect(sourcesPageSource).toContain("sources.list.importYaml");
-		expect(sourcesPageSource).toContain("aria-label={i18n.t('sources.list.importYaml')}");
-		expect(sourcesPageSource).not.toContain('aria-label="Import YAML"');
-		expect(sourcesPageSource).not.toContain('aria-label="View YAML"');
-		expect(sourcesPageSource).not.toContain('aria-label="Edit YAML"');
+		expect(sourcesPageSource).not.toContain(['EntityYaml', 'Dialog'].join(''));
+		expect(sourcesPageSource).not.toContain('sources.list.importYaml');
+		expect(sourcesPageSource).not.toContain('Import YAML');
+		expect(sourcesPageSource).not.toContain('View YAML');
+		expect(sourcesPageSource).not.toContain('Edit YAML');
 		expect(sourcesPageSource).toContain('/sources/${encodeURIComponent(source.id)}');
 		expect(sourcesPageSource).not.toContain('SourceFormDialog');
 		expect(sourcesPageSource).not.toContain('{source.id}');
@@ -866,13 +864,16 @@ describe('sources UI source contracts', () => {
 		expect(sourceDetailSource).not.toContain('DetachConfirmDialog');
 		expect(sourceDetailSource).not.toContain('sources.detail.detach');
 		expect(sourceDetailSource).toContain('gitManagedTitle');
-		expect(sourceDetailSource).toContain('EntityYamlDialog');
+		expect(sourceDetailSource).not.toContain(['EntityYaml', 'Dialog'].join(''));
+		expect(sourceDetailSource).not.toContain('mode={yamlMode}');
+		expect(sourceDetailSource).not.toContain('sources.detail.viewYaml');
+		expect(sourceDetailSource).not.toContain('sources.detail.editYaml');
 		expect(sourceDetailSource).toContain('sourceToCanonicalYaml');
 		expect(sourceDetailSource).toContain('sources.config.gitopsBanner');
 		expect(sourceDetailSource).toContain('copyYaml');
-		expect(sourceDetailSource).toContain('mode={yamlMode}');
-		expect(sourceDetailSource).toContain('sources.detail.viewYaml');
-		expect(sourceDetailSource).toContain('sources.detail.editYaml');
+		expect(sourceDetailSource).toContain('sources.detail.yamlTitle');
+		expect(sourceDetailSource).toContain('sources.detail.copyYaml');
+		expect(sourceDetailSource).toContain('/config');
 		expect(sourceDetailSource).toContain('copyTextToClipboard');
 		expect(sourceDetailSource).toContain('loadSeq');
 		expect(sourceDetailSource).toContain('{#snippet child({ props })}');

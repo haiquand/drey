@@ -1,7 +1,7 @@
 <script lang="ts">
-	import Alert from '$lib/components/Alert.svelte';
-	import Button from '$lib/components/Button.svelte';
-	import Dialog from '$lib/components/Dialog.svelte';
+	import * as Alert from '$lib/components/ui/alert';
+	import { Button } from '$lib/components/ui/button';
+	import * as Dialog from '$lib/components/ui/dialog';
 
 	interface Props {
 		open?: boolean;
@@ -26,12 +26,34 @@
 	}: Props = $props();
 </script>
 
-<Dialog bind:open {title} {description}>
-	<Alert variant="warning">{message}</Alert>
-	{#if error}<Alert variant="error" class="mt-3">{error}</Alert>{/if}
-	<div class="mt-5 flex justify-end">
-		<Button variant="danger" disabled={busy} onclick={onConfirm}>
-			{busy ? 'Working…' : confirmLabel}
-		</Button>
-	</div>
-</Dialog>
+<Dialog.Root bind:open>
+	<Dialog.Content class="sm:max-w-lg">
+		<Dialog.Header>
+			<Dialog.Title class="text-lg font-semibold">{title}</Dialog.Title>
+			{#if description}
+				<Dialog.Description>{description}</Dialog.Description>
+			{/if}
+		</Dialog.Header>
+		<div class="space-y-3">
+			<Alert.Root>
+				<Alert.Description>{message}</Alert.Description>
+			</Alert.Root>
+			{#if error}
+				<Alert.Root variant="destructive">
+					<Alert.Description>{error}</Alert.Description>
+				</Alert.Root>
+			{/if}
+		</div>
+		<Dialog.Footer>
+			<Button variant="outline" disabled={busy} onclick={() => (open = false)}>Cancel</Button>
+			<Button
+				variant="destructive"
+				class="bg-rose-600 text-white hover:bg-rose-700"
+				disabled={busy}
+				onclick={onConfirm}
+			>
+				{busy ? 'Working…' : confirmLabel}
+			</Button>
+		</Dialog.Footer>
+	</Dialog.Content>
+</Dialog.Root>

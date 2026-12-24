@@ -120,7 +120,7 @@ test.describe.serial('Declarative YAML dual-mode and non-empty directory confirm
 		expect(JSON.stringify(saved)).not.toContain(hookSecret);
 	});
 
-	test('Import YAML non-empty directory warning gates Apply bundle until exact repo name confirmation', async ({
+	test('Hook bundle Import YAML non-empty directory warning gates Apply bundle until exact repo name confirmation', async ({
 		page,
 		serverAllowNonEmptyInit
 	}) => {
@@ -141,7 +141,7 @@ repositories:
     password: "${repoPassword}"
 `;
 
-		await page.goto(`${server.baseURL}/repositories`);
+		await page.goto(`${server.baseURL}/hooks`);
 		await page.getByRole('button', { name: 'Import YAML' }).first().click();
 		const dialog = page.getByRole('dialog');
 		await expect(dialog).toBeVisible();
@@ -188,6 +188,7 @@ repositories:
 		expect(applyResponse.status()).toBe(200);
 		await expect(dialog).toBeHidden();
 
+		await page.goto(`${server.baseURL}/repositories`);
 		const repoRow = page.getByRole('row').filter({ hasText: repoName }).first();
 		await expect(repoRow).toBeVisible();
 		await expect(repoRow).toContainText(nonEmptyDir);
