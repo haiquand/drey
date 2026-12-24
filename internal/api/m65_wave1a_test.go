@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +17,7 @@ import (
 )
 
 func TestStateRunsLast24hAndNextScheduledRun(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
 	env := newTestEnvWithStore(t, newTestStoreWithClock(t, func() time.Time { return now }))
 	ctx := context.Background()
@@ -109,6 +111,7 @@ func (f fakeNextBackupProvider) NextBackupRun() (scheduler.NextBackupRun, bool) 
 }
 
 func TestStateNextScheduledRunUsesSchedulerProvider(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
 	next := now.Add(90 * time.Minute)
 	provider := fakeNextBackupProvider{next: scheduler.NextBackupRun{
@@ -129,6 +132,7 @@ func TestStateNextScheduledRunUsesSchedulerProvider(t *testing.T) {
 }
 
 func TestActivityRunsAPIContractFiltersAndPagination(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ctx := context.Background()
 	repo := env.createRepositoryViaStore("activity-api-repo", "/srv/restic/activity-api", "pw")
@@ -250,6 +254,7 @@ func TestActivityRunsAPIContractFiltersAndPagination(t *testing.T) {
 }
 
 func TestActivityRunsCancelableForLocalAndRemoteRuns(t *testing.T) {
+	t.Parallel()
 	// Local running run is cancelable through the server's cancel registry.
 	env := newTestEnv(t)
 	repo := env.createRepositoryViaStore("activity-cancel-repo", "/srv/restic/activity-cancel", "pw")
@@ -329,6 +334,7 @@ func TestActivityRunsCancelableForLocalAndRemoteRuns(t *testing.T) {
 }
 
 func TestAuditsOffsetAndTotal(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ctx := context.Background()
 	for i := range 5 {
@@ -373,13 +379,16 @@ func TestAuditsOffsetAndTotal(t *testing.T) {
 }
 
 func TestAgentDetailBoundResourcesAndDeleteConflict(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	repo := env.createRepositoryViaStore("agent-detail-repo", "/srv/restic/agent-detail", "pw")
 	agentRec := env.request(http.MethodPost, "/api/v1/agents", map[string]any{"name": "detail-agent"})
 	var agent agentResponse
 	decodeBody(t, agentRec, &agent)
+	existingPath := t.TempDir()
+	missingPath := filepath.Join(t.TempDir(), "gone")
 	sourceRec := env.request(http.MethodPost, "/api/v1/sources", map[string]any{
-		"name": "detail-source", "paths": []string{"/a", "/b", "/c"},
+		"name": "detail-source", "paths": []string{existingPath, missingPath},
 	})
 	if sourceRec.Code != http.StatusCreated {
 		t.Fatalf("source status = %d: %s", sourceRec.Code, sourceRec.Body.String())
@@ -404,10 +413,11 @@ func TestAgentDetailBoundResourcesAndDeleteConflict(t *testing.T) {
 	if detail.ID != agent.ID || detail.Name != "detail-agent" {
 		t.Fatalf("agent detail = %+v", detail)
 	}
-	if len(detail.BoundSources) != 1 || detail.BoundSources[0] != (agentBoundSourceResponse{
-		ID: source.ID, Name: "detail-source", PathCount: 3,
-	}) {
-		t.Fatalf("bound_sources = %+v", detail.BoundSources)
+	if len(detail.BoundSources) != 1 || detail.BoundSources[0].ID != source.ID ||
+		detail.BoundSources[0].Name != "detail-source" || detail.BoundSources[0].PathCount != 2 ||
+		len(detail.BoundSources[0].MissingPaths) != 1 ||
+		detail.BoundSources[0].MissingPaths[0] != missingPath {
+		t.Fatalf("bound_sources = %+v, want missing_paths [%s]", detail.BoundSources, missingPath)
 	}
 	if len(detail.BoundBackups) != 1 || detail.BoundBackups[0] != (agentBoundBackupResponse{
 		ID: backup.ID, Name: "detail-backup", LastStatus: store.BackupLastRunNever,
@@ -428,7 +438,39 @@ func TestAgentDetailBoundResourcesAndDeleteConflict(t *testing.T) {
 	}
 }
 
+func TestAgentDetailBoundSourcesMissingPathsOmittedWhenAllExist(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	repo := env.createRepositoryViaStore("agent-missing-repo", "/srv/restic/agent-missing", "pw")
+	agentRec := env.request(http.MethodPost, "/api/v1/agents", map[string]any{"name": "missing-agent"})
+	var agent agentResponse
+	decodeBody(t, agentRec, &agent)
+	existingPath := t.TempDir()
+	sourceRec := env.request(http.MethodPost, "/api/v1/sources", map[string]any{
+		"name": "existing-source", "paths": []string{existingPath},
+	})
+	if sourceRec.Code != http.StatusCreated {
+		t.Fatalf("source status = %d: %s", sourceRec.Code, sourceRec.Body.String())
+	}
+	var source sourceResponse
+	decodeBody(t, sourceRec, &source)
+	backupRec := env.request(http.MethodPost, "/api/v1/backups", map[string]any{
+		"name": "missing-backup", "repo_id": repo.ID, "source_id": source.ID, "agent_id": agent.ID,
+	})
+	if backupRec.Code != http.StatusCreated {
+		t.Fatalf("backup status = %d: %s", backupRec.Code, backupRec.Body.String())
+	}
+	detailRec := env.request(http.MethodGet, "/api/v1/agents/"+agent.ID, nil)
+	if detailRec.Code != http.StatusOK {
+		t.Fatalf("agent detail status = %d: %s", detailRec.Code, detailRec.Body.String())
+	}
+	if strings.Contains(detailRec.Body.String(), "missing_paths") {
+		t.Fatalf("all-existing paths should omit missing_paths: %s", detailRec.Body.String())
+	}
+}
+
 func TestRunParentJobRunAPI(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ctx := context.Background()
 	repo := env.createRepositoryViaStore("parent-api-repo", "/srv/restic/parent-api", "pw")
@@ -501,6 +543,7 @@ func TestRunParentJobRunAPI(t *testing.T) {
 }
 
 func TestAgentGrantFullRejectedAndOpenAPIHasNoFullEnum(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	repo := env.createRepositoryViaStore("grant-full-repo", "/srv/restic/grant-full", "pw")
 	agentRec := env.request(http.MethodPost, "/api/v1/agents", map[string]any{"name": "grant-full-agent"})
@@ -518,6 +561,7 @@ func TestAgentGrantFullRejectedAndOpenAPIHasNoFullEnum(t *testing.T) {
 }
 
 func TestActivityAndStateDoNotDoubleCountRunningLinkedJobStepRun(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
 	env := newTestEnvWithStore(t, newTestStoreWithClock(t, func() time.Time { return now }))
 	ctx := context.Background()

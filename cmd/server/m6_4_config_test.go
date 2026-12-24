@@ -8,6 +8,7 @@ import (
 )
 
 func TestLoadConfigMaxConcurrentBackupsEnv(t *testing.T) {
+	t.Parallel()
 	cfg, err := loadConfig(nil, envMap(map[string]string{"DREY_MAX_CONCURRENT_BACKUPS": "8"}))
 	if err != nil {
 		t.Fatalf("loadConfig(valid) error = %v", err)
@@ -28,6 +29,7 @@ func TestLoadConfigMaxConcurrentBackupsEnv(t *testing.T) {
 }
 
 func TestProbeResticVersionFallsBackSafely(t *testing.T) {
+	t.Parallel()
 	if got := probeResticVersion(context.Background(), "/definitely/missing/restic"); got != "unknown" {
 		t.Fatalf("probeResticVersion(missing) = %q, want unknown", got)
 	}
@@ -37,6 +39,7 @@ func TestProbeResticVersionFallsBackSafely(t *testing.T) {
 }
 
 func TestSchedulerTestTickRequiresDreyTestModeGuard(t *testing.T) {
+	t.Parallel()
 	cfg, err := loadConfig(nil, envMap(map[string]string{
 		"DREY_SCHEDULER_TEST_TICK_INTERVAL": "1ms",
 	}))

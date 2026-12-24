@@ -11,6 +11,7 @@ import (
 )
 
 func TestAgentCreateAndVerify(t *testing.T) {
+	t.Parallel()
 	frozen := time.Date(2026, 4, 5, 6, 7, 8, 0, time.UTC)
 	s := openTestStore(t, WithClock(func() time.Time { return frozen }))
 	ctx := context.Background()
@@ -86,6 +87,7 @@ func TestAgentCreateAndVerify(t *testing.T) {
 }
 
 func TestAgentListTouchRevokeDelete(t *testing.T) {
+	t.Parallel()
 	clocks := []time.Time{
 		time.Date(2026, 4, 5, 6, 0, 0, 0, time.UTC),
 		time.Date(2026, 4, 5, 6, 0, 1, 0, time.UTC),
@@ -175,6 +177,7 @@ func TestAgentListTouchRevokeDelete(t *testing.T) {
 }
 
 func TestAgentUpdateMetadata(t *testing.T) {
+	t.Parallel()
 	s := openTestStore(t)
 	ctx := context.Background()
 	agent, _, err := s.CreateAgent(ctx, CreateAgentParams{Name: "metadata-agent"})
@@ -201,6 +204,7 @@ func TestAgentUpdateMetadata(t *testing.T) {
 }
 
 func TestAgentTokenRevocationVerification(t *testing.T) {
+	t.Parallel()
 	s := openTestStore(t)
 	ctx := context.Background()
 	agent, plaintext, err := s.CreateAgent(ctx, CreateAgentParams{Name: "revokable"})
@@ -216,6 +220,7 @@ func TestAgentTokenRevocationVerification(t *testing.T) {
 }
 
 func TestAgentGrants(t *testing.T) {
+	t.Parallel()
 	s := openTestStore(t)
 	ctx := context.Background()
 	agent, _, err := s.CreateAgent(ctx, CreateAgentParams{Name: "grant-agent"})
@@ -319,6 +324,7 @@ func TestAgentGrants(t *testing.T) {
 }
 
 func TestBackupAndRunAgentAttribution(t *testing.T) {
+	t.Parallel()
 	s := openTestStore(t)
 	ctx := context.Background()
 	agent, _, err := s.CreateAgent(ctx, CreateAgentParams{Name: "edge"})

@@ -33,6 +33,7 @@
 		deleteAgent,
 		deleteGrant,
 		grantableRepositories,
+		hasMissingSourcePaths,
 		isAgentDeleteBlocked,
 		loadAgentDetail,
 		revokeAgent,
@@ -210,10 +211,6 @@
 			count === 1 ? 'agents.bound.pathCountOne' : 'agents.bound.pathCountMany',
 			{ n: count }
 		);
-	}
-
-	function hasMissingPaths(source: AgentBoundSource): boolean {
-		return Array.isArray(source.missing_paths) && source.missing_paths.length > 0;
 	}
 
 	function backendLabel(repo: Repository): string {
@@ -581,7 +578,7 @@
 												/>
 												<span class="min-w-0">
 													<span class="block truncate text-sm font-medium">{source.name}</span>
-													{#if hasMissingPaths(source)}
+													{#if hasMissingSourcePaths(source)}
 														<span class="mt-0.5 block text-[11px] text-muted-foreground">
 															{i18n.t('agents.bound.missingPathsHint')}
 														</span>

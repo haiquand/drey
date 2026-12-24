@@ -18,6 +18,7 @@ import (
 	"github.com/haiquand/drey/internal/core"
 	"github.com/haiquand/drey/internal/restserver"
 	"github.com/haiquand/drey/internal/store"
+	"github.com/haiquand/drey/internal/store/storetest"
 )
 
 // TestMVPEdgeToEndWithRestic drives the whole MVP against a real restic 0.18.1
@@ -32,6 +33,10 @@ import (
 //     snapshots, visible both through GET /api/v1/repos/{id}/snapshots and
 //     through the external CLI.
 func TestMVPEdgeToEndWithRestic(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping restic integration test in -short mode")
+	}
+	t.Parallel()
 	resticBin, err := exec.LookPath("restic")
 	if err != nil {
 		t.Skip("restic binary not found in PATH; skipping MVP end-to-end test")
@@ -42,11 +47,7 @@ func TestMVPEdgeToEndWithRestic(t *testing.T) {
 	const repositoryPassword = "e2e-repository-password"
 
 	// --- stack wiring (same as cmd/server) ---------------------------------
-	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "drey.db"), store.WithSecretKey(testKey(t)))
-	if err != nil {
-		t.Fatalf("store.Open() error = %v", err)
-	}
-	defer st.Close()
+	st := storetest.OpenContext(t, ctx, store.WithSecretKey(testKey(t)))
 
 	events := core.NewEventBus()
 	defer events.Close()

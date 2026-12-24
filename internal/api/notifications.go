@@ -321,8 +321,20 @@ func (s *Server) deliverGlobalFailure(payload globalFailureNotification) {
 	if err != nil {
 		return
 	}
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	s.wg.Add(1)
+	s.mu.Unlock()
+	baseCtx := s.baseCtx
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer s.wg.Done()
+		ctx, cancel := context.WithTimeout(baseCtx, 15*time.Second)
 		defer cancel()
 		cfg, err := s.store.GetGlobalNotificationWebhook(ctx)
 		if err != nil || cfg == nil || !cfg.Enabled || strings.TrimSpace(cfg.URL) == "" {

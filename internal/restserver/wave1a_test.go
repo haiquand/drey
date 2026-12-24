@@ -14,6 +14,7 @@ func (h wave1aImplFixedStatusHandler) ServeHTTP(w http.ResponseWriter, _ *http.R
 }
 
 func TestWave1AImplSnapshotMutationCallbackOnlyOnSuccessfulSnapshotWrites(t *testing.T) {
+	t.Parallel()
 	handler := wave1aImplFixedStatusHandler{status: http.StatusOK}
 	factory := &fakeFactory{handlers: map[bool]http.Handler{true: handler}}
 	var mutated []string
@@ -71,6 +72,7 @@ func TestWave1AImplSnapshotMutationCallbackOnlyOnSuccessfulSnapshotWrites(t *tes
 }
 
 func TestWave1AImplStoreAdapterTouchesRepoTokenLastUsedThrottled(t *testing.T) {
+	t.Parallel()
 	s := openTestStore(t)
 	ctx := context.Background()
 	repository := createTestRepository(t, s, testRepoName, t.TempDir())
@@ -130,6 +132,7 @@ func TestWave1AImplStoreAdapterTouchesRepoTokenLastUsedThrottled(t *testing.T) {
 }
 
 func TestWave1AImplEphemeralTokenNeverTouchesPersistentRepoToken(t *testing.T) {
+	t.Parallel()
 	s := openTestStore(t)
 	ctx := context.Background()
 	repository := createTestRepository(t, s, testRepoName, t.TempDir())

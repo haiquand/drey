@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
@@ -23,6 +22,7 @@ import (
 	"github.com/haiquand/drey/internal/restserver"
 	"github.com/haiquand/drey/internal/secret"
 	"github.com/haiquand/drey/internal/store"
+	"github.com/haiquand/drey/internal/store/storetest"
 )
 
 func envMap(values map[string]string) func(string) string {
@@ -65,6 +65,7 @@ func (stubRestic) KeyPasswd(context.Context, core.Repository, core.KeyPasswdOpti
 }
 
 func TestLoadConfigDefaults(t *testing.T) {
+	t.Parallel()
 	cfg, err := loadConfig(nil, envMap(nil))
 	if err != nil {
 		t.Fatalf("loadConfig() error = %v", err)
@@ -85,6 +86,7 @@ func TestLoadConfigDefaults(t *testing.T) {
 }
 
 func TestLoadConfigDataDirResolution(t *testing.T) {
+	t.Parallel()
 	dataDir := filepath.Join(t.TempDir(), "drey-data")
 	cfg, err := loadConfig([]string{"-data-dir", dataDir}, envMap(nil))
 	if err != nil {
@@ -122,6 +124,7 @@ func TestLoadConfigDataDirResolution(t *testing.T) {
 }
 
 func TestEnsureDBDirCreatesParent(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "nested", "data", "drey.db")
 	if err := ensureDBDir(path); err != nil {
 		t.Fatalf("ensureDBDir() error = %v", err)
@@ -151,6 +154,7 @@ func assertDirCreatedWithMode(t *testing.T, path string) {
 }
 
 func TestEnsureDataDirsCreatesReservedDirectories(t *testing.T) {
+	t.Parallel()
 	dataDir := filepath.Join(t.TempDir(), "drey-data")
 	cfg := config{
 		dataDir:   dataDir,
@@ -170,6 +174,7 @@ func TestEnsureDataDirsCreatesReservedDirectories(t *testing.T) {
 }
 
 func TestRunServerCreatesDataDirectories(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	root := t.TempDir()
@@ -212,6 +217,7 @@ func TestRunServerCreatesDataDirectories(t *testing.T) {
 }
 
 func TestLoadConfigEnvAndFlags(t *testing.T) {
+	t.Parallel()
 	env := envMap(map[string]string{
 		"DREY_LISTEN":      "127.0.0.1:9000",
 		"DREY_DB_PATH":     "/var/lib/drey/env.db",
@@ -239,6 +245,7 @@ func TestLoadConfigEnvAndFlags(t *testing.T) {
 }
 
 func TestLoadConfigInvalid(t *testing.T) {
+	t.Parallel()
 	tests := map[string][]string{
 		"unknown flag":  {"-nope"},
 		"blank listen":  {"-listen", ""},
@@ -256,6 +263,7 @@ func TestLoadConfigInvalid(t *testing.T) {
 }
 
 func TestNewMuxMountsRESTAPIAndSPASeparately(t *testing.T) {
+	t.Parallel()
 	var apiCalls, restCalls, spaCalls int
 	apiHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		apiCalls++
@@ -306,16 +314,13 @@ func TestNewMuxMountsRESTAPIAndSPASeparately(t *testing.T) {
 }
 
 func TestNewHandlerServesControlPlaneAndREST(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	key, err := secret.NewKey([]byte(strings.Repeat("k", secret.KeySize)))
 	if err != nil {
 		t.Fatalf("secret.NewKey() error = %v", err)
 	}
-	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "drey.db"), store.WithSecretKey(key))
-	if err != nil {
-		t.Fatalf("store.Open() error = %v", err)
-	}
-	defer st.Close()
+	st := storetest.OpenContext(t, ctx, store.WithSecretKey(key))
 
 	bus := core.NewEventBus()
 	defer bus.Close()
@@ -407,6 +412,7 @@ func TestNewHandlerServesControlPlaneAndREST(t *testing.T) {
 }
 
 func TestRunRequiresMasterKey(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	err := run(ctx, []string{"-listen", "127.0.0.1:0", "-db", filepath.Join(t.TempDir(), "drey.db")}, envMap(nil))
@@ -418,45 +424,43 @@ func TestRunRequiresMasterKey(t *testing.T) {
 	}
 }
 
-func freeLoopbackAddr(t *testing.T) string {
-	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("reserve loopback port: %v", err)
-	}
-	addr := ln.Addr().String()
-	if err := ln.Close(); err != nil {
-		t.Fatalf("release loopback port: %v", err)
-	}
-	return addr
-}
-
 func TestRunShutsDownGracefully(t *testing.T) {
-	addr := freeLoopbackAddr(t)
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
 	env := envMap(map[string]string{
 		secret.EnvMasterKey: testMasterKeyHex(),
-		"DREY_LISTEN":       addr,
+		"DREY_LISTEN":       "127.0.0.1:0",
 		"DREY_DATA_DIR":     t.TempDir(),
 		"DREY_DB_PATH":      filepath.Join(t.TempDir(), "drey.db"),
 		"DREY_LOG_LEVEL":    "error",
 	})
+	addrCh := make(chan string, 1)
 	done := make(chan error, 1)
 	go func() {
-		done <- run(ctx, nil, env)
+		done <- runServer(ctx, nil, env, func(addr string) { addrCh <- addr })
 	}()
 
-	// Wait for the server to finish startup (including SQLite migrations) and
-	// answer /healthz before requesting shutdown; fixed sleeps flake on loaded CI.
+	// Bind :0 and receive the actual listener address via onListen so we never
+	// reserve-and-release a port that another parallel test can steal before
+	// runServer finishes migrating and binds.
+	var addr string
+	select {
+	case addr = <-addrCh:
+	case err := <-done:
+		t.Fatalf("runServer() exited before listening: %v", err)
+	case <-time.After(15 * time.Second):
+		t.Fatal("runServer() did not listen within 15s")
+	}
+
 	healthClient := &http.Client{Timeout: time.Second}
 	deadline := time.Now().Add(15 * time.Second)
 	healthy := false
 	for time.Now().Before(deadline) {
 		select {
 		case err := <-done:
-			t.Fatalf("run() exited before becoming healthy: %v", err)
+			t.Fatalf("runServer() exited before becoming healthy: %v", err)
 		default:
 		}
 		resp, err := healthClient.Get("http://" + addr + "/healthz")
@@ -471,31 +475,28 @@ func TestRunShutsDownGracefully(t *testing.T) {
 		time.Sleep(25 * time.Millisecond)
 	}
 	if !healthy {
-		t.Fatal("run() did not become healthy within 15s")
+		t.Fatal("runServer() did not become healthy within 15s")
 	}
 
 	cancel()
 	select {
 	case err := <-done:
 		if err != nil {
-			t.Fatalf("run() error = %v", err)
+			t.Fatalf("runServer() error = %v", err)
 		}
 	case <-time.After(30 * time.Second):
-		t.Fatal("run() did not shut down gracefully")
+		t.Fatal("runServer() did not shut down gracefully")
 	}
 }
 
 func TestNewHandlerProtectsAPIPrefixWithOwnerAuth(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	key, err := secret.NewKey([]byte(strings.Repeat("t", secret.KeySize)))
 	if err != nil {
 		t.Fatalf("secret.NewKey() error = %v", err)
 	}
-	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "drey.db"), store.WithSecretKey(key))
-	if err != nil {
-		t.Fatalf("store.Open() error = %v", err)
-	}
-	defer st.Close()
+	st := storetest.OpenContext(t, ctx, store.WithSecretKey(key))
 
 	bus := core.NewEventBus()
 	defer bus.Close()
@@ -567,6 +568,7 @@ func TestNewHandlerProtectsAPIPrefixWithOwnerAuth(t *testing.T) {
 }
 
 func TestRunStartupRecoveryExposedInState(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "drey.db")
 	keyBytes, err := hex.DecodeString(testMasterKeyHex())

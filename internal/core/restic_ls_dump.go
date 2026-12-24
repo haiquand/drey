@@ -80,8 +80,8 @@ func (r *Runner) Ls(ctx context.Context, repo Repository, opts LsOptions) ([]Tre
 	if path != "" {
 		args = append(args, path)
 	}
-	cmd := r.newCommand(ctx, repo, args)
-	stdout, stderr, waitErr := runCaptured(cmd)
+	cmd, trace := r.newCommand(ctx, repo, args)
+	stdout, stderr, waitErr := runCaptured(cmd, trace)
 	status, code, runErr := classifyCommand(ctx, OperationLs, waitErr, stderr, secrets...)
 
 	result := &CommandResult{
@@ -151,12 +151,13 @@ func (r *Runner) Dump(ctx context.Context, repo Repository, opts DumpOptions, ds
 		args = append(args, "--archive", archive)
 	}
 	args = append(args, "--", snapshotID, filePath)
-	cmd := r.newCommand(ctx, repo, args)
+	cmd, trace := r.newCommand(ctx, repo, args)
 	cmd.Stdout = dst
 	stderr := &boundedBuffer{max: maxDumpStderrBytes}
 	cmd.Stderr = stderr
 
 	waitErr := cmd.Run()
+	trace.Done(cmd, waitErr)
 	status, code, runErr := classifyCommand(ctx, OperationDump, waitErr, stderr.String(), secrets...)
 	runErr = sanitizeError(runErr, secrets...)
 	result := &CommandResult{

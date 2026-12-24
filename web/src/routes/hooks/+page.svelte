@@ -301,7 +301,6 @@
 <HookYamlDialog
 	bind:open={yamlDialogOpen}
 	mode={yamlDialogMode}
-	kind="hooks"
 	entityId={yamlTarget?.id ?? null}
 	entityName={yamlTarget?.name ?? null}
 	onSaved={refreshAfterYaml}

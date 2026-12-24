@@ -165,10 +165,10 @@ describe('Backups V3 real OpenAPI adapter', () => {
 			overlap_policy: 'skip',
 			next_run_at: '2026-12-22T16:41:00Z'
 		});
-		expect(ui.status).toBe('success');
+		expect(ui.status).toBe('warning');
 		expect(ui.last_run).toMatchObject({
 			id: 'run-1',
-			status: 'success',
+			status: 'warning',
 			duration_ms: 42_000,
 			summary: {
 				snapshot_id: 'snap-full-1',
@@ -499,6 +499,61 @@ describe('Backups V3 real OpenAPI adapter', () => {
 		expect(selectBackupRun(backup, 'run-old').run?.id).toBe('run-old');
 		expect(selectBackupRun(backup, '').run?.id).toBe('run-1');
 		expect(selectBackupRun(backup, 'missing').historical).toBe(false);
+	});
+
+	it('preserves warning, canceled and interrupted run semantics in state and detail', async () => {
+		const runs = [
+			{ ...RUN_1, id: 'run-warning', status: 'completed_with_warnings' },
+			{ ...RUN_1, id: 'run-canceled', status: 'canceled', error: 'run canceled' },
+			{ ...RUN_1, id: 'run-interrupted', status: 'interrupted', error: 'run interrupted' }
+		];
+		installFetch({
+			'GET /api/v1/state': {
+				version: { component: 'drey-server', version: 'v9.9.9' },
+				default_timezone: 'UTC',
+				backups_paused: false,
+				backups: [BASE_BACKUP],
+				repositories: [{ id: 'r1', name: 'restic-rest-server' }],
+				recent_runs: [],
+				snapshot_summaries: []
+			},
+			'GET /api/v1/sources': { sources: [] },
+			'GET /api/v1/agents': { agents: [] },
+			'GET /api/v1/runs?backup_id=b1': { runs },
+			'GET /api/v1/repos/r1/snapshots': { snapshots: [] }
+		});
+		const { api } = await loadClient();
+		const state = await api.getState();
+		const backup = state.backups[0];
+		expect(backup.runs.map((run) => run.status)).toEqual(['warning', 'canceled', 'interrupted']);
+		expect(backup.status).toBe('warning');
+
+		for (const [status, expected] of [
+			['completed_with_warnings', 'warning'],
+			['canceled', 'canceled'],
+			['interrupted', 'interrupted'],
+			['completed', 'success'],
+			['failed', 'failed']
+		] as const) {
+			installFetch({
+				'GET /api/v1/state': {
+					version: { component: 'drey-server', version: 'v9.9.9' },
+					default_timezone: 'UTC',
+					backups_paused: false,
+					backups: [BASE_BACKUP],
+					repositories: [{ id: 'r1', name: 'restic-rest-server' }],
+					recent_runs: [],
+					snapshot_summaries: []
+				},
+				'GET /api/v1/sources': { sources: [] },
+				'GET /api/v1/agents': { agents: [] },
+				'GET /api/v1/runs?backup_id=b1': { runs: [{ ...RUN_1, status }] },
+				'GET /api/v1/repos/r1/snapshots': { snapshots: [] }
+			});
+			const backupState = (await api.getState()).backups[0];
+			expect(backupState.status).toBe(expected);
+			expect(backupState.last_run?.status).toBe(expected);
+		}
 	});
 
 	it('maps pause/resume and run-log responses', async () => {

@@ -9,6 +9,7 @@ import (
 )
 
 func TestAuditLogRecordListFiltersAndOrdering(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	now := time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC)
 	clock := func() time.Time { return now }
@@ -99,6 +100,7 @@ func TestAuditLogRecordListFiltersAndOrdering(t *testing.T) {
 }
 
 func TestAuditLogValidation(t *testing.T) {
+	t.Parallel()
 	s := openTestStore(t)
 	ctx := context.Background()
 	valid := RecordAuditParams{
@@ -128,6 +130,7 @@ func TestAuditLogValidation(t *testing.T) {
 }
 
 func TestAuditLogMultiTypeAndKeywordFilters(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	now := time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC)
 	clock := func() time.Time { return now }

@@ -112,6 +112,7 @@ func createM3Job(t *testing.T, st *store.Store, name string) *store.Job {
 }
 
 func TestJobCRUDAndDAGValidation(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	valid := map[string]any{
 		"name": "nightly", "mode": "graph",
@@ -179,6 +180,7 @@ func TestJobCRUDAndDAGValidation(t *testing.T) {
 }
 
 func TestJobRunTriggerApproveRejectCancel(t *testing.T) {
+	t.Parallel()
 	runtime := &fakeJobRuntime{}
 	env := newTestEnv(t, func(cfg *Config) { cfg.Jobs = runtime })
 	proc := createM3Job(t, env.store, "run-job")
@@ -248,6 +250,7 @@ func TestJobRunTriggerApproveRejectCancel(t *testing.T) {
 }
 
 func TestBackupAndJobEmbeddedScheduleAPI(t *testing.T) {
+	t.Parallel()
 	notifier := &fakeScheduleNotifier{}
 	env := newTestEnv(t, func(cfg *Config) { cfg.Schedules = notifier })
 	repo := env.createRepositoryViaStore("scheduled-repo", "/srv/restic/scheduled", "schedule-secret")
@@ -358,6 +361,7 @@ func TestBackupAndJobEmbeddedScheduleAPI(t *testing.T) {
 }
 
 func TestJobRunExposesHookWarnings(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	proc := createM3Job(t, env.store, "warning-job")
 	run := createJobRunViaStore(t, env.store, &proc.ID, nil, store.JobRunRunning)
@@ -381,6 +385,7 @@ func TestJobRunExposesHookWarnings(t *testing.T) {
 }
 
 func TestHookCRUDAndTestNeverEchoesSecret(t *testing.T) {
+	t.Parallel()
 	tester := &fakeHookTester{result: hooks.Result{StatusCode: http.StatusNoContent, Duration: 15 * time.Millisecond}}
 	env := newTestEnv(t, func(cfg *Config) { cfg.Hooks = tester })
 	const secret = "super-secret-hook-token"
@@ -449,6 +454,7 @@ func TestHookCRUDAndTestNeverEchoesSecret(t *testing.T) {
 }
 
 func TestStateIncludesActiveJobRuns(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	proc := createM3Job(t, env.store, "state-job")
 	running := createJobRunViaStore(t, env.store, &proc.ID, nil, store.JobRunRunning)
@@ -493,6 +499,7 @@ func createJobRunViaStore(t *testing.T, st *store.Store, jobID, scheduleID *stri
 }
 
 func TestRecoverRunsMarksInterruptedJobRunsAndSteps(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	proc := createM3Job(t, env.store, "recover-job")
 	run := createJobRunViaStore(t, env.store, &proc.ID, nil, store.JobRunRunning)

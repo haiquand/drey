@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +17,7 @@ import (
 const (
 	fakeResticEnv          = "DREY_TEST_FAKE_RESTIC"
 	fakeResticChildEnv     = "DREY_TEST_FAKE_RESTIC_CHILD"
+	fakeResticGateEnv      = "DREY_TEST_FAKE_RESTIC_GATE"
 	fakeResticPassword     = "fake-restic-s3cr3t-value"
 	fakeResticRESTPassword = "fake-restic-rest-basic-s3cr3t-value"
 )
@@ -112,7 +114,17 @@ func fakeResticMain(args []string) int {
 			return 44
 		}
 		fmt.Println(`{"message_type":"status","percent_done":0.5,"total_files":2,"files_done":1,"total_bytes":100,"bytes_done":50,"current_files":["/data/a"]}`)
-		time.Sleep(time.Second)
+		if gate := os.Getenv(fakeResticGateEnv); gate != "" {
+			deadline := time.Now().Add(5 * time.Second)
+			for time.Now().Before(deadline) {
+				if _, err := os.Stat(gate); err == nil {
+					break
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+		} else {
+			time.Sleep(150 * time.Millisecond)
+		}
 		fmt.Println(`{"message_type":"summary","files_new":1,"files_unmodified":1,"total_files_processed":2,"total_bytes_processed":100,"snapshot_id":"snap-stream"}`)
 		return 0
 	case "fake://backup-exit3":
@@ -358,7 +370,13 @@ func fakeRepo(location string) Repository {
 }
 
 func TestBackupStreamsJSONProgressAndSummary(t *testing.T) {
-	runner := newFakeRunner(t)
+	t.Parallel()
+	gate := filepath.Join(t.TempDir(), "release")
+	runner := NewRunner(RunnerConfig{
+		ResticPath: os.Args[0],
+		PrefixArgs: []string{"-test.run=TestResticHelperProcess", "--"},
+		Env:        []string{fakeResticEnv + "=1", fakeResticGateEnv + "=" + gate},
+	})
 	sub := runner.EventBus().SubscribeBuffer(testContext(t), 128)
 	defer sub.Close()
 
@@ -391,12 +409,15 @@ func TestBackupStreamsJSONProgressAndSummary(t *testing.T) {
 		t.Fatalf("unexpected progress: %+v", progress)
 	}
 
-	// The helper deliberately pauses after writing progress. Receiving it here
-	// proves the runner streams rather than buffering until process exit.
+	// The helper blocks on the gate file after writing progress. Receiving it
+	// here proves the runner streams rather than buffering until process exit.
 	select {
 	case <-done:
-		t.Fatal("backup returned before its delayed summary was written")
+		t.Fatal("backup returned before its gated summary was written")
 	default:
+	}
+	if err := os.WriteFile(gate, []byte("go"), 0o600); err != nil {
+		t.Fatalf("write gate file error = %v", err)
 	}
 
 	select {
@@ -450,6 +471,7 @@ drained:
 }
 
 func TestBackupExitCode3IsCompletedWithWarnings(t *testing.T) {
+	t.Parallel()
 	runner := newFakeRunner(t)
 	sub := runner.EventBus().SubscribeBuffer(testContext(t), 128)
 	defer sub.Close()
@@ -519,12 +541,13 @@ drained:
 }
 
 func TestBackupContextCancellation(t *testing.T) {
+	t.Parallel()
 	runner := newFakeRunner(t)
 	sub := runner.EventBus().SubscribeBuffer(testContext(t), 128)
 	defer sub.Close()
 
 	ctx, cancel := context.WithCancel(context.Background())
-	time.AfterFunc(200*time.Millisecond, cancel)
+	defer cancel()
 
 	type outcome struct {
 		result *BackupResult
@@ -536,6 +559,20 @@ func TestBackupContextCancellation(t *testing.T) {
 		done <- outcome{result: result, err: err}
 	}()
 
+	progressDeadline := time.After(5 * time.Second)
+	for {
+		select {
+		case ev := <-sub.Events():
+			if ev.Type == EventRunProgress {
+				cancel()
+				goto canceled
+			}
+		case <-progressDeadline:
+			t.Fatal("timed out waiting for fake restic progress event before cancel")
+		}
+	}
+
+canceled:
 	select {
 	case got := <-done:
 		if !errors.Is(got.err, context.Canceled) {
@@ -566,6 +603,7 @@ drained:
 }
 
 func TestBackupContextCancellationKillsChildProcessGroup(t *testing.T) {
+	t.Parallel()
 	if !commandProcessGroupIsolation {
 		t.Skip("process-group teardown is not supported on this platform")
 	}
@@ -631,6 +669,7 @@ drained:
 }
 
 func TestBackupOversizedLineKillsCommandAndReturns(t *testing.T) {
+	t.Parallel()
 	runner := newFakeRunner(t)
 	sub := runner.EventBus().SubscribeBuffer(testContext(t), 128)
 	defer sub.Close()
@@ -681,6 +720,7 @@ drained:
 }
 
 func TestExternalLockConflictIsTypedAndSanitized(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name string
 		run  func(*Runner) (*BackupResult, error)
@@ -733,6 +773,7 @@ func TestExternalLockConflictIsTypedAndSanitized(t *testing.T) {
 }
 
 func TestCheckDetectsExternalLock(t *testing.T) {
+	t.Parallel()
 	runner := newFakeRunner(t)
 	_, err := runner.Check(testContext(t), fakeRepo("fake://check-locked"), CheckOptions{RunID: "run-check-lock"})
 	if !errors.Is(err, ErrExternalLock) {
@@ -741,6 +782,7 @@ func TestCheckDetectsExternalLock(t *testing.T) {
 }
 
 func TestExternalLockNeverRunsUnlockAutomatically(t *testing.T) {
+	t.Parallel()
 	runner := newFakeRunner(t)
 	sub := runner.EventBus().SubscribeRun(testContext(t), "run-lock-no-auto", 64)
 	defer sub.Close()
@@ -764,6 +806,7 @@ func TestExternalLockNeverRunsUnlockAutomatically(t *testing.T) {
 }
 
 func TestIsExternalLockOutputPatterns(t *testing.T) {
+	t.Parallel()
 	for _, output := range []string{
 		"repository is already locked",
 		"Fatal: unable to create lock in backend",
@@ -784,6 +827,7 @@ func TestIsExternalLockOutputPatterns(t *testing.T) {
 }
 
 func TestBackupRedactsPasswordFromError(t *testing.T) {
+	t.Parallel()
 	runner := newFakeRunner(t)
 	result, err := runner.Backup(testContext(t), fakeRepo("fake://fatal"), BackupOptions{Paths: []string{"/data"}})
 	if err == nil {
@@ -811,6 +855,7 @@ func TestBackupRedactsPasswordFromError(t *testing.T) {
 }
 
 func TestBackupMalformedJSONFails(t *testing.T) {
+	t.Parallel()
 	runner := newFakeRunner(t)
 	result, err := runner.Backup(testContext(t), fakeRepo("fake://backup-bad-json"), BackupOptions{Paths: []string{"/data"}})
 	if err == nil {
@@ -825,6 +870,7 @@ func TestBackupMalformedJSONFails(t *testing.T) {
 }
 
 func TestInitParsesJSON(t *testing.T) {
+	t.Parallel()
 	runner := newFakeRunner(t)
 	result, err := runner.Init(testContext(t), fakeRepo("fake://init-ok"), InitOptions{})
 	if err != nil {
@@ -842,6 +888,7 @@ func TestInitParsesJSON(t *testing.T) {
 }
 
 func TestVerifyExistingAndSnapshots(t *testing.T) {
+	t.Parallel()
 	runner := newFakeRunner(t)
 	repo := fakeRepo("fake://snapshots-ok")
 
@@ -875,6 +922,7 @@ func TestVerifyExistingAndSnapshots(t *testing.T) {
 }
 
 func TestRestoreParsesSummary(t *testing.T) {
+	t.Parallel()
 	runner := newFakeRunner(t)
 	result, err := runner.Restore(testContext(t), fakeRepo("fake://restore-ok"), RestoreOptions{
 		RunID:      "run-restore",
@@ -893,6 +941,7 @@ func TestRestoreParsesSummary(t *testing.T) {
 }
 
 func TestCheckAndUnlock(t *testing.T) {
+	t.Parallel()
 	runner := newFakeRunner(t)
 
 	check, err := runner.Check(testContext(t), fakeRepo("fake://check-ok"), CheckOptions{RunID: "run-check"})
@@ -913,6 +962,7 @@ func TestCheckAndUnlock(t *testing.T) {
 }
 
 func TestForgetBuildsRetentionArgs(t *testing.T) {
+	t.Parallel()
 	runner := newFakeRunner(t)
 	repo := fakeRepo("fake://forget-args")
 	opts := ForgetOptions{
@@ -941,6 +991,7 @@ func TestForgetBuildsRetentionArgs(t *testing.T) {
 }
 
 func TestForgetDetectsExternalLock(t *testing.T) {
+	t.Parallel()
 	runner := newFakeRunner(t)
 	result, err := runner.Forget(testContext(t), fakeRepo("fake://forget-locked"), ForgetOptions{
 		RunID: "run-forget-lock", KeepLast: 1,
@@ -961,6 +1012,7 @@ func TestForgetDetectsExternalLock(t *testing.T) {
 }
 
 func TestRunnerSerializesWritesWithRepoLocker(t *testing.T) {
+	t.Parallel()
 	locker := NewRepoLocker()
 	runner := NewRunner(RunnerConfig{
 		ResticPath: os.Args[0],
@@ -993,6 +1045,7 @@ func TestRunnerSerializesWritesWithRepoLocker(t *testing.T) {
 }
 
 func TestOperationValidation(t *testing.T) {
+	t.Parallel()
 	runner := newFakeRunner(t)
 	ctx := testContext(t)
 
@@ -1011,6 +1064,7 @@ func TestOperationValidation(t *testing.T) {
 }
 
 func TestKeyPasswdInvokesResticStdinAndSanitizesBothPasswords(t *testing.T) {
+	t.Parallel()
 	runner := newFakeRunner(t)
 	ctx := testContext(t)
 	result, err := runner.KeyPasswd(ctx, fakeRepo("fake://key-passwd-ok"), KeyPasswdOptions{NewPassword: "new-fake-secret"})
@@ -1043,6 +1097,7 @@ func TestKeyPasswdInvokesResticStdinAndSanitizesBothPasswords(t *testing.T) {
 }
 
 func TestSnapshotsRejectsEmptyStdoutAsParseFailure(t *testing.T) {
+	t.Parallel()
 	runner := newFakeRunner(t)
 	result, err := runner.Snapshots(testContext(t), fakeRepo("fake://snapshots-empty"), SnapshotsOptions{})
 	if err == nil {
@@ -1054,6 +1109,7 @@ func TestSnapshotsRejectsEmptyStdoutAsParseFailure(t *testing.T) {
 }
 
 func TestRESTPasswordIsRedactedFromOutputWarningsErrorsAndEvents(t *testing.T) {
+	t.Parallel()
 	runner := newFakeRunner(t)
 	ctx := testContext(t)
 	sub := runner.EventBus().SubscribeBuffer(ctx, 128)

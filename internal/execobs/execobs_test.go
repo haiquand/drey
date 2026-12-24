@@ -1,0 +1,140 @@
+package execobs
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"os/exec"
+	"strings"
+	"testing"
+)
+
+func TestSanitizeArgsRedactsCredentials(t *testing.T) {
+	args := []string{
+		"clone", "--", "https://user:super-secret@git.example.com/org/repo.git",
+		"--password", "repo-password",
+		"--token=token-value",
+		"--api-key", "api-value",
+		"--secret", "secret-value",
+		"--key", "age-private-value",
+		"sops://secrets/db.yaml#password",
+		"drey_ag_agent_token_123",
+		"drey_ep_ephemeral_token_456",
+		"ghp_1234567890abcdefghijklmnop",
+		"Authorization: Bearer header-secret",
+		"RESTIC_PASSWORD=env-secret",
+		"SOPS_AGE_KEY=age-env-secret",
+		"--", "/data/normal/path",
+	}
+	got := SanitizeArgs(args)
+	joined := strings.Join(got, "\n")
+	for _, leaked := range []string{
+		"super-secret", "repo-password", "token-value", "api-value", "secret-value",
+		"age-private-value", "secrets/db.yaml", "drey_ag_agent_token_123",
+		"drey_ep_ephemeral_token_456", "ghp_1234567890abcdefghijklmnop", "header-secret",
+	} {
+		if strings.Contains(joined, leaked) {
+			t.Fatalf("SanitizeArgs leaked %q in %q", leaked, joined)
+		}
+	}
+	for _, want := range []string{
+		"https://***@git.example.com/org/repo.git",
+		"--password", "--token=***", "--api-key", "--key",
+		"***", "/data/normal/path",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("SanitizeArgs missing %q in %q", want, joined)
+		}
+	}
+}
+
+func TestBeginLogsStartAndDoneAtDebugOnly(t *testing.T) {
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+
+	trace := Begin(context.Background(), logger, "restic", []string{
+		"backup", "--repo", "https://u:p@example.com/repo", "--token", "tok", "/data",
+	}, "/work/dir")
+	if trace == nil {
+		t.Fatal("Begin returned nil for DEBUG logger")
+	}
+	trace.Done(nil, errors.New("exec: not started"))
+
+	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("got %d log lines, want 2:\n%s", len(lines), buf.String())
+	}
+	var start, done map[string]any
+	if err := json.Unmarshal([]byte(lines[0]), &start); err != nil {
+		t.Fatalf("decode start: %v", err)
+	}
+	if err := json.Unmarshal([]byte(lines[1]), &done); err != nil {
+		t.Fatalf("decode done: %v", err)
+	}
+	if start["msg"] != "exec.start" || start["bin"] != "restic" || start["dir"] != "/work/dir" {
+		t.Fatalf("exec.start fields = %v", start)
+	}
+	args, ok := start["args"].([]any)
+	if !ok || len(args) == 0 {
+		t.Fatalf("exec.start args = %v", start["args"])
+	}
+	joinedArgs := strings.Join(toStrings(args), " ")
+	if strings.Contains(joinedArgs, "https://u:p@") || strings.Contains(joinedArgs, " tok ") {
+		t.Fatalf("exec.start args leaked credentials: %s", joinedArgs)
+	}
+	if !strings.Contains(joinedArgs, "https://***@example.com/repo") {
+		t.Fatalf("exec.start args missing redacted URL: %s", joinedArgs)
+	}
+	if done["msg"] != "exec.done" || done["bin"] != "restic" {
+		t.Fatalf("exec.done fields = %v", done)
+	}
+	if _, ok := done["duration_ms"]; !ok {
+		t.Fatalf("exec.done missing duration_ms: %v", done)
+	}
+	if code, ok := done["exit_code"].(float64); !ok || int(code) != -1 {
+		t.Fatalf("exec.done exit_code = %v, want -1", done["exit_code"])
+	}
+
+	// INFO logger must not emit any exec logs.
+	buf.Reset()
+	infoLogger := slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	if trace := Begin(context.Background(), infoLogger, "restic", []string{"snapshots"}, ""); trace != nil {
+		t.Fatal("Begin returned trace for INFO logger")
+	}
+	if buf.Len() != 0 {
+		t.Fatalf("INFO logger emitted debug logs: %s", buf.String())
+	}
+
+	// Nil logger is a no-op.
+	if trace := Begin(context.Background(), nil, "restic", []string{"snapshots"}, ""); trace != nil {
+		t.Fatal("Begin returned trace for nil logger")
+	}
+	var nilTrace *Trace
+	nilTrace.Done(nil, nil)
+}
+
+func TestExitCode(t *testing.T) {
+	if got := ExitCode(nil, nil); got != 0 {
+		t.Fatalf("ExitCode(success) = %d, want 0", got)
+	}
+	cmd := exec.Command("sh", "-c", "exit 7")
+	err := cmd.Run()
+	if got := ExitCode(cmd, err); got != 7 {
+		t.Fatalf("ExitCode(exit 7) = %d, want 7", got)
+	}
+	if got := ExitCode(nil, errors.New("start failed")); got != -1 {
+		t.Fatalf("ExitCode(start failed) = %d, want -1", got)
+	}
+}
+
+func toStrings(values []any) []string {
+	out := make([]string, len(values))
+	for i, v := range values {
+		if s, ok := v.(string); ok {
+			out[i] = s
+		}
+	}
+	return out
+}

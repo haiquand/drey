@@ -12,6 +12,7 @@ import (
 // which can be the plaintext repository password. The response transformer must
 // strip it in every code path.
 func TestValidationErrorsNeverEchoPasswords(t *testing.T) {
+	t.Parallel()
 	const password = "leaky-password-value-0123456789"
 	env := newTestEnv(t)
 	repository := env.createRepositoryViaStore("redaction", "/srv/restic/redaction", password)
@@ -112,6 +113,7 @@ func TestValidationErrorsNeverEchoPasswords(t *testing.T) {
 // TestValidationErrorsKeepUsefulDetails guards against the transformer eating
 // the whole error: messages must survive, only values are removed.
 func TestValidationErrorsKeepUsefulDetails(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	rec := env.request(http.MethodPost, "/api/v1/repos", map[string]any{
 		"name":          "detail-check",

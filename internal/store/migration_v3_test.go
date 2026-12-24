@@ -21,7 +21,8 @@ func applyMigrationForTest(t *testing.T, db *sql.DB, migration migration) {
 }
 
 func TestMigrationV4CreatesNewColumnsAndDropsSchedules(t *testing.T) {
-	s := openTestStore(t)
+	t.Parallel()
+	s := openFreshTestStore(t)
 	ctx := context.Background()
 
 	if version, err := s.SchemaVersion(ctx); err != nil || version != len(migrations) {
@@ -94,6 +95,7 @@ func tableHasColumn(t *testing.T, s *Store, table, column string) bool {
 }
 
 func TestMigrationV3PreservesV2Rows(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "legacy-v2.db")
 

@@ -9,12 +9,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/haiquand/drey/internal/execobs"
 )
 
 // DefaultSopsBinary is the sops executable looked up on PATH.
@@ -48,6 +51,9 @@ type Options struct {
 	Env []string
 	// Getenv overrides os.Getenv for env:// resolution.
 	Getenv func(string) string
+	// Logger receives DEBUG-level sanitized exec traces when enabled. Nil
+	// disables command tracing. Environment values are never logged.
+	Logger *slog.Logger
 }
 
 func (o Options) binary() string {
@@ -155,7 +161,10 @@ func DecryptBytesWithOptions(ctx context.Context, filePath string, raw []byte, o
 		return nil, fmt.Errorf("%w: file path is empty", ErrDecrypt)
 	}
 	// Explicit argument slice: no shell interpolation.
-	cmd := exec.CommandContext(ctx, opts.binary(), "-d", "--", filePath)
+	bin := opts.binary()
+	args := []string{"-d", "--", filePath}
+	trace := execobs.Begin(ctx, opts.Logger, bin, args, "")
+	cmd := exec.CommandContext(ctx, bin, args...)
 	if len(opts.Env) > 0 {
 		cmd.Env = append(os.Environ(), opts.Env...)
 	}
@@ -164,7 +173,9 @@ func DecryptBytesWithOptions(ctx context.Context, filePath string, raw []byte, o
 	// Discard stderr entirely: sops diagnostics may contain encrypted metadata
 	// or decrypted snippets, and must never reach logs or returned errors.
 	cmd.Stderr = io.Discard
-	if err := cmd.Run(); err != nil {
+	err := cmd.Run()
+	trace.Done(cmd, err)
+	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, fmt.Errorf("%w: %w", ErrDecrypt, ctxErr)
 		}

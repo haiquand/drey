@@ -7,29 +7,29 @@ import backupEditorSource from '../src/lib/components/backups/BackupEditor.svelt
 import hooksPageSource from '../src/routes/hooks/+page.svelte?raw';
 import { createLatestRequestGuard } from '../src/lib/async/latest-request';
 import {
+	HOOK_YAML_META,
 	applyDeclarativeYaml,
 	bundleYamlTemplate,
 	confirmationsSatisfied,
-	createEntityYamlDocumentState,
+	createHookYamlDocumentState,
 	describeApply,
 	describeError,
 	describePlan,
-	entityYamlTemplate,
 	extractRepositoryNamesFromYaml,
 	extractRequiredRepoNamesFromMessage,
-	formatEntityYaml,
-	importEntityYamlDocument,
-	loadEntityYamlDocument,
+	formatHookYaml,
+	hookSecretNotice,
+	hookYamlTemplate,
+	importHookYamlDocument,
+	loadHookYamlDocument,
 	missingConfirmationRepoNames,
 	parseNonEmptyDirectoryWarning,
 	planDeclarativeYaml,
 	planRequiresConfirmation,
 	requiredRepoNamesFromPlan,
-	secretOmissionNotice,
-	updateEntityYamlDocument,
+	updateHookYamlDocument,
 	warningFromPlan,
-	type EntityYamlApi,
-	type EntityYamlKind,
+	type HookYamlApi,
 	type YamlApplyResponse,
 	type YamlPlanResponse
 } from '../src/lib/yaml/flow';
@@ -64,11 +64,11 @@ function applyResponse(overrides: Partial<YamlApplyResponse> = {}): YamlApplyRes
 	};
 }
 
-function createFakeYamlApi(overrides: Partial<EntityYamlApi> = {}): EntityYamlApi {
+function createFakeYamlApi(overrides: Partial<HookYamlApi> = {}): HookYamlApi {
 	return {
-		getEntityYaml: vi.fn(async (kind: EntityYamlKind, id: string) => `kind: ${kind}\nid: ${id}\n`),
-		importEntityYaml: vi.fn(async () => undefined),
-		updateEntityYaml: vi.fn(async () => undefined),
+		getHookYaml: vi.fn(async (id: string) => `kind: hooks\nid: ${id}\n`),
+		importHookYaml: vi.fn(async () => undefined),
+		updateHookYaml: vi.fn(async () => undefined),
 		formatYaml: vi.fn(async (yaml: string) => yaml.trimEnd() + '\n'),
 		planYaml: vi.fn(async () => plan()),
 		applyYaml: vi.fn(async () => applyResponse()),
@@ -76,6 +76,14 @@ function createFakeYamlApi(overrides: Partial<EntityYamlApi> = {}): EntityYamlAp
 		...overrides
 	};
 }
+
+const HOOK_YAML = `version: 1
+name: notify
+enabled: true
+http:
+  url: https://hooks.example/notify
+  method: POST
+`;
 
 const REPO_YAML = `version: 1
 name: non-empty
@@ -85,25 +93,26 @@ password: secret
 `;
 
 describe('entity YAML templates, hints and parsing helpers', () => {
-	it('builds versioned entity and bundle templates', () => {
-		for (const kind of ['repos', 'sources', 'backups', 'hooks'] as const) {
-			expect(entityYamlTemplate(kind)).toContain('version: 1');
-		}
-		expect(entityYamlTemplate('repos')).toContain('password:');
-		expect(entityYamlTemplate('hooks')).toContain('http:');
+	it('builds hooks-only entity and multi-entity bundle templates', () => {
+		expect(HOOK_YAML_META).toMatchObject({
+			label: 'hook',
+			title: 'Hook'
+		});
+		expect('kind' in HOOK_YAML_META).toBe(false);
+		expect('plural' in HOOK_YAML_META).toBe(false);
+		const hookTemplate = hookYamlTemplate();
+		expect(hookTemplate).toContain('version: 1');
+		expect(hookTemplate).toContain('name: notify');
+		expect(hookTemplate).toContain('http:');
 		const bundle = bundleYamlTemplate();
 		for (const section of ['repositories:', 'sources:', 'backups:', 'hooks:']) {
 			expect(bundle).toContain(section);
 		}
 	});
 
-	it('warns that omitted repository passwords and hook secrets are preserved on edit', () => {
-		expect(secretOmissionNotice('repos')).toContain('password');
-		expect(secretOmissionNotice('repos')).toContain('sealed repository password');
-		expect(secretOmissionNotice('hooks')).toContain('secret');
-		expect(secretOmissionNotice('hooks')).toContain('sealed hook secret');
-		expect(secretOmissionNotice('sources')).toBeNull();
-		expect(secretOmissionNotice('backups')).toBeNull();
+	it('warns that omitted hook secrets are preserved on edit', () => {
+		expect(hookSecretNotice()).toContain('secret');
+		expect(hookSecretNotice()).toContain('sealed hook secret');
 	});
 
 	it('extracts repository names from single-entity and bundle YAML', () => {
@@ -205,8 +214,8 @@ describe('entity YAML flow helpers', () => {
 			planYaml: vi.fn(async () => plan()),
 			applyYaml: vi.fn(async () => applyResponse())
 		});
-		await expect(formatEntityYaml(api, 'version: 1\n')).resolves.toBe('version: 1\nname: foo\n');
-		await expect(formatEntityYaml(api, '   ')).rejects.toThrow('Paste');
+		await expect(formatHookYaml(api, 'version: 1\n')).resolves.toBe('version: 1\nname: foo\n');
+		await expect(formatHookYaml(api, '   ')).rejects.toThrow('Paste');
 
 		const planned = await planDeclarativeYaml(api, 'version: 1\n');
 		expect(planned.ok).toBe(true);
@@ -225,9 +234,9 @@ describe('entity YAML flow helpers', () => {
 		expect(blankApply.ok).toBe(false);
 	});
 
-	it('surfaces non-empty confirmation warnings from entity import/apply errors', async () => {
+	it('surfaces non-empty confirmation warnings from hook import and bundle apply errors', async () => {
 		const api = createFakeYamlApi({
-			importEntityYaml: vi.fn(async () => {
+			importHookYaml: vi.fn(async () => {
 				throw new Error(
 					'warning: non-empty directory is not a restic repository; enable DREY_ALLOW_INIT_NONEMPTY_DIR to allow initialization; requires_confirmation=true: confirm_repo_name must match repository name "non-empty"'
 				);
@@ -236,7 +245,7 @@ describe('entity YAML flow helpers', () => {
 				throw new Error('confirm_repo_name must match repository name "alpha"');
 			})
 		});
-		const imported = await importEntityYamlDocument(api, 'repos', REPO_YAML);
+		const imported = await importHookYamlDocument(api, REPO_YAML);
 		expect(imported.ok).toBe(false);
 		if (!imported.ok) {
 			expect(imported.warning?.repoNames).toEqual(['non-empty']);
@@ -248,56 +257,52 @@ describe('entity YAML flow helpers', () => {
 		if (!applied.ok) expect(applied.warning?.repoNames).toEqual(['alpha']);
 	});
 
-	it('passes confirm_repo_name only when supplied and keeps omitted secrets out of the payload', async () => {
+	it('passes confirm_repo_name only when supplied and keeps omitted hook secrets out of the payload', async () => {
 		const api = createFakeYamlApi();
-		await importEntityYamlDocument(api, 'repos', REPO_YAML);
-		expect(api.importEntityYaml).toHaveBeenLastCalledWith('repos', REPO_YAML, undefined);
+		await importHookYamlDocument(api, HOOK_YAML);
+		expect(api.importHookYaml).toHaveBeenLastCalledWith(HOOK_YAML, undefined);
 
-		await importEntityYamlDocument(api, 'repos', REPO_YAML, ' non-empty ');
-		expect(api.importEntityYaml).toHaveBeenLastCalledWith('repos', REPO_YAML, 'non-empty');
+		await importHookYamlDocument(api, HOOK_YAML, ' non-empty ');
+		expect(api.importHookYaml).toHaveBeenLastCalledWith(HOOK_YAML, 'non-empty');
 
-		const omittedPasswordYaml = `version: 1
-name: prod
-type: local
-location: /srv/restic/prod
+		const omittedSecretYaml = `version: 1
+name: notify
+enabled: true
+http:
+  url: https://hooks.example/notify
+  method: POST
 `;
-		await updateEntityYamlDocument(api, 'repos', 'repo-1', omittedPasswordYaml);
-		expect(api.updateEntityYaml).toHaveBeenLastCalledWith(
-			'repos',
-			'repo-1',
-			omittedPasswordYaml,
-			undefined
-		);
-		expect(omittedPasswordYaml).not.toContain('password');
+		await updateHookYamlDocument(api, 'hook-1', omittedSecretYaml);
+		expect(api.updateHookYaml).toHaveBeenLastCalledWith('hook-1', omittedSecretYaml, undefined);
+		expect(omittedSecretYaml).not.toContain('secret');
 
-		await updateEntityYamlDocument(api, 'hooks', 'hook-1', 'version: 1\nname: notify\n');
-		expect(api.updateEntityYaml).toHaveBeenLastCalledWith(
-			'hooks',
+		await updateHookYamlDocument(api, 'hook-1', 'version: 1\nname: notify\n', 'non-empty');
+		expect(api.updateHookYaml).toHaveBeenLastCalledWith(
 			'hook-1',
 			'version: 1\nname: notify\n',
-			undefined
+			'non-empty'
 		);
 
-		const blank = await updateEntityYamlDocument(api, 'repos', 'repo-1', '   ');
+		const blank = await updateHookYamlDocument(api, 'hook-1', '   ');
 		expect(blank).toEqual({ ok: false, error: 'Paste a YAML document first.', warning: null });
 	});
 
-	it('guards entity YAML loads against stale out-of-order resolve and reject responses', async () => {
+	it('guards hook YAML loads against stale out-of-order resolve and reject responses', async () => {
 		for (const staleOutcome of ['resolve', 'reject'] as const) {
 			const slow = deferred<string>();
 			const fast = deferred<string>();
 			let calls = 0;
 			const api = createFakeYamlApi({
-				getEntityYaml: vi.fn(() => {
+				getHookYaml: vi.fn(() => {
 					calls += 1;
 					return calls === 1 ? slow.promise : fast.promise;
 				})
 			});
 			const guard = createLatestRequestGuard();
-			const state = createEntityYamlDocumentState();
+			const state = createHookYamlDocumentState();
 
-			const first = loadEntityYamlDocument(state, api, guard, 'repos', 'repo-1');
-			const second = loadEntityYamlDocument(state, api, guard, 'repos', 'repo-1');
+			const first = loadHookYamlDocument(state, api, guard, 'hook-1');
+			const second = loadHookYamlDocument(state, api, guard, 'hook-1');
 			expect(state.loading).toBe(true);
 			fast.resolve('version: 1\nname: newest\n');
 			await expect(second).resolves.toBe('version: 1\nname: newest\n');
@@ -313,39 +318,39 @@ location: /srv/restic/prod
 		}
 	});
 
-	it('guards load state when switching entity targets and reports current failures', async () => {
-		const repo = deferred<string>();
+	it('guards load state when switching hook targets and reports current failures', async () => {
+		const slowHook = deferred<string>();
 		const api = createFakeYamlApi({
-			getEntityYaml: vi.fn((kind: EntityYamlKind, id: string) => {
-				if (kind === 'repos' && id === 'repo-1') return repo.promise;
-				if (id === 'source-bad') return Promise.reject(new Error('source YAML unavailable'));
-				return Promise.resolve('version: 1\nname: documents\n');
+			getHookYaml: vi.fn((id: string) => {
+				if (id === 'hook-1') return slowHook.promise;
+				if (id === 'hook-bad') return Promise.reject(new Error('hook YAML unavailable'));
+				return Promise.resolve('version: 1\nname: notify\n');
 			})
 		});
 		const guard = createLatestRequestGuard();
-		const state = createEntityYamlDocumentState();
-		const stale = loadEntityYamlDocument(state, api, guard, 'repos', 'repo-1');
-		const current = await loadEntityYamlDocument(state, api, guard, 'sources', 'source-1');
-		expect(current).toBe('version: 1\nname: documents\n');
-		repo.resolve('version: 1\nname: stale-repo\n');
+		const state = createHookYamlDocumentState();
+		const stale = loadHookYamlDocument(state, api, guard, 'hook-1');
+		const current = await loadHookYamlDocument(state, api, guard, 'hook-2');
+		expect(current).toBe('version: 1\nname: notify\n');
+		slowHook.resolve('version: 1\nname: stale-hook\n');
 		await stale;
-		expect(state.key).toBe('sources:source-1');
-		expect(state.yaml).toBe('version: 1\nname: documents\n');
+		expect(state.key).toBe('hooks:hook-2');
+		expect(state.yaml).toBe('version: 1\nname: notify\n');
 
-		const failed = await loadEntityYamlDocument(state, api, guard, 'sources', 'source-bad');
+		const failed = await loadHookYamlDocument(state, api, guard, 'hook-bad');
 		expect(failed).toBeNull();
-		expect(state.error).toBe('source YAML unavailable');
+		expect(state.error).toBe('hook YAML unavailable');
 		expect(state.yaml).toBe('');
 	});
 
 	it('reset clears pending loads so late results are ignored', async () => {
 		const pending = deferred<string>();
 		const api = createFakeYamlApi({
-			getEntityYaml: vi.fn(() => pending.promise)
+			getHookYaml: vi.fn(() => pending.promise)
 		});
 		const guard = createLatestRequestGuard();
-		const state = createEntityYamlDocumentState();
-		const load = loadEntityYamlDocument(state, api, guard, 'hooks', 'hook-1');
+		const state = createHookYamlDocumentState();
+		const load = loadHookYamlDocument(state, api, guard, 'hook-1');
 		guard.reset();
 		state.key = null;
 		state.loading = false;
@@ -356,7 +361,7 @@ location: /srv/restic/prod
 });
 
 describe('dual-mode YAML UI source contracts', () => {
-	it('renders a reusable guarded YAML dialog with CodeBlock view, edit and import modes', () => {
+	it('renders a hooks-only guarded YAML dialog with CodeBlock view, edit and bundle import modes', () => {
 		expect(hookYamlDialogSource).toContain('createLatestRequestGuard');
 		expect(hookYamlDialogSource).toContain('CodeBlock');
 		expect(hookYamlDialogSource).toContain('View ${meta.title} YAML');
@@ -376,6 +381,14 @@ describe('dual-mode YAML UI source contracts', () => {
 		expect(hookYamlDialogSource).toContain('Plan bundle');
 		expect(hookYamlDialogSource).toContain('Apply bundle');
 		expect(hookYamlDialogSource).toContain('untrack');
+		expect(hookYamlDialogSource).toContain('createHookYamlApi');
+		expect(hookYamlDialogSource).toContain('getHookYaml');
+		expect(hookYamlDialogSource).toContain('importHookYamlDocument');
+		expect(hookYamlDialogSource).toContain('updateHookYamlDocument');
+		expect(hookYamlDialogSource).not.toContain('EntityYamlKind');
+		expect(hookYamlDialogSource).not.toContain('ENTITY_YAML_KINDS');
+		expect(hookYamlDialogSource).not.toContain('getEntityYaml');
+		expect(hookYamlDialogSource).not.toContain('createEntityYamlApi');
 		const applySection = hookYamlDialogSource.slice(
 			hookYamlDialogSource.indexOf('async function applyBundle'),
 			hookYamlDialogSource.indexOf('async function saveEntity')
@@ -397,7 +410,7 @@ describe('dual-mode YAML UI source contracts', () => {
 		expect(hooksPageSource).toContain('Import YAML');
 		expect(hooksPageSource).toContain('View YAML');
 		expect(hooksPageSource).toContain('Edit YAML');
-		expect(hooksPageSource).toContain('kind="hooks"');
+		expect(hooksPageSource).not.toContain('kind="hooks"');
 		for (const source of [repositoriesPageSource, sourcesPageSource]) {
 			expect(source).not.toContain(['EntityYaml', 'Dialog'].join(''));
 			expect(source).not.toContain('HookYamlDialog');
@@ -417,7 +430,7 @@ describe('dual-mode YAML UI source contracts', () => {
 	});
 });
 
-describe('entity YAML OpenAPI client', () => {
+describe('hooks-only YAML OpenAPI client', () => {
 	beforeEach(() => {
 		vi.unstubAllGlobals();
 		vi.unstubAllEnvs();
@@ -425,8 +438,7 @@ describe('entity YAML OpenAPI client', () => {
 		vi.stubEnv('VITE_API_BASE_URL', 'http://localhost');
 	});
 
-
-	it('wires entity GET/POST/PUT, format, plan, apply and state endpoints', async () => {
+	it('wires hook GET/POST/PUT, format, plan, apply and state endpoints', async () => {
 		const requests: {
 			method: string;
 			url: string;
@@ -483,16 +495,13 @@ describe('entity YAML OpenAPI client', () => {
 				});
 			})
 		);
-		const { createEntityYamlApi } = await import('../src/lib/yaml/client');
-		const client = createEntityYamlApi();
+		const { createHookYamlApi } = await import('../src/lib/yaml/client');
+		const client = createHookYamlApi();
 
-		expect(await client.getEntityYaml('repos', 'r1')).toContain('/api/v1/repos/r1/yaml');
-		expect(await client.getEntityYaml('sources', 's1')).toContain('/api/v1/sources/s1/yaml');
-		expect(await client.getEntityYaml('backups', 'b1')).toContain('/api/v1/backups/b1/yaml');
-		expect(await client.getEntityYaml('hooks', 'h1')).toContain('/api/v1/hooks/h1/yaml');
+		expect(await client.getHookYaml('h1')).toContain('/api/v1/hooks/h1/yaml');
 
-		await client.importEntityYaml('repos', REPO_YAML, ' non-empty ');
-		await client.updateEntityYaml('hooks', 'hook-1', 'version: 1\nname: notify\n');
+		await client.importHookYaml(HOOK_YAML, ' non-empty ');
+		await client.updateHookYaml('hook-1', 'version: 1\nname: notify\n');
 		expect(await client.formatYaml('version: 1\nname: x\n')).toBe('version: 1\nname: formatted\n');
 		await client.planYaml('version: 1\nname: x\n');
 		await client.applyYaml('version: 1\nname: x\n', ['repo-one']);
@@ -500,11 +509,8 @@ describe('entity YAML OpenAPI client', () => {
 		expect(await client.getAllowInitNonemptyDir?.()).toBe(true);
 
 		expect(requests.map((item) => `${item.method} ${item.url}`)).toEqual([
-			'GET http://localhost/api/v1/repos/r1/yaml',
-			'GET http://localhost/api/v1/sources/s1/yaml',
-			'GET http://localhost/api/v1/backups/b1/yaml',
 			'GET http://localhost/api/v1/hooks/h1/yaml',
-			'POST http://localhost/api/v1/repos/yaml',
+			'POST http://localhost/api/v1/hooks/yaml',
 			'PUT http://localhost/api/v1/hooks/hook-1/yaml',
 			'POST http://localhost/api/v1/yaml/format',
 			'POST http://localhost/api/v1/yaml/plan',
@@ -513,16 +519,16 @@ describe('entity YAML OpenAPI client', () => {
 			'GET http://localhost/api/v1/state'
 		]);
 		expect(requests.every((item) => item.auth === null && item.credentials === 'include')).toBe(true);
-		expect(JSON.parse(requests[4].body)).toEqual({
-			yaml: REPO_YAML,
+		expect(JSON.parse(requests[1].body)).toEqual({
+			yaml: HOOK_YAML,
 			confirm_repo_name: 'non-empty'
 		});
-		expect(JSON.parse(requests[5].body)).toEqual({ yaml: 'version: 1\nname: notify\n' });
-		expect(JSON.parse(requests[8].body)).toEqual({
+		expect(JSON.parse(requests[2].body)).toEqual({ yaml: 'version: 1\nname: notify\n' });
+		expect(JSON.parse(requests[5].body)).toEqual({
 			yaml: 'version: 1\nname: x\n',
 			confirm_repo_names: ['repo-one']
 		});
-		expect(JSON.parse(requests[9].body)).toEqual({ yaml: 'version: 1\nname: x\n' });
+		expect(JSON.parse(requests[6].body)).toEqual({ yaml: 'version: 1\nname: x\n' });
 	});
 
 	it('surfaces 409 confirmation details as thrown errors', async () => {
@@ -540,9 +546,9 @@ describe('entity YAML OpenAPI client', () => {
 					)
 			)
 		);
-		const { createEntityYamlApi } = await import('../src/lib/yaml/client');
-		const error = await createEntityYamlApi()
-			.importEntityYaml('repos', REPO_YAML)
+		const { createHookYamlApi } = await import('../src/lib/yaml/client');
+		const error = await createHookYamlApi()
+			.importHookYaml(REPO_YAML)
 			.catch((caught: unknown) => caught);
 		expect(error).toBeInstanceOf(Error);
 		expect((error as Error).message).toContain('confirm_repo_name must match repository name');

@@ -16,6 +16,7 @@ import (
 )
 
 func TestStatelessHookTestEndpointDispatchesAndPersistsNothing(t *testing.T) {
+	t.Parallel()
 	const (
 		secret    = "transient-hook-secret-0123456789"
 		customVal = "custom-header-value-0123456789"
@@ -109,6 +110,7 @@ func TestStatelessHookTestEndpointDispatchesAndPersistsNothing(t *testing.T) {
 }
 
 func TestStatelessHookTestEndpointValidationAndSecretRedaction(t *testing.T) {
+	t.Parallel()
 	const (
 		secret    = "stateless-hook-secret-9876543210"
 		headerVal = "sensitive-header-value-9876543210"
@@ -212,6 +214,7 @@ func TestStatelessHookTestEndpointValidationAndSecretRedaction(t *testing.T) {
 }
 
 func TestDeleteHookPrunesGlobalNotificationTargets(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ctx := context.Background()
 	created := func(name string) *store.Hook {
@@ -267,6 +270,7 @@ func TestDeleteHookPrunesGlobalNotificationTargets(t *testing.T) {
 }
 
 func TestDeleteHookFailsClosedOnCorruptNotificationSettings(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ctx := context.Background()
 	hook, err := env.store.CreateHook(ctx, store.CreateHookParams{

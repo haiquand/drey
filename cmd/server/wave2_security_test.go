@@ -7,6 +7,7 @@ import (
 )
 
 func TestLoadConfigHookAllowedHostsEnvironment(t *testing.T) {
+	t.Parallel()
 	cfg, err := loadConfig(nil, envMap(nil))
 	if err != nil {
 		t.Fatalf("loadConfig(default) error = %v", err)

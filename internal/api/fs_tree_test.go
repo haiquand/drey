@@ -23,6 +23,7 @@ func fsTreeURL(path string, includeFiles bool) string {
 }
 
 func TestFSTreeListsChildrenSortedAndCappedBehavior(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(root, "b-dir"), 0o750); err != nil {
 		t.Fatalf("mkdir b-dir: %v", err)
@@ -89,6 +90,7 @@ func TestFSTreeListsChildrenSortedAndCappedBehavior(t *testing.T) {
 }
 
 func TestFSTreeRejectsEscapesAndInvalidPaths(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	outside := t.TempDir()
 	if err := os.WriteFile(filepath.Join(outside, "secret.txt"), []byte("secret"), 0o600); err != nil {
@@ -133,6 +135,7 @@ func TestFSTreeRejectsEscapesAndInvalidPaths(t *testing.T) {
 }
 
 func TestFSTreeCapsAt500Entries(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	for i := 0; i < 505; i++ {
 		name := filepath.Join(root, "file-"+string(rune('a'+i%26))+string(rune('a'+(i/26)%26))+string(rune('a'+i/26/26)))

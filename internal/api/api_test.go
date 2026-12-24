@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -18,6 +17,7 @@ import (
 	"github.com/haiquand/drey/internal/core"
 	"github.com/haiquand/drey/internal/secret"
 	"github.com/haiquand/drey/internal/store"
+	"github.com/haiquand/drey/internal/store/storetest"
 )
 
 // --- fakes ------------------------------------------------------------------
@@ -301,24 +301,15 @@ func newTestStore(t *testing.T) *store.Store {
 
 func newTestStoreWithClock(t *testing.T, now func() time.Time) *store.Store {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "drey.db")
 	opts := []store.Option{store.WithSecretKey(testKey(t))}
 	if now != nil {
 		opts = append(opts, store.WithClock(now))
 	}
-	st, err := store.Open(context.Background(), path, opts...)
-	if err != nil {
-		t.Fatalf("store.Open() error = %v", err)
-	}
-	t.Cleanup(func() {
-		if err := st.Close(); err != nil {
-			t.Errorf("store.Close() error = %v", err)
-		}
-	})
-	return st
+	return storetest.Open(t, opts...)
 }
 
 func TestDocsEndpointServesHTML(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	rec := env.request(http.MethodGet, "/docs", nil)
 	if rec.Code != http.StatusOK {
@@ -334,6 +325,7 @@ func TestDocsEndpointServesHTML(t *testing.T) {
 }
 
 func TestDocsAndOpenAPIDocumentsStayPublicBehindOwnerAuth(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	env.initializeOwner(t)
 
@@ -565,6 +557,7 @@ func (e *testEnv) waitForRunStatus(runID string, want store.RunStatus, timeout t
 // --- simple endpoints -------------------------------------------------------
 
 func TestHealthz(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	rec := env.request(http.MethodGet, "/healthz", nil)
 	if rec.Code != http.StatusOK {
@@ -583,6 +576,7 @@ func TestHealthz(t *testing.T) {
 }
 
 func TestVersion(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	rec := env.request(http.MethodGet, "/api/v1/version", nil)
 	if rec.Code != http.StatusOK {
@@ -596,6 +590,7 @@ func TestVersion(t *testing.T) {
 }
 
 func TestUnknownRouteIs404(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	for _, path := range []string{"/api/v1/nope", "/nope", "/api/v1/repos/x/y/z"} {
 		if rec := env.request(http.MethodGet, path, nil); rec.Code != http.StatusNotFound {
@@ -605,6 +600,7 @@ func TestUnknownRouteIs404(t *testing.T) {
 }
 
 func TestNewValidation(t *testing.T) {
+	t.Parallel()
 	if _, err := New(Config{}); err == nil {
 		t.Fatal("New() without store error = nil, want error")
 	}
@@ -614,6 +610,7 @@ func TestNewValidation(t *testing.T) {
 }
 
 func TestSanitizeSecret(t *testing.T) {
+	t.Parallel()
 	if got := sanitizeSecret("password=hunter2 ok", []byte("hunter2")); got != "password=*** ok" {
 		t.Fatalf("sanitizeSecret() = %q", got)
 	}

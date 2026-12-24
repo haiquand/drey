@@ -3,12 +3,15 @@ package api
 import (
 	"context"
 	"net/http"
+	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/haiquand/drey/internal/store"
 )
 
 func TestAuditsMultiTypeAndKeywordFilters(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ctx := context.Background()
 	records := []store.RecordAuditParams{
@@ -132,5 +135,36 @@ func TestAuditsMultiTypeAndKeywordFilters(t *testing.T) {
 	decodeBody(t, combined, &combinedBody)
 	if combinedBody.Total != 2 || len(combinedBody.Audits) != 1 {
 		t.Fatalf("combined body = %+v, want total 2 len 1", combinedBody)
+	}
+
+	// resource_types accepts up to 32 entries of at most 64 chars each.
+	maxTypes := make([]string, maxAuditResourceTypes)
+	for i := range maxTypes {
+		maxTypes[i] = "type_" + string(rune('a'+i%26)) + "_" + strings.Repeat("x", 5)
+	}
+	okMax := env.request(http.MethodGet, "/api/v1/audits?resource_types="+url.QueryEscape(strings.Join(maxTypes, ",")), nil)
+	if okMax.Code != http.StatusOK {
+		t.Fatalf("max resource_types status = %d: %s", okMax.Code, okMax.Body.String())
+	}
+	maxLengthType := strings.Repeat("z", maxAuditResourceTypeLength)
+	okLength := env.request(http.MethodGet, "/api/v1/audits?resource_types="+url.QueryEscape(maxLengthType), nil)
+	if okLength.Code != http.StatusOK {
+		t.Fatalf("max-length resource type status = %d: %s", okLength.Code, okLength.Body.String())
+	}
+	tooMany := append(append([]string{}, maxTypes...), "extra")
+	for _, test := range []struct {
+		name  string
+		query string
+	}{
+		{"too many types", "resource_types=" + url.QueryEscape(strings.Join(tooMany, ","))},
+		{"entry too long", "resource_types=" + url.QueryEscape(strings.Repeat("q", maxAuditResourceTypeLength+1))},
+	} {
+		rec := env.request(http.MethodGet, "/api/v1/audits?"+test.query, nil)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("%s status = %d, want 400: %s", test.name, rec.Code, rec.Body.String())
+		}
+		if !strings.Contains(rec.Body.String(), "resource_types") {
+			t.Fatalf("%s body = %s, want resource_types detail", test.name, rec.Body.String())
+		}
 	}
 }

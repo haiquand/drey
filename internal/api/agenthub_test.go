@@ -139,6 +139,7 @@ func (e *apiHubEnv) readAgentFrame(conn *websocket.Conn) *agentproto.Frame {
 }
 
 func TestAgentWebSocketReflectsOnlineStateAndRevokeKick(t *testing.T) {
+	t.Parallel()
 	env := newAPIHubEnv(t)
 	agent, token := env.createAgentViaAPI("ws-agent")
 
@@ -187,6 +188,7 @@ func TestAgentWebSocketReflectsOnlineStateAndRevokeKick(t *testing.T) {
 }
 
 func TestAgentWebSocketBypassesOwnerAuthWithOwnToken(t *testing.T) {
+	t.Parallel()
 	env := newAPIHubEnv(t)
 	ownerToken := env.initializeOwner(t)
 	agent, token := env.createAgentViaAPIWithOwner(t, "admin-ws-agent", ownerToken)
@@ -225,6 +227,7 @@ func (e *apiHubEnv) createAgentViaAPIWithOwner(t *testing.T, name, ownerToken st
 }
 
 func TestAPIManualRemoteBackupDispatchCancelAndGrantGuard(t *testing.T) {
+	t.Parallel()
 	env := newAPIHubEnv(t)
 	repo := env.createRepositoryViaStore("remote-api-repo", "/srv/restic/remote-api", "remote-api-pw")
 	agent, token := env.createAgentViaAPI("remote-node")
@@ -317,6 +320,7 @@ func TestAPIManualRemoteBackupDispatchCancelAndGrantGuard(t *testing.T) {
 }
 
 func TestAPIRemoteBackupRunLogPersistedAndSanitized(t *testing.T) {
+	t.Parallel()
 	logs := &syncBuffer{}
 	env := newAPIHubEnv(t, func(cfg *Config) {
 		cfg.Logger = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
@@ -400,6 +404,7 @@ func TestAPIRemoteBackupRunLogPersistedAndSanitized(t *testing.T) {
 }
 
 func TestAPIRemoteBackupRunLogOlderAgentWithoutOutput(t *testing.T) {
+	t.Parallel()
 	env := newAPIHubEnv(t)
 	repo := env.createRepositoryViaStore("remote-old-repo", "/srv/restic/remote-old", "old-pw")
 	agent, token := env.createAgentViaAPI("remote-old-agent")
@@ -440,6 +445,7 @@ func TestAPIRemoteBackupRunLogOlderAgentWithoutOutput(t *testing.T) {
 }
 
 func TestDeleteOnlineAgentDisconnectsWebSocket(t *testing.T) {
+	t.Parallel()
 	env := newAPIHubEnv(t)
 	agent, token := env.createAgentViaAPI("delete-ws-agent")
 	conn := env.dialAgent(token)
@@ -487,6 +493,7 @@ func installAPIRunLogInsertFailure(t *testing.T, st *store.Store) {
 }
 
 func TestAPIRemoteBackupPersistFailureSurfacesErrorAndKeepsRunRunning(t *testing.T) {
+	t.Parallel()
 	logs := &syncBuffer{}
 	env := newAPIHubEnv(t, func(cfg *Config) {
 		cfg.Logger = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))

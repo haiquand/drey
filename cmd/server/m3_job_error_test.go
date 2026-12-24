@@ -128,6 +128,7 @@ func assertM3Sanitized(t *testing.T, label, text string) {
 }
 
 func TestJobStepRunnerPreservesTypedExternalLockError(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := newGuardTestStore(t)
 	for _, action := range []job.Action{job.ActionBackup, job.ActionCheck, job.ActionForget} {
@@ -177,6 +178,7 @@ func TestJobStepRunnerPreservesTypedExternalLockError(t *testing.T) {
 }
 
 func TestJobEngineDoesNotRetryExternalLockJobStep(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := newGuardTestStore(t)
 	for _, action := range []job.Action{job.ActionBackup, job.ActionCheck, job.ActionForget} {
@@ -252,6 +254,7 @@ func TestJobEngineDoesNotRetryExternalLockJobStep(t *testing.T) {
 }
 
 func TestJobStepRunnerPreservesContextCanceledClassification(t *testing.T) {
+	t.Parallel()
 	st := newGuardTestStore(t)
 	for _, action := range []job.Action{job.ActionBackup, job.ActionCheck, job.ActionForget} {
 		t.Run(string(action), func(t *testing.T) {

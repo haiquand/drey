@@ -28,6 +28,7 @@ steps:
 `
 
 func TestFmtCommandFormatsFileAndStdin(t *testing.T) {
+	t.Parallel()
 	if err := runFmtCommand([]string{"-"}, strings.NewReader(canonicalCLIYAML), &bytes.Buffer{}); err != nil {
 		t.Fatalf("runFmtCommand(-) error = %v", err)
 	}
@@ -63,6 +64,7 @@ func TestFmtCommandFormatsFileAndStdin(t *testing.T) {
 }
 
 func TestFmtCommandRejectsInvalidYAML(t *testing.T) {
+	t.Parallel()
 	invalid := `version: 1
 name: broken
 steps:
@@ -83,6 +85,7 @@ steps:
 }
 
 func TestLintCommandAcceptsValidAndRejectsInvalid(t *testing.T) {
+	t.Parallel()
 	if err := runLintCommand([]string{"-"}, strings.NewReader(canonicalCLIYAML), &bytes.Buffer{}); err != nil {
 		t.Fatalf("runLintCommand(valid) error = %v", err)
 	}
@@ -151,6 +154,7 @@ steps:
 }
 
 func TestRunDispatchesCLIWithoutOpeningStore(t *testing.T) {
+	t.Parallel()
 	var out bytes.Buffer
 	if err := runWithIO(t.Context(), []string{"fmt", "-"}, envMap(nil), strings.NewReader(canonicalCLIYAML), &out); err != nil {
 		t.Fatalf("runWithIO(fmt) error = %v", err)
@@ -196,6 +200,7 @@ steps:
 `
 
 func TestCLIFmtAndLintAllBuiltInActions(t *testing.T) {
+	t.Parallel()
 	if err := runLintCommand([]string{"-"}, strings.NewReader(allActionsCLIYAML), &bytes.Buffer{}); err != nil {
 		t.Fatalf("runLintCommand(all actions) error = %v", err)
 	}
@@ -255,6 +260,7 @@ jobs:
 `
 
 func TestLintCommandBundleStdin(t *testing.T) {
+	t.Parallel()
 	var out bytes.Buffer
 	if err := runLintCommand([]string{"-"}, strings.NewReader(cliBundleYAML), &out); err != nil {
 		t.Fatalf("runLintCommand(-, bundle) error = %v", err)
@@ -351,6 +357,7 @@ repositories:
 }
 
 func TestFmtCommandBundleAndSingleJob(t *testing.T) {
+	t.Parallel()
 	var bundleOut bytes.Buffer
 	if err := runFmtCommand([]string{"-"}, strings.NewReader(cliBundleYAML), &bundleOut); err != nil {
 		t.Fatalf("runFmtCommand(bundle stdin) error = %v", err)
@@ -410,6 +417,7 @@ func TestFmtCommandBundleAndSingleJob(t *testing.T) {
 }
 
 func TestFmtCommandBundleWithBackupAndRepoIDs(t *testing.T) {
+	t.Parallel()
 	bundle := `version: 1
 jobs:
   - name: nightly-ids
@@ -443,6 +451,7 @@ jobs:
 }
 
 func TestLintCommandLegacySingleJobFile(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	jobPath := filepath.Join(dir, "job.yaml")
 	legacy := `version: 1

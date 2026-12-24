@@ -22,6 +22,7 @@ import (
 	"github.com/haiquand/drey/internal/restserver"
 	"github.com/haiquand/drey/internal/secret"
 	"github.com/haiquand/drey/internal/store"
+	"github.com/haiquand/drey/internal/store/storetest"
 )
 
 func testStore(t *testing.T) *store.Store {
@@ -34,12 +35,7 @@ func testStore(t *testing.T) *store.Store {
 	if err != nil {
 		t.Fatalf("secret.NewKey() error = %v", err)
 	}
-	st, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "drey.db"), store.WithSecretKey(key))
-	if err != nil {
-		t.Fatalf("store.Open() error = %v", err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-	return st
+	return storetest.OpenContext(t, t.Context(), store.WithSecretKey(key))
 }
 
 type hubEnv struct {
@@ -216,6 +212,7 @@ func (e *hubEnv) waitRunStatus(runID string, want store.RunStatus, timeout time.
 }
 
 func TestWSAuthRejectsMissingInvalidAndRevokedTokens(t *testing.T) {
+	t.Parallel()
 	env := newHubEnv(t)
 	endpoint := env.server.URL + "/api/v1/agents/ws"
 
@@ -254,6 +251,7 @@ func TestWSAuthRejectsMissingInvalidAndRevokedTokens(t *testing.T) {
 }
 
 func TestFakeAgentLifecycleDispatchEventsResult(t *testing.T) {
+	t.Parallel()
 	env := newHubEnv(t)
 	conn := env.connectAgent(env.token)
 	defer conn.CloseNow()
@@ -406,6 +404,7 @@ func TestFakeAgentLifecycleDispatchEventsResult(t *testing.T) {
 }
 
 func TestDispatchRejectsMissingGrantAndOfflineAgent(t *testing.T) {
+	t.Parallel()
 	env := newHubEnv(t)
 	conn := env.connectAgent(env.token)
 	defer conn.CloseNow()
@@ -459,6 +458,7 @@ func TestDispatchRejectsMissingGrantAndOfflineAgent(t *testing.T) {
 }
 
 func TestConnectionReplacementDoesNotEvictNewConnectionOrKillNewRun(t *testing.T) {
+	t.Parallel()
 	env := newHubEnv(t)
 	conn1 := env.connectAgent(env.token)
 
@@ -525,6 +525,7 @@ func TestConnectionReplacementDoesNotEvictNewConnectionOrKillNewRun(t *testing.T
 }
 
 func TestRunBackupOutcomeCarriesSanitizedLogOutput(t *testing.T) {
+	t.Parallel()
 	env := newHubEnv(t)
 	conn := env.connectAgent(env.token)
 	defer conn.CloseNow()
@@ -589,6 +590,7 @@ func TestRunBackupOutcomeCarriesSanitizedLogOutput(t *testing.T) {
 }
 
 func TestTerminalEventPublishedAfterRunLogPersistedAtomically(t *testing.T) {
+	t.Parallel()
 	env := newHubEnv(t)
 	conn := env.connectAgent(env.token)
 	defer conn.CloseNow()
@@ -675,6 +677,7 @@ func installRunLogInsertFailure(t *testing.T, st *store.Store) {
 }
 
 func TestCompleteRunLeavesRunRunningWhenLogInsertFails(t *testing.T) {
+	t.Parallel()
 	env := newHubEnv(t)
 	conn := env.connectAgent(env.token)
 	defer conn.CloseNow()
@@ -752,6 +755,7 @@ func TestCompleteRunLeavesRunRunningWhenLogInsertFails(t *testing.T) {
 }
 
 func TestRemoteRunEventLogsConvergeIntoRunLogsWhenResultOutputOmitted(t *testing.T) {
+	t.Parallel()
 	env := newHubEnv(t)
 	conn := env.connectAgent(env.token)
 	defer conn.CloseNow()
@@ -866,6 +870,7 @@ func TestRemoteRunEventLogsConvergeIntoRunLogsWhenResultOutputOmitted(t *testing
 }
 
 func TestDisconnectCleanupInterruptsRunRevokesTokenAndReleasesLock(t *testing.T) {
+	t.Parallel()
 	env := newHubEnv(t)
 	conn := env.connectAgent(env.token)
 
@@ -940,6 +945,7 @@ func TestDisconnectCleanupInterruptsRunRevokesTokenAndReleasesLock(t *testing.T)
 }
 
 func TestDisconnectAgentRevokeKickClosesConnectionAndRevokesTokens(t *testing.T) {
+	t.Parallel()
 	env := newHubEnv(t)
 	conn := env.connectAgent(env.token)
 
@@ -985,6 +991,7 @@ func TestDisconnectAgentRevokeKickClosesConnectionAndRevokesTokens(t *testing.T)
 }
 
 func TestCancelRunDeliversRunCancelFrame(t *testing.T) {
+	t.Parallel()
 	env := newHubEnv(t)
 	conn := env.connectAgent(env.token)
 	defer conn.CloseNow()
@@ -1038,6 +1045,7 @@ func TestCancelRunDeliversRunCancelFrame(t *testing.T) {
 }
 
 func TestPublicURLDerivationAndExternalRESTRepo(t *testing.T) {
+	t.Parallel()
 	env := newHubEnv(t, func(cfg *Config) { cfg.PublicURL = "https://drey.example.com/" })
 	conn := env.connectAgent(env.token)
 	defer conn.CloseNow()
@@ -1155,6 +1163,7 @@ func TestPublicURLDerivationAndExternalRESTRepo(t *testing.T) {
 }
 
 func TestHeartbeatTimeoutKicksSilentConnection(t *testing.T) {
+	t.Parallel()
 	env := newHubEnv(t, func(cfg *Config) {
 		cfg.HeartbeatTimeout = 120 * time.Millisecond
 		cfg.HeartbeatInterval = time.Second
@@ -1176,6 +1185,7 @@ func TestHeartbeatTimeoutKicksSilentConnection(t *testing.T) {
 }
 
 func TestPingKeepsConnectionAlive(t *testing.T) {
+	t.Parallel()
 	env := newHubEnv(t, func(cfg *Config) {
 		cfg.HeartbeatTimeout = 150 * time.Millisecond
 		cfg.HeartbeatInterval = time.Second
@@ -1207,6 +1217,7 @@ func TestPingKeepsConnectionAlive(t *testing.T) {
 }
 
 func TestAgentRevokedDuringHandshakeIsNotRegistered(t *testing.T) {
+	t.Parallel()
 	env := newHubEnv(t)
 
 	// Upgrade succeeds while the token is valid, then the agent is revoked
@@ -1258,6 +1269,7 @@ func TestAgentRevokedDuringHandshakeIsNotRegistered(t *testing.T) {
 }
 
 func TestValidateDispatchRejectsRevokedAgentWithStaleConnection(t *testing.T) {
+	t.Parallel()
 	env := newHubEnv(t)
 	conn := env.connectAgent(env.token)
 	defer conn.CloseNow()
@@ -1298,6 +1310,7 @@ func TestValidateDispatchRejectsRevokedAgentWithStaleConnection(t *testing.T) {
 }
 
 func TestRunCancelContextWaitsForAgentResultDuringGrace(t *testing.T) {
+	t.Parallel()
 	env := newHubEnv(t, func(cfg *Config) {
 		cfg.CancelGraceTimeout = 2 * time.Second
 	})
@@ -1356,6 +1369,7 @@ func TestRunCancelContextWaitsForAgentResultDuringGrace(t *testing.T) {
 }
 
 func TestCancelWhileWaitingForRepoLockPreventsDispatch(t *testing.T) {
+	t.Parallel()
 	env := newHubEnv(t)
 	conn := env.connectAgent(env.token)
 	defer conn.CloseNow()
@@ -1434,6 +1448,7 @@ func TestCancelWhileWaitingForRepoLockPreventsDispatch(t *testing.T) {
 }
 
 func TestHelloMetadataPersistsAcrossFreshHub(t *testing.T) {
+	t.Parallel()
 	env := newHubEnv(t)
 	conn := env.connectAgent(env.token)
 	defer conn.CloseNow()
@@ -1464,6 +1479,7 @@ func TestHelloMetadataPersistsAcrossFreshHub(t *testing.T) {
 }
 
 func TestRunEventRedactsSecretsFromActorAndStepID(t *testing.T) {
+	t.Parallel()
 	env := newHubEnv(t)
 	conn := env.connectAgent(env.token)
 	defer conn.CloseNow()
@@ -1535,6 +1551,7 @@ assert:
 }
 
 func TestRunCancelContextGraceTimeoutForcesCanceled(t *testing.T) {
+	t.Parallel()
 	env := newHubEnv(t, func(cfg *Config) {
 		cfg.CancelGraceTimeout = 120 * time.Millisecond
 	})
@@ -1585,6 +1602,7 @@ func TestRunCancelContextGraceTimeoutForcesCanceled(t *testing.T) {
 }
 
 func TestFailUnstartedRunFlagsPersistFailureAndKeepsRunRunning(t *testing.T) {
+	t.Parallel()
 	env := newHubEnv(t)
 	run := env.createRun(env.agent.ID)
 	installRunLogInsertFailure(t, env.store)
@@ -1609,6 +1627,7 @@ func TestFailUnstartedRunFlagsPersistFailureAndKeepsRunRunning(t *testing.T) {
 }
 
 func TestFailUnstartedRunSanitizesSecrets(t *testing.T) {
+	t.Parallel()
 	env := newHubEnv(t)
 	run := env.createRun(env.agent.ID)
 	const secret = "super-secret-repo-password"

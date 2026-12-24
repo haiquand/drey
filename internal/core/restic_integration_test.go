@@ -17,6 +17,10 @@ import (
 // TestResticIntegrationLifecycle exercises the real restic binary against a
 // temporary local repository. It is skipped when restic is not installed.
 func TestResticIntegrationLifecycle(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping restic integration test in -short mode")
+	}
+	t.Parallel()
 	resticPath, err := exec.LookPath("restic")
 	if err != nil {
 		t.Skip("restic binary not found in PATH")

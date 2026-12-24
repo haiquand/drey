@@ -1,9 +1,9 @@
-.PHONY: test smoke-test e2e-test dev-server build-server build-agent build-desktop build-all web-test web-check web-build check-arch check-contracts clean
+.PHONY: test smoke-test e2e-test dev-server build-server build-agent build-desktop build-all web-test web-check web-build docker-smoke check-arch check-contracts clean
 
 BIN_DIR ?= bin
 
 test:
-	CGO_ENABLED=1 go test -race ./...
+	CGO_ENABLED=1 go test -race -timeout 15m ./...
 
 # Black-box smoke suite (issue #60). It drives the compiled bin/drey-server over
 # HTTP and cross-checks the resulting restic repository with the real CLI, so the
@@ -52,6 +52,12 @@ web-check:
 
 web-build:
 	mise exec -- pnpm --dir web build
+
+# Black-box container smoke: builds Dockerfile.server and Dockerfile.agent for
+# the local architecture (override with PLATFORM=linux/arm64), runs real
+# containers and verifies HEALTHCHECK, pinned tool versions and agent minimalism.
+docker-smoke:
+	./scripts/docker-smoke.sh
 
 # --- Architecture guards (issue #3) ----------------------------------------
 # A forbidden import can hide behind a build tag (`//go:build windows`), only

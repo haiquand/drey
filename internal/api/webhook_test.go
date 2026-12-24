@@ -45,6 +45,7 @@ func webhookRequest(env *testEnv, provider, idOrName string, body []byte, header
 }
 
 func TestWebhookAllProvidersValidAndInvalidSignatures(t *testing.T) {
+	t.Parallel()
 	const secret = "whsec_provider_test_secret_0123456789"
 	body := []byte(`{"ref":"refs/heads/main","after":"abc123"}`)
 
@@ -169,6 +170,7 @@ func TestWebhookAllProvidersValidAndInvalidSignatures(t *testing.T) {
 }
 
 func TestWebhookAuthFailureDoesNotPoisonDeliveryDedup(t *testing.T) {
+	t.Parallel()
 	const secret = "whsec_dedup_secret"
 	env, engine, _, _ := newSyncAPIEnv(t)
 	cfg := newWebhookTestSync(t, env, "prod", "main", secret, false, true)
@@ -194,6 +196,7 @@ func TestWebhookAuthFailureDoesNotPoisonDeliveryDedup(t *testing.T) {
 }
 
 func TestWebhookBranchFilterDedupAndAutoApply(t *testing.T) {
+	t.Parallel()
 	const secret = "whsec_branch_dedup"
 	env, engine, _, _ := newSyncAPIEnv(t)
 	cfg := newWebhookTestSync(t, env, "prod", "main", secret, true, true)
@@ -262,6 +265,7 @@ func TestWebhookBranchFilterDedupAndAutoApply(t *testing.T) {
 }
 
 func TestWebhookDisabledUnknownProviderOversizedAndOwnerAuthIndependent(t *testing.T) {
+	t.Parallel()
 	const secret = "whsec_edge_cases"
 	body := []byte(`{"ref":"refs/heads/main"}`)
 
@@ -341,6 +345,7 @@ func TestWebhookDisabledUnknownProviderOversizedAndOwnerAuthIndependent(t *testi
 }
 
 func TestWebhookApplyStatusDerivedFromApplyResult(t *testing.T) {
+	t.Parallel()
 	const secret = "whsec_apply_status_secret"
 	body := []byte(`{"ref":"refs/heads/main"}`)
 
@@ -380,6 +385,7 @@ func TestWebhookApplyStatusDerivedFromApplyResult(t *testing.T) {
 }
 
 func TestWebhookMissingRefSkippedForNonGenericProviders(t *testing.T) {
+	t.Parallel()
 	const secret = "whsec_missing_ref_secret"
 	body := []byte(`{"zen":"Keep it logically awesome.","hook_id":1}`)
 
@@ -435,6 +441,7 @@ func TestWebhookMissingRefSkippedForNonGenericProviders(t *testing.T) {
 }
 
 func TestWebhookDeliveryDedupKeyIncludesProvider(t *testing.T) {
+	t.Parallel()
 	const secret = "whsec_provider_dedup_secret"
 	body := []byte(`{"ref":"refs/heads/main"}`)
 	env, engine, _, _ := newSyncAPIEnv(t)

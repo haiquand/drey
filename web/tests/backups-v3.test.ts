@@ -8,7 +8,15 @@ import {
 	isUiEditable,
 	selectBackupRun
 } from '../src/lib/backups/v3/model';
-import { isPausedForSchedule, resolveBackupDisplayStatus } from '../src/lib/backups/v3/status';
+import {
+	FAILED_BACKUP_STATUSES,
+	isFailedBackupStatus,
+	isPausedForSchedule,
+	matchesBackupListFilter,
+	resolveBackupDisplayStatus,
+	runDisplayStatus,
+	summarizeBackupListStatuses
+} from '../src/lib/backups/v3/status';
 import {
 	cloneDraft,
 	defaultOverlapFromSettings,
@@ -220,7 +228,15 @@ describe('Backups V3 test fixture contract', () => {
 			job_run_id: 'job-run-core-7',
 			run_number: 7
 		});
+		expect(historical?.status).toBe('warning');
 		expect(historical?.warnings).toEqual(['source path does not exist: /home/kai/old-archive']);
+		expect(record.runs.find((run) => run.status === 'canceled')).toBeTruthy();
+		expect(record.runs.find((run) => run.status === 'interrupted')).toBeTruthy();
+		expect(runDisplayStatus('warning')).toBe('warning');
+		expect(runDisplayStatus('canceled')).toBe('canceled');
+		expect(runDisplayStatus('interrupted')).toBe('interrupted');
+		expect(runDisplayStatus('success')).toBe('success');
+		expect(runDisplayStatus('failed')).toBe('failed');
 		const snapshot = record.snapshots.find(
 			(entry) => entry.short_id === historical?.summary?.snapshot_id
 		);
@@ -573,6 +589,42 @@ describe('Backups V3 form, cron and YAML helpers', () => {
 		expect(formatExactTooltip('2026-12-22T13:00:00Z', 'en')).toContain('UTC');
 	});
 
+	it('shares one failed group for Overview and Backup list filtering/counts', () => {
+		expect(FAILED_BACKUP_STATUSES).toEqual(['failed', 'canceled', 'interrupted']);
+		for (const status of FAILED_BACKUP_STATUSES) {
+			expect(isFailedBackupStatus(status)).toBe(true);
+			expect(matchesBackupListFilter(status, 'failed')).toBe(true);
+		}
+		for (const status of ['success', 'warning', 'running', 'paused', 'idle'] as const) {
+			expect(isFailedBackupStatus(status)).toBe(false);
+			expect(matchesBackupListFilter(status, 'failed')).toBe(false);
+		}
+		expect(matchesBackupListFilter('warning', 'warning')).toBe(true);
+		expect(matchesBackupListFilter('failed', 'all')).toBe(true);
+		expect(matchesBackupListFilter('canceled', 'all')).toBe(true);
+
+		const counts = summarizeBackupListStatuses([
+			'success',
+			'warning',
+			'failed',
+			'canceled',
+			'interrupted',
+			'running',
+			'paused'
+		]);
+		expect(counts).toEqual({
+			all: 7,
+			success: 1,
+			warning: 1,
+			failed: 3,
+			running: 1,
+			paused: 1
+		});
+		expect(counts.success + counts.warning + counts.failed + counts.running + counts.paused).toBe(
+			counts.all
+		);
+	});
+
 	it('resolves global-pause display status without hiding failed runs or GitOps', () => {
 		const base = {
 			status: 'success' as const,
@@ -587,6 +639,9 @@ describe('Backups V3 form, cron and YAML helpers', () => {
 		expect(resolveBackupDisplayStatus(base, false)).toBe('success');
 		expect(resolveBackupDisplayStatus(base, true)).toBe('paused');
 		expect(resolveBackupDisplayStatus({ ...base, status: 'failed' }, true)).toBe('failed');
+		expect(resolveBackupDisplayStatus({ ...base, status: 'warning' }, true)).toBe('warning');
+		expect(resolveBackupDisplayStatus({ ...base, status: 'canceled' }, true)).toBe('canceled');
+		expect(resolveBackupDisplayStatus({ ...base, status: 'interrupted' }, true)).toBe('interrupted');
 		expect(resolveBackupDisplayStatus({ ...base, status: 'running' }, true)).toBe('running');
 		expect(
 			resolveBackupDisplayStatus({ ...base, managed_by: 'git:config-sync' }, true)

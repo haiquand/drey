@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
-	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -19,19 +18,17 @@ import (
 	"github.com/haiquand/drey/internal/restserver"
 	"github.com/haiquand/drey/internal/secret"
 	"github.com/haiquand/drey/internal/store"
+	"github.com/haiquand/drey/internal/store/storetest"
 )
 
 func TestM3WiringManualJobRunCompletes(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	key, err := secret.NewKey([]byte("0123456789abcdef0123456789abcdef"))
 	if err != nil {
 		t.Fatalf("secret.NewKey() error = %v", err)
 	}
-	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "drey.db"), store.WithSecretKey(key))
-	if err != nil {
-		t.Fatalf("store.Open() error = %v", err)
-	}
-	defer st.Close()
+	st := storetest.OpenContext(t, ctx, store.WithSecretKey(key))
 
 	bus := core.NewEventBus()
 	defer bus.Close()
@@ -166,16 +163,13 @@ func (r *blockingCheckRunner) RunStep(ctx context.Context, invocation job.StepIn
 }
 
 func TestM3ApprovalTransitionsRunBackToRunningBeforeCompletion(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	key, err := secret.NewKey([]byte("0123456789abcdef0123456789abcdef"))
 	if err != nil {
 		t.Fatalf("secret.NewKey() error = %v", err)
 	}
-	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "drey.db"), store.WithSecretKey(key))
-	if err != nil {
-		t.Fatalf("store.Open() error = %v", err)
-	}
-	defer st.Close()
+	st := storetest.OpenContext(t, ctx, store.WithSecretKey(key))
 
 	bus := core.NewEventBus()
 	defer bus.Close()

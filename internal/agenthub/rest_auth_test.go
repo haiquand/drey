@@ -12,6 +12,7 @@ import (
 )
 
 func TestRunBackupDispatchesExternalRESTBasicAuthAndRedactsIt(t *testing.T) {
+	t.Parallel()
 	env := newHubEnv(t)
 	conn := env.connectAgent(env.token)
 	defer conn.CloseNow()

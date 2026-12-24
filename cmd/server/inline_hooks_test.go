@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -19,6 +18,7 @@ import (
 	"github.com/haiquand/drey/internal/restserver"
 	"github.com/haiquand/drey/internal/secret"
 	"github.com/haiquand/drey/internal/store"
+	"github.com/haiquand/drey/internal/store/storetest"
 )
 
 type inlineRequest struct {
@@ -32,12 +32,7 @@ func newInlineHookTestStore(t *testing.T) *store.Store {
 	if err != nil {
 		t.Fatal(err)
 	}
-	st, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "drey.db"), store.WithSecretKey(key))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-	return st
+	return storetest.Open(t, store.WithSecretKey(key))
 }
 
 func TestInlineJobHookDispatchesThroughSSRFDispatcher(t *testing.T) {
@@ -115,6 +110,7 @@ func TestInlineJobHookDispatchesThroughSSRFDispatcher(t *testing.T) {
 }
 
 func TestInlineJobHookNamedReferenceStillDispatches(t *testing.T) {
+	t.Parallel()
 	requests := make(chan inlineRequest, 1)
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)

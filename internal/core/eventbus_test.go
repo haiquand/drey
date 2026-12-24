@@ -22,6 +22,7 @@ func receiveEvent(t *testing.T, ch <-chan Event) Event {
 }
 
 func TestEventBusPublishSubscribe(t *testing.T) {
+	t.Parallel()
 	bus := NewEventBus()
 	defer bus.Close()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -50,6 +51,7 @@ func TestEventBusPublishSubscribe(t *testing.T) {
 }
 
 func TestEventBusSubscribeRunFilters(t *testing.T) {
+	t.Parallel()
 	bus := NewEventBus()
 	defer bus.Close()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -80,6 +82,7 @@ func TestEventBusSubscribeRunFilters(t *testing.T) {
 }
 
 func TestEventBusContextCancellationClosesSubscription(t *testing.T) {
+	t.Parallel()
 	bus := NewEventBus()
 	defer bus.Close()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -103,6 +106,7 @@ func TestEventBusContextCancellationClosesSubscription(t *testing.T) {
 }
 
 func TestEventBusSlowSubscriberDropsOldest(t *testing.T) {
+	t.Parallel()
 	bus := NewEventBus()
 	defer bus.Close()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -127,6 +131,7 @@ func TestEventBusSlowSubscriberDropsOldest(t *testing.T) {
 }
 
 func TestEventBusCloseIsIdempotentAndClosesSubscriptions(t *testing.T) {
+	t.Parallel()
 	bus := NewEventBus()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

@@ -11,6 +11,7 @@ import (
 )
 
 func TestGitOpsSelfBackupBundlesRejectedInPlanAndApply(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name     string
 		sourceOf func(env *syncEnv, params fullBundleParams) string
@@ -71,6 +72,7 @@ func TestGitOpsSelfBackupBundlesRejectedInPlanAndApply(t *testing.T) {
 }
 
 func TestGitOpsBundlePreflightRejectsSourceAtBundleDeclaredRepository(t *testing.T) {
+	t.Parallel()
 	env := newSyncEnv(t)
 	repoLocation := filepath.Join(t.TempDir(), "bundle-only-repo")
 	bundle := fmt.Sprintf(`version: 1

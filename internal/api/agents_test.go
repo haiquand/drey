@@ -14,6 +14,7 @@ import (
 )
 
 func TestAgentCRUDReturnsTokenOnce(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 
 	created := env.request(http.MethodPost, "/api/v1/agents", map[string]any{
@@ -123,6 +124,7 @@ func TestAgentCRUDReturnsTokenOnce(t *testing.T) {
 }
 
 func TestAgentDeleteConflictAndGrantCascade(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	repository := env.createRepositoryViaStore("agent-delete-repo", "/srv/restic/agent-delete", "p")
 
@@ -171,6 +173,7 @@ func TestAgentDeleteConflictAndGrantCascade(t *testing.T) {
 }
 
 func TestAgentGrantsAPI(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	repository := env.createRepositoryViaStore("agent-grant-repo", "/srv/restic/agent-grant", "p")
 	other := env.createRepositoryViaStore("agent-grant-other", "/srv/restic/agent-grant-other", "p")
@@ -254,6 +257,7 @@ func TestAgentGrantsAPI(t *testing.T) {
 }
 
 func TestBackupAgentIDAndRemotePathSkip(t *testing.T) {
+	t.Parallel()
 	env := newAPIHubEnv(t)
 	repository := env.createRepositoryViaStore("remote-backup-repo", "/srv/restic/remote-backup", "p")
 	agent, token := env.createAgentViaAPI("remote-node")
@@ -348,6 +352,7 @@ func TestBackupAgentIDAndRemotePathSkip(t *testing.T) {
 }
 
 func TestBackupYAMLAgentNameResolvesAndRenders(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	repository := env.createRepositoryViaStore("yaml-agent-repo", "/srv/restic/yaml-agent", "p")
 	sourceRec := env.request(http.MethodPost, "/api/v1/sources", map[string]any{
@@ -404,6 +409,7 @@ func TestBackupYAMLAgentNameResolvesAndRenders(t *testing.T) {
 }
 
 func TestBackupYAMLRemoteWindowsPathsAndManualRender(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	repository := env.createRepositoryViaStore("win-yaml-repo", "/srv/restic/win-yaml", "p")
 	agentRec := env.request(http.MethodPost, "/api/v1/agents", map[string]any{"name": "win-agent"})
@@ -514,6 +520,7 @@ func TestBackupYAMLRemoteWindowsPathsAndManualRender(t *testing.T) {
 }
 
 func TestRemoteBackupRejectedWithoutAgentHub(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	repository := env.createRepositoryViaStore("no-hub-repo", "/srv/restic/no-hub", "p")
 	agentRec := env.request(http.MethodPost, "/api/v1/agents", map[string]any{"name": "no-hub-agent"})

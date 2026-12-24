@@ -7,6 +7,7 @@ import (
 )
 
 func TestInspectLocalRepositoryPathStates(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 
 	missing := filepath.Join(root, "missing", "repo")
@@ -62,6 +63,7 @@ func TestInspectLocalRepositoryPathStates(t *testing.T) {
 }
 
 func TestInspectLocalRepositoryPathRootSuggestion(t *testing.T) {
+	t.Parallel()
 	info, err := InspectLocalRepositoryPath(string(filepath.Separator))
 	if err != nil {
 		t.Fatalf("InspectLocalRepositoryPath(root) error = %v", err)

@@ -89,8 +89,10 @@ type AuditFilter struct {
 	ResourceTypes []string
 	ResourceID    string
 	Action        string
-	// Query is a case-insensitive substring search over action, resource
-	// metadata, actor, error message and serialized detail.
+	// Query is a case-insensitive parameterized substring search over action,
+	// resource metadata, actor, error message and serialized detail. The audit
+	// table is small today, so instr(lower(...)) scans are acceptable; revisit
+	// with indexes or SQLite FTS if audit volume grows substantially.
 	Query  string
 	Limit  int
 	Offset int
@@ -250,6 +252,9 @@ func auditFilterWhere(filter AuditFilter) (string, []any) {
 		conditions = append(conditions, "action = ?")
 		args = append(args, value)
 	}
+	// Parameterized substring match (no interpolation). Each term is bound as
+	// the same ? argument, keeping the query safe and deterministic. Evaluate
+	// FTS5/indexes later if audit volume makes full-table scans costly.
 	if query := strings.ToLower(strings.TrimSpace(filter.Query)); query != "" {
 		conditions = append(conditions, `(
 			instr(lower(action), ?) > 0 OR

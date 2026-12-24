@@ -7,6 +7,7 @@ import (
 )
 
 func TestDeleteHookPrunesGlobalNotificationTargets(t *testing.T) {
+	t.Parallel()
 	s := openTestStore(t)
 	ctx := context.Background()
 	removed := createTestHook(t, s, "notify-removed", nil)
@@ -52,6 +53,7 @@ func TestDeleteHookPrunesGlobalNotificationTargets(t *testing.T) {
 }
 
 func TestDeleteHookFailsClosedOnCorruptNotificationSettings(t *testing.T) {
+	t.Parallel()
 	s := openTestStore(t)
 	ctx := context.Background()
 	hook := createTestHook(t, s, "notify-corrupt", nil)

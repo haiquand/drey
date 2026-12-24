@@ -13,7 +13,11 @@ import (
 	"github.com/haiquand/drey/internal/store"
 )
 
-const maxAuditListLimit = 500
+const (
+	maxAuditListLimit          = 500
+	maxAuditResourceTypes      = 32
+	maxAuditResourceTypeLength = 64
+)
 
 type auditResponse struct {
 	ID           string         `json:"id"`
@@ -39,7 +43,7 @@ type auditListOutput struct{ Body auditListResponse }
 
 type listAuditsInput struct {
 	ResourceType  string `query:"resource_type" doc:"Filter by exact resource type (legacy single-type form)"`
-	ResourceTypes string `query:"resource_types" doc:"Comma-separated resource types matched with OR semantics (combined with resource_type when both are set)"`
+	ResourceTypes string `query:"resource_types" doc:"Comma-separated resource types matched with OR semantics (combined with resource_type when both are set). Up to 32 entries, each at most 64 characters; exceeding either limit returns 400."`
 	ResourceID    string `query:"resource_id" doc:"Filter by resource id"`
 	Action        string `query:"action" doc:"Filter by action"`
 	Query         string `query:"q" doc:"Case-insensitive keyword over action, resource type/name/id, actor, error message and detail"`
@@ -47,16 +51,23 @@ type listAuditsInput struct {
 	Offset        string `query:"offset" doc:"Number of matching records to skip (>=0, default 0)"`
 }
 
-func parseAuditResourceTypes(raw string) []string {
+func parseAuditResourceTypes(raw string) ([]string, error) {
 	parts := strings.Split(raw, ",")
 	types := make([]string, 0, len(parts))
 	for _, part := range parts {
 		trimmed := strings.TrimSpace(part)
-		if trimmed != "" {
-			types = append(types, trimmed)
+		if trimmed == "" {
+			continue
 		}
+		if len(trimmed) > maxAuditResourceTypeLength {
+			return nil, fmt.Errorf("resource_types entries must be at most %d characters", maxAuditResourceTypeLength)
+		}
+		types = append(types, trimmed)
 	}
-	return types
+	if len(types) > maxAuditResourceTypes {
+		return nil, fmt.Errorf("resource_types accepts at most %d entries", maxAuditResourceTypes)
+	}
+	return types, nil
 }
 
 type syncAuditInput struct {
@@ -134,9 +145,13 @@ func (s *Server) listAudits(ctx context.Context, in *listAuditsInput) (*auditLis
 	if err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
 	}
+	resourceTypes, err := parseAuditResourceTypes(in.ResourceTypes)
+	if err != nil {
+		return nil, huma.Error400BadRequest(err.Error())
+	}
 	filter := store.AuditFilter{
 		ResourceType:  in.ResourceType,
-		ResourceTypes: parseAuditResourceTypes(in.ResourceTypes),
+		ResourceTypes: resourceTypes,
 		ResourceID:    in.ResourceID,
 		Action:        in.Action,
 		Query:         in.Query,

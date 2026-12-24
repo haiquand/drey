@@ -98,7 +98,7 @@ function makeRun(input: {
 		started_at: iso(finished - durationMs),
 		finished_at: iso(finished),
 		duration_ms: durationMs,
-		exit_code: input.status === 'failed' ? 1 : 0,
+		exit_code: input.status === 'failed' || input.status === 'interrupted' ? 1 : 0,
 		error: input.error,
 		cancelable: false,
 		summary: input.summary,
@@ -174,7 +174,7 @@ function createInitialState(now: number): MockBackupsState {
 	const homeJobRun = makeRun({
 		now,
 		backupId: 'b1a2c3d4-1111-4f10-8e2a-1c9d0b44e202',
-		status: 'success',
+		status: 'warning',
 		finishedOffsetMs: 4 * HOUR,
 		durationMs: 55_000,
 		seed: 206,
@@ -198,6 +198,32 @@ function createInitialState(now: number): MockBackupsState {
 			`${clock(now - 4 * HOUR - 55_000)} [INFO] Starting backup "home-documents" (Core -> restic-rest-server)`,
 			`${clock(now - 4 * HOUR - 50_000)} [WARN] source path does not exist: /home/kai/old-archive`,
 			`${clock(now - 4 * HOUR)} [DONE] Snapshot ${homeSnapshot2.short_id} saved in 55s`
+		]
+	});
+	const homeCanceledRun = makeRun({
+		now,
+		backupId: 'b1a2c3d4-1111-4f10-8e2a-1c9d0b44e202',
+		status: 'canceled',
+		finishedOffsetMs: 8 * HOUR,
+		durationMs: 3_000,
+		error: 'run canceled',
+		seed: 207,
+		logLines: [
+			`${clock(now - 8 * HOUR)} [INFO] Starting backup "home-documents" (Core -> restic-rest-server)`,
+			`${clock(now - 8 * HOUR)} [STOP] Backup stopped by user`
+		]
+	});
+	const homeInterruptedRun = makeRun({
+		now,
+		backupId: 'b1a2c3d4-1111-4f10-8e2a-1c9d0b44e202',
+		status: 'interrupted',
+		finishedOffsetMs: 12 * HOUR,
+		durationMs: 11_000,
+		error: 'run interrupted: server restarted before the run finished',
+		seed: 208,
+		logLines: [
+			`${clock(now - 12 * HOUR)} [INFO] Starting backup "home-documents" (Core -> restic-rest-server)`,
+			`${clock(now - 12 * HOUR + 11_000)} [ERR ] Fatal: run interrupted: server restarted before the run finished`
 		]
 	});
 	const projectSnapshot = makeSnapshot(now, 41 * MINUTE, 111, 12410, 6.4 * GB, 24, 67, ['code']);
@@ -314,7 +340,7 @@ function createInitialState(now: number): MockBackupsState {
 			last_run: homeRun,
 			last_snapshot: homeSnapshot1,
 			snapshots: [homeSnapshot1, homeSnapshot2],
-			runs: [homeRun, homeJobRun]
+			runs: [homeRun, homeJobRun, homeCanceledRun, homeInterruptedRun]
 		},
 		{
 			id: 'b2c3d4e5-2222-4f10-8e2a-1c9d0b44e303',
@@ -608,7 +634,14 @@ export class MockBackupsApi implements BackupsV3Api {
 		if (!enabled) {
 			backup.status = 'paused';
 		} else if (backup.status === 'paused') {
-			backup.status = backup.last_run?.status === 'failed' ? 'failed' : 'success';
+			const lastStatus = backup.last_run?.status;
+			backup.status =
+				lastStatus === 'failed' ||
+				lastStatus === 'warning' ||
+				lastStatus === 'canceled' ||
+				lastStatus === 'interrupted'
+					? lastStatus
+					: 'success';
 		}
 		this.emitChange();
 		return clone(backup);

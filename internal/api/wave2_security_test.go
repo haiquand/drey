@@ -18,6 +18,7 @@ import (
 )
 
 func TestSelfBackupSourceValidationRejectsRepositoryAndDataDir(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	dataDir := filepath.Join(base, "drey-data")
 	if err := os.MkdirAll(dataDir, 0o750); err != nil {
@@ -92,6 +93,7 @@ func TestSelfBackupSourceValidationRejectsRepositoryAndDataDir(t *testing.T) {
 }
 
 func TestSnapshotDumpConcurrencySemaphoreReturns429(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	repository := env.createRepositoryViaStore("dump-sem", "/srv/restic/dump-sem", "p")
 	const snapshotID = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -161,6 +163,7 @@ func TestSnapshotDumpConcurrencySemaphoreReturns429(t *testing.T) {
 }
 
 func TestWebhookDeliveryCacheBoundAndTTL(t *testing.T) {
+	t.Parallel()
 	if webhookDeliveryMaxSize != 10000 {
 		t.Fatalf("webhookDeliveryMaxSize = %d, want 10000", webhookDeliveryMaxSize)
 	}
@@ -206,6 +209,7 @@ func TestWebhookDeliveryCacheBoundAndTTL(t *testing.T) {
 }
 
 func TestWebhookOversizeAndBadSignatureDedup(t *testing.T) {
+	t.Parallel()
 	const secret = "whsec_wave2_secret"
 	env, engine, _, _ := newSyncAPIEnv(t)
 	cfg := newWebhookTestSync(t, env, "prod", "main", secret, false, true)
@@ -233,6 +237,7 @@ func TestWebhookOversizeAndBadSignatureDedup(t *testing.T) {
 }
 
 func TestYAMLAndBundleSelfBackupPathsRejected(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	dataDir := filepath.Join(base, "drey-data")
 	if err := os.MkdirAll(dataDir, 0o750); err != nil {
@@ -352,6 +357,7 @@ backups:
 }
 
 func TestExecuteBackupDefenseInDepthRejectsSelfBackup(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	dataDir := filepath.Join(base, "data")
 	repoDir := filepath.Join(base, "repo")
@@ -404,6 +410,7 @@ func TestExecuteBackupDefenseInDepthRejectsSelfBackup(t *testing.T) {
 }
 
 func TestBundlePreflightRejectsSourceAtBundleDeclaredRepository(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	bundleRepoDir := filepath.Join(base, "bundle-declared-repo")
 	bundle := fmt.Sprintf(`version: 1

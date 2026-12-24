@@ -10,6 +10,7 @@ import (
 )
 
 func TestRunCreateAdHoc(t *testing.T) {
+	t.Parallel()
 	s := openTestStore(t)
 	ctx := context.Background()
 	repository := createTestRepo(t, s, "run-adhoc")
@@ -39,6 +40,7 @@ func TestRunCreateAdHoc(t *testing.T) {
 }
 
 func TestRunCreateWithBackup(t *testing.T) {
+	t.Parallel()
 	s := openTestStore(t)
 	ctx := context.Background()
 	repository := createTestRepo(t, s, "run-backup")
@@ -67,6 +69,7 @@ func TestRunCreateWithBackup(t *testing.T) {
 }
 
 func TestRunCreateValidation(t *testing.T) {
+	t.Parallel()
 	s := openTestStore(t)
 	ctx := context.Background()
 	repository := createTestRepo(t, s, "run-validation")
@@ -106,6 +109,7 @@ func TestRunCreateValidation(t *testing.T) {
 }
 
 func TestRunFinish(t *testing.T) {
+	t.Parallel()
 	frozen := time.Date(2026, 4, 5, 6, 7, 8, 0, time.UTC)
 	clock := frozen
 	s := openTestStore(t, WithClock(func() time.Time { return clock }))
@@ -182,6 +186,7 @@ func TestRunFinish(t *testing.T) {
 }
 
 func TestMarkInterruptedRuns(t *testing.T) {
+	t.Parallel()
 	s := openTestStore(t)
 	ctx := context.Background()
 	repository := createTestRepo(t, s, "run-interrupted")
@@ -256,6 +261,7 @@ func TestMarkInterruptedRuns(t *testing.T) {
 }
 
 func TestRunListOrdering(t *testing.T) {
+	t.Parallel()
 	base := time.Date(2026, 5, 6, 7, 8, 9, 0, time.UTC)
 	s := openTestStore(t)
 	ctx := context.Background()
@@ -307,6 +313,7 @@ func TestRunListOrdering(t *testing.T) {
 }
 
 func TestRunStatusHelpers(t *testing.T) {
+	t.Parallel()
 	terminal := []RunStatus{RunStatusCompleted, RunStatusCompletedWithWarnings, RunStatusFailed, RunStatusInterrupted, RunStatusCanceled}
 	for _, status := range terminal {
 		if !status.valid() || !status.Terminal() {
@@ -322,6 +329,7 @@ func TestRunStatusHelpers(t *testing.T) {
 }
 
 func TestRunStatusConstraintIsEnforcedBySchema(t *testing.T) {
+	t.Parallel()
 	s := openTestStore(t)
 	ctx := context.Background()
 	repository := createTestRepo(t, s, "run-constraint")
@@ -336,6 +344,7 @@ func TestRunStatusConstraintIsEnforcedBySchema(t *testing.T) {
 }
 
 func TestListRuns(t *testing.T) {
+	t.Parallel()
 	base := time.Date(2026, 6, 7, 8, 9, 10, 0, time.UTC)
 	s := openTestStore(t)
 	ctx := context.Background()
@@ -402,6 +411,7 @@ func TestListRuns(t *testing.T) {
 }
 
 func TestCountRuns(t *testing.T) {
+	t.Parallel()
 	s := openTestStore(t)
 	ctx := context.Background()
 

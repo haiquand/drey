@@ -63,6 +63,16 @@ const (
 	loginRateWindow = time.Minute
 )
 
+// ownerBcryptCost and ownerDummyPasswordHash hold the production bcrypt work
+// factor and timing-equalization hash. They are unexported package-level vars
+// solely so internal/api tests can lower the work factor to bcrypt.MinCost in
+// TestMain; production code never mutates them and no flag or environment
+// variable can override them.
+var (
+	ownerBcryptCost        = bcrypt.DefaultCost
+	ownerDummyPasswordHash = dummyPasswordHash
+)
+
 // LoadSetupTokenFromEnv resolves the optional DREY_SETUP_TOKEN gate. An empty
 // value disables the gate. Non-empty values must be at least 16 characters.
 // The token value is never echoed in errors or logs.
@@ -765,7 +775,7 @@ func (s *Server) setupOwner(ctx context.Context, in *authSetupInput) (*authSessi
 	if err := validateOwnerPassword(in.Body.Password); err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
 	}
-	passwordHash, err := bcrypt.GenerateFromPassword([]byte(in.Body.Password), bcrypt.DefaultCost)
+	passwordHash, err := bcrypt.GenerateFromPassword([]byte(in.Body.Password), ownerBcryptCost)
 	if err != nil {
 		return nil, huma.Error400BadRequest("password could not be hashed")
 	}
@@ -833,11 +843,11 @@ func (s *Server) loginOwner(ctx context.Context, in *authCredentialsInput) (*aut
 		}
 		// Burn a bcrypt comparison so unknown-account timing matches a wrong
 		// password, and always return the same 401.
-		_ = bcrypt.CompareHashAndPassword([]byte(dummyPasswordHash), []byte(password))
+		_ = bcrypt.CompareHashAndPassword([]byte(ownerDummyPasswordHash), []byte(password))
 		return fail()
 	}
 	if username == "" || username != account.Username {
-		_ = bcrypt.CompareHashAndPassword([]byte(dummyPasswordHash), []byte(password))
+		_ = bcrypt.CompareHashAndPassword([]byte(ownerDummyPasswordHash), []byte(password))
 		return fail()
 	}
 	if err := bcrypt.CompareHashAndPassword([]byte(account.PasswordHash), []byte(password)); err != nil {
@@ -923,7 +933,7 @@ func (s *Server) changeOwnerPassword(ctx context.Context, in *authPasswordInput)
 	if err := validateOwnerPassword(in.Body.NewPassword); err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
 	}
-	passwordHash, err := bcrypt.GenerateFromPassword([]byte(in.Body.NewPassword), bcrypt.DefaultCost)
+	passwordHash, err := bcrypt.GenerateFromPassword([]byte(in.Body.NewPassword), ownerBcryptCost)
 	if err != nil {
 		return nil, huma.Error400BadRequest("password could not be hashed")
 	}

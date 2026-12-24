@@ -73,6 +73,7 @@ func buildV13DatabaseForV14(t *testing.T) (*sql.DB, string) {
 }
 
 func TestMigrationV14NormalizesLegacyFullGrantsAndIsIdempotent(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	raw, path := buildV13DatabaseForV14(t)
 	if err := raw.Close(); err != nil {

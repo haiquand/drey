@@ -1,0 +1,47 @@
+# Version control and local tooling
+.git
+.gitignore
+.github
+
+# Build outputs (keep internal/assets/dist/.gitkeep for the embedded web UI)
+bin
+dist
+build
+coverage.txt
+*.out
+*.test
+*.tsbuildinfo
+
+# Frontend dependencies and generated test artifacts
+**/node_modules
+web/node_modules
+web/.svelte-kit
+web/test-results
+web/playwright-report
+web/build
+
+# Local databases, logs, secrets and environment files
+*.db*
+**/*.db*
+*.sqlite*
+**/*.sqlite*
+*.log
+**/*.log
+pnpm-debug.log*
+.env*
+.env
+.env.*
+**/.env*
+**/.env
+**/.env.*
+!.env.example
+*.age
+*.key
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+*.swp
+*~
+.vscode
+.idea

@@ -12,6 +12,7 @@ import (
 )
 
 func TestRepositoryCreateInitAndAttach(t *testing.T) {
+	t.Parallel()
 	s := openTestStore(t)
 	ctx := context.Background()
 
@@ -72,6 +73,7 @@ func TestRepositoryCreateInitAndAttach(t *testing.T) {
 }
 
 func TestRepositoryCreateValidation(t *testing.T) {
+	t.Parallel()
 	s := openTestStore(t)
 	ctx := context.Background()
 	valid := CreateRepositoryParams{
@@ -107,6 +109,7 @@ func TestRepositoryCreateValidation(t *testing.T) {
 }
 
 func TestRepositoryRequiresSecretKey(t *testing.T) {
+	t.Parallel()
 	s, err := Open(context.Background(), testDBPath(t))
 	if err != nil {
 		t.Fatalf("Open() error = %v", err)
@@ -139,6 +142,7 @@ func TestRepositoryRequiresSecretKey(t *testing.T) {
 }
 
 func TestRepositoryPasswordIsSealed(t *testing.T) {
+	t.Parallel()
 	s := openTestStore(t)
 	ctx := context.Background()
 	const plaintext = "super-secret-restic-password"
@@ -196,6 +200,7 @@ func TestRepositoryPasswordIsSealed(t *testing.T) {
 }
 
 func TestRepositoryPasswordCiphertextIsBoundToRow(t *testing.T) {
+	t.Parallel()
 	s := openTestStore(t)
 	ctx := context.Background()
 	first := createTestRepo(t, s, "bound-first")
@@ -232,6 +237,7 @@ func TestRepositoryPasswordCiphertextIsBoundToRow(t *testing.T) {
 }
 
 func TestRepositoryGetByNameAndList(t *testing.T) {
+	t.Parallel()
 	s := openTestStore(t)
 	ctx := context.Background()
 
@@ -275,6 +281,7 @@ func TestRepositoryGetByNameAndList(t *testing.T) {
 }
 
 func TestRepositoryUpdate(t *testing.T) {
+	t.Parallel()
 	frozen := time.Date(2026, 2, 3, 4, 5, 6, 0, time.UTC)
 	clock := frozen
 	s := openTestStore(t, WithClock(func() time.Time { return clock }))
@@ -339,6 +346,7 @@ func TestRepositoryUpdate(t *testing.T) {
 }
 
 func TestRepositoryLocalLocationImmutable(t *testing.T) {
+	t.Parallel()
 	s := openTestStore(t)
 	ctx := context.Background()
 
@@ -401,6 +409,7 @@ func TestRepositoryLocalLocationImmutable(t *testing.T) {
 }
 
 func TestRepositoryDeleteCascades(t *testing.T) {
+	t.Parallel()
 	s := openTestStore(t)
 	ctx := context.Background()
 
@@ -444,6 +453,7 @@ func TestRepositoryDeleteCascades(t *testing.T) {
 }
 
 func TestRepositoryErrorsDoNotLeakPassword(t *testing.T) {
+	t.Parallel()
 	s := openTestStore(t)
 	ctx := context.Background()
 	const plaintext = "leaky-password-value"
@@ -467,6 +477,7 @@ func TestRepositoryErrorsDoNotLeakPassword(t *testing.T) {
 }
 
 func TestDecryptRepositoryPassword(t *testing.T) {
+	t.Parallel()
 	s := openTestStore(t)
 	ctx := context.Background()
 	const plaintext = "sealed-password-plaintext"

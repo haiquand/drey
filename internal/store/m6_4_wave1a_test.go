@@ -9,6 +9,7 @@ import (
 )
 
 func TestOwnerPreferencesAndSetupDefaults(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := openTestStore(t)
 	defaults := DefaultOwnerPreferences()
@@ -57,6 +58,7 @@ func TestOwnerPreferencesAndSetupDefaults(t *testing.T) {
 }
 
 func TestControlSettingsDefaultsAndValidation(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := openTestStore(t)
 	if v, err := s.GetMaxConcurrentBackups(ctx); err != nil || v != 4 {
@@ -83,6 +85,7 @@ func TestControlSettingsDefaultsAndValidation(t *testing.T) {
 }
 
 func TestNotificationWebhookSecretSemanticsAndState(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := openTestStore(t)
 	created, err := s.SetGlobalNotificationWebhook(ctx, SetGlobalNotificationWebhookParams{
@@ -130,6 +133,7 @@ func TestNotificationWebhookSecretSemanticsAndState(t *testing.T) {
 }
 
 func TestSopsAgeKeySealedAndCleared(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := openTestStore(t)
 	if configured, updated, err := s.GetSopsAgeKey(ctx); err != nil || configured || updated != nil {
@@ -167,6 +171,7 @@ func TestSopsAgeKeySealedAndCleared(t *testing.T) {
 }
 
 func TestDeleteGitSyncCascadeProtectsExternalReferencesAndDeletesOwned(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := openTestStore(t)
 	syncCfg, err := s.CreateGitSync(ctx, CreateGitSyncParams{Name: "prod", RepoURL: "https://example.com/repo.git"})

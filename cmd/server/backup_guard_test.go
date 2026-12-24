@@ -13,6 +13,7 @@ import (
 	"github.com/haiquand/drey/internal/core/job"
 	"github.com/haiquand/drey/internal/secret"
 	"github.com/haiquand/drey/internal/store"
+	"github.com/haiquand/drey/internal/store/storetest"
 )
 
 const serverFakeResticEnv = "DREY_SERVER_TEST_FAKE_RESTIC"
@@ -51,15 +52,11 @@ func newGuardTestStore(t *testing.T) *store.Store {
 	if err != nil {
 		t.Fatalf("secret.NewKey() error = %v", err)
 	}
-	st, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "drey.db"), store.WithSecretKey(key))
-	if err != nil {
-		t.Fatalf("store.Open() error = %v", err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-	return st
+	return storetest.Open(t, store.WithSecretKey(key))
 }
 
 func TestJobStepRunnerPartialMissingPathCompletesWithWarnings(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := newGuardTestStore(t)
 	repository, err := st.CreateRepository(ctx, store.CreateRepositoryParams{
@@ -129,6 +126,7 @@ func TestJobStepRunnerPartialMissingPathCompletesWithWarnings(t *testing.T) {
 }
 
 func TestJobStepRunnerZeroValidPathsFailsBeforeRestic(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := newGuardTestStore(t)
 	repository, err := st.CreateRepository(ctx, store.CreateRepositoryParams{
@@ -182,6 +180,7 @@ func TestJobStepRunnerZeroValidPathsFailsBeforeRestic(t *testing.T) {
 }
 
 func TestJobStepRunnerRejectsSelfBackupSources(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := newGuardTestStore(t)
 	base := t.TempDir()
