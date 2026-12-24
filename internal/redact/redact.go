@@ -236,7 +236,7 @@ func SanitizeURLError(message, rawURL string, secrets ...string) string {
 			originPrefix := regexp.QuoteMeta(origin)
 			if parsed, err := url.Parse(trimmedURL); err == nil {
 				if parsed.User != nil {
-					withUser := regexp.MustCompile(regexp.QuoteMeta(parsed.Scheme+"://") + `[^\s/@'"` + "`" + `]+@` + regexp.QuoteMeta(parsed.Host) + `[^\s"'<>)]*`)
+					withUser := regexp.MustCompile(regexp.QuoteMeta(parsed.Scheme+"://") + `[^\s/'"` + "`" + `]+@` + regexp.QuoteMeta(parsed.Host) + `[^\s"'<>)]*`)
 					out = withUser.ReplaceAllString(out, origin)
 				}
 				if parsed.Path != "" && parsed.Path != "/" || parsed.RawQuery != "" || parsed.Fragment != "" {

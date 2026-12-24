@@ -26,7 +26,7 @@ jobs:
           CGO_ENABLED: "1"
         run: |
           set -o pipefail
-          go test -race -timeout 15m -json ./... > /tmp/go-test.jsonl
+          go test -race -timeout 15m -json ./... | tee /tmp/go-test.jsonl
       - name: Report slowest Go tests
         if: always()
         run: |

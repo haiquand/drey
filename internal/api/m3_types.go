@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/url"
 	"strings"
 	"time"
 
@@ -13,6 +12,7 @@ import (
 
 	"github.com/haiquand/drey/internal/core/job"
 	"github.com/haiquand/drey/internal/hooks"
+	"github.com/haiquand/drey/internal/redact"
 	"github.com/haiquand/drey/internal/scheduler"
 	"github.com/haiquand/drey/internal/store"
 )
@@ -78,15 +78,7 @@ type updateJobRequest struct {
 }
 
 func sanitizeInlineHTTPURL(raw string) string {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return ""
-	}
-	parsed, err := url.Parse(trimmed)
-	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
-		return ""
-	}
-	return parsed.Scheme + "://" + parsed.Host
+	return redact.URLOrigin(raw)
 }
 
 func redactInlineHTTPSecrets(value any) any {

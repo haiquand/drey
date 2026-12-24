@@ -23,7 +23,11 @@ check_case() {
 check_case "docs-only" "README.md
 docs/notes.md" "plan go=0 contracts=0 web=0 smoke=0 e2e=0 docker=0 docker_smoke=0 mjs=0"
 
-check_case "go-pure" "internal/redact/redact.go" "plan go=1 contracts=0 web=0 smoke=0 e2e=0 docker=0 docker_smoke=0 mjs=0"
+check_case "go-pure-non-smoke" "internal/version/version.go" "plan go=1 contracts=0 web=0 smoke=0 e2e=0 docker=0 docker_smoke=0 mjs=0"
+
+check_case "go-core-triggers-smoke" "internal/redact/redact.go" "plan go=1 contracts=0 web=0 smoke=1 e2e=0 docker=0 docker_smoke=0 mjs=0"
+
+check_case "go-core-restic-triggers-smoke" "internal/core/restic.go" "plan go=1 contracts=0 web=0 smoke=1 e2e=0 docker=0 docker_smoke=0 mjs=0"
 
 check_case "go-api-triggers-contracts-smoke" "internal/api/api.go" "plan go=1 contracts=1 web=0 smoke=1 e2e=0 docker=0 docker_smoke=0 mjs=0"
 
@@ -34,10 +38,23 @@ check_case "web-e2e" "web/e2e/settings.e2e.ts" "plan go=0 contracts=0 web=1 smok
 check_case "docker-only" "Dockerfile.server
 docker-compose.yml" "plan go=0 contracts=0 web=0 smoke=0 e2e=0 docker=1 docker_smoke=1 mjs=0"
 
-check_case "ci-only" ".github/workflows/ci.yml
-renovate.json" "plan go=0 contracts=0 web=0 smoke=0 e2e=0 docker=1 docker_smoke=0 mjs=0"
+check_case "renovate-only" "renovate.json" "plan go=0 contracts=0 web=0 smoke=0 e2e=0 docker=1 docker_smoke=0 mjs=0"
+
+check_case "workflow-fails-closed" ".github/workflows/ci.yml" "plan go=1 contracts=1 web=1 smoke=1 e2e=1 docker=1 docker_smoke=1 mjs=1"
+
+check_case "mise-fails-closed" "mise.toml" "plan go=1 contracts=1 web=1 smoke=1 e2e=1 docker=1 docker_smoke=1 mjs=1"
 
 check_case "unknown-fails-closed" "Makefile" "plan go=1 contracts=1 web=1 smoke=1 e2e=1 docker=1 docker_smoke=1 mjs=1"
+
+# Verify verify-changed.sh runs its own self-test in dry-run plan.
+f="$TMPDIR_TEST/self.txt"
+printf 'scripts/verify-changed.sh\n' > "$f"
+out="$("$SCRIPT" --dry-run --files-from "$f")"
+printf '%s\n' "$out" | grep -Fq "./scripts/verify-changed.test.sh" || {
+  echo "verify-changed.test: FAIL [self-test missing]: $out" >&2
+  exit 1
+}
+echo "  PASS: self-test-included"
 
 # Verify --full forces all checks even on docs-only diff.
 f="$TMPDIR_TEST/full.txt"

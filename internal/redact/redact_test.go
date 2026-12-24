@@ -152,6 +152,21 @@ func TestSanitizeURLErrorStripsUserinfoAndStandaloneQuery(t *testing.T) {
 	}
 }
 
+func TestSanitizeURLErrorPasswordWithAtSign(t *testing.T) {
+	t.Parallel()
+	rawURL := "https://user:p@ss@hooks.example.com/hook/secret?k=1"
+	msg := "POST https://alt:x@y@hooks.example.com/other/path?k=2 failed"
+	got := SanitizeURLError(msg, rawURL)
+	for _, leak := range []string{"alt:x@y", "other/path", "k=2"} {
+		if strings.Contains(got, leak) {
+			t.Fatalf("SanitizeURLError leaked %q: %q", leak, got)
+		}
+	}
+	if !strings.Contains(got, "https://hooks.example.com") {
+		t.Fatalf("SanitizeURLError missing origin: %q", got)
+	}
+}
+
 func TestErrorPreservesUnwrap(t *testing.T) {
 	t.Parallel()
 	sentinel := errors.New("boom with my-secret")

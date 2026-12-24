@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// Parses `go test -json` output and reports the Top 10 slowest leaf tests and
-// Top 5 slowest packages (issue #226). Pure Node ESM with zero dependencies.
+// Parses `go test -json` output and reports the Top 10 slowest leaf tests,
+// Top 5 slowest packages, and full failure/race outputs (issue #226).
+// Pure Node ESM with zero dependencies.
 // Threshold warnings are soft (never fail CI on runner jitter).
 import { appendFileSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
@@ -8,7 +9,8 @@ import { pathToFileURL } from 'node:url';
 const DEFAULT_TOP_TESTS = 10;
 const DEFAULT_TOP_PACKAGES = 5;
 const DEFAULT_SLOW_TEST_WARN_SEC = 10;
-const DEFAULT_SLOW_SUITE_WARN_SEC = 90;
+const DEFAULT_SLOW_SUITE_WARN_SEC = 120;
+const MAX_FAILURE_OUTPUT_LINES = 120;
 
 /**
  * Parse NDJSON lines produced by `go test -json`.
@@ -31,12 +33,27 @@ export function analyzeGoTestJSON(raw, options = {}) {
 	const allTests = [];
 	/** @type {{ pkg: string; elapsed: number; status: string }[]} */
 	const packages = [];
-	/** @type {string[]} */
+	/** @type {{ header: string; output: string }[]} */
 	const failures = [];
+	/** @type {Map<string, string[]>} */
+	const outputBuffers = new Map();
 
 	let minTs = Infinity;
 	let maxTs = -Infinity;
 	const parentKeys = new Set();
+
+	const appendOutput = (key, text) => {
+		if (!text) return;
+		let buf = outputBuffers.get(key);
+		if (!buf) {
+			buf = [];
+			outputBuffers.set(key, buf);
+		}
+		buf.push(text);
+		if (buf.length > MAX_FAILURE_OUTPUT_LINES) {
+			buf.shift();
+		}
+	};
 
 	for (const line of raw.split(/\r?\n/)) {
 		const trimmed = line.trim();
@@ -56,6 +73,11 @@ export function analyzeGoTestJSON(raw, options = {}) {
 			}
 		}
 		const pkg = ev.Package ?? '';
+		const bufKey = ev.Test ? `${pkg}::${ev.Test}` : `${pkg}::`;
+		if (ev.Action === 'output' && typeof ev.Output === 'string') {
+			appendOutput(bufKey, ev.Output);
+			continue;
+		}
 		if (ev.Action === 'pass' || ev.Action === 'fail') {
 			const elapsed = typeof ev.Elapsed === 'number' ? ev.Elapsed : 0;
 			if (ev.Test) {
@@ -65,13 +87,25 @@ export function analyzeGoTestJSON(raw, options = {}) {
 					parentKeys.add(`${pkg}::${ev.Test.slice(0, slash)}`);
 				}
 				if (ev.Action === 'fail') {
-					failures.push(`FAIL ${pkg} ${ev.Test} (${elapsed.toFixed(2)}s)`);
+					const output = (outputBuffers.get(bufKey) ?? []).join('').trimEnd();
+					failures.push({
+						header: `FAIL ${pkg} ${ev.Test} (${elapsed.toFixed(2)}s)`,
+						output
+					});
 				}
 			} else if (pkg) {
 				packages.push({ pkg, elapsed, status: ev.Action });
 				if (ev.Action === 'fail') {
-					failures.push(`FAIL ${pkg} (${elapsed.toFixed(2)}s)`);
+					const output = (outputBuffers.get(bufKey) ?? []).join('').trimEnd();
+					failures.push({
+						header: `FAIL ${pkg} (${elapsed.toFixed(2)}s)`,
+						output
+					});
 				}
+			}
+			// Drop buffers for passing tests to keep memory flat on large suites.
+			if (ev.Action === 'pass') {
+				outputBuffers.delete(bufKey);
 			}
 		}
 	}
@@ -141,7 +175,10 @@ export function formatMarkdownReport(report) {
 	if (report.failures.length > 0) {
 		lines.push('#### Failures', '');
 		for (const f of report.failures) {
-			lines.push(`- ${f}`);
+			lines.push(`- **${f.header}**`);
+			if (f.output) {
+				lines.push('', '```text', f.output, '```', '');
+			}
 		}
 		lines.push('');
 	}

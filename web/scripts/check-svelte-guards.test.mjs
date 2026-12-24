@@ -143,4 +143,31 @@ describe('check-svelte-guards', () => {
 			)
 		).toEqual([]);
 	});
+
+	it('catches multiline toast.error, Sheet subpath imports, and localStorage after "//" inside a string', () => {
+		expect(
+			checkSvelteSource(
+				'src/routes/sources/[id]/+page.svelte',
+				"toast.error(\n\ti18n.t('sources.toast.deleted', { name })\n);"
+			).map((v) => v.rule)
+		).toEqual(['no-error-toast-on-success']);
+		expect(
+			checkSvelteSource(
+				'src/routes/activity/+page.svelte',
+				'<script>import Sheet from "$lib/components/ui/sheet/sheet.svelte";</script>'
+			).map((v) => v.rule)
+		).toEqual(['no-sheet-component']);
+		expect(
+			checkSvelteSource(
+				'src/routes/activity/+page.svelte',
+				'<script>import Content from "$lib/components/ui/sheet/sheet-content.svelte";</script>'
+			).map((v) => v.rule)
+		).toEqual(['no-sheet-component']);
+		expect(
+			checkSvelteSource(
+				'src/lib/example.ts',
+				"const s = 'a // b'; localStorage.getItem('k');"
+			).map((v) => v.rule)
+		).toEqual(['no-bare-local-storage']);
+	});
 });

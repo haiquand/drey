@@ -58,7 +58,7 @@ classify_files() {
             ;;
         esac
         case "$f" in
-          cmd/server/*|cmd/agent/*|internal/restserver/*|internal/agenthub/*|internal/api/*)
+          cmd/server/*|cmd/agent/*|internal/restserver/*|internal/agenthub/*|internal/api/*|internal/store/*|internal/core/*|internal/gitops/*|internal/scheduler/*|internal/hooks/*|internal/redact/*)
             need_smoke=1
             ;;
         esac
@@ -82,7 +82,7 @@ classify_files() {
         need_docker=1
         need_docker_smoke=1
         ;;
-      .github/workflows/*|renovate.json|mise.toml|scripts/check-version-sync.sh)
+      renovate.json|scripts/check-version-sync.sh)
         need_docker=1
         ;;
       scripts/report-slow-tests.mjs|scripts/report-slow-tests.test.mjs)
@@ -91,8 +91,8 @@ classify_files() {
       scripts/verify-changed.sh|scripts/verify-changed.test.sh)
         need_mjs=1
         ;;
-      Makefile|*)
-        # Fail closed on Makefile or unrecognized root paths.
+      .github/workflows/*|mise.toml|Makefile|*)
+        # Fail closed on CI workflows, toolchain pins, Makefile, or unrecognized root paths.
         need_full=1
         ;;
     esac
@@ -193,6 +193,7 @@ fi
 if [ "$NEED_MJS" -eq 1 ]; then
   run_cmd mise exec -- node --test scripts/report-slow-tests.test.mjs
   run_cmd bash -n scripts/verify-changed.sh
+  run_cmd ./scripts/verify-changed.test.sh
 fi
 
 if [ "$NEED_GO" -eq 1 ]; then

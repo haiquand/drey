@@ -12,23 +12,73 @@ const UNTRACK_RE = /\buntrack\s*\(/;
 const SET_TIMEOUT_RE = /\bsetTimeout\s*\(/;
 const CLEAR_TIMEOUT_RE = /\bclearTimeout\s*\(/;
 const BARE_LOCAL_STORAGE_RE = /\b(?:globalThis\.|window\.)?localStorage\b/;
-const SHEET_IMPORT_RE = /from\s+['"][^'"]*components\/ui\/sheet(?:\/index(?:\.js|\.ts)?)?['"]/;
+const SHEET_IMPORT_RE = /from\s+['"][^'"]*components\/ui\/sheet(?:\/[^'"]*)?['"]/;
 const SHEET_TAG_RE = /<Sheet\./;
 const LEGACY_PRIMITIVE_IMPORT_RE =
 	/from\s+['"][^'"]*components\/(?:Alert|Badge|Button|Card|Dialog|Input|RunsView|EntityYamlDialog|JobYamlDialog)\.svelte['"]/;
 const TOAST_ERROR_SUCCESS_KEY_RE =
-	/\btoast\.error\s*\([^;\n]*['"][^'"]*(?:\.deleted|\.delete\.success|\.toastDeleted|\.toastRevoked|\.toastUndone|\.canceled|\.resumed|\.saved|\.created|\.copied|\.copySuccess|\.applySuccess|\.rotateSuccess)['"]/;
+	/\btoast\.error\s*\([^;]{0,200}['"][^'"]*(?:\.deleted|\.delete\.success|\.toastDeleted|\.toastRevoked|\.toastUndone|\.canceled|\.resumed|\.saved|\.created|\.copied|\.copySuccess|\.applySuccess|\.rotateSuccess)['"]/;
 const IGNORE_MARKER = '// svelte-guard-ignore';
 
 function normalizeSlash(filePath) {
 	return filePath.split(path.sep).join('/');
 }
 
+/**
+ * Strip HTML, block, and line comments without truncating string literals
+ * that contain "//" (such as "a // b" or URLs).
+ *
+ * @param {string} source
+ * @returns {string}
+ */
 function stripComments(source) {
-	return source
-		.replace(/<!--[\s\S]*?-->/g, '')
-		.replace(/\/\*[\s\S]*?\*\//g, '')
-		.replace(/(^|[^:])\/\/.*$/gm, '$1');
+	let out = '';
+	let i = 0;
+	const n = source.length;
+	while (i < n) {
+		const ch = source[i];
+		const next = source[i + 1];
+
+		// HTML comment
+		if (ch === '<' && source.startsWith('<!--', i)) {
+			const end = source.indexOf('-->', i + 4);
+			i = end === -1 ? n : end + 3;
+			continue;
+		}
+		// Block comment
+		if (ch === '/' && next === '*') {
+			const end = source.indexOf('*/', i + 2);
+			i = end === -1 ? n : end + 2;
+			continue;
+		}
+		// Line comment
+		if (ch === '/' && next === '/') {
+			const end = source.indexOf('\n', i + 2);
+			i = end === -1 ? n : end;
+			continue;
+		}
+		// String / template literals: preserve contents verbatim
+		if (ch === "'" || ch === '"' || ch === '`') {
+			const quote = ch;
+			out += ch;
+			i++;
+			while (i < n) {
+				const c = source[i];
+				out += c;
+				i++;
+				if (c === '\\' && i < n) {
+					out += source[i];
+					i++;
+					continue;
+				}
+				if (c === quote) break;
+			}
+			continue;
+		}
+		out += ch;
+		i++;
+	}
+	return out;
 }
 
 function isSafeStorageFile(normPath) {
