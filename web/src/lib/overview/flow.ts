@@ -260,20 +260,17 @@ export function overviewBackupHealth(state: StateResponse): OverviewBackupHealth
 }
 
 /**
- * Names of backups currently counted as failed by `overviewBackupHealth()`,
- * including interrupted/canceled latest runs so the failure banner never shows
- * an empty name list when its count is non-zero.
+ * Names of backups currently counted as failed by `overviewBackupHealth()`.
+ * The source of truth is `state.backups` only (last_run_status in
+ * failed/interrupted/canceled), matching the `/backups?status=failed` list.
+ * Historical failed runs, retried successes and non-backup failures
+ * (check/restore/forget) must not leak into the failure banner.
  */
 export function overviewFailedBackupNames(state: StateResponse): string[] {
 	const names = new Set<string>();
 	for (const backup of state.backups ?? []) {
 		if (!isFailedBackupStatus(backup.last_run_status)) continue;
 		const name = (backup.name ?? '').trim() || backup.id;
-		if (name) names.add(name);
-	}
-	for (const issue of overviewIssues(state)) {
-		if (issue.kind !== 'backup' || issue.tone !== 'danger') continue;
-		const name = (issue.name ?? '').trim() || issue.id;
 		if (name) names.add(name);
 	}
 	return [...names];

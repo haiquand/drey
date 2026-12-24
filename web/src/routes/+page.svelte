@@ -39,13 +39,11 @@
 	const stats = $derived(overview.stats);
 	const empty = $derived(data !== null && (data.backups?.length ?? 0) === 0);
 	const failedBackupNames = $derived(stats.failedBackupNames);
-	const failedBackupCount = $derived(
-		Math.max(stats.backupHealth.failed, stats.failedBackupNames.length)
-	);
-	const showFailureBanner = $derived(!empty && failedBackupCount > 0);
+	const failedBackupCount = $derived(stats.backupHealth.failed);
+	const showFailureBanner = $derived(failedBackupCount > 0);
 	const pendingCount = $derived(stats.pendingApprovals.length + stats.pendingSyncCount);
 	const showPendingBanner = $derived(
-		!empty && (stats.pendingApprovals.length > 0 || stats.pendingSyncCount > 0)
+		stats.pendingApprovals.length > 0 || stats.pendingSyncCount > 0
 	);
 	const pendingDescription = $derived.by(() => {
 		const parts: string[] = [];
@@ -122,7 +120,7 @@
 			{i18n.t('common.loading')}
 		</div>
 	{:else if data}
-		{#if !empty && (showFailureBanner || stats.backupsPaused || showPendingBanner)}
+		{#if showFailureBanner || stats.backupsPaused || showPendingBanner}
 			<div class="space-y-3">
 				{#if showFailureBanner}
 					<div
@@ -389,14 +387,7 @@
 						<CalendarClockIcon class="size-3.5" aria-hidden="true" />
 					</span>
 				</span>
-				{#if empty}
-					<span class="mt-2 block text-[26px] leading-7 font-semibold text-muted-foreground/70">
-						—
-					</span>
-					<span class="mt-1.5 block text-xs text-muted-foreground/70">
-						{i18n.t('overview.kpi.noPlanYet')}
-					</span>
-				{:else if stats.backupsPaused}
+				{#if stats.backupsPaused}
 					<span class="mt-2 block text-[26px] leading-7 font-semibold text-muted-foreground/70">
 						—
 					</span>
@@ -405,6 +396,13 @@
 							<span class="size-1.5 rounded-full bg-amber-500"></span>
 							{i18n.t('overview.kpi.schedulingPaused')}
 						</span>
+					</span>
+				{:else if empty}
+					<span class="mt-2 block text-[26px] leading-7 font-semibold text-muted-foreground/70">
+						—
+					</span>
+					<span class="mt-1.5 block text-xs text-muted-foreground/70">
+						{i18n.t('overview.kpi.noPlanYet')}
 					</span>
 				{:else if stats.nextScheduledRun}
 					<span class="mt-2 block text-[26px] leading-7 font-semibold tabular-nums">

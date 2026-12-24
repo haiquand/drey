@@ -350,6 +350,177 @@ describe('overview state', () => {
 		expect(overviewPageSource).toContain('stats.failedBackupNames');
 	});
 
+	it('does not derive the failure banner from non-backup failures', async () => {
+		const snapshot = state({
+			backups: [
+				{
+					id: 'backup-healthy',
+					name: 'nightly',
+					repo_id: 'repo-1',
+					source_id: 'source-1',
+					managed_by: 'ui',
+					sources: ['/home'],
+					excludes: [],
+					tags: [],
+					retention: {},
+					last_run_status: 'completed',
+					last_snapshot_id: 'snap-1',
+					last_snapshot_size: 1024,
+					created_at: CREATED_AT,
+					updated_at: CREATED_AT
+				}
+			],
+			recent_issues: [
+				{
+					id: 'run-check-failed',
+					kind: 'backup',
+					name: 'Ad-hoc run',
+					status: 'failed',
+					operation: 'check',
+					message: 'repository check failed',
+					timestamp: CREATED_AT
+				},
+				{
+					id: 'run-restore-failed',
+					kind: 'backup',
+					name: 'Ad-hoc run',
+					status: 'failed',
+					operation: 'restore',
+					message: 'restore failed',
+					timestamp: CREATED_AT
+				}
+			],
+			recent_runs: [
+				{
+					id: 'run-check-failed',
+					repo_id: 'repo-1',
+					operation: 'check',
+					status: 'failed',
+					exit_code: 1,
+					error: 'repository check failed',
+					started_at: CREATED_AT,
+					finished_at: CREATED_AT,
+					cancelable: false,
+					summary: {}
+				},
+				{
+					id: 'run-forget-failed',
+					repo_id: 'repo-1',
+					operation: 'forget',
+					status: 'failed',
+					exit_code: 1,
+					error: 'forget failed',
+					started_at: CREATED_AT,
+					finished_at: CREATED_AT,
+					cancelable: false,
+					summary: {}
+				}
+			]
+		});
+		expect(overviewBackupHealth(snapshot).failed).toBe(0);
+		expect(overviewFailedBackupNames(snapshot)).toEqual([]);
+		// overviewIssues() still surfaces the recent failures for other displays.
+		expect(overviewIssues(snapshot).some((issue) => issue.id === 'run-check-failed')).toBe(true);
+		const overview = createOverviewState();
+		await loadOverview(overview, fakeApi(snapshot));
+		expect(overview.stats.backupHealth.failed).toBe(0);
+		expect(overview.stats.failedBackupNames).toEqual([]);
+	});
+
+	it('does not flag a failed backup that later succeeded on retry', async () => {
+		const snapshot = state({
+			backups: [
+				{
+					id: 'backup-1',
+					name: 'nightly',
+					repo_id: 'repo-1',
+					source_id: 'source-1',
+					managed_by: 'ui',
+					sources: ['/home'],
+					excludes: [],
+					tags: [],
+					retention: {},
+					last_run_status: 'completed',
+					last_snapshot_id: 'snap-2',
+					last_snapshot_size: 2048,
+					created_at: CREATED_AT,
+					updated_at: CREATED_AT
+				}
+			],
+			recent_issues: [
+				{
+					id: 'run-old-failed',
+					kind: 'backup',
+					name: 'nightly',
+					status: 'failed',
+					operation: 'backup',
+					message: 'disk full',
+					timestamp: CREATED_AT
+				}
+			],
+			recent_runs: [
+				{
+					id: 'run-old-failed',
+					backup_id: 'backup-1',
+					repo_id: 'repo-1',
+					operation: 'backup',
+					status: 'failed',
+					exit_code: 1,
+					error: 'disk full',
+					started_at: CREATED_AT,
+					finished_at: CREATED_AT,
+					cancelable: false,
+					summary: {}
+				}
+			]
+		});
+		expect(overviewBackupHealth(snapshot).failed).toBe(0);
+		expect(overviewFailedBackupNames(snapshot)).toEqual([]);
+		const overview = createOverviewState();
+		await loadOverview(overview, fakeApi(snapshot));
+		expect(overview.stats.backupHealth.failed).toBe(0);
+		expect(overview.stats.failedBackupNames).toEqual([]);
+	});
+
+	it('keeps pause and pending signals when there are zero backups', async () => {
+		const snapshot = state({
+			backups: [],
+			backups_paused: true,
+			pending_sync_count: 1,
+			counts: {
+				repos: 1,
+				backups: 0,
+				runs: 2,
+				running: 0,
+				interrupted: 0,
+				failed: 1,
+				jobs: 1,
+				job_runs: 1,
+				snapshots: 1
+			},
+			recent_issues: [
+				{
+					id: 'run-check-failed',
+					kind: 'backup',
+					name: 'Ad-hoc run',
+					status: 'failed',
+					operation: 'check',
+					message: 'repository check failed',
+					timestamp: CREATED_AT
+				}
+			],
+			recent_runs: []
+		});
+		const overview = createOverviewState();
+		await loadOverview(overview, fakeApi(snapshot));
+		expect(overview.stats.backupsPaused).toBe(true);
+		expect(overview.stats.nextScheduledRun).toBeNull();
+		expect(overview.stats.pendingSyncCount).toBe(1);
+		expect(overview.stats.pendingApprovals).toHaveLength(1);
+		expect(overview.stats.backupHealth.total).toBe(0);
+		expect(overview.stats.failedBackupNames).toEqual([]);
+	});
+
 	it('shows the snapshot count as unavailable when snapshots_available is false', async () => {
 		const overview = createOverviewState();
 		const api = fakeApi(state({ snapshots_available: false }));
@@ -396,6 +567,25 @@ describe('overview state', () => {
 		expect(overviewPageSource).toContain('overview.empty.addRepo');
 		expect(overviewPageSource).not.toContain('listSnapshots');
 		expect(overviewPageSource).not.toContain(['Runs', 'View'].join(''));
+	});
+
+	it('renders banners independently of the empty-backup guide and prioritizes paused over empty in the KPI', () => {
+		// The failure, pause and pending banners are not gated by !empty.
+		expect(overviewPageSource).not.toContain('!empty');
+		expect(overviewPageSource).toContain(
+			'showFailureBanner || stats.backupsPaused || showPendingBanner'
+		);
+		// Next scheduled run KPI checks backupsPaused before empty.
+		const kpiStart = overviewPageSource.indexOf('overview.kpi.next');
+		expect(kpiStart).toBeGreaterThan(-1);
+		const kpiSource = overviewPageSource.slice(kpiStart);
+		const pausedIndex = kpiSource.indexOf('{#if stats.backupsPaused}');
+		const emptyIndex = kpiSource.indexOf('{:else if empty}');
+		expect(pausedIndex).toBeGreaterThan(-1);
+		expect(emptyIndex).toBeGreaterThan(-1);
+		expect(pausedIndex).toBeLessThan(emptyIndex);
+		// The empty-state guide card is still rendered.
+		expect(overviewPageSource).toContain("{#if empty}");
 	});
 
 	it('surfaces completed_with_warnings runs and missing-path warnings from recent_runs', () => {
