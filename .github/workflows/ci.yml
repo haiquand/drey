@@ -6,6 +6,16 @@ on:
   pull_request:
     branches: [main, dev]
 
+# External tool versions locked for the Docker runtime images. Keep in sync
+# with Dockerfile.server / Dockerfile.agent (and their SHA-256 pins).
+env:
+  # renovate: datasource=github-releases depName=restic/restic
+  RESTIC_VERSION: "0.18.1"
+  # renovate: datasource=github-releases depName=getsops/sops
+  SOPS_VERSION: "3.13.3"
+  # renovate: datasource=github-releases depName=FiloSottile/age
+  AGE_VERSION: "1.4.0"
+
 jobs:
   go:
     runs-on: ubuntu-latest

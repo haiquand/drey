@@ -1,0 +1,156 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  docker:
+    name: Build and push multi-arch images
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Resolve release version and image tags
+        id: meta
+        run: |
+          set -euo pipefail
+          ref="${GITHUB_REF_NAME}"
+          version="${ref#v}"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+
+          server_tags="ghcr.io/haiquand/drey-server:${version},ghcr.io/haiquand/drey-server:${ref}"
+          agent_tags="ghcr.io/haiquand/drey-agent:${version},ghcr.io/haiquand/drey-agent:${ref}"
+
+          # Formal SemVer tags such as v0.1.0 also publish 0.1 and latest.
+          # Pre-release tags (any "-" suffix, e.g. v0.1.0-rc.1) never overwrite
+          # latest or the floating major.minor tag.
+          if [[ "${version}" != *-* ]]; then
+            major_minor="${version%.*}"
+            server_tags="${server_tags},ghcr.io/haiquand/drey-server:${major_minor},ghcr.io/haiquand/drey-server:latest"
+            agent_tags="${agent_tags},ghcr.io/haiquand/drey-agent:${major_minor},ghcr.io/haiquand/drey-agent:latest"
+          fi
+
+          echo "server_tags=${server_tags}" >> "$GITHUB_OUTPUT"
+          echo "agent_tags=${agent_tags}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up QEMU (arm64 emulation)
+        uses: docker/setup-qemu-action@v4
+        with:
+          platforms: arm64
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push drey-server
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: Dockerfile.server
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.server_tags }}
+          build-args: |
+            VERSION=${{ steps.meta.outputs.version }}
+            COMMIT=${{ github.sha }}
+          cache-from: type=gha,scope=drey-server
+          cache-to: type=gha,mode=max,scope=drey-server
+
+      - name: Build and push drey-agent
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: Dockerfile.agent
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.agent_tags }}
+          build-args: |
+            VERSION=${{ steps.meta.outputs.version }}
+            COMMIT=${{ github.sha }}
+          cache-from: type=gha,scope=drey-agent
+          cache-to: type=gha,mode=max,scope=drey-agent
+
+  release:
+    name: Publish bare-metal binaries and GitHub Release
+    needs: docker
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: jdx/mise-action@v5
+        with:
+          install: true
+
+      - name: Install frontend dependencies
+        run: pnpm --dir web install --frozen-lockfile
+
+      - name: Build frontend assets
+        run: pnpm --dir web build
+
+      - name: Cross-compile and package bare-metal binaries
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_COMMIT: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          version="${RELEASE_TAG#v}"
+          rm -rf dist
+          mkdir -p dist
+
+          for arch in amd64 arm64; do
+            for spec in "drey-server:./cmd/server" "drey-agent:./cmd/agent"; do
+              name="${spec%%:*}"
+              pkg="${spec#*:}"
+              stage="dist/${name}_${version}_linux_${arch}"
+              mkdir -p "$stage"
+              CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath \
+                -ldflags="-s -w -X github.com/haiquand/drey/internal/version.Version=${version} -X github.com/haiquand/drey/internal/version.Commit=${RELEASE_COMMIT}" \
+                -o "${stage}/${name}" "$pkg"
+              cp LICENSE "$stage/LICENSE"
+              tar -C dist -czf "dist/${name}_${version}_linux_${arch}.tar.gz" "${name}_${version}_linux_${arch}"
+              rm -rf "$stage"
+            done
+          done
+
+          (cd dist && sha256sum ./*.tar.gz > checksums.txt)
+          ls -lh dist
+
+      - name: Verify packaged artifacts
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="${RELEASE_TAG#v}"
+          for arch in amd64 arm64; do
+            for name in drey-server drey-agent; do
+              archive="dist/${name}_${version}_linux_${arch}.tar.gz"
+              test -s "$archive"
+              tar -tzf "$archive" | grep -qx "${name}_${version}_linux_${arch}/${name}"
+            done
+          done
+          (cd dist && sha256sum -c checksums.txt)
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: ${{ github.ref_name }}
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          make_latest: ${{ !contains(github.ref_name, '-') }}
+          generate_release_notes: true
+          token: ${{ secrets.GITHUB_TOKEN }}
+          files: |
+            dist/*.tar.gz
+            dist/checksums.txt
