@@ -2,9 +2,11 @@
 	import { i18n } from '$lib/i18n/index.svelte';
 	import { preferences } from '$lib/preferences.svelte';
 	import {
+		activityOperationLabelKey,
 		activityRunDestination,
 		activityRunDisplayName,
 		activityRunKind,
+		activityRunKindLabelKey,
 		activityStepOperations,
 		activityStepSummaryParts,
 		formatActivityElapsed,
@@ -24,26 +26,16 @@
 		if (parts.count <= 0) return '';
 		return i18n.t('activity.runs.stepsSummary', {
 			count: parts.count,
-			steps: activityStepOperations(item).join(', ')
+			steps: activityStepOperations(item)
+				.map((operation) => i18n.t(activityOperationLabelKey(operation)))
+				.join(', ')
 		});
 	});
 	const elapsed = $derived(formatActivityElapsed(item, now, i18n.locale));
 	const failed = $derived((item.status ?? '').toLowerCase() === 'failed');
 	const operationRun = $derived(
 		i18n.t('activity.runs.operationRun', {
-			operation: i18n.t(
-				kind === 'job'
-					? 'activity.runs.kind.job'
-					: kind === 'backup'
-						? 'activity.runs.kind.backup'
-						: kind === 'check'
-							? 'activity.runs.kind.check'
-							: kind === 'forget'
-								? 'activity.runs.kind.forget'
-								: kind === 'restore'
-									? 'activity.runs.kind.restore'
-									: 'activity.runs.kind.other'
-			)
+			operation: i18n.t(activityRunKindLabelKey(kind))
 		})
 	);
 </script>

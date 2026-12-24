@@ -17,9 +17,8 @@
 	import { createActivityApi } from '$lib/runs/activity-client';
 	import {
 		auditDetailLines,
-		auditMatchesQuery,
 		auditResourceLabelKey,
-		auditResourceTypeForGroup,
+		auditResourceTypesForGroup,
 		auditStatusMeta,
 		auditTriggerKind,
 		type AuditLog,
@@ -89,40 +88,23 @@
 		const current = ++seq;
 		loading = true;
 		error = null;
-		const search = query.trim();
-		const resourceType =
-			group === 'all' || group === 'other' ? undefined : auditResourceTypeForGroup(group);
+		const resourceTypes =
+			group === 'all' || group === 'other' ? undefined : auditResourceTypesForGroup(group);
 		try {
-			if (search) {
-				const result = await api.listAudits({
-					resource_type: resourceType,
-					limit: 500,
-					offset: 0
-				});
-				if (current !== seq) return;
-				const filtered = result.audits.filter((entry) =>
-					auditMatchesQuery(entry, search, group === 'all' ? 'all' : group)
-				);
-				total = filtered.length;
-				const nextTotalPages = Math.max(1, Math.ceil(total / Math.max(1, pageSize)));
-				if (pageNumber > nextTotalPages) pageNumber = nextTotalPages;
-				const start = (pageNumber - 1) * pageSize;
-				audits = filtered.slice(start, start + pageSize);
-			} else {
-				const result = await api.listAudits({
-					resource_type: resourceType,
-					limit: pageSize,
-					offset: (pageNumber - 1) * pageSize
-				});
-				if (current !== seq) return;
-				audits = result.audits;
-				total = result.total;
-				const nextTotalPages = Math.max(1, Math.ceil(result.total / Math.max(1, pageSize)));
-				if (pageNumber > nextTotalPages && result.total > 0) {
-					pageNumber = nextTotalPages;
-					await loadAudits();
-					return;
-				}
+			const result = await api.listAudits({
+				resource_types: resourceTypes,
+				q: query.trim() || undefined,
+				limit: pageSize,
+				offset: (pageNumber - 1) * pageSize
+			});
+			if (current !== seq) return;
+			audits = result.audits;
+			total = result.total;
+			const nextTotalPages = Math.max(1, Math.ceil(result.total / Math.max(1, pageSize)));
+			if (pageNumber > nextTotalPages && result.total > 0) {
+				pageNumber = nextTotalPages;
+				await loadAudits();
+				return;
 			}
 		} catch (caught) {
 			if (current !== seq) return;
@@ -202,8 +184,9 @@
 		const kind = auditTriggerKind(trigger);
 		if (kind === 'manual') return i18n.t('activity.audit.trigger.manual');
 		if (kind === 'webhook') return i18n.t('activity.audit.trigger.webhook');
-		if (kind === 'schedule') return i18n.t('activity.audit.trigger.schedule');
-		return trigger || '—';
+		if (kind === 'poll') return i18n.t('activity.audit.trigger.poll');
+		if (kind === 'system') return i18n.t('activity.audit.trigger.system');
+		return i18n.t('activity.audit.trigger.other');
 	}
 
 	function statusClasses(tone: 'success' | 'danger' | 'warning' | 'muted'): string {

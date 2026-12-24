@@ -173,6 +173,20 @@ func TestM65Wave1ASmoke(t *testing.T) {
 	if audits.Total < 2 || len(audits.Audits) != 1 {
 		t.Fatalf("audits page = total %d len %d, want total>=2 len 1", audits.Total, len(audits.Audits))
 	}
+	multiAudit := server.api(t, http.MethodGet, "/api/v1/audits?resource_types=repository,backup&limit=1", nil)
+	requireStatus(t, multiAudit, http.StatusOK)
+	var multiAudits m65AuditList
+	multiAudit.decode(t, &multiAudits)
+	if multiAudits.Total < 1 || len(multiAudits.Audits) != 1 {
+		t.Fatalf("multi-type audits = total %d len %d, want total>=1 len 1", multiAudits.Total, len(multiAudits.Audits))
+	}
+	searchAudit := server.api(t, http.MethodGet, "/api/v1/audits?q=m65-wave1a-repo&limit=1", nil)
+	requireStatus(t, searchAudit, http.StatusOK)
+	var searchAudits m65AuditList
+	searchAudit.decode(t, &searchAudits)
+	if searchAudits.Total < 1 || len(searchAudits.Audits) != 1 {
+		t.Fatalf("keyword audits = total %d len %d, want total>=1 len 1", searchAudits.Total, len(searchAudits.Audits))
+	}
 	badAudit := server.api(t, http.MethodGet, "/api/v1/audits?offset=-1", nil)
 	requireStatus(t, badAudit, http.StatusBadRequest)
 	if !strings.Contains(string(badAudit.Body), "offset") {

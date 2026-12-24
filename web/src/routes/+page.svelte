@@ -38,19 +38,9 @@
 	const data = $derived(overview.stats.state);
 	const stats = $derived(overview.stats);
 	const empty = $derived(data !== null && (data.backups?.length ?? 0) === 0);
-	const failedBackupIssues = $derived(
-		stats.issues.filter((issue) => issue.kind === 'backup' && issue.tone === 'danger')
-	);
-	const failedBackupNames = $derived.by(() => {
-		const names = new Set<string>();
-		for (const backup of data?.backups ?? []) {
-			if ((backup.last_run_status ?? '').trim().toLowerCase() === 'failed') names.add(backup.name);
-		}
-		for (const issue of failedBackupIssues) names.add(issue.name);
-		return [...names];
-	});
+	const failedBackupNames = $derived(stats.failedBackupNames);
 	const failedBackupCount = $derived(
-		Math.max(stats.backupHealth.failed, failedBackupNames.length)
+		Math.max(stats.backupHealth.failed, stats.failedBackupNames.length)
 	);
 	const showFailureBanner = $derived(!empty && failedBackupCount > 0);
 	const pendingCount = $derived(stats.pendingApprovals.length + stats.pendingSyncCount);

@@ -431,6 +431,25 @@ steps:
 		await page.keyboard.press('Escape');
 		await expect(recycledDialog).toBeHidden();
 
+		// Emit repo_token / owner_api_token / owner_account audits so multi-type
+		// resource groups are proven to include every backend resource type.
+		const repoToken = await apiRequest(server, 'POST', `/api/v1/repos/${repo.id}/tokens`, {
+			name: 'm65-repo-token'
+		});
+		expect([200, 201]).toContain(repoToken.status);
+		const ownerToken = await apiRequest(server, 'POST', '/api/v1/auth/tokens', {
+			name: 'm65-owner-token'
+		});
+		expect(ownerToken.status).toBe(201);
+		const prefUpdate = await apiRequest(server, 'PUT', '/api/v1/auth/preferences', {
+			language: 'en',
+			theme: 'system',
+			time_display: 'relative',
+			time_format: '24h',
+			timezone: ''
+		});
+		expect(prefUpdate.status).toBe(200);
+
 		// Generate enough audit records to exercise page-size pagination.
 		for (let index = 0; index < 6; index += 1) {
 			const paused = await apiRequest(server, 'POST', '/api/v1/backups/pause-all');
@@ -485,5 +504,18 @@ steps:
 		await expect(
 			auditTable.locator('tbody tr').filter({ hasText: 'backups.resume_all' })
 		).toHaveCount(0);
+		await page.getByRole('button', { name: 'Clear search', exact: true }).click();
+
+		// Repositories group must include repo_token as well as repository records.
+		await resourceTrigger.click();
+		await page.locator('[data-slot="select-item"]').filter({ hasText: 'Repositories' }).first().click();
+		await expect(auditTable).toContainText('token.create');
+		await expect(auditTable).toContainText('repo.check');
+
+		// Auth & Settings group must include owner_api_token and owner_account records.
+		await resourceTrigger.click();
+		await page.locator('[data-slot="select-item"]').filter({ hasText: 'Auth & Settings' }).first().click();
+		await expect(auditTable).toContainText('api_token.create');
+		await expect(auditTable).toContainText('preferences.update');
 	});
 });

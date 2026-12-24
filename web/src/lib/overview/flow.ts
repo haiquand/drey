@@ -69,6 +69,7 @@ export interface OverviewStats {
 	runsLast24h: RunsLast24h;
 	nextScheduledRun: NextScheduledRun | null;
 	backupHealth: OverviewBackupHealth;
+	failedBackupNames: string[];
 	storage: OverviewStorageSummary;
 	repositoryStorage: OverviewRepositoryStorage[];
 	recentRuns: ActivityRunItem[];
@@ -118,6 +119,7 @@ export function createOverviewState(): OverviewState {
 			runsLast24h: { ...EMPTY_RUNS_24H },
 			nextScheduledRun: null,
 			backupHealth: { ...EMPTY_BACKUP_HEALTH },
+			failedBackupNames: [],
 			storage: { bytes: 0, snapshots: 0, repositories: 0 },
 			repositoryStorage: [],
 			recentRuns: [],
@@ -230,6 +232,12 @@ export function overviewErrors(state: StateResponse): string[] {
 		.map((issue) => `${issue.name} ${issue.status}: ${issue.message}`);
 }
 
+const FAILED_BACKUP_STATUSES = new Set(['failed', 'interrupted', 'canceled']);
+
+function isFailedBackupStatus(status: string | null | undefined): boolean {
+	return FAILED_BACKUP_STATUSES.has((status ?? '').trim().toLowerCase());
+}
+
 export function overviewBackupHealth(state: StateResponse): OverviewBackupHealth {
 	const backups = state.backups ?? [];
 	const health: OverviewBackupHealth = {
@@ -240,7 +248,7 @@ export function overviewBackupHealth(state: StateResponse): OverviewBackupHealth
 	};
 	for (const backup of backups) {
 		const status = (backup.last_run_status ?? '').trim().toLowerCase();
-		if (status === 'failed' || status === 'interrupted' || status === 'canceled') {
+		if (isFailedBackupStatus(status)) {
 			health.failed += 1;
 		} else if (status === 'completed_with_warnings') {
 			health.warnings += 1;
@@ -249,6 +257,26 @@ export function overviewBackupHealth(state: StateResponse): OverviewBackupHealth
 		}
 	}
 	return health;
+}
+
+/**
+ * Names of backups currently counted as failed by `overviewBackupHealth()`,
+ * including interrupted/canceled latest runs so the failure banner never shows
+ * an empty name list when its count is non-zero.
+ */
+export function overviewFailedBackupNames(state: StateResponse): string[] {
+	const names = new Set<string>();
+	for (const backup of state.backups ?? []) {
+		if (!isFailedBackupStatus(backup.last_run_status)) continue;
+		const name = (backup.name ?? '').trim() || backup.id;
+		if (name) names.add(name);
+	}
+	for (const issue of overviewIssues(state)) {
+		if (issue.kind !== 'backup' || issue.tone !== 'danger') continue;
+		const name = (issue.name ?? '').trim() || issue.id;
+		if (name) names.add(name);
+	}
+	return [...names];
 }
 
 export function normalizeRepositoryHealth(status: string | null | undefined): {
@@ -350,6 +378,7 @@ export async function loadOverview(state: OverviewState, api: OverviewApi): Prom
 			runsLast24h: snapshot.runs_last_24h ?? { ...EMPTY_RUNS_24H },
 			nextScheduledRun,
 			backupHealth: overviewBackupHealth(snapshot),
+			failedBackupNames: overviewFailedBackupNames(snapshot),
 			storage: overviewStorageSummary(snapshot, repositoryStorage),
 			repositoryStorage,
 			recentRuns: recentRuns.slice(0, 5),

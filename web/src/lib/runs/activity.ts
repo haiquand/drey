@@ -40,6 +40,8 @@ export interface ActivityRunPage {
 
 export interface AuditQuery {
 	resource_type?: string;
+	resource_types?: string[];
+	q?: string;
 	limit: number;
 	offset: number;
 }
@@ -78,15 +80,50 @@ export function normalizeActivityStatus(value: string | null | undefined): Activ
 	return value === 'running' || value === 'failed' || value === 'warnings' ? value : 'all';
 }
 
+export function activityOperationKind(operation: string | null | undefined): ActivityRunKind {
+	const value = (operation ?? '').trim().toLowerCase();
+	if (value === 'job') return 'job';
+	if (value === 'backup') return 'backup';
+	if (value === 'check') return 'check';
+	if (value === 'forget') return 'forget';
+	if (value === 'restore') return 'restore';
+	return 'other';
+}
+
 export function activityRunKind(item: Pick<ActivityRunItem, 'kind' | 'target_type'>): ActivityRunKind {
-	const kind = (item.kind ?? '').trim().toLowerCase();
-	if (kind === 'job') return 'job';
-	if (kind === 'backup') return 'backup';
-	if (kind === 'check') return 'check';
-	if (kind === 'forget') return 'forget';
-	if (kind === 'restore') return 'restore';
+	const kind = activityOperationKind(item.kind);
+	if (kind !== 'other') return kind;
 	if (item.target_type === 'backup') return 'backup';
 	return 'other';
+}
+
+export type ActivityKindLabelKey =
+	| 'activity.runs.kind.backup'
+	| 'activity.runs.kind.job'
+	| 'activity.runs.kind.check'
+	| 'activity.runs.kind.forget'
+	| 'activity.runs.kind.restore'
+	| 'activity.runs.kind.other';
+
+export function activityRunKindLabelKey(kind: ActivityRunKind): ActivityKindLabelKey {
+	switch (kind) {
+		case 'job':
+			return 'activity.runs.kind.job';
+		case 'backup':
+			return 'activity.runs.kind.backup';
+		case 'check':
+			return 'activity.runs.kind.check';
+		case 'forget':
+			return 'activity.runs.kind.forget';
+		case 'restore':
+			return 'activity.runs.kind.restore';
+		default:
+			return 'activity.runs.kind.other';
+	}
+}
+
+export function activityOperationLabelKey(operation: string | null | undefined): ActivityKindLabelKey {
+	return activityRunKindLabelKey(activityOperationKind(operation));
 }
 
 export function activityRunStatusMeta(status: string): {
@@ -131,6 +168,7 @@ export function activityRunDestination(item: ActivityRunItem): string {
 	const kind = activityRunKind(item);
 	if (kind === 'job') {
 		const jobId = item.job_id || item.target_id;
+		if (!jobId) return '/jobs';
 		return `/jobs/${encodeURIComponent(jobId)}?run=${encodedId}`;
 	}
 	if (kind === 'check') {
@@ -210,41 +248,28 @@ export function activityLogLineClass(line: string): string {
 	return 'text-zinc-400';
 }
 
+export const AUDIT_RESOURCE_GROUP_TYPES: Record<AuditResourceGroup, string[]> = {
+	gitops: ['git_sync', 'git_provider'],
+	backups: ['backup'],
+	repositories: ['repository', 'repo_token'],
+	sources: ['source'],
+	agents: ['agent', 'agent_grant'],
+	auth: ['owner_account', 'owner_api_token', 'app_setting', 'settings', 'notification'],
+	jobs: ['job_run', 'job'],
+	other: []
+};
+
 export function auditResourceGroup(resourceType: string | null | undefined): AuditResourceGroup {
 	const value = (resourceType ?? '').trim().toLowerCase();
-	if (value === 'git_sync' || value === 'git_provider') return 'gitops';
-	if (value === 'backup') return 'backups';
-	if (value === 'repository' || value === 'repo_token') return 'repositories';
-	if (value === 'source') return 'sources';
-	if (value === 'agent' || value === 'agent_grant') return 'agents';
-	if (
-		value === 'owner_account' ||
-		value === 'owner_api_token' ||
-		value === 'app_setting'
-	) {
-		return 'auth';
+	for (const group of Object.keys(AUDIT_RESOURCE_GROUP_TYPES) as AuditResourceGroup[]) {
+		if (AUDIT_RESOURCE_GROUP_TYPES[group].includes(value)) return group;
 	}
-	if (value === 'job_run' || value === 'job') return 'jobs';
 	return 'other';
 }
 
-export function auditResourceTypeForGroup(group: AuditResourceGroup | 'all'): string | undefined {
-	switch (group) {
-		case 'gitops':
-			return 'git_sync';
-		case 'backups':
-			return 'backup';
-		case 'repositories':
-			return 'repository';
-		case 'sources':
-			return 'source';
-		case 'agents':
-			return 'agent';
-		case 'auth':
-			return 'owner_account';
-		default:
-			return undefined;
-	}
+export function auditResourceTypesForGroup(group: AuditResourceGroup | 'all'): string[] {
+	if (group === 'all') return [];
+	return [...(AUDIT_RESOURCE_GROUP_TYPES[group] ?? [])];
 }
 
 export function auditResourceLabelKey(
@@ -279,11 +304,14 @@ export function auditResourceLabelKey(
 	}
 }
 
-export function auditTriggerKind(trigger: string | null | undefined): 'manual' | 'webhook' | 'schedule' | 'other' {
+export function auditTriggerKind(
+	trigger: string | null | undefined
+): 'manual' | 'webhook' | 'poll' | 'system' | 'other' {
 	const value = (trigger ?? '').trim().toLowerCase();
 	if (value === 'manual') return 'manual';
 	if (value === 'webhook') return 'webhook';
-	if (value === 'schedule') return 'schedule';
+	if (value === 'poll') return 'poll';
+	if (value === 'system') return 'system';
 	return 'other';
 }
 
@@ -327,26 +355,4 @@ export function auditDetailLines(audit: AuditLog): { text: string; highlight: bo
 		text: line,
 		highlight: shouldHighlight && line.includes('"error_msg"')
 	}));
-}
-
-export function auditMatchesQuery(
-	audit: AuditLog,
-	query: string,
-	group: AuditResourceGroup | 'all'
-): boolean {
-	if (group !== 'all' && auditResourceGroup(audit.resource_type) !== group) return false;
-	const q = query.trim().toLowerCase();
-	if (!q) return true;
-	const haystack = [
-		audit.action,
-		audit.resource_name,
-		audit.resource_type,
-		audit.trigger,
-		audit.status,
-		audit.error_msg,
-		audit.actor
-	]
-		.join(' ')
-		.toLowerCase();
-	return haystack.includes(q);
 }

@@ -2,7 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import backupEditorSource from '../src/lib/components/backups/BackupEditor.svelte?raw';
 import { MockBackupsApi } from './fixtures/mock/backups';
 import { MockAuthError, mockAuthApi, resetMockAuth, seedMockOwner } from './fixtures/mock/auth';
-import { ApiError, isGitOpsManaged, isUiEditable } from '../src/lib/backups/v3/model';
+import {
+	ApiError,
+	isGitOpsManaged,
+	isUiEditable,
+	selectBackupRun
+} from '../src/lib/backups/v3/model';
 import { isPausedForSchedule, resolveBackupDisplayStatus } from '../src/lib/backups/v3/status';
 import {
 	cloneDraft,
@@ -202,6 +207,35 @@ describe('Backups V3 test fixture contract', () => {
 		await streamPromise;
 		expect(liveEvents.some((line) => line.includes('[STOP]'))).toBe(true);
 		expect(liveEvents.some((line) => line.startsWith('DONE:success'))).toBe(true);
+	});
+
+	it('exposes a historical job-triggered run with warnings, via Job metadata and selectable snapshot', async () => {
+		const record = await api.getBackup('b1a2c3d4-1111-4f10-8e2a-1c9d0b44e202');
+		expect(record.runs.length).toBeGreaterThanOrEqual(2);
+		const historical = record.runs.find((run) => run.parent_job_run);
+		expect(historical).toBeTruthy();
+		expect(historical?.parent_job_run).toEqual({
+			job_id: 'job-core',
+			job_name: 'core-weekly-job',
+			job_run_id: 'job-run-core-7',
+			run_number: 7
+		});
+		expect(historical?.warnings).toEqual(['source path does not exist: /home/kai/old-archive']);
+		const snapshot = record.snapshots.find(
+			(entry) => entry.short_id === historical?.summary?.snapshot_id
+		);
+		expect(snapshot).toBeTruthy();
+
+		const selected = selectBackupRun(record, historical!.id);
+		expect(selected.historical).toBe(true);
+		expect(selected.run?.id).toBe(historical!.id);
+		expect(selectBackupRun(record, '').historical).toBe(false);
+		expect(selectBackupRun(record, '').run?.id).toBe(record.last_run?.id);
+		expect(selectBackupRun(record, 'missing-run').historical).toBe(false);
+
+		const log = await api.getRunLog(historical!.id);
+		expect(log.available).toBe(true);
+		expect(log.content).toContain('[WARN] source path does not exist');
 	});
 
 	it('notifies subscribers on mutations', async () => {

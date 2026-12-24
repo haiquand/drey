@@ -26,9 +26,11 @@
 	import {
 		activityLogLineClass,
 		activityLogLines,
+		activityOperationLabelKey,
 		activityRunDestination,
 		activityRunDisplayName,
 		activityRunKind,
+		activityRunKindLabelKey,
 		activityStepOperations,
 		activityStepSummaryParts,
 		formatActivityElapsed,
@@ -207,7 +209,16 @@
 		if (parts.count <= 0) return '';
 		return i18n.t('activity.runs.stepsSummary', {
 			count: parts.count,
-			steps: activityStepOperations(item).join(', ')
+			steps: activityStepOperations(item)
+				.map((operation) => i18n.t(activityOperationLabelKey(operation)))
+				.join(', ')
+		});
+	}
+
+	function operationLabel(item: ActivityRunItem): string {
+		const kind = activityRunKind(item);
+		return i18n.t('activity.runs.operationRun', {
+			operation: i18n.t(activityRunKindLabelKey(kind))
 		});
 	}
 
@@ -441,7 +452,7 @@
 									{/if}
 									{#if !summaryText}
 										<div class="mt-1 truncate font-mono text-xs text-muted-foreground">
-											{item.operation}
+											{operationLabel(item)}
 										</div>
 									{/if}
 									{#if item.error}
@@ -570,7 +581,7 @@
 				{/if}
 			</div>
 			<Dialog.Description class="text-xs text-muted-foreground">
-				{logTarget ? logTarget.operation : ''}
+				{logTarget ? operationLabel(logTarget) : ''}
 			</Dialog.Description>
 		</Dialog.Header>
 

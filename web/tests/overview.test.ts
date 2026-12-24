@@ -6,6 +6,7 @@ import {
 	overviewBackupHealth,
 	overviewErrors,
 	overviewIssues,
+	overviewFailedBackupNames,
 	overviewRepositoryStorage,
 	overviewWarnings,
 	type OverviewApi,
@@ -263,6 +264,7 @@ describe('overview state', () => {
 			failed: 1,
 			warnings: 1
 		});
+		expect(overview.stats.failedBackupNames).toEqual(['nightly']);
 		expect(overview.stats.storage).toEqual({ bytes: 1536, snapshots: 7, repositories: 2 });
 		expect(overview.stats.runsLast24h).toEqual({
 			total: 10,
@@ -294,6 +296,58 @@ describe('overview state', () => {
 		expect(overview.error).toBeNull();
 		expect(overview.stats.recentRuns).toEqual([]);
 		expect(overview.stats.recentRunsError).toBe('activity down');
+	});
+
+	it('aligns failed backup banner names with interrupted/canceled health counts', async () => {
+		const snapshot = state({
+			backups: [
+				{
+					id: 'backup-canceled',
+					name: 'canceled-backup',
+					repo_id: 'repo-1',
+					source_id: 'source-1',
+					managed_by: 'ui',
+					sources: ['/data'],
+					excludes: [],
+					tags: [],
+					retention: {},
+					last_run_status: 'canceled',
+					last_snapshot_id: '',
+					last_snapshot_size: 0,
+					created_at: CREATED_AT,
+					updated_at: CREATED_AT
+				},
+				{
+					id: 'backup-interrupted',
+					name: 'interrupted-backup',
+					repo_id: 'repo-1',
+					source_id: 'source-1',
+					managed_by: 'ui',
+					sources: ['/data'],
+					excludes: [],
+					tags: [],
+					retention: {},
+					last_run_status: 'interrupted',
+					last_snapshot_id: '',
+					last_snapshot_size: 0,
+					created_at: CREATED_AT,
+					updated_at: CREATED_AT
+				}
+			],
+			recent_issues: [],
+			recent_runs: []
+		});
+		expect(overviewBackupHealth(snapshot).failed).toBe(2);
+		expect(overviewFailedBackupNames(snapshot)).toEqual([
+			'canceled-backup',
+			'interrupted-backup'
+		]);
+		const overview = createOverviewState();
+		await loadOverview(overview, fakeApi(snapshot));
+		expect(overview.stats.backupHealth.failed).toBe(2);
+		expect(overview.stats.failedBackupNames).toHaveLength(2);
+		expect(overview.stats.failedBackupNames.every((name) => name.trim().length > 0)).toBe(true);
+		expect(overviewPageSource).toContain('stats.failedBackupNames');
 	});
 
 	it('shows the snapshot count as unavailable when snapshots_available is false', async () => {

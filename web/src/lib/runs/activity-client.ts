@@ -98,11 +98,18 @@ export function createActivityApi(): ActivityApi {
 				limit: string;
 				offset: string;
 				resource_type?: string;
+				resource_types?: string;
+				q?: string;
 			} = {
 				limit: String(Math.max(1, Math.trunc(query.limit))),
 				offset: String(Math.max(0, Math.trunc(query.offset)))
 			};
 			if (query.resource_type) params.resource_type = query.resource_type;
+			if (query.resource_types && query.resource_types.length > 0) {
+				params.resource_types = query.resource_types.join(',');
+			}
+			const search = (query.q ?? '').trim();
+			if (search) params.q = search;
 			const data = unwrap(await api.GET('/api/v1/audits', { params: { query: params } }));
 			return {
 				audits: data.audits ?? [],

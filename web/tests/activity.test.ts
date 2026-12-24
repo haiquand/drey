@@ -6,16 +6,18 @@ import {
 	activityElapsedMs,
 	activityLogLineClass,
 	activityLogLines,
+	activityOperationKind,
+	activityOperationLabelKey,
 	activityRunDestination,
 	activityRunKind,
+	activityRunKindLabelKey,
 	activityRunStatusMeta,
 	activityStepOperations,
 	activityStepSummaryParts,
 	auditDetailLines,
-	auditMatchesQuery,
 	auditResourceGroup,
 	auditResourceLabelKey,
-	auditResourceTypeForGroup,
+	auditResourceTypesForGroup,
 	auditStatusMeta,
 	auditTriggerKind,
 	formatActivityElapsed,
@@ -81,6 +83,9 @@ describe('activity run helpers', () => {
 				item({ kind: 'job', job_id: 'job-1', target_id: 'job-1', run_number: 4 })
 			)
 		).toBe('/jobs/job-1?run=run-1');
+		expect(
+			activityRunDestination(item({ kind: 'job', job_id: null, target_id: '' }))
+		).toBe('/jobs');
 		expect(activityRunDestination(item({ kind: 'backup', backup_id: 'backup-1' }))).toBe(
 			'/backups/backup-1?run=run-1'
 		);
@@ -96,6 +101,11 @@ describe('activity run helpers', () => {
 		expect(activityRunKind(item({ kind: 'check' }))).toBe('check');
 		expect(activityRunKind(item({ kind: 'forget' }))).toBe('forget');
 		expect(activityRunKind(item({ kind: 'restore' }))).toBe('restore');
+		expect(activityOperationKind('BACKUP')).toBe('backup');
+		expect(activityOperationLabelKey('check')).toBe('activity.runs.kind.check');
+		expect(activityOperationLabelKey('forget')).toBe('activity.runs.kind.forget');
+		expect(activityOperationLabelKey('restore')).toBe('activity.runs.kind.restore');
+		expect(activityRunKindLabelKey('job')).toBe('activity.runs.kind.job');
 	});
 
 	it('keeps waiting_approval distinct from blue running', () => {
@@ -148,33 +158,40 @@ describe('activity run helpers', () => {
 });
 
 describe('audit helpers', () => {
-	it('maps resource groups, filters and labels for the audit dropdown', () => {
+	it('maps multi-type resource groups, filters and labels for the audit dropdown', () => {
 		expect(auditResourceGroup('git_sync')).toBe('gitops');
 		expect(auditResourceGroup('git_provider')).toBe('gitops');
 		expect(auditResourceGroup('repo_token')).toBe('repositories');
 		expect(auditResourceGroup('owner_api_token')).toBe('auth');
+		expect(auditResourceGroup('app_setting')).toBe('auth');
 		expect(auditResourceGroup('agent_grant')).toBe('agents');
 		expect(auditResourceGroup('job_run')).toBe('jobs');
 		expect(auditResourceGroup('unknown_type')).toBe('other');
-		expect(auditResourceTypeForGroup('gitops')).toBe('git_sync');
-		expect(auditResourceTypeForGroup('backups')).toBe('backup');
-		expect(auditResourceTypeForGroup('all')).toBeUndefined();
+		expect(auditResourceTypesForGroup('gitops')).toEqual(['git_sync', 'git_provider']);
+		expect(auditResourceTypesForGroup('backups')).toEqual(['backup']);
+		expect(auditResourceTypesForGroup('repositories')).toEqual(['repository', 'repo_token']);
+		expect(auditResourceTypesForGroup('agents')).toEqual(['agent', 'agent_grant']);
+		expect(auditResourceTypesForGroup('auth')).toEqual([
+			'owner_account',
+			'owner_api_token',
+			'app_setting',
+			'settings',
+			'notification'
+		]);
+		expect(auditResourceTypesForGroup('all')).toEqual([]);
 		expect(auditResourceLabelKey('git_sync')).toBe('activity.audit.resource.gitops');
 		expect(auditResourceLabelKey('job_run')).toBe('activity.audit.resource.jobs');
 	});
 
-	it('maps triggers/statuses and filters audit rows by keyword', () => {
+	it('maps real audit trigger and status enums', () => {
 		expect(auditTriggerKind('manual')).toBe('manual');
 		expect(auditTriggerKind('webhook')).toBe('webhook');
-		expect(auditTriggerKind('schedule')).toBe('schedule');
+		expect(auditTriggerKind('poll')).toBe('poll');
+		expect(auditTriggerKind('system')).toBe('system');
+		expect(auditTriggerKind('schedule')).toBe('other');
 		expect(auditTriggerKind('api')).toBe('other');
 		expect(auditStatusMeta('succeeded')).toMatchObject({ tone: 'success' });
 		expect(auditStatusMeta('failed')).toMatchObject({ tone: 'danger' });
-		const row = audit({ action: 'backup.delete', error_msg: 'referenced by job' });
-		expect(auditMatchesQuery(row, 'DELETE', 'all')).toBe(true);
-		expect(auditMatchesQuery(row, 'referenced', 'all')).toBe(true);
-		expect(auditMatchesQuery(row, 'delete', 'repositories')).toBe(true);
-		expect(auditMatchesQuery(row, 'delete', 'backups')).toBe(false);
 	});
 
 	it('formats read-only detail JSON and highlights failed error_msg lines', () => {
@@ -206,8 +223,17 @@ describe('activity UI source contracts', () => {
 		expect(runsTabSource).toContain('item.has_log');
 		expect(runsTabSource).not.toContain('prune');
 		expect(auditLogsSource).toContain('api.listAudits');
+		expect(auditLogsSource).toContain('resource_types: resourceTypes');
+		expect(auditLogsSource).toContain('q: query.trim() || undefined');
 		expect(auditLogsSource).toContain('offset: (pageNumber - 1) * pageSize');
 		expect(auditLogsSource).toContain('limit: pageSize');
+		expect(auditLogsSource).not.toContain('limit: 500');
+		expect(auditLogsSource).not.toContain('auditMatchesQuery');
+		expect(auditLogsSource).not.toContain('filtered.slice');
+		expect(runsTabSource).toContain('activityOperationLabelKey');
+		expect(runsTabSource).toContain('operationLabel(item)');
+		expect(runsTabSource).not.toContain('{item.operation}');
+		expect(runsTabSource).not.toContain('logTarget.operation');
 		expect(auditLogsSource).toContain('aria-expanded');
 		expect(auditLogsSource).toContain('auditDetailLines');
 		expect(auditLogsSource).toContain('Pagination');
@@ -279,7 +305,12 @@ describe('activity HTTP client', () => {
 		await api.cancelJobRun('job-run-1');
 		const log = await api.getRunLog('run-1');
 		expect(log.available).toBe(true);
-		const audits = await api.listAudits({ resource_type: 'backup', limit: 10, offset: 10 });
+		const audits = await api.listAudits({
+			resource_types: ['repository', 'repo_token'],
+			q: ' TOKEN ',
+			limit: 10,
+			offset: 10
+		});
 		expect(audits.total).toBe(11);
 		expect(calls).toContain('POST /api/v1/runs/run-1/cancel');
 		expect(calls).toContain('POST /api/v1/job-runs/job-run-1/cancel');
@@ -288,6 +319,8 @@ describe('activity HTTP client', () => {
 		const auditUrl = new URL(auditCall.slice('GET '.length), 'http://drey.test');
 		expect(auditUrl.searchParams.get('limit')).toBe('10');
 		expect(auditUrl.searchParams.get('offset')).toBe('10');
-		expect(auditUrl.searchParams.get('resource_type')).toBe('backup');
+		expect(auditUrl.searchParams.get('resource_types')).toBe('repository,repo_token');
+		expect(auditUrl.searchParams.get('q')).toBe('TOKEN');
+		expect(auditUrl.searchParams.has('resource_type')).toBe(false);
 	});
 });
