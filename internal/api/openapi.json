@@ -3865,7 +3865,7 @@
           },
           "next_scheduled_run": {
             "$ref": "#/components/schemas/NextScheduledRunResponse",
-            "description": "Earliest upcoming backup schedule; null while backups_paused is true"
+            "description": "Earliest upcoming backup schedule; omitted while backups_paused is true"
           },
           "online_agents": {
             "format": "int64",
@@ -3944,7 +3944,8 @@
           "snapshot_summaries",
           "snapshots_available",
           "recent_issues",
-          "counts"
+          "counts",
+          "runs_last_24h"
         ],
         "type": "object"
       },

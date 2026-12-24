@@ -380,3 +380,77 @@ func TestCleanupRunLogsNonSnapshotMaxAgeFallback(t *testing.T) {
 		t.Fatalf("recent check log removed: %v", err)
 	}
 }
+
+func TestCleanupRunLogsRestoreWithSnapshotUsesThirtyDayFallback(t *testing.T) {
+	clock := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	s := openTestStore(t, WithClock(func() time.Time { return clock }))
+	ctx := context.Background()
+	repo := createTestRepo(t, s, "restore-snapshot-max-age-repo")
+	backup := createTestBackup(t, s, repo, "restore-snapshot-max-age-backup")
+
+	makeRun := func(operation string, backupID *string, status RunStatus, snapshot string, started time.Time) *Run {
+		t.Helper()
+		run, err := s.CreateRun(ctx, CreateRunParams{
+			RepoID: repo.ID, BackupID: backupID, Operation: operation, StartedAt: started,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.FinishRun(ctx, run.ID, FinishRunParams{Status: status, SnapshotID: snapshot}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.PutRunLog(ctx, run.ID, "log-"+run.ID); err != nil {
+			t.Fatal(err)
+		}
+		return run
+	}
+	oldTime := clock.Add(-29 * 24 * time.Hour)
+	restoreLive := makeRun("restore", nil, RunStatusCompleted, "snap-live", oldTime)
+	restoreDead := makeRun("restore", nil, RunStatusCompleted, "snap-dead", oldTime.Add(time.Minute))
+	failedBackup := makeRun("backup", &backup.ID, RunStatusFailed, "snap-dead", oldTime.Add(2*time.Minute))
+
+	oldMillis := oldTime.Add(5 * time.Minute).UnixMilli()
+	oldStamp := formatTextTimestamp(oldTime.Add(5 * time.Minute))
+	if _, err := s.db.ExecContext(ctx, `UPDATE runs SET finished_at = ? WHERE id IN (?, ?, ?)`,
+		oldMillis, restoreLive.ID, restoreDead.ID, failedBackup.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.ExecContext(ctx, `UPDATE run_logs SET created_at = ? WHERE run_id IN (?, ?, ?)`,
+		oldStamp, restoreLive.ID, restoreDead.ID, failedBackup.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	// Before 30 days: restore logs with live and dead snapshot IDs are retained,
+	// and the failed backup with a snapshot_id is kept by no-snapshot retention.
+	deleted, err := s.CleanupRunLogsForRepo(ctx, repo.ID, []string{"snap-live"}, DefaultNoSnapshotRunLogRetention)
+	if err != nil {
+		t.Fatalf("CleanupRunLogsForRepo() before 30d error = %v", err)
+	}
+	if deleted != 0 {
+		t.Fatalf("deleted before 30d = %d, want 0", deleted)
+	}
+	for name, run := range map[string]*Run{
+		"restore live": restoreLive, "restore dead": restoreDead, "failed backup": failedBackup,
+	} {
+		if _, err := s.GetRunLog(ctx, run.ID); err != nil {
+			t.Fatalf("%s log removed before 30 days: %v", name, err)
+		}
+	}
+
+	// After 30 days: all non-snapshot-producing logs fall back to 30-day cleanup.
+	clock = clock.Add(2 * 24 * time.Hour)
+	deleted, err = s.CleanupRunLogsForRepo(ctx, repo.ID, []string{"snap-live"}, DefaultNoSnapshotRunLogRetention)
+	if err != nil {
+		t.Fatalf("CleanupRunLogsForRepo() after 30d error = %v", err)
+	}
+	if deleted != 3 {
+		t.Fatalf("deleted after 30d = %d, want 3", deleted)
+	}
+	for name, run := range map[string]*Run{
+		"restore live": restoreLive, "restore dead": restoreDead, "failed backup": failedBackup,
+	} {
+		if _, err := s.GetRunLog(ctx, run.ID); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("%s log still present after 30 days: %v", name, err)
+		}
+	}
+}

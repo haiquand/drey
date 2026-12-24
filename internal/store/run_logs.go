@@ -146,13 +146,17 @@ func (s *Store) ListRunLogs(ctx context.Context, limit int) ([]RunLog, error) {
 }
 
 // CleanupRunLogsForRepo removes stale run logs for a repository:
-//   - successful runs whose snapshot_id is not in liveSnapshotIDs,
-//   - maintenance-type runs (check/forget/unlock) without a snapshot_id beyond
-//     the latest DefaultMaintenanceRunLogRetention per repo_id, and
-//   - other terminal no-snapshot runs beyond the newest keepNoSnapshot entries
+//   - successful snapshot-producing backup runs whose snapshot_id is not in
+//     liveSnapshotIDs (operation == "backup" and non-empty snapshot_id, matching
+//     ListSnapshotRuns),
+//   - maintenance-type runs (check/forget/unlock/restore/...) without a
+//     snapshot_id beyond the latest DefaultMaintenanceRunLogRetention per
+//     repo_id,
+//   - other terminal non-snapshot runs beyond the newest keepNoSnapshot entries
 //     per backup_id, and
-//   - any terminal no-snapshot run (failed backup, check, forget, restore, ...)
-//     whose run and log are older than RunLogNonSnapshotMaxAge (30 days).
+//   - any terminal non-snapshot run (failed backup, check, forget, restore,
+//     even when it carries a snapshot_id) whose run and log are older than
+//     RunLogNonSnapshotMaxAge (30 days).
 //
 // Every run/log newer than RunLogProtectionWindow is protected and never
 // deleted, regardless of the live snapshot list. In-flight running runs are
@@ -216,8 +220,14 @@ func (s *Store) CleanupRunLogsForRepo(ctx context.Context, repoID string, liveSn
 			expiredByAge := startedAt < maxAgeCutoffMillis &&
 				(!finishedAt.Valid || finishedAt.Int64 < maxAgeCutoffMillis) &&
 				logCreatedAt < maxAgeCutoffText
-			if strings.TrimSpace(snapshotID) != "" {
-				if !protected && isSuccessfulRunStatus(status) {
+			// Only snapshot-producing backup runs participate in snapshot-linked
+			// retention. Restore/check/forget/failed runs keep a snapshot_id for
+			// provenance but must use the non-snapshot retention rules and the
+			// 30-day fallback below.
+			isSnapshotBackup := strings.EqualFold(strings.TrimSpace(operation), "backup") &&
+				strings.TrimSpace(snapshotID) != "" && isSuccessfulRunStatus(status)
+			if isSnapshotBackup {
+				if !protected {
 					if _, ok := live[strings.TrimSpace(snapshotID)]; !ok {
 						ids = append(ids, logRunID)
 					}

@@ -61,8 +61,8 @@ type stateRunsLast24hResponse struct {
 	Failed    int `json:"failed"`
 }
 
-// nextScheduledRunResponse is the earliest upcoming backup schedule. It is null
-// while global backups are paused.
+// nextScheduledRunResponse is the earliest upcoming backup schedule. The field
+// is omitted from /state while global backups are paused.
 type nextScheduledRunResponse struct {
 	BackupID   string    `json:"backup_id"`
 	BackupName string    `json:"backup_name"`
@@ -86,8 +86,8 @@ type stateResponse struct {
 	SnapshotsAvailable   bool                        `json:"snapshots_available"`
 	RecentIssues         []stateIssueResponse        `json:"recent_issues"`
 	Counts               stateCountsResponse         `json:"counts"`
-	RunsLast24h          stateRunsLast24hResponse    `json:"runs_last_24h" required:"false" doc:"Top-level runs started in the last 24 hours (job runs plus independent runs, excluding job step child runs)"`
-	NextScheduledRun     *nextScheduledRunResponse   `json:"next_scheduled_run" required:"false" doc:"Earliest upcoming backup schedule; null while backups_paused is true"`
+	RunsLast24h          stateRunsLast24hResponse    `json:"runs_last_24h" doc:"Top-level runs started in the last 24 hours (job runs plus independent runs, excluding job step child runs)"`
+	NextScheduledRun     *nextScheduledRunResponse   `json:"next_scheduled_run,omitempty" doc:"Earliest upcoming backup schedule; omitted while backups_paused is true"`
 }
 
 type stateOutput struct{ Body stateResponse }

@@ -82,11 +82,12 @@ func TestStateRunsLast24hAndNextScheduledRun(t *testing.T) {
 		t.Fatalf("next_scheduled_run = %+v, want %q at %v", body.NextScheduledRun, backup.Name, scheduledAt)
 	}
 
-	// Pausing globally returns null even when scheduled backups exist.
+	// Pausing globally omits next_scheduled_run even when scheduled backups exist.
 	if err := env.store.SetBackupsPaused(ctx, true); err != nil {
 		t.Fatal(err)
 	}
 	rec = env.request(http.MethodGet, "/api/v1/state", nil)
+	body = stateResponse{}
 	decodeBody(t, rec, &body)
 	if body.NextScheduledRun != nil {
 		t.Fatalf("next_scheduled_run while paused = %+v, want nil", body.NextScheduledRun)
@@ -95,8 +96,8 @@ func TestStateRunsLast24hAndNextScheduledRun(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil {
 		t.Fatal(err)
 	}
-	if value, ok := raw["next_scheduled_run"]; !ok || value != nil {
-		t.Fatalf("paused next_scheduled_run JSON = %v (present=%v), want null", value, ok)
+	if value, ok := raw["next_scheduled_run"]; ok {
+		t.Fatalf("paused next_scheduled_run JSON = %v, want field omitted", value)
 	}
 }
 
@@ -513,5 +514,54 @@ func TestAgentGrantFullRejectedAndOpenAPIHasNoFullEnum(t *testing.T) {
 	}
 	if _, err := env.store.GetGrant(context.Background(), agent.ID, repo.ID); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("rejected full grant persisted: %v", err)
+	}
+}
+
+func TestActivityAndStateDoNotDoubleCountRunningLinkedJobStepRun(t *testing.T) {
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	env := newTestEnvWithStore(t, newTestStoreWithClock(t, func() time.Time { return now }))
+	ctx := context.Background()
+	repo := env.createRepositoryViaStore("running-link-repo", "/srv/restic/running-link", "pw")
+	backup := env.createBackupViaStore("running-link-backup", repo, "/data")
+	job := createM3Job(t, env.store, "running-link-job")
+	jobRun, err := env.store.CreateJobRun(ctx, store.CreateJobRunParams{
+		JobID: &job.ID, Trigger: store.JobTriggerManual, StartedAt: now.Add(-time.Minute),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, err := env.store.CreateRun(ctx, store.CreateRunParams{
+		RepoID: repo.ID, BackupID: &backup.ID, Operation: "backup", StartedAt: now.Add(-30 * time.Second),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if child.Status != store.RunStatusRunning {
+		t.Fatalf("child status = %q, want running", child.Status)
+	}
+	if _, err := env.store.CreateJobStepRun(ctx, store.CreateJobStepRunParams{
+		JobRunID: jobRun.ID, StepID: "backup", Action: store.JobStepBackup,
+		Status: store.JobStepRunning, RunID: &child.ID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	activity := env.request(http.MethodGet, "/api/v1/activity/runs", nil)
+	if activity.Code != http.StatusOK {
+		t.Fatalf("activity status = %d: %s", activity.Code, activity.Body.String())
+	}
+	var activityBody activityRunListResponse
+	decodeBody(t, activity, &activityBody)
+	if activityBody.Total != 1 || len(activityBody.Items) != 1 || activityBody.Items[0].ID != jobRun.ID {
+		t.Fatalf("activity runs while job step running = %+v, want only job run %q", activityBody, jobRun.ID)
+	}
+	stateRec := env.request(http.MethodGet, "/api/v1/state", nil)
+	if stateRec.Code != http.StatusOK {
+		t.Fatalf("state status = %d: %s", stateRec.Code, stateRec.Body.String())
+	}
+	var stateBody stateResponse
+	decodeBody(t, stateRec, &stateBody)
+	if stateBody.RunsLast24h.Total != 1 {
+		t.Fatalf("runs_last_24h while job step running = %+v, want total 1 (job run only)", stateBody.RunsLast24h)
 	}
 }

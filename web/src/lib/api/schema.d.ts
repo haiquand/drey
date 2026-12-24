@@ -2753,7 +2753,7 @@ export interface components {
             counts: components["schemas"]["StateCountsResponse"];
             default_repo_dir?: string;
             default_timezone: string;
-            /** @description Earliest upcoming backup schedule; null while backups_paused is true */
+            /** @description Earliest upcoming backup schedule; omitted while backups_paused is true */
             next_scheduled_run?: components["schemas"]["NextScheduledRunResponse"];
             /** Format: int64 */
             online_agents: number;
@@ -2763,7 +2763,7 @@ export interface components {
             recent_runs: components["schemas"]["RunResponse"][] | null;
             repositories: components["schemas"]["RepositoryResponse"][] | null;
             /** @description Top-level runs started in the last 24 hours (job runs plus independent runs, excluding job step child runs) */
-            runs_last_24h?: components["schemas"]["StateRunsLast24hResponse"];
+            runs_last_24h: components["schemas"]["StateRunsLast24hResponse"];
             snapshot_counts: {
                 [key: string]: number;
             };

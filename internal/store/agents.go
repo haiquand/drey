@@ -328,8 +328,8 @@ func (s *Store) UpsertGrant(ctx context.Context, params UpsertGrantParams) (*Age
 	if permission == "" {
 		permission = GrantPermissionAppendOnly
 	}
-	if !permission.valid() {
-		return nil, fmt.Errorf("%w: grant permission %q must be append_only or full",
+	if permission != GrantPermissionAppendOnly {
+		return nil, fmt.Errorf("%w: grant permission %q must be append_only",
 			ErrInvalid, string(permission))
 	}
 	id, err := newID()

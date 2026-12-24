@@ -770,8 +770,7 @@ func (h *Hub) RunBackup(ctx context.Context, req RunRequest) (RunOutcome, error)
 	if err := h.ValidateDispatch(ctx, req.AgentID, req.RepoID); err != nil {
 		return h.failUnstartedRun(req, store.RunStatusFailed, err.Error()), err
 	}
-	grant, err := h.cfg.Store.GetGrant(ctx, req.AgentID, req.RepoID)
-	if err != nil {
+	if _, err := h.cfg.Store.GetGrant(ctx, req.AgentID, req.RepoID); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			err = ErrAgentNotGranted
 		}
@@ -866,11 +865,9 @@ func (h *Hub) RunBackup(ctx context.Context, req RunRequest) (RunOutcome, error)
 	)
 	switch repository.Type {
 	case store.RepoTypeLocal:
-		appendOnly := true
-		if grant.Permission == store.GrantPermissionFull {
-			appendOnly = false
-		}
-		token, issueErr := h.cfg.Ephemeral.Issue(req.RunID, req.AgentID, repository.ID, repository.Name, appendOnly, h.cfg.EphemeralTTL)
+		// Remote repository tokens are always issued in append_only mode; agent
+		// grants are locked to append_only by store validation and migration v14.
+		token, issueErr := h.cfg.Ephemeral.Issue(req.RunID, req.AgentID, repository.ID, repository.Name, true, h.cfg.EphemeralTTL)
 		if issueErr != nil {
 			return h.failUnstartedRun(req, store.RunStatusFailed, "issue ephemeral repository token failed", secrets...), issueErr
 		}
