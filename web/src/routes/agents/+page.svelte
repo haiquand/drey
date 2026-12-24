@@ -1,52 +1,51 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import Alert from '$lib/components/Alert.svelte';
-	import Badge from '$lib/components/Badge.svelte';
-	import Button from '$lib/components/Button.svelte';
-	import Card from '$lib/components/Card.svelte';
-	import CopyButton from '$lib/components/CopyButton.svelte';
-	import { createAgentsApi } from '$lib/agents/client';
+	import { goto } from '$app/navigation';
+	import { toast } from 'svelte-sonner';
+	import BotIcon from '@lucide/svelte/icons/bot';
+	import PlusIcon from '@lucide/svelte/icons/plus';
+	import Trash2Icon from '@lucide/svelte/icons/trash-2';
+	import * as Alert from '$lib/components/ui/alert';
+	import { Button } from '$lib/components/ui/button';
+	import { Skeleton } from '$lib/components/ui/skeleton';
+	import * as Table from '$lib/components/ui/table';
+	import * as Tooltip from '$lib/components/ui/tooltip';
+	import { i18n } from '$lib/i18n/index.svelte';
 	import { preferences } from '$lib/preferences.svelte';
+	import { createAgentsApi } from '$lib/agents/client';
 	import {
-		agentHostSummary,
-		agentStatusMeta,
+		agentDeleteBlockInfo,
+		agentPlatform,
+		agentTokenMask,
 		createAgent,
 		createAgentsState,
 		deleteAgent,
-		deleteGrant,
+		hasAgentHostInfo,
+		isAgentDeleteBlocked,
 		loadAgents,
-		loadGrants,
-		revokeAgent,
-		saveGrant,
 		type Agent,
 		type AgentsState,
-		type AgentTokenCreation,
-		type GrantPermission
+		type AgentTokenCreation
 	} from '$lib/agents/flow';
-	import AgentGrantsDialog from './AgentGrantsDialog.svelte';
-	import ConfirmDialog from './ConfirmDialog.svelte';
+	import { cn } from '$lib/utils';
+	import AgentStatusPill from './AgentStatusPill.svelte';
 	import CreateAgentDialog from './CreateAgentDialog.svelte';
+	import DeleteAgentDialog from './DeleteAgentDialog.svelte';
 
 	const api = createAgentsApi();
 	const agentsState = $state<AgentsState>(createAgentsState());
 	const serverOrigin = typeof window !== 'undefined' ? window.location.origin : '';
 
 	let createOpen = $state(false);
-	let grantsOpen = $state(false);
-	let grantsTarget = $state<Agent | null>(null);
-	let revokeOpen = $state(false);
-	let revokeTarget = $state<Agent | null>(null);
 	let deleteOpen = $state(false);
 	let deleteTarget = $state<Agent | null>(null);
+	let deleteBusy = $state(false);
+	let deleteError = $state<string | null>(null);
+	let deleteConflict = $state(false);
 
 	onMount(() => {
 		void loadAgents(agentsState, api);
 	});
-
-	function formatDate(value: string | undefined): string {
-		if (!value) return 'Never';
-		return preferences.formatTimestamp(value);
-	}
 
 	function openCreate(): void {
 		agentsState.error = null;
@@ -55,212 +54,274 @@
 
 	async function submitAgentCreate(name: string): Promise<AgentTokenCreation | null> {
 		agentsState.error = null;
-		return createAgent(agentsState, api, name);
-	}
-
-	async function openGrants(agent: Agent): Promise<void> {
-		agentsState.error = null;
-		agentsState.grantsError = null;
-		grantsTarget = agent;
-		grantsOpen = true;
-		await loadGrants(agentsState, api, agent.id);
-	}
-
-	async function submitGrant(
-		agentId: string,
-		repoId: string,
-		permission: GrantPermission
-	): Promise<boolean> {
-		const saved = await saveGrant(agentsState, api, agentId, repoId, permission);
-		return saved !== null;
-	}
-
-	async function removeGrant(agentId: string, repoId: string): Promise<boolean> {
-		return deleteGrant(agentsState, api, agentId, repoId);
-	}
-
-	function requestRevoke(agent: Agent): void {
-		agentsState.error = null;
-		revokeTarget = agent;
-		revokeOpen = true;
-	}
-
-	async function confirmRevoke(): Promise<void> {
-		if (!revokeTarget) return;
-		const revoked = await revokeAgent(agentsState, api, revokeTarget.id);
-		if (revoked) {
-			revokeTarget = null;
-			revokeOpen = false;
+		const created = await createAgent(agentsState, api, name);
+		if (created) {
+			toast.success(
+				i18n.t('agents.register.registeredToast', { name: created.agent.name })
+			);
 		}
+		return created;
 	}
 
-	function requestDelete(agent: Agent): void {
+	function openDetail(agent: Agent): void {
+		void goto(`/agents/${encodeURIComponent(agent.id)}`);
+	}
+
+	function openDelete(agent: Agent): void {
 		agentsState.error = null;
+		deleteError = null;
+		deleteConflict = false;
 		deleteTarget = agent;
 		deleteOpen = true;
 	}
 
 	async function confirmDelete(): Promise<void> {
-		if (!deleteTarget) return;
-		const deleted = await deleteAgent(agentsState, api, deleteTarget.id);
-		if (deleted) {
-			deleteTarget = null;
+		if (!deleteTarget || deleteBusy) return;
+		deleteBusy = true;
+		deleteError = null;
+		deleteConflict = false;
+		const target = deleteTarget;
+		const result = await deleteAgent(agentsState, api, target.id);
+		if (result.ok) {
+			toast.success(i18n.t('agents.delete.toast', { name: target.name }));
 			deleteOpen = false;
+			deleteTarget = null;
+		} else {
+			deleteError = result.error ?? i18n.t('agents.errorTitle');
+			deleteConflict = result.conflict;
 		}
+		deleteBusy = false;
+	}
+
+	function deleteBlockedMessage(agent: Agent): string {
+		const info = agentDeleteBlockInfo(agentsState.details[agent.id]);
+		const separator = i18n.locale === 'zh-CN' ? '；' : '; ';
+		const parts: string[] = [];
+		if (info.sourceCount > 0) {
+			parts.push(
+				i18n.t('agents.deleteBlocked.sourcePart', {
+					count: info.sourceCount,
+					names: info.sourceNames.join(', ')
+				})
+			);
+		}
+		if (info.backupCount > 0) {
+			parts.push(
+				i18n.t('agents.deleteBlocked.backupPart', {
+					count: info.backupCount,
+					names: info.backupNames.join(', ')
+				})
+			);
+		}
+		return i18n.t('agents.deleteBlocked', { parts: parts.join(separator) });
+	}
+
+	function lastSeenLabel(agent: Agent): string {
+		if (!agent.last_seen_at) return i18n.t('agents.lastSeen.never');
+		return preferences.formatTimestamp(agent.last_seen_at);
+	}
+
+	function lastSeenTooltip(agent: Agent): string {
+		if (!agent.last_seen_at) return '';
+		return preferences.formatTooltip(agent.last_seen_at);
+	}
+
+	function nodeSecondary(agent: Agent): string {
+		const platform = agentPlatform(agent);
+		return [platform, agent.version.trim()].filter((part) => part !== '').join(' · ');
 	}
 </script>
 
-<div class="space-y-6">
-	<div class="flex flex-wrap items-start justify-between gap-4">
-		<div>
-			<h1 class="text-2xl font-semibold tracking-tight">Agents</h1>
-			<p class="mt-2 max-w-2xl text-sm text-slate-500 dark:text-slate-400">
-				Manage remote execution nodes, their one-time connection tokens, and repository-level
-				grants. Remote backups are rejected unless the Agent is online and explicitly granted.
-			</p>
-		</div>
-		<Button onclick={openCreate}>Create Agent</Button>
+<div class="space-y-5">
+	<div class="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+		<h1 class="text-2xl font-semibold tracking-tight">{i18n.t('agents.title')}</h1>
+		<Button class="self-start sm:self-auto" onclick={openCreate}>
+			<PlusIcon class="size-3.5" aria-hidden="true" />
+			{i18n.t('agents.register')}
+		</Button>
 	</div>
 
-	{#if agentsState.error}
-		<Alert variant="error" title="Agent operation failed">{agentsState.error}</Alert>
+	{#if agentsState.error && !deleteOpen}
+		<Alert.Root variant="destructive">
+			<Alert.Title>{i18n.t('agents.errorTitle')}</Alert.Title>
+			<Alert.Description>{agentsState.error}</Alert.Description>
+		</Alert.Root>
 	{/if}
 
-	<Card class="overflow-hidden">
-		<div class="flex items-center justify-between gap-3 border-b border-slate-200 p-5 dark:border-slate-800">
-			<div>
-				<h2 class="text-base font-semibold">Registered agents</h2>
-				<p class="mt-1 text-xs text-slate-500 dark:text-slate-400">
-					{agentsState.agents.length} registered · {agentsState.agents.filter((agent) => agent.online).length}
-					online
-				</p>
-			</div>
-			<Badge variant="muted">{agentsState.agents.length}</Badge>
+	{#if agentsState.loading && agentsState.agents.length === 0}
+		<div class="space-y-3 rounded-2xl border border-border bg-card p-6">
+			{#each Array(4) as _, index (index)}
+				<div class="flex items-center justify-between gap-4">
+					<div class="space-y-2">
+						<Skeleton class="h-4 w-44 rounded-full" />
+						<Skeleton class="h-3 w-28 rounded-full" />
+					</div>
+					<Skeleton class="h-6 w-24 rounded-full" />
+				</div>
+			{/each}
 		</div>
-
-		{#if agentsState.loading}
-			<p class="p-6 text-sm text-slate-500 dark:text-slate-400">Loading agents…</p>
-		{:else if agentsState.agents.length === 0}
-			<div class="m-5 rounded-xl border border-dashed border-slate-300 p-8 text-center dark:border-slate-700">
-				<p class="text-sm font-medium">No agents registered</p>
-				<p class="mt-1 text-sm text-slate-500 dark:text-slate-400">
-					Create an Agent to run backups from another machine.
-				</p>
-				<Button size="sm" class="mt-4" onclick={openCreate}>Create Agent</Button>
-			</div>
-		{:else}
+	{:else if agentsState.agents.length === 0}
+		<div
+			class="flex flex-col items-center rounded-2xl border border-border bg-card px-6 py-14 text-center shadow-xs"
+		>
+			<span
+				class="mb-4 flex size-12 items-center justify-center rounded-full bg-muted text-muted-foreground"
+			>
+				<BotIcon class="size-5" aria-hidden="true" />
+			</span>
+			<p class="text-sm font-semibold">{i18n.t('agents.empty.title')}</p>
+			<p class="mt-1.5 max-w-sm text-xs leading-relaxed text-muted-foreground">
+				{i18n.t('agents.empty.description')}
+			</p>
+			<Button class="mt-5" size="sm" onclick={openCreate}>
+				<PlusIcon class="size-3.5" aria-hidden="true" />
+				{i18n.t('agents.register')}
+			</Button>
+		</div>
+	{:else}
+		<div class="overflow-hidden rounded-2xl border border-border bg-card shadow-xs">
 			<div class="overflow-x-auto">
-				<table class="w-full min-w-[60rem] border-collapse text-left text-sm">
-					<thead class="border-b border-slate-200 text-xs uppercase tracking-wide text-slate-500 dark:border-slate-800 dark:text-slate-400">
-						<tr>
-							<th class="px-5 py-3 font-medium">Name</th>
-							<th class="px-5 py-3 font-medium">Status</th>
-							<th class="px-5 py-3 font-medium">Host</th>
-							<th class="px-5 py-3 font-medium">Last seen</th>
-							<th class="px-5 py-3 font-medium">Granted repos</th>
-							<th class="px-5 py-3 text-right font-medium">Actions</th>
-						</tr>
-					</thead>
-					<tbody class="divide-y divide-slate-200 dark:divide-slate-800">
+				<Table.Root class="min-w-[760px]">
+					<Table.Caption class="sr-only">{i18n.t('agents.title')}</Table.Caption>
+					<Table.Header>
+						<Table.Row
+							class="border-b border-border bg-muted/40 text-[11px] uppercase tracking-wider text-muted-foreground hover:bg-transparent"
+						>
+							<Table.Head class="h-auto py-3.5 pr-4 pl-6 font-medium">
+								{i18n.t('agents.col.agent')}
+							</Table.Head>
+							<Table.Head class="h-auto px-4 py-3.5 font-medium">
+								{i18n.t('agents.col.node')}
+							</Table.Head>
+							<Table.Head class="h-auto px-4 py-3.5 font-medium">
+								{i18n.t('agents.col.granted')}
+							</Table.Head>
+							<Table.Head class="h-auto px-4 py-3.5 font-medium">
+								{i18n.t('agents.col.lastSeen')}
+							</Table.Head>
+							<Table.Head class="h-auto py-3.5 pr-6 pl-4 text-right font-medium">
+								<span class="sr-only">{i18n.t('agents.deleteAria')}</span>
+							</Table.Head>
+						</Table.Row>
+					</Table.Header>
+					<Table.Body>
 						{#each agentsState.agents as agent (agent.id)}
-							{@const status = agentStatusMeta(agent)}
-							<tr>
-								<td class="px-5 py-4 align-top">
-									<p class="font-medium">{agent.name}</p>
-									<div class="mt-1 flex items-center gap-1">
-										<span class="font-mono text-xs text-slate-500 dark:text-slate-400">
-											{agent.id}
-										</span>
-										<CopyButton value={agent.id} label="Copy ID" />
+							{@const revoked = Boolean(agent.revoked_at)}
+							{@const blocked = isAgentDeleteBlocked(agentsState.details[agent.id])}
+							<Table.Row
+								class="cursor-pointer align-top transition-colors hover:bg-muted/40"
+								onclick={() => openDetail(agent)}
+							>
+								<Table.Cell class="py-4 pr-4 pl-6">
+									<div class={cn(revoked && 'opacity-60')}>
+										<div class="flex flex-wrap items-center gap-2.5">
+											<a
+												href={`/agents/${encodeURIComponent(agent.id)}`}
+												class="rounded-full text-sm font-medium hover:underline focus-visible:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+												onclick={(event) => event.stopPropagation()}
+											>
+												{agent.name}
+											</a>
+											<AgentStatusPill {agent} />
+										</div>
+										<div class="mt-1 font-mono text-[11px] tabular-nums text-muted-foreground">
+											{agentTokenMask(agent)}
+										</div>
 									</div>
-									<p class="mt-1 font-mono text-xs text-slate-500 dark:text-slate-400">
-										{agent.masked}
-									</p>
-								</td>
-								<td class="px-5 py-4 align-top">
-									<Badge variant={status.variant}>{status.label}</Badge>
-									{#if agent.revoked_at}
-										<p class="mt-1 text-xs text-slate-500 dark:text-slate-400">
-											Revoked {formatDate(agent.revoked_at)}
-										</p>
-									{/if}
-								</td>
-								<td class="px-5 py-4 align-top text-xs text-slate-600 dark:text-slate-300">
-									{agentHostSummary(agent)}
-								</td>
-								<td class="px-5 py-4 align-top text-xs text-slate-600 dark:text-slate-300">
-									{formatDate(agent.last_seen_at)}
-								</td>
-								<td class="px-5 py-4 align-top">
-									<Badge variant={agent.granted_repo_count > 0 ? 'default' : 'muted'}>
+								</Table.Cell>
+								<Table.Cell class="px-4 py-4">
+									<div class={cn(revoked && 'opacity-60')}>
+										{#if hasAgentHostInfo(agent)}
+											<div class="text-sm">{agent.hostname || '—'}</div>
+											<div class="mt-1 font-mono text-[11px] text-muted-foreground">
+												{nodeSecondary(agent) || i18n.t('agents.node.notReported')}
+											</div>
+										{:else}
+											<div class="text-sm text-muted-foreground">
+												{i18n.t('agents.node.notReported')}
+											</div>
+										{/if}
+									</div>
+								</Table.Cell>
+								<Table.Cell class="px-4 py-4">
+									<span class={cn('text-sm tabular-nums', revoked && 'opacity-60')}>
 										{agent.granted_repo_count}
-									</Badge>
-								</td>
-								<td class="px-5 py-4 align-top">
-									<div class="flex flex-wrap justify-end gap-2">
-										<Button variant="outline" size="sm" onclick={() => openGrants(agent)}>
-											Grants
-										</Button>
-										<Button
-											variant="outline"
-											size="sm"
-											disabled={Boolean(agent.revoked_at)}
-											onclick={() => requestRevoke(agent)}
-										>
-											Revoke
-										</Button>
-										<Button variant="danger" size="sm" onclick={() => requestDelete(agent)}>
-											Delete
-										</Button>
-									</div>
-								</td>
-							</tr>
+									</span>
+								</Table.Cell>
+								<Table.Cell class="px-4 py-4">
+									<span
+										class={cn('text-sm tabular-nums', revoked && 'opacity-60')}
+										title={lastSeenTooltip(agent)}
+									>
+										{lastSeenLabel(agent)}
+									</span>
+								</Table.Cell>
+								<Table.Cell
+									class="py-4 pr-6 pl-4 text-right"
+									onclick={(event) => event.stopPropagation()}
+								>
+									{#if revoked}
+										{#if blocked}
+											<Tooltip.Root>
+												<Tooltip.Trigger>
+													{#snippet child({ props })}
+														<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+														<span
+															{...props}
+															class="inline-flex"
+															tabindex="0"
+															aria-label={deleteBlockedMessage(agent)}
+														>
+															<Button
+																variant="outline"
+																size="icon-sm"
+																disabled
+																aria-label={i18n.t('agents.deleteAria')}
+															>
+																<Trash2Icon class="size-3.5" aria-hidden="true" />
+															</Button>
+														</span>
+													{/snippet}
+												</Tooltip.Trigger>
+												<Tooltip.Content>{deleteBlockedMessage(agent)}</Tooltip.Content>
+											</Tooltip.Root>
+										{:else}
+											<Button
+												variant="outline"
+												size="icon-sm"
+												class="border-rose-200 bg-card text-rose-600 hover:bg-rose-50 hover:text-rose-700 dark:border-rose-900/70 dark:hover:bg-rose-950/40"
+												aria-label={i18n.t('agents.deleteAria')}
+												title={i18n.t('agents.detail.delete')}
+												onclick={() => openDelete(agent)}
+											>
+												<Trash2Icon class="size-3.5" aria-hidden="true" />
+											</Button>
+										{/if}
+									{/if}
+								</Table.Cell>
+							</Table.Row>
 						{/each}
-					</tbody>
-				</table>
+					</Table.Body>
+				</Table.Root>
 			</div>
-		{/if}
-	</Card>
+		</div>
+	{/if}
 </div>
 
 <CreateAgentDialog
 	bind:open={createOpen}
+	agents={agentsState.agents}
 	creating={agentsState.mutating}
 	error={agentsState.error}
 	{serverOrigin}
 	onCreate={submitAgentCreate}
 />
 
-<AgentGrantsDialog
-	bind:open={grantsOpen}
-	agent={grantsTarget}
-	repositories={agentsState.repositories}
-	grants={agentsState.grants}
-	loading={agentsState.grantsLoading}
-	mutating={agentsState.grantMutating}
-	error={agentsState.grantsError}
-	onSave={submitGrant}
-	onDelete={removeGrant}
-/>
-
-<ConfirmDialog
-	bind:open={revokeOpen}
-	title="Revoke Agent"
-	description={revokeTarget ? `Revoke ${revokeTarget.name}?` : 'Revoke this Agent?'}
-	message="The Agent is disconnected immediately and its token can no longer be used. Grants are preserved but the Agent cannot run until a new Agent is created."
-	confirmLabel="Revoke Agent"
-	busy={agentsState.mutating}
-	error={agentsState.error}
-	onConfirm={confirmRevoke}
-/>
-
-<ConfirmDialog
+<DeleteAgentDialog
 	bind:open={deleteOpen}
-	title="Delete Agent"
-	description={deleteTarget ? `Delete ${deleteTarget.name}?` : 'Delete this Agent?'}
-	message="Deleting an Agent also removes its repository grants. Agents still bound to a backup cannot be deleted."
-	confirmLabel="Delete Agent"
-	busy={agentsState.mutating}
-	error={agentsState.error}
+	agentName={deleteTarget?.name ?? ''}
+	busy={deleteBusy}
+	error={deleteError}
+	conflict={deleteConflict}
 	onConfirm={confirmDelete}
 />
