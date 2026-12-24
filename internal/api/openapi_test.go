@@ -190,6 +190,7 @@ func TestOpenAPISpec(t *testing.T) {
 }
 
 func TestOpenAPIEndpointIsServed(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	expected, err := env.server.OpenAPIJSON()
 	if err != nil {
@@ -218,6 +219,7 @@ func TestOpenAPIEndpointIsServed(t *testing.T) {
 // TestOpenAPIEndpointSchemaDocumentsArePublic proves the schema-only OpenAPI
 // document is reachable by the public /docs UI even when admin auth is enabled.
 func TestOpenAPIEndpointSchemaDocumentsArePublic(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ownerToken := env.initializeOwner(t)
 	if rec := env.request(http.MethodGet, "/api/v1/openapi.json", nil); rec.Code != http.StatusOK {

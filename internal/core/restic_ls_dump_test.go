@@ -10,6 +10,7 @@ import (
 )
 
 func TestLsParsesNodes(t *testing.T) {
+	t.Parallel()
 	runner := newFakeRunner(t)
 	nodes, err := runner.Ls(testContext(t), fakeRepo("fake://ls-ok"), LsOptions{
 		RunID:      "run-ls",
@@ -38,6 +39,7 @@ func TestLsParsesNodes(t *testing.T) {
 }
 
 func TestLsValidation(t *testing.T) {
+	t.Parallel()
 	runner := newFakeRunner(t)
 	repo := fakeRepo("fake://ls-ok")
 	tests := map[string]LsOptions{
@@ -71,6 +73,7 @@ func TestLsValidation(t *testing.T) {
 }
 
 func TestLsRejectsMalformedJSON(t *testing.T) {
+	t.Parallel()
 	runner := newFakeRunner(t)
 	if _, err := runner.Ls(testContext(t), fakeRepo("fake://ls-bad-json"), LsOptions{SnapshotID: "snap-1"}); err == nil {
 		t.Fatal("Ls() error = nil, want parse failure")
@@ -80,6 +83,7 @@ func TestLsRejectsMalformedJSON(t *testing.T) {
 }
 
 func TestLsContextCancellation(t *testing.T) {
+	t.Parallel()
 	runner := newFakeRunner(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
 	defer cancel()
@@ -100,6 +104,7 @@ func TestLsContextCancellation(t *testing.T) {
 }
 
 func TestLsRedactsPasswordFromError(t *testing.T) {
+	t.Parallel()
 	runner := newFakeRunner(t)
 	_, err := runner.Ls(testContext(t), fakeRepo("fake://ls-fatal"), LsOptions{SnapshotID: "snap-1"})
 	if err == nil {
@@ -114,6 +119,7 @@ func TestLsRedactsPasswordFromError(t *testing.T) {
 }
 
 func TestDumpStreamsToWriter(t *testing.T) {
+	t.Parallel()
 	runner := newFakeRunner(t)
 	var dst bytes.Buffer
 	err := runner.Dump(testContext(t), fakeRepo("fake://dump-ok"), DumpOptions{
@@ -130,6 +136,7 @@ func TestDumpStreamsToWriter(t *testing.T) {
 }
 
 func TestDumpValidation(t *testing.T) {
+	t.Parallel()
 	runner := newFakeRunner(t)
 	repo := fakeRepo("fake://dump-ok")
 	tests := map[string]DumpOptions{
@@ -167,6 +174,7 @@ func TestDumpValidation(t *testing.T) {
 }
 
 func TestDumpContextCancellation(t *testing.T) {
+	t.Parallel()
 	runner := newFakeRunner(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
 	defer cancel()
@@ -190,6 +198,7 @@ func TestDumpContextCancellation(t *testing.T) {
 }
 
 func TestDumpRedactsPasswordFromError(t *testing.T) {
+	t.Parallel()
 	runner := newFakeRunner(t)
 	var dst bytes.Buffer
 	err := runner.Dump(testContext(t), fakeRepo("fake://dump-fatal"), DumpOptions{
@@ -208,6 +217,7 @@ func TestDumpRedactsPasswordFromError(t *testing.T) {
 }
 
 func TestDumpStderrCaptureIsBounded(t *testing.T) {
+	t.Parallel()
 	buf := &boundedBuffer{max: 8}
 	payload := []byte("0123456789abcdef")
 	n, err := buf.Write(payload)
@@ -223,6 +233,7 @@ func TestDumpStderrCaptureIsBounded(t *testing.T) {
 }
 
 func TestDumpDirectoryUsesZipArchive(t *testing.T) {
+	t.Parallel()
 	runner := newFakeRunner(t)
 	var dst bytes.Buffer
 	err := runner.Dump(testContext(t), fakeRepo("fake://dump-zip"), DumpOptions{
@@ -252,6 +263,7 @@ func TestDumpDirectoryUsesZipArchive(t *testing.T) {
 }
 
 func TestDumpRejectsUnsupportedArchive(t *testing.T) {
+	t.Parallel()
 	runner := newFakeRunner(t)
 	var dst bytes.Buffer
 	err := runner.Dump(testContext(t), fakeRepo("fake://dump-zip"), DumpOptions{

@@ -13,6 +13,7 @@ import (
 )
 
 func TestOwnerSessionProtectsAPIPrefix(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ownerToken := env.initializeOwner(t)
 
@@ -49,6 +50,7 @@ func TestOwnerSessionProtectsAPIPrefix(t *testing.T) {
 }
 
 func TestOwnerSessionProtectsSSE(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ownerToken := env.initializeOwner(t)
 	repository := env.createRepositoryViaStore("sse-auth", "/srv/restic/sse-auth", "p")
@@ -74,6 +76,7 @@ func TestOwnerSessionProtectsSSE(t *testing.T) {
 }
 
 func TestResolveRequestAuthMapsOnlySessionErrorsTo401(t *testing.T) {
+	t.Parallel()
 	logs := &syncBuffer{}
 	env := newTestEnv(t, func(cfg *Config) {
 		cfg.Logger = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
@@ -120,6 +123,7 @@ func TestResolveRequestAuthMapsOnlySessionErrorsTo401(t *testing.T) {
 }
 
 func TestAuthTokensNeverLogged(t *testing.T) {
+	t.Parallel()
 	logs := &syncBuffer{}
 	env := newTestEnv(t, func(cfg *Config) {
 		cfg.Logger = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))

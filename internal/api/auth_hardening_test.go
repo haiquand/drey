@@ -6,6 +6,7 @@ import (
 )
 
 func TestLoadSetupTokenFromEnvMinLength(t *testing.T) {
+	t.Parallel()
 	t.Run("unset and empty remain allowed", func(t *testing.T) {
 		for _, raw := range []string{"", "   "} {
 			got, err := LoadSetupTokenFromEnv(func(string) string { return raw })
@@ -46,6 +47,7 @@ func TestLoadSetupTokenFromEnvMinLength(t *testing.T) {
 }
 
 func TestParseTrustedProxiesValidation(t *testing.T) {
+	t.Parallel()
 	for _, raw := range []string{"", "   "} {
 		got, err := ParseTrustedProxies(raw)
 		if err != nil || got != nil {

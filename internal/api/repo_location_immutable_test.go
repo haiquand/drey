@@ -15,6 +15,7 @@ import (
 )
 
 func TestDeclarativeLocalRepositoryLocationChangeRejectedWithoutSideEffects(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name       string
 		path       string
@@ -130,6 +131,7 @@ func TestDeclarativeLocalRepositoryLocationChangeRejectedWithoutSideEffects(t *t
 }
 
 func TestDeclarativeLocalRepositorySameNormalizedLocationAllowed(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ctx := context.Background()
 	location := filepath.Join(t.TempDir(), "existing-restic")

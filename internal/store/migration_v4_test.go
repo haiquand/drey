@@ -9,6 +9,7 @@ import (
 )
 
 func TestMigrationV4EmbeddsSchedulesAndKeepsRuns(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "legacy-v3.db")
 
@@ -123,6 +124,7 @@ func TestMigrationV4EmbeddsSchedulesAndKeepsRuns(t *testing.T) {
 }
 
 func TestMigrationV4PreservesOverflowSchedulesInLegacyTable(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "legacy-v3-overflow.db")
 

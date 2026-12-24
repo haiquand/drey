@@ -21,6 +21,7 @@ import (
 )
 
 func TestSanitizeSecretLongestFirstHandlesOverlap(t *testing.T) {
+	t.Parallel()
 	short := "hunter2"
 	long := "hunter2-and-more-secret"
 	got := sanitizeSecret("password long="+long+" short="+short, []byte(short), []byte(long), []byte(short))
@@ -31,6 +32,7 @@ func TestSanitizeSecretLongestFirstHandlesOverlap(t *testing.T) {
 }
 
 func TestPreferencesSetupGetPutAndValidation(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	setup := env.request(http.MethodPost, "/api/v1/auth/setup", map[string]any{
 		"username": "owner", "password": "owner-password-123",
@@ -101,6 +103,7 @@ func TestPreferencesSetupGetPutAndValidation(t *testing.T) {
 }
 
 func TestSystemSettingsAndEnvLock(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	rec := env.request(http.MethodGet, "/api/v1/settings/system", nil)
 	if rec.Code != http.StatusOK {
@@ -169,6 +172,7 @@ func TestSystemSettingsAndEnvLock(t *testing.T) {
 }
 
 func TestGlobalBackupConcurrencyLimiterAcrossAPIRuns(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	repo := env.createRepositoryViaStore("concurrency-repo", "/srv/restic/concurrency", "pw")
 	backups := make([]*store.Backup, 0, 3)
@@ -252,6 +256,7 @@ func TestGlobalBackupConcurrencyLimiterAcrossAPIRuns(t *testing.T) {
 }
 
 func TestOwnerPATExpiryMaskingAndRejection(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	session := env.initializeOwner(t)
 	created := env.requestWithCookie(http.MethodPost, "/api/v1/auth/tokens", session, map[string]any{
@@ -319,6 +324,7 @@ func TestOwnerPATExpiryMaskingAndRejection(t *testing.T) {
 }
 
 func TestGitProviderUsedByCountAndTokenOnlyAuth(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	for _, authType := range []string{"basic", "password"} {
 		bad := env.request(http.MethodPost, "/api/v1/git-providers", map[string]any{
@@ -452,6 +458,7 @@ func TestSopsKeySettingsAPIAndEnvPrecedence(t *testing.T) {
 }
 
 func TestNotificationSettingsSecretClearAndNoLeak(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t, func(cfg *Config) { cfg.HookAllowedHosts = hooks.AllowedHostsLoopback })
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -490,6 +497,7 @@ func TestNotificationSettingsSecretClearAndNoLeak(t *testing.T) {
 }
 
 func TestJobRunResponseIncludesRunNumber(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ctx := context.Background()
 	job, err := env.store.CreateJob(ctx, store.CreateJobParams{
@@ -580,6 +588,7 @@ func (f *fakeApplyAwareEngine) QueuedWebhookCount(string) int {
 }
 
 func TestSyncApplyLockWebhookQueueAndDeleteProtectionAPI(t *testing.T) {
+	t.Parallel()
 	engine := &fakeApplyAwareEngine{commit: "abcdef1234567890"}
 	env := newTestEnv(t, func(cfg *Config) { cfg.GitSyncs = engine })
 	create := env.request(http.MethodPost, "/api/v1/syncs", map[string]any{
@@ -678,6 +687,7 @@ func TestSyncApplyLockWebhookQueueAndDeleteProtectionAPI(t *testing.T) {
 }
 
 func TestJobFailureNotificationPayloadAndNotificationTestFailure(t *testing.T) {
+	t.Parallel()
 	capture := &notificationCapture{}
 	var status atomic.Int32
 	status.Store(http.StatusOK)
@@ -685,7 +695,9 @@ func TestJobFailureNotificationPayloadAndNotificationTestFailure(t *testing.T) {
 		capture.add(r)
 		w.WriteHeader(int(status.Load()))
 	}))
-	defer target.Close()
+	// Register target cleanup before newTestEnv so LIFO cleanup runs server.Close()
+	// (draining async notification goroutines) before closing target.
+	t.Cleanup(target.Close)
 	env := newTestEnv(t, func(cfg *Config) { cfg.HookAllowedHosts = hooks.AllowedHostsLoopback })
 	put := env.request(http.MethodPut, "/api/v1/settings/notifications", map[string]any{
 		"enabled": true, "url": target.URL, "events": []string{"on_error"},
@@ -719,12 +731,18 @@ func TestJobFailureNotificationPayloadAndNotificationTestFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	env.server.NotifyJobRunOutcome(ctx, storedRun)
-	requests := capture.wait(t, 1)
-	if !strings.Contains(requests[0].Body, `"event":"job.failed"`) ||
-		!strings.Contains(requests[0].Body, `"job":"job-notify"`) ||
-		!strings.Contains(requests[0].Body, `"repository":"job-notify-repo"`) ||
-		!strings.Contains(requests[0].Body, `"status":"failed"`) {
-		t.Fatalf("job failure notification body = %q", requests[0].Body)
+	req := capture.waitMatch(t, "job.failed", matchNotificationEvent("job.failed"))
+	if req.Method != http.MethodPost {
+		t.Fatalf("job failure notification method = %q, want POST", req.Method)
+	}
+	if ct := req.Header.Get("Content-Type"); !strings.Contains(ct, "application/json") {
+		t.Fatalf("job failure notification Content-Type = %q, want application/json", ct)
+	}
+	if !strings.Contains(req.Body, `"event":"job.failed"`) ||
+		!strings.Contains(req.Body, `"job":"job-notify"`) ||
+		!strings.Contains(req.Body, `"repository":"job-notify-repo"`) ||
+		!strings.Contains(req.Body, `"status":"failed"`) {
+		t.Fatalf("job failure notification body = %q", req.Body)
 	}
 	// Failing test delivery still records last_test_at/last_test_ok=false.
 	status.Store(http.StatusInternalServerError)
@@ -746,6 +764,7 @@ func TestJobFailureNotificationPayloadAndNotificationTestFailure(t *testing.T) {
 }
 
 func TestDeleteGitSyncCascadeReloadsScheduleAndSyncNotifiers(t *testing.T) {
+	t.Parallel()
 	schedules := &fakeScheduleNotifier{}
 	syncs := &fakeSyncNotifier{}
 	env := newTestEnv(t, func(cfg *Config) {
@@ -826,6 +845,7 @@ func TestDeleteGitSyncCascadeReloadsScheduleAndSyncNotifiers(t *testing.T) {
 }
 
 func TestWebhookApplyRaceConvertsToQueued202Not409(t *testing.T) {
+	t.Parallel()
 	engine := &fakeApplyAwareEngine{commit: "abcdef1234567890", applyErr: gitopssync.ErrApplyInProgress}
 	env := newTestEnv(t, func(cfg *Config) { cfg.GitSyncs = engine })
 	create := env.request(http.MethodPost, "/api/v1/syncs", map[string]any{
@@ -859,6 +879,7 @@ func TestWebhookApplyRaceConvertsToQueued202Not409(t *testing.T) {
 }
 
 func TestSystemSettingsInvalidSecondFieldDoesNotPartiallyPersist(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	rec := env.request(http.MethodPut, "/api/v1/settings/system", map[string]any{
 		"max_concurrent_backups": 8,
@@ -883,6 +904,7 @@ func TestSystemSettingsInvalidSecondFieldDoesNotPartiallyPersist(t *testing.T) {
 }
 
 func TestBackupSchedulePatchPreservesExistingOverlapPolicy(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	put := env.request(http.MethodPut, "/api/v1/settings/system", map[string]any{"default_overlap": "queue"})
 	if put.Code != http.StatusOK {

@@ -7,6 +7,7 @@ import (
 )
 
 func TestJobCRUDAndValidation(t *testing.T) {
+	t.Parallel()
 	s := openTestStore(t)
 	ctx := context.Background()
 
@@ -87,6 +88,7 @@ func TestJobCRUDAndValidation(t *testing.T) {
 }
 
 func TestJobValidationAndConflicts(t *testing.T) {
+	t.Parallel()
 	s := openTestStore(t)
 	ctx := context.Background()
 	if _, err := s.CreateJob(ctx, CreateJobParams{

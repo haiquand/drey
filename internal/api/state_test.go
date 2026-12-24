@@ -10,6 +10,7 @@ import (
 )
 
 func TestGetStateEmpty(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	rec := env.request(http.MethodGet, "/api/v1/state", nil)
 	if rec.Code != http.StatusOK {
@@ -34,6 +35,7 @@ func TestGetStateEmpty(t *testing.T) {
 }
 
 func TestGetStatePopulatedMasksPasswordsAndCounts(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ctx := t.Context()
 
@@ -134,6 +136,7 @@ func TestGetStatePopulatedMasksPasswordsAndCounts(t *testing.T) {
 }
 
 func TestGetStateIncludesDefaultRepoDir(t *testing.T) {
+	t.Parallel()
 	const repoDir = "/var/lib/drey/restic-repos"
 	env := newTestEnv(t, func(cfg *Config) { cfg.RepoDir = repoDir })
 	rec := env.request(http.MethodGet, "/api/v1/state", nil)
@@ -148,6 +151,7 @@ func TestGetStateIncludesDefaultRepoDir(t *testing.T) {
 }
 
 func TestGetStateRequiresOwnerAuth(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ownerToken := env.initializeOwner(t)
 
@@ -192,13 +196,14 @@ func TestGetStateDefaultTimezone(t *testing.T) {
 			t.Fatalf("TZ=%q status = %d: %s", tz, rec.Code, rec.Body.String())
 		}
 		decodeBody(t, rec, &body)
-		if body.DefaultTimezone != "Local" {
-			t.Fatalf("TZ=%q default_timezone = %q, want Local", tz, body.DefaultTimezone)
+		if want := time.Local.String(); body.DefaultTimezone != want {
+			t.Fatalf("TZ=%q default_timezone = %q, want %q", tz, body.DefaultTimezone, want)
 		}
 	}
 }
 
 func TestGetStateRecentIssuesSummary(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ctx := t.Context()
 	repo := env.createRepositoryViaStore("issues-repo", "/srv/restic/issues", "pw")

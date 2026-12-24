@@ -62,6 +62,7 @@ func startBackup(t *testing.T, env *testEnv, backupID string) string {
 }
 
 func TestSSEStreamsProgressToTerminalEvent(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	repository := env.createRepositoryViaStore("sse-repo", "/srv/restic/sse", "p")
 	backup := env.createBackupViaStore("sse-backup", repository, t.TempDir())
@@ -158,6 +159,7 @@ func TestSSEStreamsProgressToTerminalEvent(t *testing.T) {
 }
 
 func TestSSELateSubscriberReceivesTerminalEvent(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	repository := env.createRepositoryViaStore("sse-late", "/srv/restic/late", "p")
 	run, err := env.store.CreateRun(t.Context(), store.CreateRunParams{RepoID: repository.ID, Operation: "backup"})
@@ -185,6 +187,7 @@ func TestSSELateSubscriberReceivesTerminalEvent(t *testing.T) {
 }
 
 func TestSSEFailedRunTerminalEvent(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	repository := env.createRepositoryViaStore("sse-failed", "/srv/restic/failed", "p")
 	run, err := env.store.CreateRun(t.Context(), store.CreateRunParams{RepoID: repository.ID, Operation: "backup"})
@@ -209,6 +212,7 @@ func TestSSEFailedRunTerminalEvent(t *testing.T) {
 }
 
 func TestSSEClientDisconnectStopsTheHandler(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	repository := env.createRepositoryViaStore("sse-disconnect", "/srv/restic/dc", "p")
 	run, err := env.store.CreateRun(t.Context(), store.CreateRunParams{RepoID: repository.ID, Operation: "backup"})
@@ -232,6 +236,7 @@ func TestSSEClientDisconnectStopsTheHandler(t *testing.T) {
 }
 
 func TestSSEUnknownRun(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	if got := env.request(http.MethodGet, "/api/v1/runs/missing/events", nil).Code; got != http.StatusNotFound {
 		t.Fatalf("status = %d, want 404", got)

@@ -211,6 +211,7 @@ func request(t *testing.T, handler http.Handler, method, target, token string) *
 // --- authentication ---------------------------------------------------------
 
 func TestUnauthenticatedReturns401(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 
 	tests := map[string]struct {
@@ -258,6 +259,7 @@ func TestUnauthenticatedReturns401(t *testing.T) {
 }
 
 func TestAuthenticatorFailureIsUnauthenticated(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	env.auth.failure = fmt.Errorf("database exploded")
 	rec := request(t, env.handler, http.MethodGet, "/rest/"+testRepoName+"/config", rwToken)
@@ -272,6 +274,7 @@ func TestAuthenticatorFailureIsUnauthenticated(t *testing.T) {
 // --- anti-enumeration -------------------------------------------------------
 
 func TestUnknownRepositoryAndForeignTokenLookIdentical(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 
 	unknown := request(t, env.handler, http.MethodGet, "/rest/missing/config", rwToken)
@@ -325,6 +328,7 @@ func compareHeaders(headers ...http.Header) error {
 }
 
 func TestEmptyPrincipalIsRejected(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	env.auth.tokens["empty"] = &Principal{}
 	rec := request(t, env.handler, http.MethodGet, "/rest/"+testRepoName+"/config", "empty")
@@ -334,6 +338,7 @@ func TestEmptyPrincipalIsRejected(t *testing.T) {
 }
 
 func TestLookupFailureYields500WithoutDetails(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	env.repos.err = fmt.Errorf("sqlite: disk I/O error at /var/lib/drey/drey.db")
 	rec := request(t, env.handler, http.MethodGet, "/rest/"+testRepoName+"/config", rwToken)
@@ -346,6 +351,7 @@ func TestLookupFailureYields500WithoutDetails(t *testing.T) {
 }
 
 func TestFactoryFailureYields500WithoutDetails(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	env.factory.err = fmt.Errorf("open /secret/place: permission denied")
 	rec := request(t, env.handler, http.MethodGet, "/rest/"+testRepoName+"/config", rwToken)
@@ -360,6 +366,7 @@ func TestFactoryFailureYields500WithoutDetails(t *testing.T) {
 // --- path validation --------------------------------------------------------
 
 func TestAcceptsProtocolPaths(t *testing.T) {
+	t.Parallel()
 	backend := &recordingHandler{id: "rw"}
 	env := newTestEnv(t, func(o *Options) {
 		o.HandlerFactory = &fakeFactory{handlers: map[bool]http.Handler{true: backend}}
@@ -402,6 +409,7 @@ func TestAcceptsProtocolPaths(t *testing.T) {
 }
 
 func TestProxiesWithStrippedPrefix(t *testing.T) {
+	t.Parallel()
 	backend := &recordingHandler{id: "rw"}
 	env := newTestEnv(t, func(o *Options) {
 		o.HandlerFactory = &fakeFactory{handlers: map[bool]http.Handler{true: backend}}
@@ -441,6 +449,7 @@ func TestProxiesWithStrippedPrefix(t *testing.T) {
 }
 
 func TestRejectsInvalidPaths(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	valid := "/rest/" + testRepoName + "/config"
 	tests := map[string]string{
@@ -508,6 +517,7 @@ func TestRejectsInvalidPaths(t *testing.T) {
 // --- append-only ------------------------------------------------------------
 
 func TestAppendOnlyDELETEForbiddenExceptLocks(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	repository := &Repo{ID: "repo-id", Name: testRepoName, Type: RepoTypeLocal, Location: dir}
 
@@ -550,6 +560,7 @@ func TestAppendOnlyDELETEForbiddenExceptLocks(t *testing.T) {
 // --- handler caching --------------------------------------------------------
 
 func TestHandlerCacheReusesAppendOnlyInstanceGlobally(t *testing.T) {
+	t.Parallel()
 	appendBackend := &recordingHandler{id: "append"}
 	factory := &fakeFactory{handlers: map[bool]http.Handler{true: appendBackend}}
 	env := newTestEnv(t, func(o *Options) { o.HandlerFactory = factory })
@@ -588,6 +599,7 @@ func TestHandlerCacheReusesAppendOnlyInstanceGlobally(t *testing.T) {
 }
 
 func TestHandlerCacheInvalidation(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	if rec := request(t, env.handler, http.MethodGet, "/rest/"+testRepoName+"/config", rwToken); rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
@@ -614,6 +626,7 @@ func TestHandlerCacheInvalidation(t *testing.T) {
 }
 
 func TestHandlerCacheResetsWhenRepositoryIsReplaced(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	request(t, env.handler, http.MethodGet, "/rest/"+testRepoName+"/config", rwToken)
 	if got := env.factory.callCount(); got != 1 {
@@ -640,6 +653,7 @@ func TestHandlerCacheResetsWhenRepositoryIsReplaced(t *testing.T) {
 }
 
 func TestHandlerCacheRebuildsWhenLocationChanges(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	configPath := "/rest/" + testRepoName + "/config"
 
@@ -676,6 +690,7 @@ func TestHandlerCacheRebuildsWhenLocationChanges(t *testing.T) {
 }
 
 func TestConcurrentRequestsBuildOneHandlerPerMode(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 
 	const goroutines = 32
@@ -708,6 +723,7 @@ func TestConcurrentRequestsBuildOneHandlerPerMode(t *testing.T) {
 // --- configuration ----------------------------------------------------------
 
 func TestNewValidation(t *testing.T) {
+	t.Parallel()
 	auth := &fakeAuthenticator{}
 	repos := &fakeRepoStore{}
 	factory := &fakeFactory{}

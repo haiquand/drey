@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -17,6 +16,7 @@ import (
 	"github.com/haiquand/drey/internal/core/job"
 	"github.com/haiquand/drey/internal/secret"
 	"github.com/haiquand/drey/internal/store"
+	"github.com/haiquand/drey/internal/store/storetest"
 )
 
 type engineFinishedApprovalRuntime struct {
@@ -59,16 +59,13 @@ func (r *engineFinishedApprovalRuntime) RejectJobStep(ctx context.Context, runID
 }
 
 func TestApprovalAPISucceedsAndAuditsWhenEngineFinishedBeforeOutcomePersistence(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	key, err := secret.NewKey([]byte("0123456789abcdef0123456789abcdef"))
 	if err != nil {
 		t.Fatalf("secret.NewKey() error = %v", err)
 	}
-	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "drey.db"), store.WithSecretKey(key))
-	if err != nil {
-		t.Fatalf("store.Open() error = %v", err)
-	}
-	defer st.Close()
+	st := storetest.OpenContext(t, ctx, store.WithSecretKey(key))
 
 	proc, err := st.CreateJob(ctx, store.CreateJobParams{
 		Name: "approval-race", Mode: store.JobModeGraph,
@@ -147,16 +144,13 @@ func TestApprovalAPISucceedsAndAuditsWhenEngineFinishedBeforeOutcomePersistence(
 }
 
 func TestApprovalStateAdapterPreservesTerminalRunAndStepError(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	key, err := secret.NewKey([]byte("0123456789abcdef0123456789abcdef"))
 	if err != nil {
 		t.Fatalf("secret.NewKey() error = %v", err)
 	}
-	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "drey.db"), store.WithSecretKey(key))
-	if err != nil {
-		t.Fatalf("store.Open() error = %v", err)
-	}
-	defer st.Close()
+	st := storetest.OpenContext(t, ctx, store.WithSecretKey(key))
 
 	proc, err := st.CreateJob(ctx, store.CreateJobParams{
 		Name: "approval-terminal", Mode: store.JobModeGraph,

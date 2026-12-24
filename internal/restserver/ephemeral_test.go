@@ -40,6 +40,7 @@ func (c *testClock) Set(t time.Time) {
 }
 
 func TestEphemeralTokenStoreIssueAndAuthenticate(t *testing.T) {
+	t.Parallel()
 	start := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
 	clock := newTestClock(start)
 	store := NewEphemeralTokenStore(WithEphemeralClock(clock.Now))
@@ -146,6 +147,7 @@ func TestEphemeralTokenStoreIssueAndAuthenticate(t *testing.T) {
 }
 
 func TestEphemeralTokenStoreIssueValidation(t *testing.T) {
+	t.Parallel()
 	store := NewEphemeralTokenStore()
 	tests := map[string]struct {
 		runID, agentID, repoID, repoName string
@@ -196,6 +198,7 @@ func TestEphemeralTokenStoreIssueValidation(t *testing.T) {
 }
 
 func TestEphemeralTokenStoreZeroValue(t *testing.T) {
+	t.Parallel()
 	var store EphemeralTokenStore
 	token, err := store.Issue("run-1", "agent-1", "repo-1", "prod", true, time.Minute)
 	if err != nil {
@@ -208,6 +211,7 @@ func TestEphemeralTokenStoreZeroValue(t *testing.T) {
 }
 
 func TestEphemeralTokenStoreRevocation(t *testing.T) {
+	t.Parallel()
 	store := NewEphemeralTokenStore()
 	ctx := context.Background()
 
@@ -275,6 +279,7 @@ func TestEphemeralTokenStoreRevocation(t *testing.T) {
 }
 
 func TestEphemeralTokenStoreExpiryAndCleanup(t *testing.T) {
+	t.Parallel()
 	start := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
 	clock := newTestClock(start)
 	store := NewEphemeralTokenStore(WithEphemeralClock(clock.Now))
@@ -347,6 +352,7 @@ func TestEphemeralTokenStoreExpiryAndCleanup(t *testing.T) {
 }
 
 func TestEphemeralTokenStoreLenPrunesExpired(t *testing.T) {
+	t.Parallel()
 	start := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
 	clock := newTestClock(start)
 	store := NewEphemeralTokenStore(WithEphemeralClock(clock.Now))
@@ -369,6 +375,7 @@ func TestEphemeralTokenStoreLenPrunesExpired(t *testing.T) {
 }
 
 func TestEphemeralTokenStoreConcurrentAccess(t *testing.T) {
+	t.Parallel()
 	start := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
 	clock := newTestClock(start)
 	store := NewEphemeralTokenStore(WithEphemeralClock(clock.Now))

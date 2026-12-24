@@ -10,6 +10,7 @@ import (
 )
 
 func TestCreateTokenReturnsPlaintextOnce(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	repository := env.createRepositoryViaStore("token-repo", "/srv/restic/token", "p")
 
@@ -60,6 +61,7 @@ func TestCreateTokenReturnsPlaintextOnce(t *testing.T) {
 }
 
 func TestListTokensMasksMetadataOnly(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	repository := env.createRepositoryViaStore("token-list", "/srv/restic/tokenlist", "p")
 	_, plaintext, err := env.store.CreateRepoToken(t.Context(), repository.ID, "agent-a", false)
@@ -92,6 +94,7 @@ func TestListTokensMasksMetadataOnly(t *testing.T) {
 }
 
 func TestRevokeToken(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	repository := env.createRepositoryViaStore("token-revoke", "/srv/restic/revoke", "p")
 	created := env.request(http.MethodPost, "/api/v1/repos/"+repository.ID+"/tokens", map[string]any{"name": "agent"})
@@ -114,6 +117,7 @@ func TestRevokeToken(t *testing.T) {
 }
 
 func TestTokenRoutesAreRepositoryScoped(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	first := env.createRepositoryViaStore("scope-a", "/srv/restic/a", "p")
 	second := env.createRepositoryViaStore("scope-b", "/srv/restic/b", "p")
@@ -141,6 +145,7 @@ func TestTokenRoutesAreRepositoryScoped(t *testing.T) {
 }
 
 func TestCreateTokenValidation(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	repository := env.createRepositoryViaStore("token-validation", "/srv/restic/tv", "p")
 	if got := env.request(http.MethodPost, "/api/v1/repos/"+repository.ID+"/tokens", map[string]any{"name": " "}).Code; got != http.StatusBadRequest {

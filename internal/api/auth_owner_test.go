@@ -43,6 +43,7 @@ func doRequest(t *testing.T, env *testEnv, method, path string, body any, header
 }
 
 func TestOwnerAuthSetupLoginLogoutFlow(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ctx := context.Background()
 
@@ -196,6 +197,7 @@ func TestOwnerAuthSetupLoginLogoutFlow(t *testing.T) {
 }
 
 func TestOwnerAuthNeverLogsSecrets(t *testing.T) {
+	t.Parallel()
 	logs := &syncBuffer{}
 	env := newTestEnv(t, func(cfg *Config) {
 		cfg.Logger = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
@@ -227,6 +229,7 @@ func TestOwnerAuthNeverLogsSecrets(t *testing.T) {
 }
 
 func TestPauseResumeAllBackups(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ctx := context.Background()
 	repo := env.createRepositoryViaStore("pause-repo", "/srv/restic/pause", "pw")
@@ -301,6 +304,7 @@ func TestPauseResumeAllBackups(t *testing.T) {
 }
 
 func TestRunLogAPIAndCleanup(t *testing.T) {
+	t.Parallel()
 	clock := time.Date(2026, 10, 1, 10, 0, 0, 0, time.UTC)
 	env := newTestEnvWithStore(t, newTestStoreWithClock(t, func() time.Time { return clock }))
 	ctx := context.Background()
@@ -413,6 +417,7 @@ func TestRunLogAPIAndCleanup(t *testing.T) {
 }
 
 func TestRunLogLargeOutputWarnsWithoutTruncating(t *testing.T) {
+	t.Parallel()
 	logs := &syncBuffer{}
 	env := newTestEnv(t, func(cfg *Config) {
 		cfg.Logger = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))

@@ -92,6 +92,7 @@ func buildV12DatabaseForV13(t *testing.T) (*sql.DB, string) {
 }
 
 func TestMigrationV13UpgradesBackfillsAndIsIdempotent(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	raw, path := buildV12DatabaseForV13(t)
 	if err := raw.Close(); err != nil {

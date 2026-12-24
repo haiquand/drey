@@ -12,6 +12,7 @@ import (
 // applies migration v6 through Open, and checks data preservation, source
 // backfill, indexes, foreign-key semantics and ON DELETE RESTRICT.
 func TestMigrationV6CreatesSourcesAndPreservesBackups(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "legacy-v5.db")
 

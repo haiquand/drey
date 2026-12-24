@@ -13,6 +13,7 @@ import (
 )
 
 func TestSessionCookieFlagsAndSecureTransport(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 
 	setup := env.request(http.MethodPost, "/api/v1/auth/setup", map[string]any{
@@ -72,6 +73,7 @@ func TestSessionCookieFlagsAndSecureTransport(t *testing.T) {
 }
 
 func TestTrustedProxyCIDRControlsXFP(t *testing.T) {
+	t.Parallel()
 	proxies, err := ParseTrustedProxies("10.20.0.0/16, 192.0.2.10")
 	if err != nil {
 		t.Fatalf("ParseTrustedProxies() error = %v", err)
@@ -110,6 +112,7 @@ func TestTrustedProxyCIDRControlsXFP(t *testing.T) {
 }
 
 func TestSetupTokenGate(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t, func(cfg *Config) { cfg.SetupToken = "setup-gate-secret-2026" })
 
 	status := env.request(http.MethodGet, "/api/v1/auth/status", nil)
@@ -140,6 +143,7 @@ func TestSetupTokenGate(t *testing.T) {
 }
 
 func TestLoginIPRateLimit(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	env.initializeOwner(t)
 
@@ -178,6 +182,7 @@ func TestLoginIPRateLimit(t *testing.T) {
 }
 
 func TestChangePasswordRevokesAllSessions(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ctx := context.Background()
 	firstToken := env.initializeOwner(t)
@@ -234,6 +239,7 @@ func TestChangePasswordRevokesAllSessions(t *testing.T) {
 }
 
 func TestCrossOriginProtectionScopes(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t, func(cfg *Config) {
 		cfg.GitSyncs = &fakeGitSyncEngine{}
 	})
@@ -329,6 +335,7 @@ func TestCrossOriginProtectionScopes(t *testing.T) {
 }
 
 func TestOwnerAPITokenCRUDAuthAndLastUsed(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ownerToken := env.initializeOwner(t)
 
@@ -476,6 +483,7 @@ func TestOwnerAPITokenCRUDAuthAndLastUsed(t *testing.T) {
 }
 
 func TestLoginIPRateLimitParallelBurstStopsAtLimit(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	env.initializeOwner(t)
 
@@ -531,6 +539,7 @@ func TestLoginIPRateLimitParallelBurstStopsAtLimit(t *testing.T) {
 }
 
 func TestSetupIPRateLimitParallelBurstStopsAtLimit(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t, func(cfg *Config) { cfg.SetupToken = "setup-gate-secret-2026" })
 	const burst = loginRateLimit + 12
 	const ip = "203.0.113.41"
@@ -589,6 +598,7 @@ func limiterFailureCount(l *loginRateLimiter, key string) int {
 }
 
 func TestPasswordChangeCookieOnlyAndPATSurvives(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ownerToken := env.initializeOwner(t)
 
@@ -641,6 +651,7 @@ func TestPasswordChangeCookieOnlyAndPATSurvives(t *testing.T) {
 }
 
 func TestLegacyPATPreOwnerCreatedAtRejected(t *testing.T) {
+	t.Parallel()
 	clock := time.Date(2026, 11, 1, 10, 0, 0, 0, time.UTC)
 	env := newTestEnvWithStore(t, newTestStoreWithClock(t, func() time.Time { return clock }))
 	ctx := context.Background()
@@ -683,6 +694,7 @@ func TestLegacyPATPreOwnerCreatedAtRejected(t *testing.T) {
 }
 
 func TestAuthTokenResponsesNeverIncludeSecretFields(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ownerToken := env.initializeOwner(t)
 	rec := env.requestWithCookie(http.MethodPost, "/api/v1/auth/tokens", ownerToken, map[string]any{"name": "ci"})
@@ -712,6 +724,7 @@ func TestAuthTokenResponsesNeverIncludeSecretFields(t *testing.T) {
 }
 
 func TestPreInitTokenRoutesAndSetupTokenGate(t *testing.T) {
+	t.Parallel()
 	t.Run("token routes require owner auth before initialization", func(t *testing.T) {
 		env := newTestEnv(t)
 		requests := []struct {
@@ -763,6 +776,7 @@ func TestPreInitTokenRoutesAndSetupTokenGate(t *testing.T) {
 }
 
 func TestSetupIPRateLimit(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t, func(cfg *Config) { cfg.SetupToken = "setup-gate-secret-2026" })
 	attempt := func(ip, token string) int {
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/setup",
@@ -787,6 +801,7 @@ func TestSetupIPRateLimit(t *testing.T) {
 }
 
 func TestCrossOriginProtectionCoversSetupAndLogin(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	crossSetup := env.requestWithHeaders(http.MethodPost, "/api/v1/auth/setup", map[string]any{
 		"username": "owner", "password": "owner-password-123",
@@ -819,6 +834,7 @@ func TestCrossOriginProtectionCoversSetupAndLogin(t *testing.T) {
 }
 
 func TestPasswordChangeRaceNoOldSessionSurvives(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ownerToken := env.initializeOwner(t)
 

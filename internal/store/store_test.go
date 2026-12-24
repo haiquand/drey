@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -31,9 +33,75 @@ func testDBPath(t *testing.T) string {
 	return filepath.Join(t.TempDir(), "drey.db")
 }
 
-func openTestStore(t *testing.T, opts ...Option) *Store {
+var (
+	templateDBMu    sync.Mutex
+	templateDBBytes []byte
+)
+
+// loadTemplateDBBytes mirrors internal/store/storetest.TemplateBytes because
+// package store's internal tests cannot import storetest without a cycle.
+func loadTemplateDBBytes() ([]byte, error) {
+	templateDBMu.Lock()
+	defer templateDBMu.Unlock()
+	if len(templateDBBytes) > 0 {
+		return templateDBBytes, nil
+	}
+	dir, err := os.MkdirTemp("", "drey-store-template-*")
+	if err != nil {
+		return nil, fmt.Errorf("create template dir: %w", err)
+	}
+	defer os.RemoveAll(dir)
+
+	path := filepath.Join(dir, "template.db")
+	s, err := Open(context.Background(), path)
+	if err != nil {
+		return nil, fmt.Errorf("migrate template db: %w", err)
+	}
+	if err := s.Close(); err != nil {
+		return nil, fmt.Errorf("close template db: %w", err)
+	}
+	if info, err := os.Stat(path + "-wal"); err == nil && info.Size() > 0 {
+		return nil, fmt.Errorf("template db has uncheckpointed WAL (%d bytes)", info.Size())
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read template db: %w", err)
+	}
+	if len(data) == 0 {
+		return nil, fmt.Errorf("template db is empty")
+	}
+	templateDBBytes = data
+	return templateDBBytes, nil
+}
+
+// openFreshTestStore opens a brand-new database without using the migrated
+// template so migration tests continue to exercise the full migration path.
+func openFreshTestStore(t *testing.T, opts ...Option) *Store {
 	t.Helper()
 	path := testDBPath(t)
+	allOpts := append([]Option{WithSecretKey(testKey(t))}, opts...)
+	s, err := Open(context.Background(), path, allOpts...)
+	if err != nil {
+		t.Fatalf("Open() error = %v", err)
+	}
+	t.Cleanup(func() {
+		if err := s.Close(); err != nil {
+			t.Errorf("Close() error = %v", err)
+		}
+	})
+	return s
+}
+
+func openTestStore(t *testing.T, opts ...Option) *Store {
+	t.Helper()
+	data, err := loadTemplateDBBytes()
+	if err != nil {
+		t.Fatalf("loadTemplateDBBytes() error = %v", err)
+	}
+	path := testDBPath(t)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatalf("write template db copy error = %v", err)
+	}
 	allOpts := append([]Option{WithSecretKey(testKey(t))}, opts...)
 	s, err := Open(context.Background(), path, allOpts...)
 	if err != nil {
@@ -146,7 +214,8 @@ func newBusyContention(t *testing.T) (*sql.Conn, func()) {
 }
 
 func TestOpenEnablesWALAndPragmas(t *testing.T) {
-	s := openTestStore(t)
+	t.Parallel()
+	s := openFreshTestStore(t)
 	ctx := context.Background()
 
 	assertPragma := func(query, want string) {
@@ -176,7 +245,8 @@ func TestOpenEnablesWALAndPragmas(t *testing.T) {
 }
 
 func TestMigrateCreatesSchema(t *testing.T) {
-	s := openTestStore(t)
+	t.Parallel()
+	s := openFreshTestStore(t)
 	ctx := context.Background()
 
 	version, err := s.SchemaVersion(ctx)
@@ -207,6 +277,7 @@ func TestMigrateCreatesSchema(t *testing.T) {
 }
 
 func TestMigrationsAreOrdered(t *testing.T) {
+	t.Parallel()
 	for i, m := range migrations {
 		if m.version != i+1 {
 			t.Fatalf("migrations[%d].version = %d, want %d (append-only, sequential)", i, m.version, i+1)
@@ -218,6 +289,7 @@ func TestMigrationsAreOrdered(t *testing.T) {
 }
 
 func TestMigrateRejectsNewerSchema(t *testing.T) {
+	t.Parallel()
 	s := openTestStore(t)
 	ctx := context.Background()
 	if _, err := s.db.ExecContext(ctx, `PRAGMA user_version = 99`); err != nil {
@@ -232,12 +304,14 @@ func TestMigrateRejectsNewerSchema(t *testing.T) {
 }
 
 func TestOpenRejectsEmptyPath(t *testing.T) {
+	t.Parallel()
 	if _, err := Open(context.Background(), "   "); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("Open(\"   \") error = %v, want ErrInvalid", err)
 	}
 }
 
 func TestOpenPersistsSchemaAcrossReopens(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "drey.db")
 
@@ -266,6 +340,7 @@ func TestOpenPersistsSchemaAcrossReopens(t *testing.T) {
 }
 
 func TestMigrationV2PreservesExistingRuns(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	path := testDBPath(t)
 
@@ -332,6 +407,7 @@ func TestMigrationV2PreservesExistingRuns(t *testing.T) {
 }
 
 func TestWithClock(t *testing.T) {
+	t.Parallel()
 	frozen := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	s := openTestStore(t, WithClock(func() time.Time { return frozen }))
 	repository := createTestRepo(t, s, "clocked")
@@ -344,6 +420,7 @@ func TestWithClock(t *testing.T) {
 }
 
 func TestForeignKeysAreEnforced(t *testing.T) {
+	t.Parallel()
 	s := openTestStore(t)
 	ctx := context.Background()
 
@@ -375,6 +452,7 @@ func TestForeignKeysAreEnforced(t *testing.T) {
 }
 
 func TestDSN(t *testing.T) {
+	t.Parallel()
 	if !isMemory(memoryPath) {
 		t.Fatal("isMemory(:memory:) = false")
 	}
@@ -402,6 +480,7 @@ func TestDSN(t *testing.T) {
 }
 
 func TestIsBusyError(t *testing.T) {
+	t.Parallel()
 	if isBusyError(nil) {
 		t.Fatal("isBusyError(nil) = true")
 	}
@@ -417,6 +496,7 @@ func TestIsBusyError(t *testing.T) {
 }
 
 func TestRetryOnBusyStopsOnOtherErrors(t *testing.T) {
+	t.Parallel()
 	calls := 0
 	sentinel := errors.New("not busy")
 	err := retryOnBusy(context.Background(), func() error {
@@ -443,6 +523,7 @@ func TestRetryOnBusyStopsOnOtherErrors(t *testing.T) {
 }
 
 func TestRetryOnBusyLockReleased(t *testing.T) {
+	t.Parallel()
 	contender, release := newBusyContention(t)
 	ctx := context.Background()
 	attempts := 0
@@ -468,11 +549,12 @@ func TestRetryOnBusyLockReleased(t *testing.T) {
 }
 
 func TestRetryOnBusyExhaustsRetries(t *testing.T) {
+	t.Parallel()
 	contender, release := newBusyContention(t)
 	defer release()
 	ctx := context.Background()
 	attempts := 0
-	err := retryOnBusy(ctx, func() error {
+	err := retryOnBusyWithDelay(ctx, time.Millisecond, func() error {
 		attempts++
 		_, err := contender.ExecContext(ctx, `INSERT INTO busy_test (value) VALUES ('blocked')`)
 		return err
@@ -486,6 +568,7 @@ func TestRetryOnBusyExhaustsRetries(t *testing.T) {
 }
 
 func TestBusyErrorClassification(t *testing.T) {
+	t.Parallel()
 	contender, release := newBusyContention(t)
 	defer release()
 
@@ -502,6 +585,7 @@ func TestBusyErrorClassification(t *testing.T) {
 }
 
 func TestClassifyError(t *testing.T) {
+	t.Parallel()
 	if got := classifyError(nil); got != nil {
 		t.Fatalf("classifyError(nil) = %v, want nil", got)
 	}

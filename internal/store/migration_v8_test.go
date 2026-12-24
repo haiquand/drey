@@ -60,6 +60,7 @@ func buildV7Database(t *testing.T) (*sql.DB, string) {
 }
 
 func TestMigrationV8UpgradesFromV7AndPreservesRows(t *testing.T) {
+	t.Parallel()
 	raw, path := buildV7Database(t)
 	if err := raw.Close(); err != nil {
 		t.Fatalf("close v7 database error = %v", err)
@@ -147,6 +148,7 @@ func TestMigrationV8UpgradesFromV7AndPreservesRows(t *testing.T) {
 }
 
 func TestMigrationV8IsIdempotent(t *testing.T) {
+	t.Parallel()
 	raw, _ := buildV7Database(t)
 	defer raw.Close()
 	ctx := context.Background()

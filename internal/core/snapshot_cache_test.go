@@ -20,6 +20,7 @@ func testSnapshot(id string, at time.Time) Snapshot {
 }
 
 func TestSnapshotCacheHitAndTTLExpiry(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	cache := NewSnapshotCache(2*time.Minute, func() time.Time { return now })
 
@@ -57,6 +58,7 @@ func TestSnapshotCacheHitAndTTLExpiry(t *testing.T) {
 }
 
 func TestSnapshotCacheIsolatesRepositoriesAndCopiesData(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	cache := NewSnapshotCache(time.Minute, func() time.Time { return now })
 	snap := testSnapshot("snap-1", now)
@@ -96,6 +98,7 @@ func (e SnapshotCacheEntry) SummaryFilesNew() int64 {
 }
 
 func TestSnapshotCacheConcurrentAccess(t *testing.T) {
+	t.Parallel()
 	cache := NewSnapshotCache(time.Minute, time.Now)
 	const (
 		writers = 8
@@ -139,6 +142,7 @@ func TestSnapshotCacheConcurrentAccess(t *testing.T) {
 }
 
 func TestSnapshotCacheGenerationGuardsStaleWrites(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	cache := NewSnapshotCache(time.Minute, func() time.Time { return now })
 
@@ -179,6 +183,7 @@ func TestSnapshotCacheGenerationGuardsStaleWrites(t *testing.T) {
 }
 
 func TestSnapshotCacheClearRejectsColdWriteForNeverInvalidatedRepo(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	cache := NewSnapshotCache(time.Minute, func() time.Time { return now })
 
@@ -210,6 +215,7 @@ func TestSnapshotCacheClearRejectsColdWriteForNeverInvalidatedRepo(t *testing.T)
 }
 
 func TestWave1AImplSnapshotCacheRepositoryIDs(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	cache := NewSnapshotCache(time.Minute, func() time.Time { return now })
 	if ids := cache.RepositoryIDs(); len(ids) != 0 {

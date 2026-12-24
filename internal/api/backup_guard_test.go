@@ -14,6 +14,7 @@ import (
 )
 
 func TestStartBackupPartialMissingPathsCompletesWithWarnings(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	repository := env.createRepositoryViaStore("guard-partial", "/srv/restic/guard-partial", "guard-partial-pw")
 	existing := t.TempDir()
@@ -60,6 +61,7 @@ func TestStartBackupPartialMissingPathsCompletesWithWarnings(t *testing.T) {
 }
 
 func TestStartBackupZeroValidPathsFailsWithoutInvokingRestic(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	repository := env.createRepositoryViaStore("guard-zero", "/srv/restic/guard-zero", "guard-zero-pw")
 	missingA := filepath.Join(t.TempDir(), "missing-a")
@@ -94,6 +96,7 @@ func TestStartBackupZeroValidPathsFailsWithoutInvokingRestic(t *testing.T) {
 }
 
 func TestStartBackupResolvesBoundSourcePaths(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	repository := env.createRepositoryViaStore("guard-source", "/srv/restic/guard-source", "guard-source-pw")
 	existing := t.TempDir()

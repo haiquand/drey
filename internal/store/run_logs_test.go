@@ -9,6 +9,7 @@ import (
 )
 
 func TestRunLogCRUD(t *testing.T) {
+	t.Parallel()
 	s := openTestStore(t)
 	ctx := context.Background()
 	repo := createTestRepo(t, s, "run-log-repo")
@@ -48,6 +49,7 @@ func TestRunLogCRUD(t *testing.T) {
 }
 
 func TestFinishRunWithLogPersistsAtomically(t *testing.T) {
+	t.Parallel()
 	clock := time.Date(2026, 4, 5, 6, 7, 8, 0, time.UTC)
 	s := openTestStore(t, WithClock(func() time.Time { return clock }))
 	ctx := context.Background()
@@ -95,6 +97,7 @@ func TestFinishRunWithLogPersistsAtomically(t *testing.T) {
 }
 
 func TestFinishRunWithLogRollsBackWhenLogInsertFails(t *testing.T) {
+	t.Parallel()
 	s := openTestStore(t)
 	ctx := context.Background()
 	repo := createTestRepo(t, s, "finish-log-rollback-repo")
@@ -169,6 +172,7 @@ func ageAllRunLogs(t *testing.T, s *Store) {
 }
 
 func TestCleanupRunLogsCapsMaintenancePerRepo(t *testing.T) {
+	t.Parallel()
 	base := time.Date(2026, 10, 2, 10, 0, 0, 0, time.UTC)
 	s := openTestStore(t, WithClock(func() time.Time { return base.Add(2 * time.Hour) }))
 	ctx := context.Background()
@@ -246,6 +250,7 @@ func TestCleanupRunLogsCapsMaintenancePerRepo(t *testing.T) {
 }
 
 func TestCleanupRunLogsCapsCompletedNoSnapshotRunsWithoutBackup(t *testing.T) {
+	t.Parallel()
 	base := time.Date(2026, 10, 3, 10, 0, 0, 0, time.UTC)
 	s := openTestStore(t, WithClock(func() time.Time { return base.Add(2 * time.Hour) }))
 	ctx := context.Background()
@@ -288,6 +293,7 @@ func TestCleanupRunLogsCapsCompletedNoSnapshotRunsWithoutBackup(t *testing.T) {
 }
 
 func TestCleanupRunLogsForRepo(t *testing.T) {
+	t.Parallel()
 	base := time.Date(2026, 10, 1, 10, 0, 0, 0, time.UTC)
 	s := openTestStore(t, WithClock(func() time.Time { return base.Add(time.Hour) }))
 	ctx := context.Background()
@@ -347,6 +353,7 @@ func TestCleanupRunLogsForRepo(t *testing.T) {
 }
 
 func TestCleanupRunLogsProtectionWindow(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 10, 5, 12, 0, 0, 0, time.UTC)
 	s := openTestStore(t, WithClock(func() time.Time { return now }))
 	ctx := context.Background()

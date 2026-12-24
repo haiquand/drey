@@ -10,6 +10,7 @@ import (
 )
 
 func TestRepositoryNameValidation(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	invalid := map[string]string{
 		"parent traversal": "../evil",
@@ -53,6 +54,7 @@ func TestRepositoryNameValidation(t *testing.T) {
 }
 
 func TestRepositoryLocationValidation(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	tests := map[string]struct {
 		repoType     string
@@ -115,6 +117,7 @@ func TestRepositoryLocationValidation(t *testing.T) {
 }
 
 func TestRepositoryLocationIsCleaned(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	rec := env.request(http.MethodPost, "/api/v1/repos", map[string]any{
 		"name":     "cleaned",
@@ -146,6 +149,7 @@ func TestRepositoryLocationIsCleaned(t *testing.T) {
 }
 
 func TestUpdateRepositoryLocationValidation(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	repository := env.createRepositoryViaStore("patch-location", "/srv/restic/patch", "p")
 
@@ -196,6 +200,7 @@ func TestUpdateRepositoryLocationValidation(t *testing.T) {
 }
 
 func TestBackupSourcesValidation(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	repository := env.createRepositoryViaStore("backup-source-validation", "/srv/restic/pv", "p")
 
@@ -258,6 +263,7 @@ func TestBackupSourcesValidation(t *testing.T) {
 }
 
 func TestBackupExcludesValidation(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	repository := env.createRepositoryViaStore("backup-exclude-validation", "/srv/restic/pe", "p")
 
@@ -287,6 +293,7 @@ func TestBackupExcludesValidation(t *testing.T) {
 }
 
 func TestRemoteBackupSourcesValidationOSAgnostic(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	repository := env.createRepositoryViaStore("remote-path-validation", "/srv/restic/remote-path-validation", "p")
 

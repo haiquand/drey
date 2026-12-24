@@ -18,6 +18,7 @@ import (
 )
 
 func TestBackupSummaryColumnsUpdatedAtomicallyAndExposedWithoutRestic(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ctx := context.Background()
 	repo := env.createRepositoryViaStore("summary-repo", "/srv/restic/summary", "pw")
@@ -87,6 +88,7 @@ func TestBackupSummaryColumnsUpdatedAtomicallyAndExposedWithoutRestic(t *testing
 }
 
 func TestGlobalPauseCoversUIScheduledBackupsAndJobs(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ctx := context.Background()
 	repo := env.createRepositoryViaStore("pause-jobs-repo", "/srv/restic/pause-jobs", "pw")
@@ -133,6 +135,7 @@ func TestGlobalPauseCoversUIScheduledBackupsAndJobs(t *testing.T) {
 }
 
 func TestManualOnlyBackupYAMLExportOmitsOn(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ctx := context.Background()
 	repo := env.createRepositoryViaStore("manual-yaml-repo", "/srv/restic/manual-yaml", "pw")
@@ -161,6 +164,7 @@ func TestManualOnlyBackupYAMLExportOmitsOn(t *testing.T) {
 }
 
 func TestUpdateRepositoryPasswordRotatesResticKeyAndSyncsDB(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	const oldPassword = "old-repository-secret"
 	const newPassword = "new-repository-secret"
@@ -193,6 +197,7 @@ func TestUpdateRepositoryPasswordRotatesResticKeyAndSyncsDB(t *testing.T) {
 }
 
 func TestUpdateRepositoryPasswordFailureLeavesDatabaseUnchanged(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	const oldPassword = "old-repository-secret"
 	const newPassword = "new-repository-secret"
@@ -224,6 +229,7 @@ func TestUpdateRepositoryPasswordFailureLeavesDatabaseUnchanged(t *testing.T) {
 }
 
 func TestGitProviderCRUDAndSyncBinding(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ctx := context.Background()
 	create := env.request(http.MethodPost, "/api/v1/git-providers", map[string]any{
@@ -305,42 +311,73 @@ type notificationCapture struct {
 	requests []capturedNotification
 }
 type capturedNotification struct {
+	Method string
 	Header http.Header
 	Body   string
+	Err    string
 }
 
 func (c *notificationCapture) add(r *http.Request) {
-	body, _ := io.ReadAll(r.Body)
+	body, err := io.ReadAll(r.Body)
+	errText := ""
+	if err != nil {
+		errText = err.Error()
+	}
 	c.mu.Lock()
-	c.requests = append(c.requests, capturedNotification{Header: r.Header.Clone(), Body: string(body)})
+	c.requests = append(c.requests, capturedNotification{
+		Method: r.Method,
+		Header: r.Header.Clone(),
+		Body:   string(body),
+		Err:    errText,
+	})
 	c.mu.Unlock()
 }
-func (c *notificationCapture) wait(t *testing.T, want int) []capturedNotification {
+
+func (c *notificationCapture) waitMatch(t *testing.T, label string, match func(capturedNotification) bool) capturedNotification {
 	t.Helper()
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		c.mu.Lock()
-		n := len(c.requests)
-		out := append([]capturedNotification(nil), c.requests...)
-		c.mu.Unlock()
-		if n >= want {
-			return out
+		for _, req := range c.requests {
+			if match(req) {
+				c.mu.Unlock()
+				return req
+			}
 		}
+		c.mu.Unlock()
 		time.Sleep(10 * time.Millisecond)
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	t.Fatalf("captured notification requests = %d, want %d", len(c.requests), want)
-	return nil
+	t.Fatalf("timed out waiting for %s notification; captured %d request(s): %+v", label, len(c.requests), c.requests)
+	return capturedNotification{}
+}
+
+func matchNotificationEvent(wantEvent string) func(capturedNotification) bool {
+	return func(req capturedNotification) bool {
+		if req.Method != http.MethodPost || req.Err != "" || strings.TrimSpace(req.Body) == "" {
+			return false
+		}
+		var payload struct {
+			Event string `json:"event"`
+		}
+		if err := json.Unmarshal([]byte(req.Body), &payload); err != nil {
+			return false
+		}
+		return payload.Event == wantEvent
+	}
 }
 
 func TestGlobalNotificationSettingsAPIAndDispatch(t *testing.T) {
+	t.Parallel()
 	capture := &notificationCapture{}
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		capture.add(r)
 		w.WriteHeader(http.StatusNoContent)
 	}))
-	defer target.Close()
+	// Register target cleanup before newTestEnv so LIFO cleanup runs server.Close()
+	// (draining async notification goroutines) before closing target.
+	t.Cleanup(target.Close)
 
 	env := newTestEnv(t, func(cfg *Config) {
 		cfg.HookAllowedHosts = hooks.AllowedHostsLoopback
@@ -416,12 +453,12 @@ func TestGlobalNotificationSettingsAPIAndDispatch(t *testing.T) {
 	if strings.Contains(testSend.Body.String(), webhookSecret) {
 		t.Fatal("notification test response leaked secret")
 	}
-	requests := capture.wait(t, 1)
-	if got := requests[0].Header.Get("Authorization"); got != "Bearer "+webhookSecret {
+	testReq := capture.waitMatch(t, "on_error test", matchNotificationEvent("on_error"))
+	if got := testReq.Header.Get("Authorization"); got != "Bearer "+webhookSecret {
 		t.Fatalf("notification Authorization = %q", got)
 	}
-	if !strings.Contains(requests[0].Body, `"event":"on_error"`) {
-		t.Fatalf("notification test body = %q", requests[0].Body)
+	if !strings.Contains(testReq.Body, `"event":"on_error"`) {
+		t.Fatalf("notification test body = %q", testReq.Body)
 	}
 	afterTest := env.request(http.MethodGet, "/api/v1/settings/notifications", nil)
 	decodeBody(t, afterTest, &got)
@@ -447,8 +484,7 @@ func TestGlobalNotificationSettingsAPIAndDispatch(t *testing.T) {
 	var accepted runResponse
 	decodeBody(t, start, &accepted)
 	run := env.waitForRunStatus(accepted.ID, store.RunStatusFailed, 5*time.Second)
-	notifications := capture.wait(t, 2)
-	last := notifications[len(notifications)-1]
+	last := capture.waitMatch(t, "backup.failed", matchNotificationEvent("backup.failed"))
 	if !strings.Contains(last.Body, `"event":"backup.failed"`) ||
 		!strings.Contains(last.Body, `"backup":"notify-backup"`) ||
 		!strings.Contains(last.Body, `"repository":"notify-repo"`) {
@@ -472,6 +508,7 @@ func TestGlobalNotificationSettingsAPIAndDispatch(t *testing.T) {
 }
 
 func TestNotificationDispatchFailureDoesNotAffectRunOutcome(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t, func(cfg *Config) {
 		cfg.HookAllowedHosts = hooks.AllowedHostsLoopback
 	})
@@ -499,9 +536,12 @@ func TestNotificationDispatchFailureDoesNotAffectRunOutcome(t *testing.T) {
 	if run.ErrorMsg == "" {
 		t.Fatal("failed run error message was not persisted")
 	}
+	// Drain the async global failure notification goroutine before returning.
+	env.server.Close()
 }
 
 func TestJobInlineHookYAMLImportRenderRoundTrip(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	repo := env.createRepositoryViaStore("inline-job-repo", "/srv/restic/inline-job", "pw")
 	env.createBackupViaStore("inline-job-backup", repo, t.TempDir())
@@ -573,6 +613,7 @@ steps:
 }
 
 func TestRunLogCleanupRequiresSuccessfulDirectSnapshots(t *testing.T) {
+	t.Parallel()
 	clock := time.Date(2026, 10, 1, 10, 0, 0, 0, time.UTC)
 	env := newTestEnvWithStore(t, newTestStoreWithClock(t, func() time.Time { return clock }))
 	ctx := context.Background()
@@ -743,6 +784,7 @@ steps:
 }
 
 func TestNotificationSettingsPUTValidatesHookConfig(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	put := env.request(http.MethodPut, "/api/v1/settings/notifications", map[string]any{
 		"enabled": true, "url": "ftp://example.com/hook",
@@ -771,6 +813,7 @@ func TestNotificationSettingsPUTValidatesHookConfig(t *testing.T) {
 }
 
 func TestUpdateRepositoryPasswordStoreFailureRollsBackKeyWithDetachedContext(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	const oldPassword = "old-rollback-secret"
 	const newPassword = "new-rollback-secret"
@@ -804,6 +847,7 @@ func TestUpdateRepositoryPasswordStoreFailureRollsBackKeyWithDetachedContext(t *
 }
 
 func TestGitProviderBoundSyncValidatesEffectiveAuthHTTPS(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	createProvider := env.request(http.MethodPost, "/api/v1/git-providers", map[string]any{
 		"name": "token-provider", "provider_type": "generic", "base_url": "https://example.com",

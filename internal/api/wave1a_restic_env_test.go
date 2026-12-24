@@ -14,6 +14,7 @@ import (
 )
 
 func TestWave1AImplRESTAuthEnvAndSanitizationAcrossOperations(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ctx := context.Background()
 	const (

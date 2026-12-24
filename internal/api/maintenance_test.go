@@ -14,6 +14,7 @@ import (
 )
 
 func TestListSnapshotTree(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	repository := env.createRepositoryViaStore("tree-repo", "/srv/restic/tree", "tree-password")
 	env.restic.lsOut = []core.TreeNode{
@@ -49,6 +50,7 @@ func TestListSnapshotTree(t *testing.T) {
 }
 
 func TestSnapshotTreeValidation(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	repository := env.createRepositoryViaStore("tree-validation", "/srv/restic/treev", "p")
 	const snapshotID = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -86,6 +88,7 @@ func TestSnapshotTreeValidation(t *testing.T) {
 }
 
 func TestDownloadSnapshotFile(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	repository := env.createRepositoryViaStore("download", "/srv/restic/download", "p")
 	const snapshotID = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -116,6 +119,7 @@ func TestDownloadSnapshotFile(t *testing.T) {
 }
 
 func TestDownloadSnapshotDirectoryZip(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	repository := env.createRepositoryViaStore("download-zip", "/srv/restic/dlzip", "p")
 	const snapshotID = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -152,6 +156,7 @@ func TestDownloadSnapshotDirectoryZip(t *testing.T) {
 }
 
 func TestDownloadSnapshotFileSanitizesFilename(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	repository := env.createRepositoryViaStore("download-name", "/srv/restic/dlname", "p")
 	const snapshotID = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -185,6 +190,7 @@ func TestDownloadSnapshotFileSanitizesFilename(t *testing.T) {
 }
 
 func TestDownloadSnapshotFileValidation(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	repository := env.createRepositoryViaStore("download-validation", "/srv/restic/dlv", "download-password")
 	const snapshotID = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -222,6 +228,7 @@ func TestDownloadSnapshotFileValidation(t *testing.T) {
 }
 
 func TestStartRestore(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	repository := env.createRepositoryViaStore("restore", "/srv/restic/restore", "restore-password")
 	const snapshotID = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -268,6 +275,7 @@ func TestStartRestore(t *testing.T) {
 }
 
 func TestStartRestoreValidation(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	repository := env.createRepositoryViaStore("restore-validation", "/srv/restic/rv", "p")
 	const snapshotID = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -301,6 +309,7 @@ func TestStartRestoreValidation(t *testing.T) {
 }
 
 func TestRestoreFailureIsSanitized(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	const password = "restore-failure-password"
 	repository := env.createRepositoryViaStore("restore-failure", "/srv/restic/rf", password)
@@ -337,6 +346,7 @@ func TestRestoreFailureIsSanitized(t *testing.T) {
 }
 
 func TestRestoreCancel(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	repository := env.createRepositoryViaStore("restore-cancel", "/srv/restic/rc", "p")
 	const snapshotID = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -378,6 +388,7 @@ func TestRestoreCancel(t *testing.T) {
 }
 
 func TestUnlockRepository(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	repository := env.createRepositoryViaStore("unlock", "/srv/restic/unlock", "unlock-password")
 
@@ -410,6 +421,7 @@ func TestUnlockRepository(t *testing.T) {
 }
 
 func TestUnlockFailureIsSanitized(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	const password = "unlock-failure-password"
 	repository := env.createRepositoryViaStore("unlock-failure", "/srv/restic/uf", password)
@@ -428,6 +440,7 @@ func TestUnlockFailureIsSanitized(t *testing.T) {
 }
 
 func TestMaintenanceRoutesRequireOwnerAuth(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ownerToken := env.initializeOwner(t)
 	repository := env.createRepositoryViaStore("maintenance-auth", "/srv/restic/auth", "p")

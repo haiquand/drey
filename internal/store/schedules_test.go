@@ -8,6 +8,7 @@ import (
 )
 
 func TestBackupEmbeddedScheduleCRUDAndValidation(t *testing.T) {
+	t.Parallel()
 	s := openTestStore(t)
 	ctx := context.Background()
 	repository := createTestRepo(t, s, "schedule-repo")
@@ -72,6 +73,7 @@ func TestBackupEmbeddedScheduleCRUDAndValidation(t *testing.T) {
 }
 
 func TestJobEmbeddedScheduleAndRunTimes(t *testing.T) {
+	t.Parallel()
 	s := openTestStore(t)
 	ctx := context.Background()
 	job := createTestJob(t, s, "scheduled")
@@ -127,6 +129,7 @@ func TestJobEmbeddedScheduleAndRunTimes(t *testing.T) {
 }
 
 func TestJobRunWarningsAppendAndRead(t *testing.T) {
+	t.Parallel()
 	s := openTestStore(t)
 	ctx := context.Background()
 	job := createTestJob(t, s, "warnings")

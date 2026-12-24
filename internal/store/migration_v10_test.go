@@ -40,6 +40,7 @@ func buildV9Database(t *testing.T) (*sql.DB, string) {
 }
 
 func TestMigrationV10CreatesOwnerAPITokens(t *testing.T) {
+	t.Parallel()
 	raw, path := buildV9Database(t)
 	if err := raw.Close(); err != nil {
 		t.Fatalf("close v9 database error = %v", err)
@@ -76,6 +77,7 @@ func TestMigrationV10CreatesOwnerAPITokens(t *testing.T) {
 }
 
 func TestMigrationV10IsIdempotent(t *testing.T) {
+	t.Parallel()
 	raw, _ := buildV9Database(t)
 	defer raw.Close()
 	ctx := context.Background()

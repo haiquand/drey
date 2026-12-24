@@ -10,6 +10,7 @@ import (
 )
 
 func TestRepoLockerSerializesSameRepository(t *testing.T) {
+	t.Parallel()
 	locker := NewRepoLocker()
 	ctx := context.Background()
 
@@ -60,6 +61,7 @@ func TestRepoLockerSerializesSameRepository(t *testing.T) {
 }
 
 func TestRepoLockerDifferentRepositoriesDoNotBlock(t *testing.T) {
+	t.Parallel()
 	locker := NewRepoLocker()
 	releaseA, err := locker.Acquire(context.Background(), "repo-a")
 	if err != nil {
@@ -75,6 +77,7 @@ func TestRepoLockerDifferentRepositoriesDoNotBlock(t *testing.T) {
 }
 
 func TestRepoLockerContextCancellation(t *testing.T) {
+	t.Parallel()
 	locker := NewRepoLocker()
 	release, err := locker.Acquire(context.Background(), "repo-a")
 	if err != nil {
@@ -115,6 +118,7 @@ func TestRepoLockerContextCancellation(t *testing.T) {
 }
 
 func TestRepoLockerConcurrentSameRepository(t *testing.T) {
+	t.Parallel()
 	locker := NewRepoLocker()
 	var active int32
 	var maxActive int32

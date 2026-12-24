@@ -8,6 +8,7 @@ import (
 )
 
 func TestCheckBackupPathsAllValid(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	file := filepath.Join(dir, "file.txt")
 	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
@@ -26,6 +27,7 @@ func TestCheckBackupPathsAllValid(t *testing.T) {
 }
 
 func TestCheckBackupPathsPartialMissing(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	missing := filepath.Join(dir, "does-not-exist")
 	status := CheckBackupPaths([]string{dir, missing})
@@ -43,6 +45,7 @@ func TestCheckBackupPathsPartialMissing(t *testing.T) {
 }
 
 func TestCheckBackupPathsNoneValid(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	missingA := filepath.Join(dir, "a")
 	missingB := filepath.Join(dir, "b")

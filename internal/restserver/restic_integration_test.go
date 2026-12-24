@@ -23,6 +23,10 @@ import (
 // and unlock, plus the append-only restrictions (backup allowed, forget/prune
 // refused, unlock still allowed).
 func TestResticCLIIntegration(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping restic integration test in -short mode")
+	}
+	t.Parallel()
 	resticBin, err := exec.LookPath("restic")
 	if err != nil {
 		t.Skip("restic binary not found in PATH; skipping CLI integration test")

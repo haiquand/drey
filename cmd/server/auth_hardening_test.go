@@ -11,6 +11,7 @@ import (
 )
 
 func TestLoadConfigTrustedProxies(t *testing.T) {
+	t.Parallel()
 	cfg, err := loadConfig(nil, envMap(nil))
 	if err != nil {
 		t.Fatalf("loadConfig(default) error = %v", err)
@@ -41,6 +42,7 @@ func TestLoadConfigTrustedProxies(t *testing.T) {
 }
 
 func TestRunServerRejectsShortSetupToken(t *testing.T) {
+	t.Parallel()
 	const short = "short-token"
 	root := t.TempDir()
 	err := runServer(context.Background(), nil, envMap(map[string]string{

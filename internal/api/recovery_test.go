@@ -11,6 +11,7 @@ import (
 )
 
 func TestRecoverRunsMarksInterruptedWithoutRerunning(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	repository := env.createRepositoryViaStore("recovery", "/srv/restic/recovery", "p")
 	ctx := t.Context()
@@ -72,12 +73,14 @@ func TestRecoverRunsMarksInterruptedWithoutRerunning(t *testing.T) {
 }
 
 func TestRecoverRunsWithoutStore(t *testing.T) {
+	t.Parallel()
 	if _, err := RecoverRuns(t.Context(), nil, nil); err == nil {
 		t.Fatal("RecoverRuns(nil) error = nil, want error")
 	}
 }
 
 func TestRecoverRunsIsAvailableThroughStartupPath(t *testing.T) {
+	t.Parallel()
 	// The recovery helper is a plain function so cmd/server can call it before
 	// serving traffic; this guards against it being wired into a handler instead.
 	env := newTestEnv(t)
@@ -102,6 +105,7 @@ func TestRecoverRunsIsAvailableThroughStartupPath(t *testing.T) {
 }
 
 func TestRecoverRunsRefreshesBackupSummary(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ctx := t.Context()
 	repository := env.createRepositoryViaStore("recovery-summary", "/srv/restic/recovery-summary", "p")
@@ -142,6 +146,7 @@ func TestRecoverRunsRefreshesBackupSummary(t *testing.T) {
 }
 
 func TestRecoverRunsOlderInterruptedDoesNotClobberNewerSummary(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	ctx := t.Context()
 	repository := env.createRepositoryViaStore("recovery-newer", "/srv/restic/recovery-newer", "p")

@@ -59,6 +59,7 @@ func buildLegacyV11DBForV12ImplTest(t *testing.T) (*sql.DB, string) {
 }
 
 func TestWave1AImplMigrationV12AddsRepositoryAuthAndStatusColumns(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	raw, path := buildLegacyV11DBForV12ImplTest(t)
 	seed := []string{
@@ -136,7 +137,8 @@ func TestWave1AImplMigrationV12AddsRepositoryAuthAndStatusColumns(t *testing.T) 
 }
 
 func TestWave1AImplMigrationV12RejectsInvalidLastStatus(t *testing.T) {
-	s := openTestStore(t)
+	t.Parallel()
+	s := openFreshTestStore(t)
 	ctx := context.Background()
 	repo := createTestRepo(t, s, "status-check")
 	bad := "broken"
@@ -146,7 +148,8 @@ func TestWave1AImplMigrationV12RejectsInvalidLastStatus(t *testing.T) {
 }
 
 func TestWave1AImplRepositoryRestAuthSealedAndUpdateSemantics(t *testing.T) {
-	s := openTestStore(t)
+	t.Parallel()
+	s := openFreshTestStore(t)
 	ctx := context.Background()
 	const restPassword = "rest-basic-secret-value"
 	repo, err := s.CreateRepository(ctx, CreateRepositoryParams{
@@ -230,7 +233,8 @@ func TestWave1AImplRepositoryRestAuthSealedAndUpdateSemantics(t *testing.T) {
 }
 
 func TestWave1AImplRepositoryStatusCacheUpdate(t *testing.T) {
-	s := openTestStore(t)
+	t.Parallel()
+	s := openFreshTestStore(t)
 	ctx := context.Background()
 	repo := createTestRepo(t, s, "passive-status")
 	checkedAt := time.Date(2026, 7, 1, 2, 3, 4, 5, time.UTC)
@@ -271,7 +275,8 @@ func TestWave1AImplRepositoryStatusCacheUpdate(t *testing.T) {
 }
 
 func TestWave1AImplRepositoryDeleteConflictListsBackupNames(t *testing.T) {
-	s := openTestStore(t)
+	t.Parallel()
+	s := openFreshTestStore(t)
 	ctx := context.Background()
 	repo := createTestRepo(t, s, "delete-named")
 	createTestBackup(t, s, repo, "zeta-backup")

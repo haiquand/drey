@@ -13,6 +13,7 @@ import (
 )
 
 func TestDefaultListenAndEnvPrecedence(t *testing.T) {
+	t.Parallel()
 	if defaultListen != ":8000" {
 		t.Fatalf("defaultListen = %q, want :8000", defaultListen)
 	}
@@ -56,6 +57,7 @@ func TestDefaultListenAndEnvPrecedence(t *testing.T) {
 }
 
 func TestHealthcheckTargetResolution(t *testing.T) {
+	t.Parallel()
 	valid := []struct {
 		raw  string
 		want string
@@ -107,6 +109,7 @@ func TestHealthcheckTargetResolution(t *testing.T) {
 }
 
 func TestHealthcheckCommandSuccessAndDispatch(t *testing.T) {
+	t.Parallel()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/healthz" {
 			http.NotFound(w, r)
@@ -142,6 +145,7 @@ func TestHealthcheckCommandSuccessAndDispatch(t *testing.T) {
 }
 
 func TestHealthcheckAddressPrecedence(t *testing.T) {
+	t.Parallel()
 	okServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
@@ -169,6 +173,7 @@ func TestHealthcheckAddressPrecedence(t *testing.T) {
 }
 
 func TestHealthcheckFailureNon200TimeoutAndNoSecretLeak(t *testing.T) {
+	t.Parallel()
 	failServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusServiceUnavailable)
 		_, _ = w.Write([]byte("sensitive response body should not be logged"))

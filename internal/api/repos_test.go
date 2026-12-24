@@ -14,6 +14,7 @@ import (
 )
 
 func TestCreateRepositoryInit(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	rec := env.request(http.MethodPost, "/api/v1/repos", map[string]any{
 		"name":     "prod",
@@ -58,6 +59,7 @@ func TestCreateRepositoryInit(t *testing.T) {
 }
 
 func TestCreateRepositoryInitDirectorySafety(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	root := t.TempDir()
 
@@ -120,6 +122,7 @@ func TestCreateRepositoryInitDirectorySafety(t *testing.T) {
 }
 
 func TestValidateRepositoryPath(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	root := t.TempDir()
 
@@ -184,6 +187,7 @@ func TestValidateRepositoryPath(t *testing.T) {
 }
 
 func TestCreateRepositoryAttach(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	rec := env.request(http.MethodPost, "/api/v1/repos", map[string]any{
 		"name":       "adopted",
@@ -215,6 +219,7 @@ func TestCreateRepositoryAttach(t *testing.T) {
 }
 
 func TestCreateRepositoryValidation(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	env.createRepositoryViaStore("taken", "/srv/restic/taken", "p")
 
@@ -266,6 +271,7 @@ func TestCreateRepositoryValidation(t *testing.T) {
 }
 
 func TestCreateRepositoryResticFailureDoesNotPersist(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	const password = "restic-password-value"
 	env.restic.initErr = fmt.Errorf("restic init exited with status 1: Fatal: wrong password %s", password)
@@ -292,6 +298,7 @@ func TestCreateRepositoryResticFailureDoesNotPersist(t *testing.T) {
 }
 
 func TestRepositoryPasswordIsAlwaysMasked(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	const password = "never-return-this-password"
 	repository := env.createRepositoryViaStore("masked", "/srv/restic/masked", password)
@@ -325,6 +332,7 @@ func TestRepositoryPasswordIsAlwaysMasked(t *testing.T) {
 }
 
 func TestUpdateRepositoryInvalidatesOldAndNewNames(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	const oldPassword = "old-password"
 	repository := env.createRepositoryViaStore("old-name", "/srv/restic/old", oldPassword)
@@ -364,6 +372,7 @@ func TestUpdateRepositoryInvalidatesOldAndNewNames(t *testing.T) {
 }
 
 func TestUpdateRepositoryValidation(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	repository := env.createRepositoryViaStore("update", "/srv/restic/update", "password")
 
@@ -386,6 +395,7 @@ func TestUpdateRepositoryValidation(t *testing.T) {
 }
 
 func TestDeleteRepositoryInvalidatesCache(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	repository := env.createRepositoryViaStore("doomed", "/srv/restic/doomed", "password")
 	backup := env.createBackupViaStore("doomed-backup", repository)
@@ -422,6 +432,7 @@ func TestDeleteRepositoryInvalidatesCache(t *testing.T) {
 }
 
 func TestGetRepositoryNotFound(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	if rec := env.request(http.MethodGet, "/api/v1/repos/missing", nil); rec.Code != http.StatusNotFound {
 		t.Fatalf("status = %d, want 404", rec.Code)
@@ -429,6 +440,7 @@ func TestGetRepositoryNotFound(t *testing.T) {
 }
 
 func TestListRepositories(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	env.createRepositoryViaStore("zeta", "/srv/restic/zeta", "p")
 	env.createRepositoryViaStore("alpha", "/srv/restic/alpha", "p")
