@@ -1,6 +1,9 @@
 package core
 
-import "time"
+import (
+	"log/slog"
+	"time"
+)
 
 // Operation identifies a restic operation.
 type Operation string
@@ -266,4 +269,7 @@ type RunnerConfig struct {
 	Env      []string
 	EventBus *EventBus
 	Locker   *RepoLocker
+	// Logger receives DEBUG-level sanitized exec.start/exec.done traces when
+	// enabled. Nil disables command tracing.
+	Logger *slog.Logger
 }

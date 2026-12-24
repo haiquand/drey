@@ -12,6 +12,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"os"
 	"os/exec"
@@ -19,6 +20,8 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+
+	"github.com/haiquand/drey/internal/execobs"
 )
 
 // DefaultGitBinary is the git executable looked up on PATH.
@@ -84,13 +87,33 @@ type Puller struct {
 	// GitBin overrides the git executable. Empty defaults to "git".
 	GitBin string
 
-	mu    sync.Mutex
-	locks map[string]*sync.Mutex
+	logger *slog.Logger
+	mu     sync.Mutex
+	locks  map[string]*sync.Mutex
+}
+
+// PullerOption customises a Puller.
+type PullerOption func(*Puller)
+
+// WithLogger injects a logger used for DEBUG-level sanitized exec traces. A
+// nil logger disables command tracing.
+func WithLogger(logger *slog.Logger) PullerOption {
+	return func(p *Puller) {
+		if p != nil {
+			p.logger = logger
+		}
+	}
 }
 
 // NewPuller creates a Puller rooted at dataDir using the default git binary.
-func NewPuller(dataDir string) *Puller {
-	return &Puller{DataDir: dataDir, GitBin: DefaultGitBinary}
+func NewPuller(dataDir string, opts ...PullerOption) *Puller {
+	p := &Puller{DataDir: dataDir, GitBin: DefaultGitBinary}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(p)
+		}
+	}
+	return p
 }
 
 func (p *Puller) binary() string {
@@ -467,13 +490,16 @@ func (p *Puller) run(ctx context.Context, dir string, env []string, pat string, 
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
+	trace := execobs.Begin(ctx, p.logger, p.binary(), fullArgs, dir)
+	runErr := cmd.Run()
+	trace.Done(cmd, runErr)
+	if runErr != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return "", fmt.Errorf("%w: %w", ErrCommandFailed, ctxErr)
 		}
 		detail := sanitizeOutput(stderr.String(), pat)
 		if detail == "" {
-			detail = err.Error()
+			detail = runErr.Error()
 		}
 		return "", fmt.Errorf("%w: git %s: %s", ErrCommandFailed, gitSubcommand(args), detail)
 	}

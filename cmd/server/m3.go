@@ -142,9 +142,10 @@ func newM3DependenciesWithRuntimeConfig(st *store.Store, runner *core.Runner, bu
 			}
 		}),
 	}
+	engineOpts = append(engineOpts, gitopssync.WithLogger(logger))
 	var puller *git.Puller
 	if strings.TrimSpace(dataDir) != "" {
-		puller = git.NewPuller(dataDir)
+		puller = git.NewPuller(dataDir, git.WithLogger(logger))
 		engineOpts = append(engineOpts, gitopssync.WithPuller(puller), gitopssync.WithDataDir(dataDir))
 	}
 	syncEngine, err := gitopssync.New(st, engineOpts...)

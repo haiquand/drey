@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/url"
 	"os"
@@ -14,8 +15,37 @@ import (
 
 const (
 	defaultResticPath = "restic"
+	defaultLogLevel   = "info"
 	defaultHeartbeat  = 30 * time.Second
 )
+
+func parseLogLevel(value string) (slog.Level, error) {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "debug":
+		return slog.LevelDebug, nil
+	case "info":
+		return slog.LevelInfo, nil
+	case "warn", "warning":
+		return slog.LevelWarn, nil
+	case "error":
+		return slog.LevelError, nil
+	default:
+		return 0, fmt.Errorf("unknown log level %q (want debug, info, warn or error)", value)
+	}
+}
+
+func logLevelName(level slog.Level) string {
+	switch {
+	case level <= slog.LevelDebug:
+		return "debug"
+	case level < slog.LevelWarn:
+		return "info"
+	case level < slog.LevelError:
+		return "warn"
+	default:
+		return "error"
+	}
+}
 
 // config is the resolved drey-agent configuration. It holds secret material
 // (the agent token) in memory only; Format/String/GoString always redact it.
@@ -27,6 +57,7 @@ type config struct {
 	TokenFileWarning   string
 	ResticPath         string
 	InsecureSkipVerify bool
+	LogLevel           slog.Level
 	ShowVersion        bool
 }
 
@@ -35,7 +66,7 @@ func (c config) String() string {
 	if c.ServerURL != nil {
 		server = c.ServerURL.Redacted()
 	}
-	return fmt.Sprintf("config{server:%q restic:%q insecure_skip_verify:%t token:***}", server, c.ResticPath, c.InsecureSkipVerify)
+	return fmt.Sprintf("config{server:%q restic:%q insecure_skip_verify:%t log_level:%s token:***}", server, c.ResticPath, c.InsecureSkipVerify, logLevelName(c.LogLevel))
 }
 
 func (c config) GoString() string { return c.String() }
@@ -56,10 +87,15 @@ func loadConfig(args []string, getenv func(string) string) (config, error) {
 	}
 	cfg := config{
 		ResticPath: defaultResticPath,
+		LogLevel:   slog.LevelInfo,
 	}
 	serverRaw := strings.TrimSpace(getenv("DREY_SERVER_URL"))
 	token := strings.TrimSpace(getenv("DREY_AGENT_TOKEN"))
 	tokenFile := strings.TrimSpace(getenv("DREY_AGENT_TOKEN_FILE"))
+	logLevelRaw := strings.TrimSpace(getenv("DREY_LOG_LEVEL"))
+	if logLevelRaw == "" {
+		logLevelRaw = defaultLogLevel
+	}
 	if value := strings.TrimSpace(getenv("RESTIC_BIN")); value != "" {
 		cfg.ResticPath = value
 	}
@@ -71,6 +107,7 @@ func loadConfig(args []string, getenv func(string) string) (config, error) {
 	fs.StringVar(&tokenFile, "token-file", tokenFile, "path to a file containing the agent bearer token")
 	fs.StringVar(&cfg.ResticPath, "restic-bin", cfg.ResticPath, "restic binary to execute")
 	fs.BoolVar(&cfg.InsecureSkipVerify, "insecure-skip-verify", cfg.InsecureSkipVerify, "skip TLS certificate verification for wss://")
+	fs.StringVar(&logLevelRaw, "log-level", logLevelRaw, "log level (debug, info, warn, error)")
 	fs.BoolVar(&cfg.ShowVersion, "version", false, "print version and exit")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -81,6 +118,11 @@ func loadConfig(args []string, getenv func(string) string) (config, error) {
 	if fs.NArg() > 0 {
 		return config{}, fmt.Errorf("unexpected positional arguments: %d", fs.NArg())
 	}
+	level, err := parseLogLevel(logLevelRaw)
+	if err != nil {
+		return config{}, err
+	}
+	cfg.LogLevel = level
 
 	if cfg.ShowVersion {
 		return cfg, nil

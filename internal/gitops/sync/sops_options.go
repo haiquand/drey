@@ -16,6 +16,9 @@ import (
 // argv or logs and is registered with the redactor.
 func (e *Engine) sopsOptionsForPlan(ctx context.Context, red *redactor) (sops.Options, bool, error) {
 	opts := e.sopsOptions
+	if opts.Logger == nil {
+		opts.Logger = e.logger
+	}
 	opts.Env = append([]string(nil), opts.Env...)
 	hasKey := envEntryPresent(opts.Env, "SOPS_AGE_KEY") || envEntryPresent(opts.Env, "SOPS_AGE_KEY_FILE") ||
 		strings.TrimSpace(os.Getenv("SOPS_AGE_KEY")) != "" || strings.TrimSpace(os.Getenv("SOPS_AGE_KEY_FILE")) != ""

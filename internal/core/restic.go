@@ -10,12 +10,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/haiquand/drey/internal/execobs"
 )
 
 const (
@@ -40,6 +43,7 @@ type Runner struct {
 	env        []string
 	bus        *EventBus
 	locker     *RepoLocker
+	logger     *slog.Logger
 }
 
 // NewRunner creates a restic runner. A nil EventBus or Locker is replaced with
@@ -63,6 +67,7 @@ func NewRunner(cfg RunnerConfig) *Runner {
 		env:        append([]string(nil), cfg.Env...),
 		bus:        bus,
 		locker:     locker,
+		logger:     cfg.Logger,
 	}
 }
 
@@ -89,8 +94,8 @@ func (r *Runner) Init(ctx context.Context, repo Repository, opts InitOptions) (*
 		args = append(args, "--repository-version", opts.RepositoryVersion)
 	}
 
-	cmd := r.newCommand(ctx, repo, args)
-	stdout, stderr, waitErr := runCaptured(cmd)
+	cmd, trace := r.newCommand(ctx, repo, args)
+	stdout, stderr, waitErr := runCaptured(cmd, trace)
 	status, code, runErr := classifyCommandOutput(ctx, OperationInit, waitErr, stdout, stderr, secrets...)
 	runErr = sanitizeError(runErr, secrets...)
 
@@ -169,7 +174,7 @@ func (r *Runner) Backup(ctx context.Context, repo Repository, opts BackupOptions
 	args = append(args, "--")
 	args = append(args, opts.Paths...)
 
-	cmd := r.newCommand(ctx, repo, args)
+	cmd, trace := r.newCommand(ctx, repo, args)
 	result := &BackupResult{CommandResult: CommandResult{
 		RunID:     runID,
 		Operation: OperationBackup,
@@ -188,6 +193,7 @@ func (r *Runner) Backup(ctx context.Context, repo Repository, opts BackupOptions
 	cmd.Stderr = &stderr
 
 	if err := cmd.Start(); err != nil {
+		trace.Done(cmd, err)
 		status, code, runErr := classifyCommand(ctx, OperationBackup, err, "", secrets...)
 		result.Status = status
 		result.ExitCode = code
@@ -273,6 +279,7 @@ func (r *Runner) Backup(ctx context.Context, repo Repository, opts BackupOptions
 		stopCommandAndDrain(cmd, stdout)
 	}
 	waitErr := cmd.Wait()
+	trace.Done(cmd, waitErr)
 
 	status, code, runErr := classifyCommandOutput(ctx, OperationBackup, waitErr, diagnostics.String(), stderr.String(), secrets...)
 	result.Status = status
@@ -331,8 +338,8 @@ func (r *Runner) snapshots(ctx context.Context, repo Repository, opts SnapshotsO
 		args = append(args, "--latest", fmt.Sprintf("%d", opts.Latest))
 	}
 
-	cmd := r.newCommand(ctx, repo, args)
-	stdout, stderr, waitErr := runCaptured(cmd)
+	cmd, trace := r.newCommand(ctx, repo, args)
+	stdout, stderr, waitErr := runCaptured(cmd, trace)
 	status, code, runErr := classifyCommandOutput(ctx, op, waitErr, stdout, stderr, secrets...)
 
 	result := &SnapshotsResult{CommandResult: CommandResult{
@@ -383,9 +390,9 @@ func (r *Runner) KeyPasswd(ctx context.Context, repo Repository, opts KeyPasswdO
 
 	secrets := r.secretValues(repo)
 	secrets = append(secrets, opts.NewPassword)
-	cmd := r.newCommand(ctx, repo, []string{"key", "passwd"})
+	cmd, trace := r.newCommand(ctx, repo, []string{"key", "passwd"})
 	cmd.Stdin = strings.NewReader(opts.NewPassword + "\n")
-	stdout, stderr, waitErr := runCaptured(cmd)
+	stdout, stderr, waitErr := runCaptured(cmd, trace)
 	status, code, runErr := classifyCommandOutput(ctx, OperationKeyPasswd, waitErr, stdout, stderr, secrets...)
 	runErr = sanitizeError(runErr, secrets...)
 	result := &KeyPasswdResult{CommandResult: CommandResult{
@@ -436,8 +443,8 @@ func (r *Runner) Restore(ctx context.Context, repo Repository, opts RestoreOptio
 	args = appendFlagValues(args, "--exclude", opts.Excludes)
 	args = append(args, "--", opts.SnapshotID)
 
-	cmd := r.newCommand(ctx, repo, args)
-	stdout, stderr, waitErr := runCaptured(cmd)
+	cmd, trace := r.newCommand(ctx, repo, args)
+	stdout, stderr, waitErr := runCaptured(cmd, trace)
 	status, code, runErr := classifyCommandOutput(ctx, OperationRestore, waitErr, stdout, stderr, secrets...)
 
 	result := &RestoreResult{CommandResult: CommandResult{
@@ -483,8 +490,8 @@ func (r *Runner) Check(ctx context.Context, repo Repository, opts CheckOptions) 
 		args = append(args, "--read-data-subset", opts.ReadDataSubset)
 	}
 
-	cmd := r.newCommand(ctx, repo, args)
-	stdout, stderr, waitErr := runCaptured(cmd)
+	cmd, trace := r.newCommand(ctx, repo, args)
+	stdout, stderr, waitErr := runCaptured(cmd, trace)
 	status, code, runErr := classifyCommandOutput(ctx, OperationCheck, waitErr, stdout, stderr, secrets...)
 
 	result := &CheckResult{CommandResult: CommandResult{
@@ -564,8 +571,8 @@ func (r *Runner) Forget(ctx context.Context, target any, options ...ForgetOption
 		args = append(args, "--dry-run")
 	}
 
-	cmd := r.newCommand(ctx, repo, args)
-	stdout, stderr, waitErr := runCaptured(cmd)
+	cmd, trace := r.newCommand(ctx, repo, args)
+	stdout, stderr, waitErr := runCaptured(cmd, trace)
 	status, code, runErr := classifyCommandOutput(ctx, OperationForget, waitErr, stdout, stderr, secrets...)
 
 	result := &ForgetResult{CommandResult: CommandResult{
@@ -596,8 +603,8 @@ func (r *Runner) Unlock(ctx context.Context, repo Repository, opts UnlockOptions
 		args = append(args, "--remove-all")
 	}
 
-	cmd := r.newCommand(ctx, repo, args)
-	stdout, stderr, waitErr := runCaptured(cmd)
+	cmd, trace := r.newCommand(ctx, repo, args)
+	stdout, stderr, waitErr := runCaptured(cmd, trace)
 	status, code, runErr := classifyCommandOutput(ctx, OperationUnlock, waitErr, stdout, stderr, secrets...)
 
 	result := &UnlockResult{CommandResult: CommandResult{
@@ -679,7 +686,7 @@ func (r *Runner) publishEvent(ev Event, secrets ...string) {
 	}
 }
 
-func (r *Runner) newCommand(ctx context.Context, repo Repository, args []string) *exec.Cmd {
+func (r *Runner) newCommand(ctx context.Context, repo Repository, args []string) (*exec.Cmd, *execobs.Trace) {
 	full := make([]string, 0, len(r.prefixArgs)+len(args))
 	full = append(full, r.prefixArgs...)
 	full = append(full, args...)
@@ -691,7 +698,8 @@ func (r *Runner) newCommand(ctx context.Context, repo Repository, args []string)
 	extras = append(extras, r.env...)
 	extras = append(extras, repo.Env...)
 	cmd.Env = buildResticEnv(os.Environ(), extras, repo)
-	return cmd
+	trace := execobs.Begin(ctx, r.logger, r.resticPath, full, "")
+	return cmd, trace
 }
 
 func buildResticEnv(base, extras []string, repo Repository) []string {
@@ -732,11 +740,12 @@ func envKey(entry string) string {
 	return entry
 }
 
-func runCaptured(cmd *exec.Cmd) (string, string, error) {
+func runCaptured(cmd *exec.Cmd, trace *execobs.Trace) (string, string, error) {
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	err := cmd.Run()
+	trace.Done(cmd, err)
 	return stdout.String(), stderr.String(), err
 }
 

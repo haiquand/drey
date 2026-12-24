@@ -43,7 +43,9 @@ import (
 )
 
 const (
-	defaultListen = ":8080"
+	// defaultListen is the control-plane HTTP listen address. It can be
+	// overridden with --listen, DREY_LISTEN_ADDR (preferred) or DREY_LISTEN.
+	defaultListen = ":8000"
 	// defaultDataDir is the root for Drey-owned state. It can be overridden with
 	// DREY_DATA_DIR / --data-dir.
 	defaultDataDir = "/var/lib/drey"
@@ -113,7 +115,11 @@ func loadConfig(args []string, getenv func(string) string) (config, error) {
 	if dbPathEnv != "" {
 		cfg.dbPath = dbPathEnv
 	}
-	if value := strings.TrimSpace(getenv("DREY_LISTEN")); value != "" {
+	// Listen address precedence: --listen flag > DREY_LISTEN_ADDR >
+	// DREY_LISTEN (legacy compatibility) > :8000.
+	if value := strings.TrimSpace(getenv("DREY_LISTEN_ADDR")); value != "" {
+		cfg.listen = value
+	} else if value := strings.TrimSpace(getenv("DREY_LISTEN")); value != "" {
 		cfg.listen = value
 	}
 	if value := strings.TrimSpace(getenv("DREY_RESTIC_PATH")); value != "" {
@@ -408,6 +414,8 @@ func runWithIO(ctx context.Context, args []string, getenv func(string) string, s
 			return runFmtCommand(args[1:], stdin, stdout)
 		case "lint":
 			return runLintCommand(args[1:], stdin, stdout)
+		case "healthcheck":
+			return runHealthcheckCommand(ctx, args[1:], getenv)
 		}
 	}
 	return runServer(ctx, args, getenv, nil)
@@ -465,7 +473,7 @@ func runServer(ctx context.Context, args []string, getenv func(string) string, o
 	bus := core.NewEventBus()
 	defer bus.Close()
 	locker := core.NewRepoLocker()
-	runner := core.NewRunner(core.RunnerConfig{ResticPath: cfg.resticPath, EventBus: bus, Locker: locker})
+	runner := core.NewRunner(core.RunnerConfig{ResticPath: cfg.resticPath, EventBus: bus, Locker: locker, Logger: logger})
 
 	adapter := restserver.NewStoreAdapter(st, restserver.WithStoreAdapterLogger(logger))
 	// Run-scoped ephemeral tokens are issued in memory and are kept available

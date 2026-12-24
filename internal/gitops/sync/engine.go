@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	stdsync "sync"
 	"time"
@@ -47,6 +48,7 @@ type Engine struct {
 	dataDir              string
 	allowInitNonEmptyDir bool
 	sopsOptions          sops.Options
+	logger               *slog.Logger
 	repoInitializer      RepoInitFunc
 	repoVerifier         RepoVerifyFunc
 	onRepoChanged        RepoChangedFunc
@@ -87,6 +89,12 @@ func WithAllowInitNonEmptyDir(allow bool) Option {
 // WithSopsOptions configures sops execution and environment lookup.
 func WithSopsOptions(opts sops.Options) Option {
 	return func(e *Engine) { e.sopsOptions = opts }
+}
+
+// WithLogger injects a logger used for DEBUG-level sanitized external exec
+// traces in the default git puller and sops decryption. Nil disables tracing.
+func WithLogger(logger *slog.Logger) Option {
+	return func(e *Engine) { e.logger = logger }
 }
 
 // WithRepoInitializer configures restic init for newly initialized local or
@@ -141,7 +149,7 @@ func NewEngine(st *store.Store, opts ...Option) (*Engine, error) {
 		}
 	}
 	if engine.puller == nil && strings.TrimSpace(engine.dataDir) != "" {
-		engine.puller = git.NewPuller(engine.dataDir)
+		engine.puller = git.NewPuller(engine.dataDir, git.WithLogger(engine.logger))
 	}
 	engine.lifecycleCtx, engine.lifecycleCancel = context.WithCancel(context.Background())
 	return engine, nil
