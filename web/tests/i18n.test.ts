@@ -32,6 +32,18 @@ describe('i18n dictionaries', () => {
 		expect(translate('zh-CN', 'activity.audit.trigger.poll')).toBe('轮询');
 		expect(translate('en', 'activity.audit.trigger.system')).toBe('System');
 		expect(translate('zh-CN', 'activity.audit.trigger.system')).toBe('系统');
+		expect(translate('en', 'overview.banner.failed.titleOne', { n: 1 })).toBe(
+			'1 backup failed recently'
+		);
+		expect(translate('en', 'overview.banner.failed.titleMany', { n: 2 })).toBe(
+			'2 backups failed recently'
+		);
+		expect(translate('zh-CN', 'overview.banner.failed.titleOne', { n: 1 })).toBe(
+			'最近有 1 个备份失败'
+		);
+		expect(translate('zh-CN', 'overview.banner.failed.titleMany', { n: 2 })).toBe(
+			'最近有 2 个备份失败'
+		);
 	});
 
 	it('interpolates named parameters and keeps unknown placeholders untouched', () => {

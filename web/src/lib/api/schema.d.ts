@@ -1431,6 +1431,8 @@ export interface components {
         };
         AgentBoundSourceResponse: {
             id: string;
+            /** @description Best-effort local existence check (os.Stat) for source paths; remote Agent paths may legitimately not exist on the server host, so treat this as an advisory hint only. */
+            missing_paths?: string[] | null;
             name: string;
             /** Format: int64 */
             path_count: number;
@@ -3489,7 +3491,7 @@ export interface operations {
             query?: {
                 /** @description Filter by exact resource type (legacy single-type form) */
                 resource_type?: string;
-                /** @description Comma-separated resource types matched with OR semantics (combined with resource_type when both are set) */
+                /** @description Comma-separated resource types matched with OR semantics (combined with resource_type when both are set). Up to 32 entries, each at most 64 characters; exceeding either limit returns 400. */
                 resource_types?: string;
                 /** @description Filter by resource id */
                 resource_id?: string;

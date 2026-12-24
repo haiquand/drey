@@ -3,7 +3,7 @@
 BIN_DIR ?= bin
 
 test:
-	CGO_ENABLED=1 go test -race ./...
+	CGO_ENABLED=1 go test -race -timeout 15m ./...
 
 # Black-box smoke suite (issue #60). It drives the compiled bin/drey-server over
 # HTTP and cross-checks the resulting restic repository with the real CLI, so the

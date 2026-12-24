@@ -13,9 +13,10 @@ type m65AgentDetail struct {
 	ID           string `json:"id"`
 	Name         string `json:"name"`
 	BoundSources []struct {
-		ID        string `json:"id"`
-		Name      string `json:"name"`
-		PathCount int    `json:"path_count"`
+		ID           string   `json:"id"`
+		Name         string   `json:"name"`
+		PathCount    int      `json:"path_count"`
+		MissingPaths []string `json:"missing_paths"`
 	} `json:"bound_sources"`
 	BoundBackups []struct {
 		ID         string `json:"id"`
@@ -107,6 +108,10 @@ func TestM65Wave1ASmoke(t *testing.T) {
 		detail.BoundSources[0].Name != "m65-wave1a-source" || detail.BoundSources[0].PathCount != 3 {
 		t.Fatalf("agent bound_sources = %+v", detail.BoundSources)
 	}
+	if len(detail.BoundSources[0].MissingPaths) != 3 ||
+		detail.BoundSources[0].MissingPaths[0] != "/remote/a" {
+		t.Fatalf("agent bound_sources missing_paths = %+v, want all 3 remote paths", detail.BoundSources[0].MissingPaths)
+	}
 	if len(detail.BoundBackups) != 1 || detail.BoundBackups[0].ID != backupRecord.ID ||
 		detail.BoundBackups[0].Name != "m65-wave1a-backup" || detail.BoundBackups[0].LastStatus == "" {
 		t.Fatalf("agent bound_backups = %+v", detail.BoundBackups)
@@ -192,4 +197,16 @@ func TestM65Wave1ASmoke(t *testing.T) {
 	if !strings.Contains(string(badAudit.Body), "offset") {
 		t.Fatalf("invalid offset body = %s", truncateBody(badAudit.Body))
 	}
+	tooManyTypes := make([]string, 33)
+	for i := range tooManyTypes {
+		tooManyTypes[i] = "type"
+	}
+	tooManyURL := "/api/v1/audits?resource_types=" + url.QueryEscape(strings.Join(tooManyTypes, ","))
+	tooManyAudit := server.api(t, http.MethodGet, tooManyURL, nil)
+	requireStatus(t, tooManyAudit, http.StatusBadRequest)
+	requireBodyContains(t, tooManyAudit, "resource_types")
+	longTypeURL := "/api/v1/audits?resource_types=" + url.QueryEscape(strings.Repeat("a", 65))
+	longTypeAudit := server.api(t, http.MethodGet, longTypeURL, nil)
+	requireStatus(t, longTypeAudit, http.StatusBadRequest)
+	requireBodyContains(t, longTypeAudit, "resource_types")
 }

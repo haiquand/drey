@@ -6,8 +6,22 @@
  */
 
 export type OverlapPolicy = 'skip' | 'queue';
-export type BackupRunStatus = 'running' | 'success' | 'failed';
-export type BackupDisplayStatus = 'success' | 'failed' | 'running' | 'paused' | 'idle';
+export type BackupRunStatus =
+	| 'running'
+	| 'success'
+	| 'warning'
+	| 'failed'
+	| 'canceled'
+	| 'interrupted';
+export type BackupDisplayStatus =
+	| 'success'
+	| 'warning'
+	| 'failed'
+	| 'canceled'
+	| 'interrupted'
+	| 'running'
+	| 'paused'
+	| 'idle';
 
 export interface RetentionPolicy {
 	keep_last?: number;

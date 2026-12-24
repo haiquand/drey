@@ -213,7 +213,7 @@ steps:
 
 		await page.goto(`${server.baseURL}/`);
 		await expect(page.getByRole('heading', { name: 'Overview', level: 1 })).toBeVisible();
-		await expect(main.getByText('1 backups failed recently', { exact: true })).toBeVisible({
+		await expect(main.getByText('1 backup failed recently', { exact: true })).toBeVisible({
 			timeout: 15_000
 		});
 		await expect(main.getByText('Global scheduling paused', { exact: true })).toBeVisible();

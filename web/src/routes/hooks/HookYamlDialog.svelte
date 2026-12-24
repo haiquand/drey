@@ -9,25 +9,24 @@
 	import { Textarea } from '$lib/components/ui/textarea';
 	import { semanticAlertClass } from '$lib/semantic-alert';
 	import { createLatestRequestGuard } from '$lib/async/latest-request';
-	import { createEntityYamlApi } from '$lib/yaml/client';
+	import { createHookYamlApi } from '$lib/yaml/client';
 	import {
-		ENTITY_YAML_KINDS,
+		HOOK_YAML_META,
 		applyDeclarativeYaml,
 		bundleYamlTemplate,
 		confirmationsSatisfied,
 		describeApply,
 		describeError,
 		describePlan,
-		entityYamlTemplate,
-		formatEntityYaml,
-		importEntityYamlDocument,
+		formatHookYaml,
+		hookSecretNotice,
+		hookYamlTemplate,
+		importHookYamlDocument,
 		planDeclarativeYaml,
 		planRequiresConfirmation,
 		requiredRepoNamesFromPlan,
-		secretOmissionNotice,
-		updateEntityYamlDocument,
-		type EntityYamlApi,
-		type EntityYamlKind,
+		updateHookYamlDocument,
+		type HookYamlApi,
 		type ImportScope,
 		type NonEmptyDirectoryWarning,
 		type YamlDialogMode,
@@ -37,27 +36,25 @@
 	interface Props {
 		open?: boolean;
 		mode: YamlDialogMode;
-		kind: EntityYamlKind;
 		entityId?: string | null;
 		entityName?: string | null;
-		api?: EntityYamlApi;
+		api?: HookYamlApi;
 		onSaved?: () => Promise<void> | void;
 	}
 
 	let {
 		open = $bindable(false),
 		mode,
-		kind,
 		entityId = null,
 		entityName = null,
 		api: injectedApi,
 		onSaved
 	}: Props = $props();
 
-	const defaultApi = createEntityYamlApi();
+	const defaultApi = createHookYamlApi();
 	const yamlApi = $derived(injectedApi ?? defaultApi);
-	const meta = $derived(ENTITY_YAML_KINDS[kind]);
-	const secretNotice = $derived(secretOmissionNotice(kind));
+	const meta = HOOK_YAML_META;
+	const secretNotice = hookSecretNotice();
 
 	const loadGuard = createLatestRequestGuard();
 	const formatGuard = createLatestRequestGuard();
@@ -106,7 +103,6 @@
 	$effect(() => {
 		const isOpen = open;
 		const requestedMode = mode;
-		const currentKind = kind;
 		const targetId = entityId ?? '';
 		if (!isOpen) {
 			untrack(() => {
@@ -131,7 +127,7 @@
 			});
 			return;
 		}
-		const key = `${requestedMode}:${currentKind}:${targetId}:${entityName ?? ''}`;
+		const key = `${requestedMode}:${targetId}:${entityName ?? ''}`;
 		if (key === untrack(() => lastKey)) return;
 		lastKey = key;
 		untrack(() => {
@@ -142,7 +138,7 @@
 
 	function prepareMode(next: YamlDialogMode): void {
 		activeMode = next;
-		documentKey = `${next}:${kind}:${entityId ?? ''}:${entityName ?? ''}`;
+		documentKey = `${next}:${entityId ?? ''}:${entityName ?? ''}`;
 		localError = null;
 		formatNotice = null;
 		successNotice = null;
@@ -160,7 +156,7 @@
 			loading = false;
 			yaml = '';
 			if (entityId) {
-				void loadDocument(kind, entityId, documentKey);
+				void loadDocument(entityId, documentKey);
 			} else {
 				localError =
 					next === 'edit'
@@ -170,7 +166,7 @@
 		} else {
 			loading = false;
 			importScope = 'entity';
-			yaml = entityYamlTemplate(kind);
+			yaml = hookYamlTemplate();
 		}
 	}
 
@@ -187,17 +183,13 @@
 		}
 	}
 
-	async function loadDocument(
-		currentKind: EntityYamlKind,
-		id: string,
-		requestKey: string
-	): Promise<void> {
+	async function loadDocument(id: string, requestKey: string): Promise<void> {
 		loading = true;
 		localError = null;
 		yaml = '';
 		const { token } = loadGuard.next();
 		try {
-			const loaded = await yamlApi.getEntityYaml(currentKind, id);
+			const loaded = await yamlApi.getHookYaml(id);
 			if (!open || !loadGuard.isLatest(token) || documentKey !== requestKey) return;
 			yaml = loaded;
 		} catch (error) {
@@ -227,7 +219,7 @@
 
 	function handleScopeChange(): void {
 		if (busy) return;
-		yaml = importScope === 'bundle' ? bundleYamlTemplate() : entityYamlTemplate(kind);
+		yaml = importScope === 'bundle' ? bundleYamlTemplate() : hookYamlTemplate();
 		localError = null;
 		formatNotice = null;
 		successNotice = null;
@@ -259,7 +251,7 @@
 		yaml =
 			activeMode === 'import' && importScope === 'bundle'
 				? bundleYamlTemplate()
-				: entityYamlTemplate(kind);
+				: hookYamlTemplate();
 		localError = null;
 		formatNotice = null;
 		successNotice = null;
@@ -297,7 +289,7 @@
 		formatNotice = null;
 		const { token } = formatGuard.next();
 		try {
-			const formatted = await formatEntityYaml(yamlApi, submitted);
+			const formatted = await formatHookYaml(yamlApi, submitted);
 			if (!formatGuard.isLatest(token) || !open || yaml !== submitted) return;
 			yaml = formatted;
 			formatNotice = 'YAML is valid and formatted.';
@@ -418,9 +410,9 @@
 		try {
 			const result =
 				activeMode === 'edit' && entityId
-					? await updateEntityYamlDocument(yamlApi, kind, entityId, submitted, confirmName)
+					? await updateHookYamlDocument(yamlApi, entityId, submitted, confirmName)
 					: activeMode === 'import'
-						? await importEntityYamlDocument(yamlApi, kind, submitted, confirmName)
+						? await importHookYamlDocument(yamlApi, submitted, confirmName)
 						: ({ ok: true } as const);
 			if (!result.ok) {
 				if (!saveGuard.isLatest(token) || !open) return;
@@ -541,7 +533,7 @@
 							class="min-h-[20rem] font-mono text-xs leading-relaxed"
 							placeholder={activeMode === 'import' && importScope === 'bundle'
 								? bundleYamlTemplate()
-								: entityYamlTemplate(kind)}
+								: hookYamlTemplate()}
 							bind:value={yaml}
 							oninput={handleYamlInput}
 							spellcheck={false}

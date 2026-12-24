@@ -33,7 +33,11 @@ import HistoryIcon from '@lucide/svelte/icons/history';
 import { hasMissingPathWarning } from '$lib/runs/flow';
 	import { formatScheduleShort } from '$lib/backups/v3/cron';
 	import { retentionShortSummary } from '$lib/backups/v3/form';
-	import { isPausedForSchedule, resolveBackupDisplayStatus } from '$lib/backups/v3/status';
+	import {
+		isPausedForSchedule,
+		resolveBackupDisplayStatus,
+		runDisplayStatus
+	} from '$lib/backups/v3/status';
 	import BackupStatusBadge from '$lib/components/backups/BackupStatusBadge.svelte';
 	import GitOpsBadge from '$lib/components/backups/GitOpsBadge.svelte';
 	import DeleteBackupConfirm from '$lib/components/backups/DeleteBackupConfirm.svelte';
@@ -70,11 +74,7 @@ import { hasMissingPathWarning } from '$lib/runs/flow';
 	const historical = $derived(selection.historical);
 	const displayStatus = $derived.by<BackupRecord['status']>(() => {
 		if (!backup) return 'idle';
-		if (historical && selectedRun) {
-			if (selectedRun.status === 'running') return 'running';
-			if (selectedRun.status === 'failed') return 'failed';
-			return 'success';
-		}
+		if (historical && selectedRun) return runDisplayStatus(selectedRun.status);
 		return effectiveStatus(backup);
 	});
 	const gitops = $derived(backup ? isGitOpsManaged(backup.managed_by) : false);

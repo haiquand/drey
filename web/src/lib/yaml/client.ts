@@ -1,11 +1,6 @@
 import { api } from '$lib/api/client';
 import type { components } from '$lib/api/schema';
-import type {
-	EntityYamlApi,
-	EntityYamlKind,
-	YamlApplyResponse,
-	YamlPlanResponse
-} from './flow';
+import type { HookYamlApi, YamlApplyResponse, YamlPlanResponse } from './flow';
 
 type ErrorModel = components['schemas']['ErrorModel'];
 
@@ -38,89 +33,30 @@ function confirmationBody(confirmRepoName?: string): { confirm_repo_name?: strin
 	return trimmed ? { confirm_repo_name: trimmed } : {};
 }
 
-/** Typed OpenAPI adapter for declarative entity and bundle YAML endpoints. */
-export function createEntityYamlApi(): EntityYamlApi {
+/** Typed OpenAPI adapter for hook YAML and bundle plan/apply endpoints. */
+export function createHookYamlApi(): HookYamlApi {
 	return {
-		async getEntityYaml(kind: EntityYamlKind, id: string): Promise<string> {
-			switch (kind) {
-				case 'repos': {
-					const data = unwrap(
-						await api.GET('/api/v1/repos/{id}/yaml', { params: { path: { id } } })
-					);
-					return data.yaml;
-				}
-				case 'sources': {
-					const data = unwrap(
-						await api.GET('/api/v1/sources/{id}/yaml', { params: { path: { id } } })
-					);
-					return data.yaml;
-				}
-				case 'backups': {
-					const data = unwrap(
-						await api.GET('/api/v1/backups/{id}/yaml', { params: { path: { id } } })
-					);
-					return data.yaml;
-				}
-				case 'hooks': {
-					const data = unwrap(
-						await api.GET('/api/v1/hooks/{id}/yaml', { params: { path: { id } } })
-					);
-					return data.yaml;
-				}
-			}
+		async getHookYaml(id: string): Promise<string> {
+			const data = unwrap(
+				await api.GET('/api/v1/hooks/{id}/yaml', { params: { path: { id } } })
+			);
+			return data.yaml;
 		},
 
-		async importEntityYaml(
-			kind: EntityYamlKind,
-			yaml: string,
-			confirmRepoName?: string
-		): Promise<void> {
+		async importHookYaml(yaml: string, confirmRepoName?: string): Promise<void> {
 			const body = { yaml, ...confirmationBody(confirmRepoName) };
-			switch (kind) {
-				case 'repos':
-					ensureOk(await api.POST('/api/v1/repos/yaml', { body }));
-					return;
-				case 'sources':
-					ensureOk(await api.POST('/api/v1/sources/yaml', { body }));
-					return;
-				case 'backups':
-					ensureOk(await api.POST('/api/v1/backups/yaml', { body }));
-					return;
-				case 'hooks':
-					ensureOk(await api.POST('/api/v1/hooks/yaml', { body }));
-					return;
-			}
+			ensureOk(await api.POST('/api/v1/hooks/yaml', { body }));
 		},
 
-		async updateEntityYaml(
-			kind: EntityYamlKind,
+		async updateHookYaml(
 			id: string,
 			yaml: string,
 			confirmRepoName?: string
 		): Promise<void> {
 			const body = { yaml, ...confirmationBody(confirmRepoName) };
-			switch (kind) {
-				case 'repos':
-					ensureOk(
-						await api.PUT('/api/v1/repos/{id}/yaml', { params: { path: { id } }, body })
-					);
-					return;
-				case 'sources':
-					ensureOk(
-						await api.PUT('/api/v1/sources/{id}/yaml', { params: { path: { id } }, body })
-					);
-					return;
-				case 'backups':
-					ensureOk(
-						await api.PUT('/api/v1/backups/{id}/yaml', { params: { path: { id } }, body })
-					);
-					return;
-				case 'hooks':
-					ensureOk(
-						await api.PUT('/api/v1/hooks/{id}/yaml', { params: { path: { id } }, body })
-					);
-					return;
-			}
+			ensureOk(
+				await api.PUT('/api/v1/hooks/{id}/yaml', { params: { path: { id } }, body })
+			);
 		},
 
 		async formatYaml(yaml: string): Promise<string> {
