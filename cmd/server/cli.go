@@ -10,10 +10,10 @@ import (
 	"github.com/haiquand/drey/internal/core/declarative"
 )
 
-const cliUsage = "usage: drey-server <serve|fmt|lint>"
+const cliUsage = "usage: drey-server <serve|fmt|lint|healthcheck>"
 
 func isCLISubcommand(name string) bool {
-	return name == "fmt" || name == "lint"
+	return name == "fmt" || name == "lint" || name == "healthcheck"
 }
 
 // runFmtCommand implements `drey-server fmt [-w] <file|->`.

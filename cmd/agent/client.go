@@ -123,6 +123,7 @@ func newAgentClient(cfg config, logger *slog.Logger, opts agentOptions) *agentCl
 		ResticPath: cfg.ResticPath,
 		Env:        resticScrubEnv(),
 		EventBus:   bus,
+		Logger:     logger,
 	})
 	return &agentClient{
 		cfg:    cfg,
