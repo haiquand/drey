@@ -196,21 +196,37 @@ export class PreferencesStore {
 	loaded = $state(false);
 	loading = $state(false);
 	saving = $state(false);
-	private seq = 0;
 	private generation = 0;
 	private activeLoad: Promise<void> | null = null;
+	private saveActive = false;
+	private saveEpoch = 0;
+	private activeWaiters: Array<(result: PreferencesUpdateResult) => void> = [];
+	private queuedWaiters: Array<(result: PreferencesUpdateResult) => void> = [];
+	private queuedSave = false;
+	private lastPersistedPrefs: PreferencesDocument | null = null;
 
 	/** Clear the account mirror/state without touching explicit auth-page toggles. */
 	resetUnauthenticated(): void {
 		this.generation += 1;
 		this.activeLoad = null;
+		this.invalidateSaves();
 		clearStoredPreferences();
 		this.prefs = defaultPreferences();
 		this.serverTimezone = '';
 		this.loaded = false;
 		this.loading = false;
+	}
+
+	private invalidateSaves(): void {
+		this.saveEpoch += 1;
+		this.saveActive = false;
+		this.queuedSave = false;
+		const waiters = [...this.activeWaiters, ...this.queuedWaiters];
+		this.activeWaiters = [];
+		this.queuedWaiters = [];
+		this.lastPersistedPrefs = null;
 		this.saving = false;
-		this.seq += 1;
+		this.resolveWaiters(waiters, { ok: false, error: 'Preferences were reset.' });
 	}
 
 	/** Clear account preferences and return to browser/system auth defaults. */
@@ -270,6 +286,7 @@ export class PreferencesStore {
 				if (token !== this.generation) return;
 				if (prefsResult.status === 'fulfilled') {
 					this.prefs = normalizePreferences(prefsResult.value);
+					this.lastPersistedPrefs = { ...this.prefs };
 					this.persist();
 					this.apply();
 					this.loaded = true;
@@ -297,6 +314,7 @@ export class PreferencesStore {
 			const document = normalizePreferences(await api.getPreferences());
 			if (token !== this.generation) return;
 			this.prefs = document;
+			this.lastPersistedPrefs = { ...this.prefs };
 			this.persist();
 			this.apply();
 			this.loaded = true;
@@ -319,31 +337,81 @@ export class PreferencesStore {
 	}
 
 	async update(api: PreferencesApi, patch: PreferencesRequest): Promise<PreferencesUpdateResult> {
-		const previous = { ...this.prefs };
+		if (!this.saveActive && !this.lastPersistedPrefs) {
+			this.lastPersistedPrefs = { ...this.prefs };
+		}
 		const optimistic = normalizePreferences({ ...this.prefs, ...patch });
-		const seq = ++this.seq;
 		this.prefs = optimistic;
 		this.persist();
 		this.apply();
 		this.saving = true;
-		try {
-			const saved = normalizePreferences(await api.updatePreferences(optimistic));
-			if (seq === this.seq) {
-				this.prefs = saved;
-				this.persist();
-				this.apply();
+
+		const result = new Promise<PreferencesUpdateResult>((resolve) => {
+			if (this.saveActive) {
+				this.queuedWaiters.push(resolve);
+				this.queuedSave = true;
+			} else {
+				this.activeWaiters.push(resolve);
 			}
-			return { ok: true };
-		} catch (error) {
-			if (seq === this.seq) {
-				this.prefs = previous;
-				this.persist();
-				this.apply();
-			}
-			return { ok: false, error: failureMessage(error) };
-		} finally {
-			if (seq === this.seq) this.saving = false;
+		});
+
+		if (!this.saveActive) {
+			this.saveActive = true;
+			const epoch = this.saveEpoch;
+			void this.runSaveLoop(api, epoch);
 		}
+		return result;
+	}
+
+	private async runSaveLoop(api: PreferencesApi, epoch: number): Promise<void> {
+		while (epoch === this.saveEpoch) {
+			const waiters = this.activeWaiters;
+			const submitted = { ...this.prefs };
+			const baseline = this.lastPersistedPrefs ? { ...this.lastPersistedPrefs } : submitted;
+			try {
+				const saved = normalizePreferences(await api.updatePreferences(submitted));
+				if (epoch !== this.saveEpoch) return;
+				this.lastPersistedPrefs = { ...saved };
+				if (!this.queuedSave) {
+					this.prefs = { ...saved };
+					this.persist();
+					this.apply();
+					this.activeWaiters = [];
+					this.saveActive = false;
+					this.saving = false;
+					this.resolveWaiters(waiters, { ok: true });
+					return;
+				}
+				this.activeWaiters = this.queuedWaiters;
+				this.queuedWaiters = [];
+				this.queuedSave = false;
+				this.resolveWaiters(waiters, { ok: true });
+			} catch (error) {
+				if (epoch !== this.saveEpoch) return;
+				const failedWaiters = [...waiters, ...this.queuedWaiters];
+				this.activeWaiters = [];
+				this.queuedWaiters = [];
+				this.queuedSave = false;
+				this.lastPersistedPrefs = { ...baseline };
+				this.prefs = { ...baseline };
+				this.persist();
+				this.apply();
+				this.saveActive = false;
+				this.saving = false;
+				this.resolveWaiters(failedWaiters, {
+					ok: false,
+					error: failureMessage(error)
+				});
+				return;
+			}
+		}
+	}
+
+	private resolveWaiters(
+		waiters: Array<(result: PreferencesUpdateResult) => void>,
+		result: PreferencesUpdateResult
+	): void {
+		for (const resolve of waiters) resolve(result);
 	}
 
 	setServerTimezone(timezone: string): void {

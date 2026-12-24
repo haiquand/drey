@@ -159,6 +159,48 @@ func TestJobRunTerminalStatusCannotBeReopened(t *testing.T) {
 	}
 }
 
+func TestUpdateJobRunStatusUnlessTerminalIsIdempotentForFinishedRuns(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	job := createTestJob(t, s, "status-conditional")
+	run := createTestJobRun(t, s, job, nil, JobTriggerManual)
+
+	waiting := JobRunWaitingApproval
+	waitingMsg := "waiting for approval"
+	if _, err := s.UpdateJobRun(ctx, run.ID, UpdateJobRunParams{
+		Status: &waiting, ErrorMsg: &waitingMsg,
+	}); err != nil {
+		t.Fatalf("UpdateJobRun(waiting) error = %v", err)
+	}
+	running := JobRunRunning
+	empty := ""
+	updated, applied, err := s.UpdateJobRunStatusUnlessTerminal(ctx, run.ID, running, &empty)
+	if err != nil || !applied {
+		t.Fatalf("UpdateJobRunStatusUnlessTerminal(waiting->running) = (%+v, %v, %v)", updated, applied, err)
+	}
+	if updated.Status != JobRunRunning || updated.ErrorMsg != "" || updated.FinishedAt != nil {
+		t.Fatalf("updated active run = %+v", updated)
+	}
+
+	finished, err := s.FinishJobRun(ctx, run.ID, FinishJobRunParams{
+		Status: JobRunCompleted, ErrorMsg: "done",
+	})
+	if err != nil {
+		t.Fatalf("FinishJobRun() error = %v", err)
+	}
+	late, applied, err := s.UpdateJobRunStatusUnlessTerminal(ctx, run.ID, JobRunRunning, &empty)
+	if err != nil {
+		t.Fatalf("late UpdateJobRunStatusUnlessTerminal() error = %v", err)
+	}
+	if applied {
+		t.Fatal("late update applied to terminal run")
+	}
+	if late.Status != JobRunCompleted || late.ErrorMsg != "done" ||
+		late.FinishedAt == nil || !late.FinishedAt.Equal(*finished.FinishedAt) {
+		t.Fatalf("terminal run mutated by late update: %+v, want %+v", late, finished)
+	}
+}
+
 func TestJobStepTerminalStatusCannotBeReopened(t *testing.T) {
 	s := openTestStore(t)
 	ctx := context.Background()

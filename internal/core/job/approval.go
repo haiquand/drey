@@ -68,30 +68,97 @@ type approvalEntry struct {
 	request  ApprovalRequest
 	done     chan struct{}
 	mu       sync.Mutex
+	claimed  bool
 	resolved bool
 	outcome  ApprovalOutcome
+	changed  chan struct{}
 }
 
 func newApprovalEntry(request ApprovalRequest) *approvalEntry {
-	return &approvalEntry{request: request, done: make(chan struct{})}
+	return &approvalEntry{
+		request: request,
+		done:    make(chan struct{}),
+		changed: make(chan struct{}),
+	}
 }
 
-func (e *approvalEntry) resolve(outcome ApprovalOutcome) bool {
+func (e *approvalEntry) notifyLocked() {
+	close(e.changed)
+	e.changed = make(chan struct{})
+}
+
+// claim reserves the single terminal decision for this gate. The gate remains
+// pending and the waiter is NOT released until finalize is called, so callers
+// can persist the outcome first without letting the job engine race ahead.
+func (e *approvalEntry) claim(outcome ApprovalOutcome) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.claimed || e.resolved {
+		return false
+	}
+	e.claimed = true
+	e.outcome = outcome
+	e.notifyLocked()
+	return true
+}
+
+// releaseClaim drops a claim whose durable persistence failed so the gate can
+// stay pending and another decision (or retry) can proceed.
+func (e *approvalEntry) releaseClaim() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.resolved {
-		return false
+		return
 	}
-	e.outcome = outcome
+	e.claimed = false
+	e.outcome = ApprovalOutcome{}
+	e.notifyLocked()
+}
+
+// finalize closes the waiter channel exactly once after the decision has been
+// persisted (or after local timeout/cancel best-effort persistence).
+func (e *approvalEntry) finalize() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.resolved {
+		return
+	}
 	e.resolved = true
 	close(e.done)
-	return true
+	e.notifyLocked()
+}
+
+func (e *approvalEntry) shouldPublishWaiting() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return !e.claimed && !e.resolved
 }
 
 func (e *approvalEntry) result() ApprovalOutcome {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.outcome
+}
+
+// waitResolvedOrReleased blocks while another caller holds a claim. It returns
+// the resolved outcome when finalized, or ok=false if the claim was released
+// after a persistence failure so the caller may try again.
+func (e *approvalEntry) waitResolvedOrReleased() (ApprovalOutcome, bool) {
+	for {
+		e.mu.Lock()
+		if e.resolved {
+			outcome := e.outcome
+			e.mu.Unlock()
+			return outcome, true
+		}
+		if !e.claimed {
+			e.mu.Unlock()
+			return ApprovalOutcome{}, false
+		}
+		changed := e.changed
+		e.mu.Unlock()
+		<-changed
+	}
 }
 
 // NewApprovalManager builds an ApprovalManager.
@@ -168,7 +235,6 @@ func (m *ApprovalManager) AwaitApproval(ctx context.Context, request ApprovalReq
 	m.mu.Lock()
 	if _, exists := m.entries[key]; exists {
 		m.mu.Unlock()
-		entry.resolve(ApprovalOutcome{Canceled: true, Err: ErrApprovalAlreadyDecided})
 		return ApprovalRejected, ErrApprovalAlreadyDecided
 	}
 	m.entries[key] = entry
@@ -176,19 +242,25 @@ func (m *ApprovalManager) AwaitApproval(ctx context.Context, request ApprovalReq
 
 	if m.state != nil {
 		if err := m.state.MarkWaitingApproval(ctx, request); err != nil {
-			m.resolveEntry(key, entry, ApprovalOutcome{Canceled: true, Err: err})
+			outcome := ApprovalOutcome{Canceled: true, Err: err}
+			for !entry.claim(outcome) {
+				if resolved, ok := entry.waitResolvedOrReleased(); ok {
+					return outcomeResult(resolved)
+				}
+			}
+			m.removeEntry(key, entry)
+			entry.finalize()
 			return ApprovalRejected, err
 		}
 	}
 
-	// Approve/Reject may have resolved the gate while MarkWaitingApproval was
-	// in flight. Only publish the waiting event if the gate is still unresolved;
-	// the select below then returns the already-recorded outcome immediately.
-	entry.mu.Lock()
-	if !entry.resolved {
+	// Approve/Reject may have claimed or resolved the gate while
+	// MarkWaitingApproval was in flight. Only publish the waiting event if the
+	// gate is still undecided; the select below then returns the outcome once
+	// the decider has durably recorded it.
+	if entry.shouldPublishWaiting() {
 		m.publishWaiting(request)
 	}
-	entry.mu.Unlock()
 
 	timer := time.NewTimer(time.Until(request.Deadline))
 	defer timer.Stop()
@@ -201,18 +273,10 @@ func (m *ApprovalManager) AwaitApproval(ctx context.Context, request ApprovalReq
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			outcome = ApprovalOutcome{TimedOut: true, Err: ErrApprovalTimedOut}
 		}
-		if m.resolveEntry(key, entry, outcome) {
-			_ = m.recordOutcome(request, outcome)
-			return outcomeResult(outcome)
-		}
-		return outcomeResult(entry.result())
+		return m.resolveLocal(key, entry, outcome)
 	case <-timer.C:
 		outcome := ApprovalOutcome{TimedOut: true, Err: ErrApprovalTimedOut}
-		if m.resolveEntry(key, entry, outcome) {
-			_ = m.recordOutcome(request, outcome)
-			return outcomeResult(outcome)
-		}
-		return outcomeResult(entry.result())
+		return m.resolveLocal(key, entry, outcome)
 	}
 }
 
@@ -257,41 +321,55 @@ func (m *ApprovalManager) resolveExternal(ctx context.Context, runID, stepID str
 	key := approvalKeyFor(runID, stepID)
 	m.mu.Lock()
 	entry, ok := m.entries[key]
+	m.mu.Unlock()
 	if !ok {
-		m.mu.Unlock()
 		return ErrApprovalNotPending
 	}
-	if !m.resolveEntryLocked(key, entry, outcome) {
-		m.mu.Unlock()
+	if !entry.claim(outcome) {
 		return ErrApprovalAlreadyDecided
 	}
-	m.mu.Unlock()
-	return m.recordOutcomeContext(ctx, entry.request, outcome)
-}
-
-// resolveEntry resolves an entry and removes it from the pending map atomically
-// with respect to Pending/PendingCount observers. The done channel is closed
-// only after the map removal, so a waiter waking up never observes a stale
-// pending entry.
-func (m *ApprovalManager) resolveEntry(key approvalKey, entry *approvalEntry, outcome ApprovalOutcome) bool {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.resolveEntryLocked(key, entry, outcome)
-}
-
-func (m *ApprovalManager) resolveEntryLocked(key approvalKey, entry *approvalEntry, outcome ApprovalOutcome) bool {
-	entry.mu.Lock()
-	defer entry.mu.Unlock()
-	if entry.resolved {
-		return false
+	if err := m.persistOutcomeContext(ctx, entry.request, outcome); err != nil {
+		entry.releaseClaim()
+		return err
 	}
-	entry.outcome = outcome
-	entry.resolved = true
+	m.completeEntry(key, entry, entry.request, outcome)
+	return nil
+}
+
+// resolveLocal resolves a timeout/cancellation originating inside
+// AwaitApproval. It still tries to persist the outcome before waking the
+// engine, but never leaves the run stuck if persistence is unavailable.
+func (m *ApprovalManager) resolveLocal(key approvalKey, entry *approvalEntry, outcome ApprovalOutcome) (ApprovalDecision, error) {
+	for {
+		if entry.claim(outcome) {
+			// Best-effort persistence matches the previous timeout/cancel
+			// behavior: the engine must still make progress even if the state
+			// write fails.
+			_ = m.persistOutcomeContext(context.Background(), entry.request, outcome)
+			m.completeEntry(key, entry, entry.request, outcome)
+			return outcomeResult(outcome)
+		}
+		if resolved, ok := entry.waitResolvedOrReleased(); ok {
+			return outcomeResult(resolved)
+		}
+	}
+}
+
+func (m *ApprovalManager) removeEntry(key approvalKey, entry *approvalEntry) {
+	m.mu.Lock()
 	if m.entries[key] == entry {
 		delete(m.entries, key)
 	}
-	close(entry.done)
-	return true
+	m.mu.Unlock()
+}
+
+// completeEntry publishes the outcome, removes the pending gate, and only then
+// closes the waiter channel. This ordering guarantees a waiter waking up never
+// observes a stale pending entry.
+func (m *ApprovalManager) completeEntry(key approvalKey, entry *approvalEntry, request ApprovalRequest, outcome ApprovalOutcome) {
+	m.publishOutcome(request, outcome)
+	m.removeEntry(key, entry)
+	entry.finalize()
 }
 
 // Pending reports whether an approval gate is currently registered.
@@ -315,17 +393,11 @@ func (m *ApprovalManager) PendingCount() int {
 	return len(m.entries)
 }
 
-func (m *ApprovalManager) recordOutcome(request ApprovalRequest, outcome ApprovalOutcome) error {
-	return m.recordOutcomeContext(context.Background(), request, outcome)
-}
-
-func (m *ApprovalManager) recordOutcomeContext(ctx context.Context, request ApprovalRequest, outcome ApprovalOutcome) error {
-	var stateErr error
-	if m.state != nil {
-		stateErr = m.state.MarkApprovalOutcome(ctx, request, outcome)
+func (m *ApprovalManager) persistOutcomeContext(ctx context.Context, request ApprovalRequest, outcome ApprovalOutcome) error {
+	if m.state == nil {
+		return nil
 	}
-	m.publishOutcome(request, outcome)
-	return stateErr
+	return m.state.MarkApprovalOutcome(ctx, request, outcome)
 }
 
 func (m *ApprovalManager) publishWaiting(request ApprovalRequest) {

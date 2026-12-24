@@ -677,40 +677,44 @@ func (a *approvalStateAdapter) MarkApprovalOutcome(ctx context.Context, request 
 		runStatus = store.JobRunCanceled
 		message = "approval canceled"
 	}
-	step := &store.JobStepRun{}
-	if existing, err := a.st.GetJobStepRunByStep(ctx, request.RunID, request.StepID); err == nil {
-		step = existing
-	} else if !errors.Is(err, store.ErrNotFound) {
-		return err
-	}
-	if step.ID == "" {
-		created, err := a.st.CreateJobStepRun(ctx, store.CreateJobStepRunParams{
+	existing, err := a.st.GetJobStepRunByStep(ctx, request.RunID, request.StepID)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		created, createErr := a.st.CreateJobStepRun(ctx, store.CreateJobStepRunParams{
 			JobRunID: request.RunID, StepID: request.StepID, Action: store.JobStepApproval,
 			Status: stepStatus, ApprovedBy: outcome.Actor,
 		})
-		if err != nil {
-			return err
+		if createErr != nil {
+			return createErr
 		}
 		if message != "" {
-			created, err = a.st.UpdateJobStepRun(ctx, created.ID, store.UpdateJobStepRunParams{ErrorMsg: &message})
-			if err != nil {
-				return err
+			if _, updateErr := a.st.UpdateJobStepRun(ctx, created.ID, store.UpdateJobStepRunParams{ErrorMsg: &message}); updateErr != nil {
+				return updateErr
 			}
 		}
-		step = created
-	} else {
-		updated, err := a.st.UpdateJobStepRun(ctx, step.ID, store.UpdateJobStepRunParams{
-			Status: &stepStatus, ApprovedBy: &outcome.Actor, ErrorMsg: &message,
-		})
-		if err != nil {
-			return err
+	case err != nil:
+		return err
+	default:
+		approvedBy := outcome.Actor
+		params := store.UpdateJobStepRunParams{ApprovedBy: &approvedBy}
+		if !existing.Status.Terminal() {
+			params.Status = &stepStatus
+			params.ErrorMsg = &message
+		} else if strings.TrimSpace(existing.ErrorMsg) == "" && message != "" {
+			// The engine may have finished the run or step while an external
+			// decision was being persisted (or in tests/older orderings). Preserve
+			// the engine's terminal status and detailed error; only fill metadata.
+			params.ErrorMsg = &message
 		}
-		step = updated
+		if _, updateErr := a.st.UpdateJobStepRun(ctx, existing.ID, params); updateErr != nil {
+			return updateErr
+		}
 	}
-	_, err := a.st.UpdateJobRun(ctx, request.RunID, store.UpdateJobRunParams{
-		Status: &runStatus, ErrorMsg: &message,
-	})
-	return err
+	// Only transition an active run. If the engine already finished the run,
+	// this conditional update is an idempotent no-op rather than a terminal ->
+	// non-terminal ErrConflict that would surface as HTTP 500.
+	_, _, runErr := a.st.UpdateJobRunStatusUnlessTerminal(ctx, request.RunID, runStatus, &message)
+	return runErr
 }
 
 type jobHookAdapter struct {

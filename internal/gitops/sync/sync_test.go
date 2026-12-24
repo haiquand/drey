@@ -1436,6 +1436,83 @@ jobs:
 	}
 }
 
+func TestSOPSParseErrorScrubsOverlappingSecretsLongestFirst(t *testing.T) {
+	env := newSyncEnv(t)
+	script := filepath.Join(t.TempDir(), "fake-sops.sh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\ncat \"$DREY_FAKE_SOPS_OUTPUT\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	plaintextPath := filepath.Join(t.TempDir(), "plain.yaml")
+	t.Setenv("DREY_FAKE_SOPS_OUTPUT", plaintextPath)
+	const (
+		shortSecret  = "hunter2"
+		longSecret   = "hunter2-and-more-secret"
+		leakedSuffix = "and-more-secret"
+	)
+	malformed := fmt.Sprintf(`version: 1
+repositories:
+  - name: main-repo
+    type: local
+    location: /tmp/restic-repo
+    password: %s
+backups:
+  - name: broken-backup
+    repo_name: main-repo
+    paths:
+      - /tmp/source
+    on:
+      cron: "0 2 * * *"
+      timezone: %s
+`, quoteYAML(shortSecret), quoteYAML(longSecret))
+	if err := os.WriteFile(plaintextPath, []byte(malformed), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	env.gitRepo.commit(t, map[string]string{
+		"secret-bundle.yaml": "sops:\n  version: 3.8.1\n  age:\n    - recipient: age1test\n",
+	})
+	cfg := env.createSync("prod", nil)
+	t.Setenv("SOPS_AGE_KEY", "AGE-SECRET-KEY-1-FAKE-SOPS-TEST")
+	engine := env.newEngine(WithSopsOptions(sops.Options{SopsBinary: script}))
+
+	assertScrubbed := func(label, text string) {
+		t.Helper()
+		for _, forbidden := range []string{shortSecret, longSecret, leakedSuffix} {
+			if strings.Contains(text, forbidden) {
+				t.Fatalf("%s leaked overlapping SOPS secret fragment %q: %s", label, forbidden, text)
+			}
+		}
+	}
+
+	_, err := engine.Plan(env.ctx, cfg.ID)
+	if err == nil {
+		t.Fatal("Plan() succeeded on malformed SOPS YAML, want error")
+	}
+	if !errors.Is(err, ErrValidation) {
+		t.Fatalf("error = %v, want errors.Is(ErrValidation)", err)
+	}
+	assertScrubbed("returned error", err.Error())
+
+	stored, err := env.st.GetGitSyncByID(env.ctx, cfg.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.LastStatus != store.GitSyncStatusFailed || stored.LastError == "" {
+		t.Fatalf("failed plan state status=%q error=%q", stored.LastStatus, stored.LastError)
+	}
+	assertScrubbed("last_error", stored.LastError)
+	if !strings.Contains(stored.LastError, "***") {
+		t.Fatalf("last_error = %q, want redaction marker", stored.LastError)
+	}
+
+	audits, err := env.st.ListAudits(env.ctx, store.AuditFilter{Action: "sync.plan", Limit: 10})
+	if err != nil || len(audits) != 1 || audits[0].Status != store.AuditStatusFailed {
+		t.Fatalf("failed plan audits = %+v, %v", audits, err)
+	}
+	assertScrubbed("audit error_msg", audits[0].ErrorMsg)
+	rawDetail, _ := json.Marshal(audits[0].Detail)
+	assertScrubbed("audit detail", string(rawDetail))
+}
+
 func TestSOPSParseErrorSanitizesNonStringSecretScalarAndPreservesSentinel(t *testing.T) {
 	cases := map[string]struct {
 		yamlValue string

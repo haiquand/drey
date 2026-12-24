@@ -56,10 +56,17 @@ export const RETENTION_FIELD_META: {
 	{ field: 'keepYearly', key: 'keep_yearly', labelKey: 'backups.config.retention.yearly' }
 ];
 
+export function defaultOverlapFromSettings(
+	settings: { default_overlap?: string | null } | null | undefined
+): OverlapPolicy {
+	return settings?.default_overlap === 'queue' ? 'queue' : 'skip';
+}
+
 export function emptyDraft(defaults?: {
 	sourceId?: string;
 	repoId?: string;
 	timezone?: string;
+	overlapPolicy?: OverlapPolicy;
 }): BackupDraft {
 	return {
 		name: '',
@@ -70,7 +77,7 @@ export function emptyDraft(defaults?: {
 			enabled: true,
 			cronExpr: '',
 			timezone: resolveDefaultTimezone(defaults?.timezone),
-			overlapPolicy: 'skip'
+			overlapPolicy: defaults?.overlapPolicy === 'queue' ? 'queue' : 'skip'
 		},
 		retention: {
 			keepLast: '',
