@@ -1,6 +1,287 @@
 {
   "components": {
     "schemas": {
+      "ActivityRunItemResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "backup_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "cancelable": {
+            "type": "boolean"
+          },
+          "error": {
+            "type": "string"
+          },
+          "finished_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "has_log": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "job_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "type": "string"
+          },
+          "operation": {
+            "type": "string"
+          },
+          "run_number": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "started_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "step_operations": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "steps_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "target_id": {
+            "type": "string"
+          },
+          "target_name": {
+            "type": "string"
+          },
+          "target_type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "status",
+          "operation",
+          "target_type",
+          "target_id",
+          "target_name",
+          "backup_id",
+          "job_id",
+          "run_number",
+          "has_log",
+          "cancelable",
+          "started_at",
+          "finished_at",
+          "error",
+          "steps_count",
+          "step_operations"
+        ],
+        "type": "object"
+      },
+      "ActivityRunListResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/ActivityRunListResponse.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ActivityRunItemResponse"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "page": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "page_size": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "total": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total",
+          "page",
+          "page_size"
+        ],
+        "type": "object"
+      },
+      "AgentBoundBackupResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "last_status": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "last_status"
+        ],
+        "type": "object"
+      },
+      "AgentBoundSourceResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "path_count": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "path_count"
+        ],
+        "type": "object"
+      },
+      "AgentDetailResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/AgentDetailResponse.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "arch": {
+            "type": "string"
+          },
+          "bound_backups": {
+            "items": {
+              "$ref": "#/components/schemas/AgentBoundBackupResponse"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "bound_sources": {
+            "items": {
+              "$ref": "#/components/schemas/AgentBoundSourceResponse"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "granted_repo_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "hostname": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "last_seen_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "masked": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "online": {
+            "type": "boolean"
+          },
+          "os": {
+            "type": "string"
+          },
+          "revoked_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "token_fingerprint": {
+            "type": "string"
+          },
+          "token_prefix": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "token_prefix",
+          "token_fingerprint",
+          "masked",
+          "hostname",
+          "os",
+          "arch",
+          "version",
+          "online",
+          "granted_repo_count",
+          "created_at",
+          "updated_at",
+          "bound_sources",
+          "bound_backups"
+        ],
+        "type": "object"
+      },
       "AgentListResponse": {
         "additionalProperties": false,
         "properties": {
@@ -340,10 +621,15 @@
               "array",
               "null"
             ]
+          },
+          "total": {
+            "format": "int64",
+            "type": "integer"
           }
         },
         "required": [
-          "audits"
+          "audits",
+          "total"
         ],
         "type": "object"
       },
@@ -655,6 +941,9 @@
           },
           "name": {
             "type": "string"
+          },
+          "parent_job_run": {
+            "$ref": "#/components/schemas/ParentJobRunResponse"
           },
           "repo_id": {
             "type": "string"
@@ -2314,6 +2603,27 @@
         ],
         "type": "object"
       },
+      "NextScheduledRunResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "backup_id": {
+            "type": "string"
+          },
+          "backup_name": {
+            "type": "string"
+          },
+          "next_run_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "backup_id",
+          "backup_name",
+          "next_run_at"
+        ],
+        "type": "object"
+      },
       "NotificationSettingsResponse": {
         "additionalProperties": false,
         "properties": {
@@ -2499,6 +2809,34 @@
           "fingerprint",
           "masked",
           "created_at"
+        ],
+        "type": "object"
+      },
+      "ParentJobRunResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "job_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "job_name": {
+            "type": "string"
+          },
+          "job_run_id": {
+            "type": "string"
+          },
+          "run_number": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "job_id",
+          "job_name",
+          "job_run_id",
+          "run_number"
         ],
         "type": "object"
       },
@@ -3025,6 +3363,9 @@
           "operation": {
             "type": "string"
           },
+          "parent_job_run": {
+            "$ref": "#/components/schemas/ParentJobRunResponse"
+          },
           "repo_id": {
             "type": "string"
           },
@@ -3522,6 +3863,10 @@
           "default_timezone": {
             "type": "string"
           },
+          "next_scheduled_run": {
+            "$ref": "#/components/schemas/NextScheduledRunResponse",
+            "description": "Earliest upcoming backup schedule; omitted while backups_paused is true"
+          },
           "online_agents": {
             "format": "int64",
             "type": "integer"
@@ -3556,6 +3901,10 @@
               "array",
               "null"
             ]
+          },
+          "runs_last_24h": {
+            "$ref": "#/components/schemas/StateRunsLast24hResponse",
+            "description": "Top-level runs started in the last 24 hours (job runs plus independent runs, excluding job step child runs)"
           },
           "snapshot_counts": {
             "additionalProperties": {
@@ -3595,7 +3944,36 @@
           "snapshot_summaries",
           "snapshots_available",
           "recent_issues",
-          "counts"
+          "counts",
+          "runs_last_24h"
+        ],
+        "type": "object"
+      },
+      "StateRunsLast24hResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "failed": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "succeeded": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "warnings": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "total",
+          "succeeded",
+          "warnings",
+          "failed"
         ],
         "type": "object"
       },
@@ -4331,7 +4709,7 @@
             "type": "string"
           },
           "permission": {
-            "description": "append_only (default) or full",
+            "description": "Repository permission; only append_only is supported (default append_only)",
             "type": "string"
           }
         },
@@ -4674,6 +5052,91 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/api/v1/activity/runs": {
+      "get": {
+        "description": "Merges top-level runs (excluding runs referenced by job_step_runs) with job runs. Job step child runs never appear as separate top-level rows. Supports kind/status/q filtering and page/page_size pagination.",
+        "operationId": "listActivityRuns",
+        "parameters": [
+          {
+            "description": "Filter by kind: all, backups, jobs or maintenance (default all)",
+            "explode": false,
+            "in": "query",
+            "name": "kind",
+            "schema": {
+              "description": "Filter by kind: all, backups, jobs or maintenance (default all)",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Filter by status: all, running, failed or warnings (default all)",
+            "explode": false,
+            "in": "query",
+            "name": "status",
+            "schema": {
+              "description": "Filter by status: all, running, failed or warnings (default all)",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Case-insensitive search over target name/id and operation",
+            "explode": false,
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "description": "Case-insensitive search over target name/id and operation",
+              "type": "string"
+            }
+          },
+          {
+            "description": "1-based page number (default 1)",
+            "explode": false,
+            "in": "query",
+            "name": "page",
+            "schema": {
+              "description": "1-based page number (default 1)",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Page size (1-100, default 20)",
+            "explode": false,
+            "in": "query",
+            "name": "page_size",
+            "schema": {
+              "description": "Page size (1-100, default 20)",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActivityRunListResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List unified top-level Activity runs (runs + job runs)",
+        "tags": [
+          "activity",
+          "runs"
+        ]
+      }
+    },
     "/api/v1/agents": {
       "get": {
         "operationId": "listAgents",
@@ -4774,7 +5237,7 @@
             "description": "Error"
           }
         },
-        "summary": "Delete an unbound agent (409 when bound to a backup)",
+        "summary": "Delete an unbound agent (409 when bound to a source or backup)",
         "tags": [
           "agents"
         ]
@@ -4798,7 +5261,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/AgentResponse"
+                  "$ref": "#/components/schemas/AgentDetailResponse"
                 }
               }
             },
@@ -4965,7 +5428,7 @@
             "description": "Error"
           }
         },
-        "summary": "Grant or update an agent's repository permission",
+        "summary": "Grant or update an agent's repository permission (append_only only)",
         "tags": [
           "agents"
         ]
@@ -5019,12 +5482,22 @@
         "operationId": "listAudits",
         "parameters": [
           {
-            "description": "Filter by resource type",
+            "description": "Filter by exact resource type (legacy single-type form)",
             "explode": false,
             "in": "query",
             "name": "resource_type",
             "schema": {
-              "description": "Filter by resource type",
+              "description": "Filter by exact resource type (legacy single-type form)",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Comma-separated resource types matched with OR semantics (combined with resource_type when both are set)",
+            "explode": false,
+            "in": "query",
+            "name": "resource_types",
+            "schema": {
+              "description": "Comma-separated resource types matched with OR semantics (combined with resource_type when both are set)",
               "type": "string"
             }
           },
@@ -5049,12 +5522,32 @@
             }
           },
           {
+            "description": "Case-insensitive keyword over action, resource type/name/id, actor, error message and detail",
+            "explode": false,
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "description": "Case-insensitive keyword over action, resource type/name/id, actor, error message and detail",
+              "type": "string"
+            }
+          },
+          {
             "description": "Maximum number of audit records (1-500, default 100)",
             "explode": false,
             "in": "query",
             "name": "limit",
             "schema": {
               "description": "Maximum number of audit records (1-500, default 100)",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Number of matching records to skip (\u003e=0, default 0)",
+            "explode": false,
+            "in": "query",
+            "name": "offset",
+            "schema": {
+              "description": "Number of matching records to skip (\u003e=0, default 0)",
               "type": "string"
             }
           }
@@ -5686,6 +6179,7 @@
         ]
       },
       "get": {
+        "description": "Returns the backup record with optional parent_job_run for its latest run (job_id, job_name, job_run_id, run_number) when triggered by a Job step. The Backup detail page loads full run history through GET /api/v1/runs?backup_id={backupID}; every run there carries the same optional parent_job_run link.",
         "operationId": "getBackup",
         "parameters": [
           {
@@ -8126,6 +8620,7 @@
     },
     "/api/v1/runs": {
       "get": {
+        "description": "Lists run history (including GET /runs?backup_id=... used by Backup detail). Each run includes the optional parent_job_run link when it was triggered by a Job step.",
         "operationId": "listRuns",
         "parameters": [
           {
@@ -8199,6 +8694,7 @@
     },
     "/api/v1/runs/{runID}": {
       "get": {
+        "description": "Returns one run with the optional parent_job_run (job_id, job_name, job_run_id, run_number) when the run was triggered by a Job step; non-Job runs omit the field.",
         "operationId": "getRun",
         "parameters": [
           {

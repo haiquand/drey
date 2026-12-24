@@ -454,6 +454,53 @@ describe('Backups V3 real OpenAPI adapter', () => {
 		expect(backup.last_snapshot?.id).toBe('snap-new');
 	});
 
+	it('preserves parent_job_run links and run warnings for historical selection', async () => {
+		const parentJobRun = {
+			job_id: 'job-1',
+			job_name: 'nightly-job',
+			job_run_id: 'job-run-9',
+			run_number: 3
+		};
+		const historicalRun = {
+			...RUN_1,
+			id: 'run-old',
+			finished_at: '2026-12-21T10:00:42Z',
+			parent_job_run: parentJobRun,
+			summary: {
+				...RUN_1.summary,
+				warnings: [{ message: 'source path does not exist: /old/missing' }]
+			}
+		};
+		installFetch({
+			'GET /api/v1/backups/b1': { ...BASE_BACKUP, parent_job_run: parentJobRun },
+			'GET /api/v1/state': {
+				version: { component: 'drey-server', version: 'v9.9.9', go_version: 'go1' },
+				default_timezone: 'Asia/Shanghai',
+				backups_paused: false,
+				backups: [BASE_BACKUP],
+				repositories: [{ id: 'r1', name: 'restic-rest-server' }],
+				recent_runs: [],
+				snapshot_summaries: []
+			},
+			'GET /api/v1/sources': { sources: [{ id: 's1', name: 'Core', paths: ['/data/home'], excludes: [], managed_by: 'ui' }] },
+			'GET /api/v1/agents': { agents: [] },
+			'GET /api/v1/runs?backup_id=b1': { runs: [RUN_1, historicalRun] },
+			'GET /api/v1/repos/r1/snapshots': { snapshots: [] }
+		});
+		const { api } = await loadClient();
+		const { selectBackupRun } = await import('../src/lib/backups/v3/model');
+		const backup = await api.getBackup('b1');
+		const selected = backup.runs.find((run) => run.id === 'run-old');
+		expect(backup.last_run?.parent_job_run).toEqual(parentJobRun);
+		expect(backup.parent_job_run).toEqual(parentJobRun);
+		expect(selected?.parent_job_run).toEqual(parentJobRun);
+		expect(selected?.warnings).toEqual(['source path does not exist: /old/missing']);
+		expect(selectBackupRun(backup, 'run-old').historical).toBe(true);
+		expect(selectBackupRun(backup, 'run-old').run?.id).toBe('run-old');
+		expect(selectBackupRun(backup, '').run?.id).toBe('run-1');
+		expect(selectBackupRun(backup, 'missing').historical).toBe(false);
+	});
+
 	it('maps pause/resume and run-log responses', async () => {
 		installFetch({
 			'POST /api/v1/backups/pause-all': {

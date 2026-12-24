@@ -222,17 +222,20 @@ type CreateAgentParams struct {
 }
 
 // GrantPermission enumerates the repository permissions an agent may hold.
+// Agent repository access is locked to append_only; GrantPermissionFull is
+// retained only so legacy values can be recognized and rejected.
 type GrantPermission string
 
 const (
 	// GrantPermissionAppendOnly allows writing snapshots but no deletion.
 	GrantPermissionAppendOnly GrantPermission = "append_only"
-	// GrantPermissionFull allows append and forget/prune operations.
+	// GrantPermissionFull is the retired permission value; it is no longer
+	// accepted for writes and migration v14 normalizes legacy rows.
 	GrantPermissionFull GrantPermission = "full"
 )
 
 func (p GrantPermission) valid() bool {
-	return p == GrantPermissionAppendOnly || p == GrantPermissionFull
+	return p == GrantPermissionAppendOnly
 }
 
 // AgentRepoGrant authorizes one agent to use one repository with a permission.

@@ -8,7 +8,7 @@
 	import InfoIcon from '@lucide/svelte/icons/info';
 	import * as Alert from '$lib/components/ui/alert';
 	import * as AlertDialog from '$lib/components/ui/alert-dialog';
-	import Badge from '$lib/components/Badge.svelte';
+	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
 	import * as Card from '$lib/components/ui/card';
 	import { Input } from '$lib/components/ui/input';
@@ -236,8 +236,13 @@
 						{i18n.t('settings.system.scheduler')}
 					</span>
 					<Badge
-						variant={schedulerPaused ? 'warning' : 'success'}
-						class="gap-1.5 px-2.5 py-1 text-[11px] font-medium"
+						variant="outline"
+						class={cn(
+							'h-6 gap-1.5 border-transparent px-2.5 py-1 text-[11px] font-medium',
+							schedulerPaused
+								? 'bg-amber-50 text-amber-700 dark:bg-amber-500/10 dark:text-amber-300'
+								: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-300'
+						)}
 					>
 						<span
 							class={cn(

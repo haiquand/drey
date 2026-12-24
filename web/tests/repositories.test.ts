@@ -607,7 +607,7 @@ describe('Mock Repositories client', () => {
 });
 
 describe('Repositories UI source contracts', () => {
-	it('renders a zero-probe 4-column list with unreachable accent and YAML affordances', () => {
+	it('renders a zero-probe 4-column list with unreachable accent and no dual-track YAML dialogs', () => {
 		expect(repositoriesPageSource).toContain('createRepositoriesApi');
 		expect(repositoriesPageSource).toContain('repositories.list.colRepository');
 		expect(repositoriesPageSource).toContain('repositories.list.colBackend');
@@ -615,14 +615,10 @@ describe('Repositories UI source contracts', () => {
 		expect(repositoriesPageSource).toContain('repositories.list.colLastStatus');
 		expect(repositoriesPageSource).toContain('inset 3px 0 0 #e11d48');
 		expect(repositoriesPageSource).toContain('repositories.list.cachedTooltip');
-		expect(repositoriesPageSource).toContain('EntityYamlDialog');
-		expect(repositoriesPageSource).toContain('kind="repos"');
-		expect(repositoriesPageSource).toContain('Import YAML');
-		expect(repositoriesPageSource).toContain('View YAML');
-		expect(repositoriesPageSource).toContain('Edit YAML');
-		expect(repositoriesPageSource).not.toContain('aria-label="Import YAML"');
-		expect(repositoriesPageSource).not.toContain('title="View YAML"');
-		expect(repositoriesPageSource).not.toContain('aria-label={`View YAML');
+		expect(repositoriesPageSource).not.toContain(['EntityYaml', 'Dialog'].join(''));
+		expect(repositoriesPageSource).not.toContain('Import YAML');
+		expect(repositoriesPageSource).not.toContain('View YAML');
+		expect(repositoriesPageSource).not.toContain('Edit YAML');
 		expect(repositoriesPageSource).not.toContain('DetachConfirmDialog');
 		expect(repositoriesPageSource).not.toContain('repositories.list.detach');
 		expect(repositoriesPageSource).toContain('gitManagedTitle');

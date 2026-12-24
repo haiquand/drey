@@ -8,6 +8,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/robfig/cron/v3"
+
+	"github.com/haiquand/drey/internal/scheduler"
 	"github.com/haiquand/drey/internal/store"
 )
 
@@ -50,6 +53,22 @@ type stateIssueResponse struct {
 	Timestamp time.Time `json:"timestamp"`
 }
 
+// stateRunsLast24hResponse summarizes top-level runs started in the last 24h.
+type stateRunsLast24hResponse struct {
+	Total     int `json:"total"`
+	Succeeded int `json:"succeeded"`
+	Warnings  int `json:"warnings"`
+	Failed    int `json:"failed"`
+}
+
+// nextScheduledRunResponse is the earliest upcoming backup schedule. The field
+// is omitted from /state while global backups are paused.
+type nextScheduledRunResponse struct {
+	BackupID   string    `json:"backup_id"`
+	BackupName string    `json:"backup_name"`
+	NextRunAt  time.Time `json:"next_run_at"`
+}
+
 type stateResponse struct {
 	Version              versionResponse             `json:"version"`
 	DefaultRepoDir       string                      `json:"default_repo_dir,omitempty"`
@@ -67,6 +86,8 @@ type stateResponse struct {
 	SnapshotsAvailable   bool                        `json:"snapshots_available"`
 	RecentIssues         []stateIssueResponse        `json:"recent_issues"`
 	Counts               stateCountsResponse         `json:"counts"`
+	RunsLast24h          stateRunsLast24hResponse    `json:"runs_last_24h" doc:"Top-level runs started in the last 24 hours (job runs plus independent runs, excluding job step child runs)"`
+	NextScheduledRun     *nextScheduledRunResponse   `json:"next_scheduled_run,omitempty" doc:"Earliest upcoming backup schedule; omitted while backups_paused is true"`
 }
 
 type stateOutput struct{ Body stateResponse }
@@ -94,6 +115,10 @@ func (s *Server) getState(ctx context.Context, _ *struct{}) (*stateOutput, error
 		return nil, apiError(err)
 	}
 	runCounts, err := s.store.CountRuns(ctx)
+	if err != nil {
+		return nil, apiError(err)
+	}
+	runsLast24h, err := s.store.RunLast24hStats(ctx)
 	if err != nil {
 		return nil, apiError(err)
 	}
@@ -175,6 +200,11 @@ func (s *Server) getState(ctx context.Context, _ *struct{}) (*stateOutput, error
 		onlineAgents = s.agents.OnlineCount()
 	}
 
+	var nextScheduledRun *nextScheduledRunResponse
+	if !backupsPaused {
+		nextScheduledRun = s.nextScheduledBackupRun(backups)
+	}
+
 	return &stateOutput{Body: stateResponse{
 		Version: versionResponse{
 			Component: "drey-server",
@@ -206,7 +236,84 @@ func (s *Server) getState(ctx context.Context, _ *struct{}) (*stateOutput, error
 			JobRuns:     len(jobRunOut),
 			Snapshots:   totalSnapshots,
 		},
+		RunsLast24h: stateRunsLast24hResponse{
+			Total:     runsLast24h.Total,
+			Succeeded: runsLast24h.Succeeded,
+			Warnings:  runsLast24h.Warnings,
+			Failed:    runsLast24h.Failed,
+		},
+		NextScheduledRun: nextScheduledRun,
 	}}, nil
+}
+
+type backupNextRunProvider interface {
+	NextBackupRun() (scheduler.NextBackupRun, bool)
+}
+
+var stateCronParser = cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow)
+
+// nextScheduledBackupRun prefers the scheduler's live cron calculation and
+// falls back to the stored active backup schedules (for embedders/tests without
+// a running scheduler) so GET /state still reports the true next trigger.
+func (s *Server) nextScheduledBackupRun(backups []store.Backup) *nextScheduledRunResponse {
+	if provider, ok := s.schedules.(backupNextRunProvider); ok {
+		if next, ok := provider.NextBackupRun(); ok && !next.NextRunAt.IsZero() {
+			return &nextScheduledRunResponse{
+				BackupID:   next.BackupID,
+				BackupName: next.BackupName,
+				NextRunAt:  next.NextRunAt.UTC(),
+			}
+		}
+	}
+	now := time.Now().UTC()
+	var (
+		best  *nextScheduledRunResponse
+		found bool
+	)
+	for i := range backups {
+		backup := &backups[i]
+		if !backup.Schedule.Active() {
+			continue
+		}
+		when, ok := nextBackupScheduleTime(backup.Schedule, now)
+		if !ok {
+			continue
+		}
+		if !found || when.Before(best.NextRunAt) ||
+			(when.Equal(best.NextRunAt) && backup.ID < best.BackupID) {
+			best = &nextScheduledRunResponse{
+				BackupID:   backup.ID,
+				BackupName: backup.Name,
+				NextRunAt:  when.UTC(),
+			}
+			found = true
+		}
+	}
+	return best
+}
+
+func nextBackupScheduleTime(schedule store.Schedule, now time.Time) (time.Time, bool) {
+	if schedule.NextRunAt != nil && schedule.NextRunAt.After(now) {
+		return *schedule.NextRunAt, true
+	}
+	spec, err := stateCronParser.Parse(strings.TrimSpace(schedule.CronExpr))
+	if err != nil {
+		if schedule.NextRunAt != nil {
+			return *schedule.NextRunAt, true
+		}
+		return time.Time{}, false
+	}
+	loc := time.UTC
+	if timezone := strings.TrimSpace(schedule.Timezone); timezone != "" {
+		if loaded, err := time.LoadLocation(timezone); err == nil {
+			loc = loaded
+		}
+	}
+	next := spec.Next(now.In(loc))
+	if next.IsZero() {
+		return time.Time{}, false
+	}
+	return next, true
 }
 
 func buildRecentIssues(runs []store.Run, jobRuns []store.JobRun, backupNames, jobNames map[string]string) []stateIssueResponse {

@@ -377,7 +377,7 @@ test.describe.serial('Settings suite', () => {
 		await page.locator('#login-username').fill('owner');
 		await page.locator('#login-password').fill('drey-e2e-owner-123');
 		await page.getByRole('button', { name: 'Sign in', exact: true }).click();
-		await expect(page.getByRole('heading', { name: 'Overview', level: 1 })).toBeVisible();
+		await expect(page.getByRole('heading', { name: '概览', level: 1 })).toBeVisible();
 		await expect(page.getByRole('link', { name: '备份', exact: true })).toBeVisible();
 		await expect(page.locator('html')).toHaveClass(/dark/);
 		await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');

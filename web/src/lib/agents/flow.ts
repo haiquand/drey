@@ -1,13 +1,35 @@
 import type { components } from '$lib/api/schema';
 import { createLatestRequestGuard, type LatestRequestGuard } from '$lib/async/latest-request';
 import type { Repository } from '$lib/backups/flow';
+import type { BackupDisplayStatus } from '$lib/backups/v3/model';
 
 export type Agent = components['schemas']['AgentResponse'];
 export type AgentGrant = components['schemas']['GrantResponse'];
 export type CreateAgentRequest = components['schemas']['CreateAgentRequest'];
 export type UpsertGrantRequest = components['schemas']['UpsertGrantRequest'];
+type SchemaAgentDetail = components['schemas']['AgentDetailResponse'];
+export type AgentBoundSource = components['schemas']['AgentBoundSourceResponse'] & {
+	/** Optional neutral hint from newer contracts; not part of the frozen detail response yet. */
+	missing_paths?: string[];
+};
+export type AgentBoundBackup = components['schemas']['AgentBoundBackupResponse'];
 
-export type GrantPermission = 'append_only' | 'full';
+/** Agent repository access is strictly locked to append-only at every layer. */
+export type GrantPermission = 'append_only';
+export const APPEND_ONLY_PERMISSION: GrantPermission = 'append_only';
+
+export type AgentDetail = Omit<SchemaAgentDetail, 'bound_sources' | 'bound_backups'> & {
+	bound_sources: AgentBoundSource[];
+	bound_backups: AgentBoundBackup[];
+};
+
+export type AgentStatusKind = 'online' | 'offline' | 'waiting' | 'revoked';
+export type AgentStatusLabelKey =
+	| 'agents.status.online'
+	| 'agents.status.offline'
+	| 'agents.status.waiting'
+	| 'agents.status.revoked';
+export type AgentNameValidationCode = 'ok' | 'required' | 'invalid' | 'duplicate';
 
 export interface AgentTokenCreation {
 	/** Sanitised agent metadata; never contains the one-time plaintext token. */
@@ -16,8 +38,15 @@ export interface AgentTokenCreation {
 	token: string;
 }
 
+export interface DeleteAgentResult {
+	ok: boolean;
+	conflict: boolean;
+	error: string | null;
+}
+
 export interface AgentApi {
 	listAgents(): Promise<Agent[]>;
+	getAgent(agentId: string): Promise<AgentDetail>;
 	listRepositories(): Promise<Repository[]>;
 	createAgent(input: CreateAgentRequest): Promise<AgentTokenCreation>;
 	revokeAgent(id: string): Promise<Agent>;
@@ -27,17 +56,29 @@ export interface AgentApi {
 	deleteGrant(agentId: string, repoId: string): Promise<void>;
 }
 
+export interface AgentDeleteBlockInfo {
+	sourceCount: number;
+	backupCount: number;
+	total: number;
+	sourceNames: string[];
+	backupNames: string[];
+}
+
 export interface AgentsState {
 	loading: boolean;
 	error: string | null;
 	agents: Agent[];
 	repositories: Repository[];
+	details: Record<string, AgentDetail>;
 	mutating: boolean;
 	grantsAgentId: string | null;
 	grants: AgentGrant[];
 	grantsLoading: boolean;
 	grantsError: string | null;
 	grantMutating: boolean;
+	detailLoading: boolean;
+	detailError: string | null;
+	detailNotFound: boolean;
 }
 
 const grantsGuards = new WeakMap<AgentsState, LatestRequestGuard>();
@@ -51,16 +92,19 @@ function grantsGuardFor(state: AgentsState): LatestRequestGuard {
 	return guard;
 }
 
-function countGrantsForAgent(grants: AgentGrant[], agentId: string): number {
-	return grants.filter((grant) => grant.agent_id === agentId).length;
-}
-
 function recomputeGrantedRepoCount(state: AgentsState, agentId: string): void {
 	if (state.grantsAgentId !== agentId) return;
-	const count = countGrantsForAgent(state.grants, agentId);
+	const count = state.grants.filter((grant) => grant.agent_id === agentId).length;
 	state.agents = state.agents.map((agent) =>
 		agent.id === agentId ? { ...agent, granted_repo_count: count } : agent
 	);
+	const detail = state.details[agentId];
+	if (detail) {
+		state.details = {
+			...state.details,
+			[agentId]: { ...detail, granted_repo_count: count }
+		};
+	}
 }
 
 export function createAgentsState(): AgentsState {
@@ -69,19 +113,36 @@ export function createAgentsState(): AgentsState {
 		error: null,
 		agents: [],
 		repositories: [],
+		details: {},
 		mutating: false,
 		grantsAgentId: null,
 		grants: [],
 		grantsLoading: false,
 		grantsError: null,
-		grantMutating: false
+		grantMutating: false,
+		detailLoading: false,
+		detailError: null,
+		detailNotFound: false
 	};
 }
 
 export function describeError(error: unknown): string {
 	if (typeof error === 'string' && error.trim() !== '') return error;
 	if (error instanceof Error && error.message.trim() !== '') return error.message;
+	if (error && typeof error === 'object') {
+		const problem = error as { detail?: unknown; title?: unknown };
+		if (typeof problem.detail === 'string' && problem.detail.trim()) return problem.detail;
+		if (typeof problem.title === 'string' && problem.title.trim()) return problem.title;
+	}
 	return 'The request failed. Check the connection and try again.';
+}
+
+/** Extracts an HTTP status from adapter errors without coupling to the client module. */
+export function errorStatus(error: unknown): number {
+	if (!error || typeof error !== 'object') return 0;
+	const raw = (error as { status?: unknown }).status;
+	const status = typeof raw === 'number' ? raw : Number(raw);
+	return Number.isFinite(status) ? status : 0;
 }
 
 /**
@@ -94,17 +155,86 @@ export function sanitizeAgent(agent: Agent): Agent {
 	return safe;
 }
 
+export function sanitizeAgentDetail(detail: AgentDetail): AgentDetail {
+	const { token: _token, ...rest } = detail as AgentDetail & { token?: string };
+	return {
+		...rest,
+		bound_sources: Array.isArray(detail.bound_sources)
+			? detail.bound_sources.map((source) => ({ ...source }))
+			: [],
+		bound_backups: Array.isArray(detail.bound_backups)
+			? detail.bound_backups.map((backup) => ({ ...backup }))
+			: []
+	};
+}
+
 export function sortAgents(agents: Agent[]): Agent[] {
 	return [...agents].sort((left, right) => left.name.localeCompare(right.name));
 }
 
-export function agentStatusMeta(agent: Pick<Agent, 'online' | 'revoked_at'>): {
-	label: 'Online' | 'Offline' | 'Revoked';
-	variant: 'success' | 'muted' | 'danger';
+export function agentStatusKind(
+	agent: Pick<Agent, 'online' | 'revoked_at' | 'last_seen_at'>
+): AgentStatusKind {
+	if (agent.revoked_at) return 'revoked';
+	if (agent.online) return 'online';
+	if (!agent.last_seen_at) return 'waiting';
+	return 'offline';
+}
+
+export function agentStatusMeta(
+	agent: Pick<Agent, 'online' | 'revoked_at' | 'last_seen_at'>
+): {
+	kind: AgentStatusKind;
+	label: 'Online' | 'Offline' | 'Waiting for first connection' | 'Revoked';
+	labelKey: AgentStatusLabelKey;
+	tone: 'success' | 'muted' | 'outline' | 'revoked';
 } {
-	if (agent.revoked_at) return { label: 'Revoked', variant: 'danger' };
-	if (agent.online) return { label: 'Online', variant: 'success' };
-	return { label: 'Offline', variant: 'muted' };
+	const kind = agentStatusKind(agent);
+	switch (kind) {
+		case 'online':
+			return {
+				kind,
+				label: 'Online',
+				labelKey: 'agents.status.online',
+				tone: 'success'
+			};
+		case 'waiting':
+			return {
+				kind,
+				label: 'Waiting for first connection',
+				labelKey: 'agents.status.waiting',
+				tone: 'outline'
+			};
+		case 'revoked':
+			return {
+				kind,
+				label: 'Revoked',
+				labelKey: 'agents.status.revoked',
+				tone: 'revoked'
+			};
+		default:
+			return {
+				kind,
+				label: 'Offline',
+				labelKey: 'agents.status.offline',
+				tone: 'muted'
+			};
+	}
+}
+
+/** Masked token display in the unified `drey_ag_••••xxxx` form. */
+export function agentTokenMask(agent: Pick<Agent, 'masked' | 'token_prefix'>): string {
+	const raw = (agent.masked || agent.token_prefix || '').trim();
+	const suffix = raw
+		.replace(/^drey_ag_/i, '')
+		.replace(/…$/u, '')
+		.replace(/^•+$/u, '')
+		.trim();
+	return suffix ? `drey_ag_••••${suffix}` : 'drey_ag_••••';
+}
+
+export function agentPlatform(agent: Pick<Agent, 'os' | 'arch'>): string {
+	return [agent.os.trim(), agent.arch.trim()].filter((part) => part !== '').join(' / ');
 }
 
 export function agentHostSummary(agent: Pick<Agent, 'hostname' | 'os' | 'arch' | 'version'>): string {
@@ -113,23 +243,98 @@ export function agentHostSummary(agent: Pick<Agent, 'hostname' | 'os' | 'arch' |
 	return parts.length > 0 ? parts.join(' · ') : 'No host information yet';
 }
 
-export function normalizeServerOrigin(origin: string): string {
-	return origin.trim().replace(/\/+$/, '');
+export function hasAgentHostInfo(
+	agent: Pick<Agent, 'hostname' | 'os' | 'arch' | 'version'>
+): boolean {
+	return [agent.hostname, agent.os, agent.arch, agent.version].some(
+		(part) => part.trim() !== ''
+	);
 }
 
-/** Builds the copyable drey-agent startup command shown after token creation. */
-export function agentStartupCommand(origin: string, token: string): string {
+/** Normalises the site root URL and strips an accidentally appended WS path. */
+export function normalizeServerOrigin(origin: string): string {
+	let value = origin.trim().replace(/\/+$/, '');
+	value = value.replace(/\/api\/v1\/agents\/ws$/i, '');
+	return value.replace(/\/+$/, '');
+}
+
+function shellSingleQuote(value: string): string {
+	return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+function startupTargets(origin: string, token: string): { server: string; token: string } {
 	const server = normalizeServerOrigin(origin) || '<drey-server-url>';
 	const value = token.trim() || '<token>';
-	return `drey-agent --server ${server} --token ${value}`;
+	return { server, token: value };
 }
 
-export function normalizePermission(raw: string | undefined): GrantPermission {
-	return raw === 'full' ? 'full' : 'append_only';
+/** Copyable CLI startup command; credentials only travel through env vars. */
+export function agentCliCommand(origin: string, token: string): string {
+	const targets = startupTargets(origin, token);
+	return [
+		`export DREY_AGENT_TOKEN=${shellSingleQuote(targets.token)}`,
+		`export DREY_SERVER_URL=${shellSingleQuote(targets.server)}`,
+		'drey-agent'
+	].join('\n');
 }
 
-export function grantPermissionLabel(permission: string): string {
-	return normalizePermission(permission) === 'full' ? 'Full' : 'Append only';
+/** Copyable Docker startup command; image and read-only mount follow AG1. */
+export function agentDockerCommand(origin: string, token: string): string {
+	const targets = startupTargets(origin, token);
+	return [
+		'docker run -d \\',
+		'  --name drey-agent \\',
+		'  --restart unless-stopped \\',
+		`  -e DREY_AGENT_TOKEN=${shellSingleQuote(targets.token)} \\`,
+		`  -e DREY_SERVER_URL=${shellSingleQuote(targets.server)} \\`,
+		'  -v /path/to/backup:/data:ro \\',
+		'  ghcr.io/haiquand/drey-agent:latest'
+	].join('\n');
+}
+
+export type AgentStartupMode = 'cli' | 'docker';
+
+export function agentStartupCommand(
+	origin: string,
+	token: string,
+	mode: AgentStartupMode = 'cli'
+): string {
+	return mode === 'docker' ? agentDockerCommand(origin, token) : agentCliCommand(origin, token);
+}
+
+export const AGENT_NAME_PATTERN = /^[a-z0-9][a-z0-9_-]*$/;
+
+export function validateAgentName(
+	name: string,
+	agents: readonly Pick<Agent, 'id' | 'name'>[],
+	selfId?: string
+): AgentNameValidationCode {
+	const trimmed = name.trim();
+	if (!trimmed) return 'required';
+	if (!AGENT_NAME_PATTERN.test(trimmed)) return 'invalid';
+	const duplicate = agents.some(
+		(agent) =>
+			agent.id !== selfId && agent.name.trim().toLowerCase() === trimmed.toLowerCase()
+	);
+	return duplicate ? 'duplicate' : 'ok';
+}
+
+/** Repository grants are locked to append_only; legacy input never leaks through. */
+export function normalizePermission(_raw: string | undefined): GrantPermission {
+	return APPEND_ONLY_PERMISSION;
+}
+
+export function grantPermissionLabel(_permission: string): 'append_only' {
+	return 'append_only';
+}
+
+export function grantableRepositories(repositories: readonly Repository[]): Repository[] {
+	return repositories
+		.filter((repository) => {
+			const type = (repository.type ?? '').trim().toLowerCase();
+			return type === 'local' || type === 'rest';
+		})
+		.sort((left, right) => left.name.localeCompare(right.name));
 }
 
 export function grantRepoName(repositories: Repository[], repoId: string): string {
@@ -151,6 +356,38 @@ export function selectedGrant(
 	);
 }
 
+export function agentDeleteBlockInfo(
+	detail: Pick<AgentDetail, 'bound_sources' | 'bound_backups'> | null | undefined
+): AgentDeleteBlockInfo {
+	const sources = Array.isArray(detail?.bound_sources) ? detail.bound_sources : [];
+	const backups = Array.isArray(detail?.bound_backups) ? detail.bound_backups : [];
+	return {
+		sourceCount: sources.length,
+		backupCount: backups.length,
+		total: sources.length + backups.length,
+		sourceNames: sources.map((source) => source.name),
+		backupNames: backups.map((backup) => backup.name)
+	};
+}
+
+export function isAgentDeleteBlocked(
+	detail: Pick<AgentDetail, 'bound_sources' | 'bound_backups'> | null | undefined
+): boolean {
+	return agentDeleteBlockInfo(detail).total > 0;
+}
+
+/** Maps a backup's persisted last_run_status to the shared display badge status. */
+export function boundBackupDisplayStatus(lastStatus: string | null | undefined): BackupDisplayStatus {
+	const status = (lastStatus ?? '').trim().toLowerCase();
+	if (status === 'running') return 'running';
+	if (status === 'failed' || status === 'interrupted') return 'failed';
+	if (status === 'completed' || status === 'completed_with_warnings' || status === 'success') {
+		return 'success';
+	}
+	if (status === 'paused') return 'paused';
+	return 'idle';
+}
+
 export async function loadAgents(state: AgentsState, api: AgentApi): Promise<void> {
 	state.loading = true;
 	state.error = null;
@@ -159,14 +396,64 @@ export async function loadAgents(state: AgentsState, api: AgentApi): Promise<voi
 			api.listAgents(),
 			api.listRepositories()
 		]);
-		state.agents = sortAgents(agents.map(sanitizeAgent));
+		const safeAgents = sortAgents(agents.map(sanitizeAgent));
+		state.agents = safeAgents;
 		state.repositories = [...repositories].sort((left, right) =>
 			left.name.localeCompare(right.name)
 		);
+
+		// The list contract has no bound-resource fields; fetch detail for revoked
+		// agents so quick-delete can be disabled with a precise tooltip.
+		const revoked = safeAgents.filter((agent) => Boolean(agent.revoked_at));
+		const details: Record<string, AgentDetail> = {};
+		await Promise.all(
+			revoked.map(async (agent) => {
+				try {
+					details[agent.id] = sanitizeAgentDetail(await api.getAgent(agent.id));
+				} catch {
+					// Detail fetch failure keeps delete actionable; the backend 409 is handled.
+				}
+			})
+		);
+		state.details = details;
 	} catch (error) {
 		state.error = describeError(error);
 	} finally {
 		state.loading = false;
+	}
+}
+
+export async function loadAgentDetail(
+	state: AgentsState,
+	api: AgentApi,
+	agentId: string
+): Promise<AgentDetail | null> {
+	state.detailLoading = true;
+	state.detailError = null;
+	state.detailNotFound = false;
+	try {
+		const [detail, repositories] = await Promise.all([
+			api.getAgent(agentId),
+			api.listRepositories()
+		]);
+		const safeDetail = sanitizeAgentDetail(detail);
+		state.details = { ...state.details, [agentId]: safeDetail };
+		state.repositories = [...repositories].sort((left, right) =>
+			left.name.localeCompare(right.name)
+		);
+		await loadGrants(state, api, agentId);
+		return safeDetail;
+	} catch (error) {
+		const status = errorStatus(error);
+		const message = describeError(error);
+		if (status === 404 || /not found/i.test(message)) {
+			state.detailNotFound = true;
+		} else {
+			state.detailError = message;
+		}
+		return null;
+	} finally {
+		state.detailLoading = false;
 	}
 }
 
@@ -178,6 +465,16 @@ export async function createAgent(
 	const trimmed = name.trim();
 	if (!trimmed) {
 		state.error = 'Agent name is required.';
+		return null;
+	}
+	const validation = validateAgentName(trimmed, state.agents);
+	if (validation === 'invalid') {
+		state.error =
+			'Agent name may only contain lowercase letters, digits, hyphens and underscores.';
+		return null;
+	}
+	if (validation === 'duplicate') {
+		state.error = `Agent name "${trimmed}" is already in use.`;
 		return null;
 	}
 	state.mutating = true;
@@ -210,6 +507,13 @@ export async function revokeAgent(
 		state.agents = sortAgents(
 			state.agents.map((agent) => (agent.id === agentId ? revoked : agent))
 		);
+		const detail = state.details[agentId];
+		if (detail) {
+			state.details = {
+				...state.details,
+				[agentId]: { ...detail, ...revoked }
+			};
+		}
 		return true;
 	} catch (error) {
 		state.error = describeError(error);
@@ -223,22 +527,28 @@ export async function deleteAgent(
 	state: AgentsState,
 	api: AgentApi,
 	agentId: string
-): Promise<boolean> {
+): Promise<DeleteAgentResult> {
 	state.mutating = true;
 	state.error = null;
 	try {
 		await api.deleteAgent(agentId);
 		state.agents = state.agents.filter((agent) => agent.id !== agentId);
+		if (state.details[agentId]) {
+			const { [agentId]: _removed, ...rest } = state.details;
+			state.details = rest;
+		}
 		if (state.grantsAgentId === agentId) {
 			grantsGuardFor(state).reset();
 			state.grantsAgentId = null;
 			state.grants = [];
 			state.grantsLoading = false;
 		}
-		return true;
+		return { ok: true, conflict: false, error: null };
 	} catch (error) {
-		state.error = describeError(error);
-		return false;
+		const message = describeError(error);
+		const conflict = errorStatus(error) === 409 || /is still bound to/i.test(message);
+		state.error = message;
+		return { ok: false, conflict, error: message };
 	} finally {
 		state.mutating = false;
 	}
@@ -276,7 +586,7 @@ export async function saveGrant(
 	api: AgentApi,
 	agentId: string,
 	repoId: string,
-	permission: GrantPermission
+	_requestedPermission?: string
 ): Promise<AgentGrant | null> {
 	if (!repoId) {
 		state.grantsError = 'Choose a repository to grant.';
@@ -285,7 +595,8 @@ export async function saveGrant(
 	state.grantMutating = true;
 	state.grantsError = null;
 	try {
-		const saved = await api.upsertGrant(agentId, repoId, permission);
+		// Always send append_only, regardless of any legacy caller input.
+		const saved = await api.upsertGrant(agentId, repoId, APPEND_ONLY_PERMISSION);
 		// Invalidate any in-flight grants load so its stale response (and its
 		// loading reset) cannot overwrite the freshly persisted grant.
 		grantsGuardFor(state).next();
@@ -295,11 +606,11 @@ export async function saveGrant(
 				...state.grants.filter(
 					(grant) => !(grant.agent_id === agentId && grant.repo_id === repoId)
 				),
-				saved
+				{ ...saved, permission: APPEND_ONLY_PERMISSION }
 			].sort((left, right) => left.repo_id.localeCompare(right.repo_id));
 		}
 		recomputeGrantedRepoCount(state, agentId);
-		return saved;
+		return { ...saved, permission: APPEND_ONLY_PERMISSION };
 	} catch (error) {
 		state.grantsError = describeError(error);
 		return null;

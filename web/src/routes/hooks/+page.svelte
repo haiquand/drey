@@ -1,13 +1,13 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import Alert from '$lib/components/Alert.svelte';
-	import Badge from '$lib/components/Badge.svelte';
-	import Button from '$lib/components/Button.svelte';
-	import Card from '$lib/components/Card.svelte';
-	import EntityYamlDialog from '$lib/components/EntityYamlDialog.svelte';
+	import * as Alert from '$lib/components/ui/alert';
+	import { Badge } from '$lib/components/ui/badge';
+	import { Button } from '$lib/components/ui/button';
+	import * as Card from '$lib/components/ui/card';
 	import ManagedByBadge from '$lib/components/ManagedByBadge.svelte';
 	import { createHooksApi } from '$lib/hooks/client';
 	import { preferences } from '$lib/preferences.svelte';
+	import { semanticAlertClass } from '$lib/semantic-alert';
 	import { gitManagedTitle, isGitManaged } from '$lib/syncs/flow';
 	import {
 		createHook,
@@ -25,6 +25,7 @@
 	} from '$lib/hooks/flow';
 	import ConfirmDialog from './ConfirmDialog.svelte';
 	import HookFormDialog from './HookFormDialog.svelte';
+	import HookYamlDialog from './HookYamlDialog.svelte';
 
 	const api = createHooksApi();
 	const hooksState = $state<HooksState>(createHooksState());
@@ -139,22 +140,31 @@
 	</div>
 
 	{#if hooksState.error}
-		<Alert variant="error" title="Hook operation failed">{hooksState.error}</Alert>
+		<Alert.Root variant="destructive">
+			<Alert.Title>Hook operation failed</Alert.Title>
+			<Alert.Description>{hooksState.error}</Alert.Description>
+		</Alert.Root>
 	{/if}
 	{#if hooksState.notice}
-		<Alert variant="success" title="Done">{hooksState.notice}</Alert>
+		<Alert.Root class={semanticAlertClass.success}>
+			<Alert.Title>Done</Alert.Title>
+			<Alert.Description>{hooksState.notice}</Alert.Description>
+		</Alert.Root>
 	{/if}
 	{#if hooksState.testResult}
-		<Alert variant="success" title="Hook test succeeded">
-			{testedHookName()} returned HTTP {hooksState.testResult.statusCode} in {hooksState.testResult.durationMs} ms.
-		</Alert>
+		<Alert.Root class={semanticAlertClass.success}>
+			<Alert.Title>Hook test succeeded</Alert.Title>
+			<Alert.Description>
+				{testedHookName()} returned HTTP {hooksState.testResult.statusCode} in {hooksState.testResult.durationMs} ms.
+			</Alert.Description>
+		</Alert.Root>
 	{/if}
 
-	<Card class="p-6">
+	<Card.Root class="p-6">
 		<div class="flex flex-wrap items-center justify-between gap-3">
 			<h2 class="text-sm font-semibold">HTTP hooks</h2>
 			<div class="flex items-center gap-2">
-				<Badge variant="muted">{hooksState.hooks.length} hook{hooksState.hooks.length === 1 ? '' : 's'}</Badge>
+				<Badge variant="secondary">{hooksState.hooks.length} hook{hooksState.hooks.length === 1 ? '' : 's'}</Badge>
 				<Button variant="outline" size="sm" onclick={() => loadHooks(hooksState, api)} disabled={hooksState.loading}>
 					{hooksState.loading ? 'Refreshing…' : 'Refresh'}
 				</Button>
@@ -191,17 +201,27 @@
 								</td>
 								<td class="py-3 pr-3">
 									<div class="flex flex-wrap items-center gap-2">
-										<Badge variant="default">{hookMethod(hook)}</Badge>
+										<Badge variant="secondary">{hookMethod(hook)}</Badge>
 										<span class="break-all font-mono text-xs text-slate-600 dark:text-slate-300">{hookURL(hook)}</span>
 									</div>
 								</td>
 								<td class="py-3 pr-3">
-									<Badge variant={hook.has_secret ? 'success' : 'muted'}>
+									<Badge
+										variant="outline"
+										class={hook.has_secret
+											? 'border-transparent bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-300'
+											: 'border-transparent bg-muted text-muted-foreground'}
+									>
 										{hook.has_secret ? 'configured' : 'none'}
 									</Badge>
 								</td>
 								<td class="py-3 pr-3">
-									<Badge variant={hook.enabled ? 'success' : 'muted'}>
+									<Badge
+										variant="outline"
+										class={hook.enabled
+											? 'border-transparent bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-300'
+											: 'border-transparent bg-muted text-muted-foreground'}
+									>
 										{hook.enabled ? 'enabled' : 'disabled'}
 									</Badge>
 								</td>
@@ -245,7 +265,7 @@
 											Edit
 										</Button>
 										<Button
-											variant="danger"
+											variant="destructive"
 											size="sm"
 											disabled={isGitManaged(hook.managed_by)}
 											title={isGitManaged(hook.managed_by)
@@ -263,7 +283,7 @@
 				</table>
 			</div>
 		{/if}
-	</Card>
+	</Card.Root>
 </div>
 
 <HookFormDialog
@@ -278,7 +298,7 @@
 	onTest={testFromDialog}
 />
 
-<EntityYamlDialog
+<HookYamlDialog
 	bind:open={yamlDialogOpen}
 	mode={yamlDialogMode}
 	kind="hooks"

@@ -93,6 +93,7 @@ func TestOpenAPISpec(t *testing.T) {
 		"/api/v1/hooks/{id}":                             {"get", "put", "delete"},
 		"/api/v1/hooks/{id}/test":                        {"post"},
 		"/api/v1/runs":                                   {"get"},
+		"/api/v1/activity/runs":                          {"get"},
 		"/api/v1/runs/{runID}":                           {"get"},
 		"/api/v1/runs/{runID}/cancel":                    {"post"},
 		"/api/v1/runs/{runID}/log":                       {"get"},

@@ -8,7 +8,6 @@
 	import { Button } from '$lib/components/ui/button';
 	import { Skeleton } from '$lib/components/ui/skeleton';
 	import * as Table from '$lib/components/ui/table';
-	import EntityYamlDialog from '$lib/components/EntityYamlDialog.svelte';
 	import { i18n } from '$lib/i18n/index.svelte';
 	import { createSourcesApi } from '$lib/sources/client';
 	import {
@@ -25,7 +24,6 @@
 	let error = $state<string | null>(null);
 	let sources = $state<Source[]>([]);
 	let backups = $state<SourceBackupRef[]>([]);
-	let yamlDialogOpen = $state(false);
 
 	const usedByMap = $derived.by(() => {
 		const map = new Map<string, SourceBackupRef[]>();
@@ -63,17 +61,8 @@
 		void goto(`/sources/${encodeURIComponent(source.id)}`);
 	}
 
-	function openImportYaml(): void {
-		error = null;
-		yamlDialogOpen = true;
-	}
-
-	async function refreshAfterYaml(): Promise<void> {
-		await load();
-	}
 </script>
 
-<!-- YAML actions moved to Source Detail; legacy markers retained for YAML contract tests: Import YAML / View YAML / Edit YAML -->
 <div class="space-y-5">
 	<div class="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
 		<div>
@@ -83,9 +72,6 @@
 			</p>
 		</div>
 		<div class="flex flex-wrap gap-2">
-			<Button variant="outline" aria-label={i18n.t('sources.list.importYaml')} onclick={openImportYaml}>
-				{i18n.t('sources.list.importYaml')}
-			</Button>
 			<Button onclick={openCreate}>
 				<PlusIcon class="size-3.5" aria-hidden="true" />
 				{i18n.t('sources.list.newSource')}
@@ -194,12 +180,3 @@
 		</div>
 	</div>
 </div>
-
-<EntityYamlDialog
-	bind:open={yamlDialogOpen}
-	mode="import"
-	kind="sources"
-	entityId={null}
-	entityName={null}
-	onSaved={refreshAfterYaml}
-/>

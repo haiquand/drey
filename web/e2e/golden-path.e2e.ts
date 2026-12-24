@@ -16,8 +16,9 @@ interface StateIssueResponse {
 
 interface StateResponse {
 	repositories: { id: string; name: string }[];
-	backups: { id: string; name: string }[];
+	backups: { id: string; name: string; last_run_status?: string }[];
 	counts: { repos: number; backups: number; runs: number; snapshots: number };
+	runs_last_24h?: { total: number; succeeded: number; warnings: number; failed: number };
 	default_repo_dir?: string;
 	default_timezone: string;
 	snapshots_available: boolean;
@@ -106,43 +107,32 @@ async function waitForJobRun(
 	throw new Error(`timed out waiting for job ${jobID} to finish`);
 }
 
-async function expectTerminalRunView(
-	page: import('@playwright/test').Page,
-	statusLabel: 'Completed' | 'Completed with warnings'
-): Promise<void> {
-	const liveLogCard = page
-		.locator('div.rounded-2xl')
-		.filter({ has: page.getByRole('heading', { name: 'Live log', level: 2 }) })
-		.first();
-	await expect(liveLogCard).toBeVisible();
-	await expect(
-		liveLogCard.getByText(`Final status: ${statusLabel}`, { exact: true })
-	).toBeVisible();
-	await expect(liveLogCard.locator('div[style^="width:"]').first()).toHaveAttribute(
-		'style',
-		/width:\s*100%/
-	);
-	await expect(liveLogCard.getByText('100%', { exact: true }).first()).toBeVisible();
-	await expect(page.locator('button:not([disabled])', { hasText: 'Cancel run' })).toHaveCount(0);
-}
-
 test.describe.serial('Drey golden paths', () => {
 	test('Path 1: owner cookie login and real overview stats', async ({ page, server }) => {
 		await login(page, server);
 		const { data: state } = await apiRequest<StateResponse>(server, 'GET', '/api/v1/state');
-		const expected = [
-			['Repositories', state.counts.repos],
-			['Backups', state.counts.backups],
-			['Runs', state.counts.runs],
-			['Snapshots', state.counts.snapshots]
-		] as const;
-		for (const [label, count] of expected) {
-			const card = page.getByRole('main').getByRole('link', { name: new RegExp(label) }).first();
-			await expect(card).toBeVisible();
-			await expect(card).toContainText(String(count));
+		const main = page.getByRole('main');
+		const totalBackups = state.backups.length;
+		const healthy = state.backups.filter((backup) =>
+			['completed', 'success'].includes((backup.last_run_status ?? '').toLowerCase())
+		).length;
+		const healthyCard = main.getByRole('link', { name: /Healthy backups/ }).first();
+		await expect(healthyCard).toBeVisible();
+		await expect(healthyCard).toContainText(`${healthy}/${totalBackups}`);
+		const storageCard = main.getByRole('link', { name: /Used storage/ }).first();
+		await expect(storageCard).toBeVisible();
+		await expect(storageCard).toContainText(`${state.counts.repos}`);
+		const runsCard = main.getByRole('link', { name: /Runs in last 24h/ }).first();
+		await expect(runsCard).toBeVisible();
+		await expect(runsCard).toContainText(String(state.runs_last_24h?.total ?? 0));
+		await expect(main.getByRole('link', { name: /Next scheduled run/ }).first()).toBeVisible();
+		if (totalBackups === 0) {
+			await expect(main.getByRole('link', { name: 'New backup', exact: true })).toBeVisible();
+			await expect(main.getByRole('link', { name: 'Add repository', exact: true })).toBeVisible();
+		} else {
+			await expect(page.getByRole('heading', { name: 'Recent activity', level: 2 })).toBeVisible();
+			await expect(page.getByRole('heading', { name: 'Repository storage', level: 2 })).toBeVisible();
 		}
-		await expect(page.getByRole('heading', { name: 'Pending approvals', level: 2 })).toBeVisible();
-		await expect(page.getByRole('heading', { name: 'Warnings & errors', level: 2 })).toBeVisible();
 	});
 
 	test('Path 2: default repo path, strong password, backup with cron and manual backup', async ({ page, server }) => {
@@ -507,12 +497,12 @@ steps:
 				return data.runs?.[0]?.warnings?.length ?? 0;
 			}, { timeout: 30_000 }).toBeGreaterThan(0);
 
-			await page.goto(`${server.baseURL}/`);
-			const issueLink = page.locator(`a[href="/jobs/runs/${run.id}"]`);
-			await expect(issueLink).toBeVisible({ timeout: 15_000 });
-			await expect(issueLink).toContainText(jobName);
-			await expect(issueLink).toContainText(/HTTP 500|non-2xx|hook returned|warning/i);
-			await issueLink.click();
+			await page.goto(`${server.baseURL}/activity`);
+			const activityRow = page.getByRole('row').filter({ hasText: jobName }).first();
+			await expect(activityRow).toBeVisible({ timeout: 15_000 });
+			await expect(activityRow).toContainText(/#\d+/);
+			await expect(activityRow.getByText('Job', { exact: true }).first()).toBeVisible();
+			await activityRow.getByRole('link', { name: jobName, exact: true }).click();
 			await expect(page).toHaveURL(new RegExp(`/jobs/${job.id}\\?run=${run.id}$`));
 			await expect(page.getByText('Hook warnings (1)', { exact: true })).toBeVisible();
 			await expect(page.getByText(/HTTP 500|non-2xx|hook returned/i).first()).toBeVisible();
@@ -575,22 +565,36 @@ steps:
 		const completed = await waitForRun(server, queued.id);
 		expect(completed.status).toBe('completed_with_warnings');
 
-		await page.goto(`${server.baseURL}/runs?run=${encodeURIComponent(queued.id)}`);
-		await expect(page.getByRole('heading', { name: 'Runs', level: 1 })).toBeVisible();
-		await expect(page.getByText('Completed with warnings', { exact: true }).first()).toBeVisible();
+		const historicalUrl = `${server.baseURL}/backups/${createdBackup.id}?run=${encodeURIComponent(queued.id)}`;
+		await page.goto(historicalUrl);
+		await expect(page.getByRole('heading', { name: missingBackupName, level: 1 })).toBeVisible();
+		await expect(page.getByText('Viewing historical run', { exact: true })).toBeVisible();
+		await expect(page.getByRole('link', { name: 'Back to latest', exact: true })).toBeVisible();
 		await expect(page.getByText('Missing source path warnings (1)', { exact: true })).toBeVisible();
 		await expect(
 			page.getByText(`source path does not exist: ${missingPath}`, { exact: true }).first()
 		).toBeVisible();
-		await expectTerminalRunView(page, 'Completed with warnings');
+		await expect(page.getByRole('heading', { name: 'Run Log', level: 2 })).toBeVisible();
+		await page.getByRole('link', { name: 'Back to latest', exact: true }).click();
+		await expect(page).not.toHaveURL(/[?&]run=/);
+		await expect(page.getByText('Viewing historical run', { exact: true })).toHaveCount(0);
+
+		await page.goto(`${server.baseURL}/activity`);
+		const missingRow = page.getByRole('row').filter({ hasText: missingBackupName }).first();
+		await expect(missingRow).toBeVisible({ timeout: 15_000 });
+		await expect(
+			missingRow.getByRole('link', { name: missingBackupName, exact: true })
+		).toHaveAttribute('href', `/backups/${createdBackup.id}?run=${encodeURIComponent(queued.id)}`);
+		await expect(missingRow.getByText('Warning', { exact: true }).first()).toBeVisible();
 
 		await page.goto(server.baseURL);
 		await expect(page.getByRole('heading', { name: 'Overview', level: 1 })).toBeVisible();
-		const issueLink = page.locator(`a[href="/runs?run=${queued.id}"]`);
-		await expect(issueLink).toBeVisible({ timeout: 15_000 });
-		await expect(issueLink).toContainText(missingBackupName);
-		await expect(issueLink).toContainText('completed_with_warnings');
-		await expect(issueLink).toContainText(`source path does not exist: ${missingPath}`);
+		const recentLink = page
+			.locator(`a[href="/backups/${createdBackup.id}?run=${encodeURIComponent(queued.id)}"]`)
+			.first();
+		await expect(recentLink).toBeVisible({ timeout: 15_000 });
+		await expect(recentLink).toContainText(missingBackupName);
+		await expect(recentLink).toContainText('Warning');
 	});
 
 	test('Path 6: Job YAML read-only page renders highlighted preview and copy', async ({ page, server }) => {

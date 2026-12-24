@@ -4,6 +4,26 @@
  */
 
 export interface paths {
+    "/api/v1/activity/runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List unified top-level Activity runs (runs + job runs)
+         * @description Merges top-level runs (excluding runs referenced by job_step_runs) with job runs. Job step child runs never appear as separate top-level rows. Supports kind/status/q filtering and page/page_size pagination.
+         */
+        get: operations["listActivityRuns"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/agents": {
         parameters: {
             query?: never;
@@ -33,7 +53,7 @@ export interface paths {
         get: operations["getAgent"];
         put?: never;
         post?: never;
-        /** Delete an unbound agent (409 when bound to a backup) */
+        /** Delete an unbound agent (409 when bound to a source or backup) */
         delete: operations["deleteAgent"];
         options?: never;
         head?: never;
@@ -65,7 +85,7 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** Grant or update an agent's repository permission */
+        /** Grant or update an agent's repository permission (append_only only) */
         put: operations["upsertAgentGrant"];
         post?: never;
         /** Revoke an agent's repository grant */
@@ -323,7 +343,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get one backup */
+        /**
+         * Get one backup
+         * @description Returns the backup record with optional parent_job_run for its latest run (job_id, job_name, job_run_id, run_number) when triggered by a Job step. The Backup detail page loads full run history through GET /api/v1/runs?backup_id={backupID}; every run there carries the same optional parent_job_run link.
+         */
         get: operations["getBackup"];
         /** Replace a backup */
         put: operations["replaceBackup"];
@@ -941,7 +964,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List runs */
+        /**
+         * List runs
+         * @description Lists run history (including GET /runs?backup_id=... used by Backup detail). Each run includes the optional parent_job_run link when it was triggered by a Job step.
+         */
         get: operations["listRuns"];
         put?: never;
         post?: never;
@@ -958,7 +984,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get one run */
+        /**
+         * Get one run
+         * @description Returns one run with the optional parent_job_run (job_id, job_name, job_run_id, run_number) when the run was triggered by a Job step; non-Job runs omit the field.
+         */
         get: operations["getRun"];
         put?: never;
         post?: never;
@@ -1357,6 +1386,85 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        ActivityRunItemResponse: {
+            backup_id: string | null;
+            cancelable: boolean;
+            error: string;
+            /** Format: date-time */
+            finished_at: string | null;
+            has_log: boolean;
+            id: string;
+            job_id: string | null;
+            kind: string;
+            operation: string;
+            /** Format: int64 */
+            run_number: number | null;
+            /** Format: date-time */
+            started_at: string;
+            status: string;
+            step_operations: string[] | null;
+            /** Format: int64 */
+            steps_count: number;
+            target_id: string;
+            target_name: string;
+            target_type: string;
+        };
+        ActivityRunListResponse: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/ActivityRunListResponse.json
+             */
+            readonly $schema?: string;
+            items: components["schemas"]["ActivityRunItemResponse"][] | null;
+            /** Format: int64 */
+            page: number;
+            /** Format: int64 */
+            page_size: number;
+            /** Format: int64 */
+            total: number;
+        };
+        AgentBoundBackupResponse: {
+            id: string;
+            last_status: string;
+            name: string;
+        };
+        AgentBoundSourceResponse: {
+            id: string;
+            name: string;
+            /** Format: int64 */
+            path_count: number;
+        };
+        AgentDetailResponse: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/AgentDetailResponse.json
+             */
+            readonly $schema?: string;
+            arch: string;
+            bound_backups: components["schemas"]["AgentBoundBackupResponse"][] | null;
+            bound_sources: components["schemas"]["AgentBoundSourceResponse"][] | null;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: int64 */
+            granted_repo_count: number;
+            hostname: string;
+            id: string;
+            /** Format: date-time */
+            last_seen_at?: string;
+            masked: string;
+            name: string;
+            online: boolean;
+            os: string;
+            /** Format: date-time */
+            revoked_at?: string;
+            token_fingerprint: string;
+            token_prefix: string;
+            /** Format: date-time */
+            updated_at: string;
+            version: string;
+        };
         AgentListResponse: {
             /**
              * Format: uri
@@ -1479,6 +1587,8 @@ export interface components {
              */
             readonly $schema?: string;
             audits: components["schemas"]["AuditResponse"][] | null;
+            /** Format: int64 */
+            total: number;
         };
         AuditResponse: {
             action: string;
@@ -1598,6 +1708,7 @@ export interface components {
             last_snapshot_size: number;
             managed_by: string;
             name: string;
+            parent_job_run?: components["schemas"]["ParentJobRunResponse"];
             repo_id?: string;
             retention: {
                 [key: string]: unknown;
@@ -2213,6 +2324,12 @@ export interface components {
             readonly $schema?: string;
             yaml: string;
         };
+        NextScheduledRunResponse: {
+            backup_id: string;
+            backup_name: string;
+            /** Format: date-time */
+            next_run_at: string;
+        };
         NotificationSettingsResponse: {
             /**
              * Format: uri
@@ -2279,6 +2396,13 @@ export interface components {
             /** Format: date-time */
             revoked_at?: string;
             token?: string;
+        };
+        ParentJobRunResponse: {
+            job_id: string | null;
+            job_name: string;
+            job_run_id: string;
+            /** Format: int64 */
+            run_number: number;
         };
         PauseAllResponse: {
             /**
@@ -2474,6 +2598,7 @@ export interface components {
             finished_at?: string;
             id: string;
             operation: string;
+            parent_job_run?: components["schemas"]["ParentJobRunResponse"];
             repo_id: string;
             snapshot_id?: string;
             /** Format: date-time */
@@ -2628,6 +2753,8 @@ export interface components {
             counts: components["schemas"]["StateCountsResponse"];
             default_repo_dir?: string;
             default_timezone: string;
+            /** @description Earliest upcoming backup schedule; omitted while backups_paused is true */
+            next_scheduled_run?: components["schemas"]["NextScheduledRunResponse"];
             /** Format: int64 */
             online_agents: number;
             /** Format: int64 */
@@ -2635,12 +2762,24 @@ export interface components {
             recent_issues: components["schemas"]["StateIssueResponse"][] | null;
             recent_runs: components["schemas"]["RunResponse"][] | null;
             repositories: components["schemas"]["RepositoryResponse"][] | null;
+            /** @description Top-level runs started in the last 24 hours (job runs plus independent runs, excluding job step child runs) */
+            runs_last_24h: components["schemas"]["StateRunsLast24hResponse"];
             snapshot_counts: {
                 [key: string]: number;
             };
             snapshot_summaries: components["schemas"]["RepositorySnapshotSummary"][] | null;
             snapshots_available: boolean;
             version: components["schemas"]["VersionResponse"];
+        };
+        StateRunsLast24hResponse: {
+            /** Format: int64 */
+            failed: number;
+            /** Format: int64 */
+            succeeded: number;
+            /** Format: int64 */
+            total: number;
+            /** Format: int64 */
+            warnings: number;
         };
         SyncPlan: {
             /**
@@ -2936,7 +3075,7 @@ export interface components {
              * @example https://example.com/UpsertGrantRequest.json
              */
             readonly $schema?: string;
-            /** @description append_only (default) or full */
+            /** @description Repository permission; only append_only is supported (default append_only) */
             permission?: string;
         };
         ValidateRepositoryPathRequest: {
@@ -3047,6 +3186,46 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    listActivityRuns: {
+        parameters: {
+            query?: {
+                /** @description Filter by kind: all, backups, jobs or maintenance (default all) */
+                kind?: string;
+                /** @description Filter by status: all, running, failed or warnings (default all) */
+                status?: string;
+                /** @description Case-insensitive search over target name/id and operation */
+                q?: string;
+                /** @description 1-based page number (default 1) */
+                page?: string;
+                /** @description Page size (1-100, default 20) */
+                page_size?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActivityRunListResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     listAgents: {
         parameters: {
             query?: never;
@@ -3127,7 +3306,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["AgentResponse"];
+                    "application/json": components["schemas"]["AgentDetailResponse"];
                 };
             };
             /** @description Error */
@@ -3308,14 +3487,20 @@ export interface operations {
     listAudits: {
         parameters: {
             query?: {
-                /** @description Filter by resource type */
+                /** @description Filter by exact resource type (legacy single-type form) */
                 resource_type?: string;
+                /** @description Comma-separated resource types matched with OR semantics (combined with resource_type when both are set) */
+                resource_types?: string;
                 /** @description Filter by resource id */
                 resource_id?: string;
                 /** @description Filter by action */
                 action?: string;
+                /** @description Case-insensitive keyword over action, resource type/name/id, actor, error message and detail */
+                q?: string;
                 /** @description Maximum number of audit records (1-500, default 100) */
                 limit?: string;
+                /** @description Number of matching records to skip (>=0, default 0) */
+                offset?: string;
             };
             header?: never;
             path?: never;
