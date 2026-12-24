@@ -169,13 +169,13 @@ func ageAllRunLogs(t *testing.T, s *Store) {
 }
 
 func TestCleanupRunLogsCapsMaintenancePerRepo(t *testing.T) {
-	s := openTestStore(t)
+	base := time.Date(2026, 10, 2, 10, 0, 0, 0, time.UTC)
+	s := openTestStore(t, WithClock(func() time.Time { return base.Add(2 * time.Hour) }))
 	ctx := context.Background()
 	repo := createTestRepo(t, s, "maintenance-repo")
 	otherRepo := createTestRepo(t, s, "other-maintenance-repo")
 	backupA := createTestBackup(t, s, repo, "maintenance-backup-a")
 	backupB := createTestBackup(t, s, repo, "maintenance-backup-b")
-	base := time.Date(2026, 10, 2, 10, 0, 0, 0, time.UTC)
 
 	makeRun := func(repoID string, backupID *string, status RunStatus, operation string, snapshot string, offset time.Duration, content string) *Run {
 		t.Helper()
@@ -246,10 +246,10 @@ func TestCleanupRunLogsCapsMaintenancePerRepo(t *testing.T) {
 }
 
 func TestCleanupRunLogsCapsCompletedNoSnapshotRunsWithoutBackup(t *testing.T) {
-	s := openTestStore(t)
+	base := time.Date(2026, 10, 3, 10, 0, 0, 0, time.UTC)
+	s := openTestStore(t, WithClock(func() time.Time { return base.Add(2 * time.Hour) }))
 	ctx := context.Background()
 	repo := createTestRepo(t, s, "completed-nil-backup-repo")
-	base := time.Date(2026, 10, 3, 10, 0, 0, 0, time.UTC)
 
 	runs := make([]*Run, 0, 55)
 	for i := range 55 {
@@ -288,11 +288,11 @@ func TestCleanupRunLogsCapsCompletedNoSnapshotRunsWithoutBackup(t *testing.T) {
 }
 
 func TestCleanupRunLogsForRepo(t *testing.T) {
-	s := openTestStore(t)
+	base := time.Date(2026, 10, 1, 10, 0, 0, 0, time.UTC)
+	s := openTestStore(t, WithClock(func() time.Time { return base.Add(time.Hour) }))
 	ctx := context.Background()
 	repo := createTestRepo(t, s, "cleanup-repo")
 	backup := createTestBackup(t, s, repo, "cleanup-backup")
-	base := time.Date(2026, 10, 1, 10, 0, 0, 0, time.UTC)
 
 	makeRun := func(status RunStatus, snapshot string, offset time.Duration) *Run {
 		t.Helper()

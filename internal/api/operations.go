@@ -220,7 +220,11 @@ func (s *Server) registerOperations(api huma.API) {
 		Method:      http.MethodGet,
 		Path:        apiPrefix + "/backups/{backupID}",
 		Summary:     "Get one backup",
-		Tags:        []string{"backups"},
+		Description: "Returns the backup record with optional parent_job_run for its latest run " +
+			"(job_id, job_name, job_run_id, run_number) when triggered by a Job step. The Backup detail " +
+			"page loads full run history through GET /api/v1/runs?backup_id={backupID}; every run there " +
+			"carries the same optional parent_job_run link.",
+		Tags: []string{"backups"},
 	}, s.getBackup)
 	huma.Register(api, huma.Operation{
 		OperationID:   "createBackup",
@@ -269,14 +273,18 @@ func (s *Server) registerOperations(api huma.API) {
 		Method:      http.MethodGet,
 		Path:        apiPrefix + "/runs",
 		Summary:     "List runs",
-		Tags:        []string{"runs"},
+		Description: "Lists run history (including GET /runs?backup_id=... used by Backup detail). " +
+			"Each run includes the optional parent_job_run link when it was triggered by a Job step.",
+		Tags: []string{"runs"},
 	}, s.listRuns)
 	huma.Register(api, huma.Operation{
 		OperationID: "getRun",
 		Method:      http.MethodGet,
 		Path:        apiPrefix + "/runs/{runID}",
 		Summary:     "Get one run",
-		Tags:        []string{"runs"},
+		Description: "Returns one run with the optional parent_job_run (job_id, job_name, job_run_id, run_number) " +
+			"when the run was triggered by a Job step; non-Job runs omit the field.",
+		Tags: []string{"runs"},
 	}, s.getRun)
 	huma.Register(api, huma.Operation{
 		OperationID:   "cancelRun",
@@ -605,9 +613,24 @@ func (s *Server) listBackups(ctx context.Context, _ *struct{}) (*backupListOutpu
 	if err != nil {
 		return nil, apiError(err)
 	}
+	runIDs := make([]string, 0, len(backups))
+	for i := range backups {
+		if backups[i].LastRunID != "" {
+			runIDs = append(runIDs, backups[i].LastRunID)
+		}
+	}
+	parents, err := s.store.ListRunParentJobRuns(ctx, runIDs)
+	if err != nil {
+		return nil, apiError(err)
+	}
 	out := make([]backupResponse, 0, len(backups))
 	for i := range backups {
-		out = append(out, toBackupResponse(&backups[i]))
+		response := toBackupResponse(&backups[i])
+		if parent, ok := parents[backups[i].LastRunID]; ok {
+			copy := parent
+			response.ParentJobRun = toParentJobRunResponse(&copy)
+		}
+		out = append(out, response)
 	}
 	return &backupListOutput{Body: backupListResponse{Backups: out}}, nil
 }
@@ -617,7 +640,15 @@ func (s *Server) getBackup(ctx context.Context, in *backupIDInput) (*backupOutpu
 	if err != nil {
 		return nil, apiError(err)
 	}
-	return &backupOutput{Body: toBackupResponse(backup)}, nil
+	response := toBackupResponse(backup)
+	if backup.LastRunID != "" {
+		parent, err := s.store.GetRunParentJobRun(ctx, backup.LastRunID)
+		if err != nil {
+			return nil, apiError(err)
+		}
+		response.ParentJobRun = toParentJobRunResponse(parent)
+	}
+	return &backupOutput{Body: response}, nil
 }
 
 func (s *Server) applyDefaultOverlapPolicy(ctx context.Context, schedule *store.Schedule, explicit string) error {
@@ -998,12 +1029,25 @@ func (s *Server) listRuns(ctx context.Context, in *listRunsInput) (*runListOutpu
 		return nil, apiError(err)
 	}
 	status := strings.TrimSpace(in.Status)
+	runIDs := make([]string, 0, len(runs))
+	for i := range runs {
+		runIDs = append(runIDs, runs[i].ID)
+	}
+	parents, err := s.store.ListRunParentJobRuns(ctx, runIDs)
+	if err != nil {
+		return nil, apiError(err)
+	}
 	out := make([]runResponse, 0, len(runs))
 	for i := range runs {
 		if status != "" && string(runs[i].Status) != status {
 			continue
 		}
-		out = append(out, toRunResponse(&runs[i], s.isCancelable(runs[i].ID)))
+		var parent *store.ParentJobRun
+		if resolved, ok := parents[runs[i].ID]; ok {
+			copy := resolved
+			parent = &copy
+		}
+		out = append(out, toRunResponseWithParent(&runs[i], s.isCancelable(runs[i].ID), parent))
 	}
 	return &runListOutput{Body: runListResponse{Runs: out}}, nil
 }
@@ -1013,7 +1057,11 @@ func (s *Server) getRun(ctx context.Context, in *runIDInput) (*runOutput, error)
 	if err != nil {
 		return nil, apiError(err)
 	}
-	return &runOutput{Body: toRunResponse(run, s.isCancelable(in.RunID))}, nil
+	parent, err := s.store.GetRunParentJobRun(ctx, run.ID)
+	if err != nil {
+		return nil, apiError(err)
+	}
+	return &runOutput{Body: toRunResponseWithParent(run, s.isCancelable(in.RunID), parent)}, nil
 }
 
 // cancelRun cancels a run started by this server. Runs recovered from a

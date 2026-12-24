@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 )
 
 const runColumns = `id, backup_id, repo_id, agent_id, operation, status, exit_code, snapshot_id, summary_json, error_msg, started_at, finished_at`
@@ -168,6 +169,41 @@ func (s *Store) CountRuns(ctx context.Context) (RunCounts, error) {
 		return RunCounts{}, fmt.Errorf("store: count runs: %w", err)
 	}
 	return counts, nil
+}
+
+// RunLast24hStats summarizes top-level runs started in the last 24 hours.
+// Top-level means job_runs plus runs that are not referenced by a job step
+// (job_step_runs.run_id), so a job's internal step runs are never double
+// counted. Only completed, completed_with_warnings and failed contribute to the
+// outcome buckets; every status contributes to Total.
+type RunLast24hStats struct {
+	Total     int
+	Succeeded int
+	Warnings  int
+	Failed    int
+}
+
+// RunLast24hStats counts top-level runs started within the last 24 hours using
+// the store clock.
+func (s *Store) RunLast24hStats(ctx context.Context) (RunLast24hStats, error) {
+	cutoff := s.now().Add(-24 * time.Hour).UnixMilli()
+	var stats RunLast24hStats
+	err := s.db.QueryRowContext(ctx, `SELECT
+		COUNT(*),
+		COALESCE(SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN status = 'completed_with_warnings' THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END), 0)
+		FROM (
+			SELECT status FROM job_runs WHERE started_at >= ?
+			UNION ALL
+			SELECT r.status FROM runs r
+			WHERE r.started_at >= ?
+			  AND NOT EXISTS (SELECT 1 FROM job_step_runs jsr WHERE jsr.run_id = r.id)
+		)`, cutoff, cutoff).Scan(&stats.Total, &stats.Succeeded, &stats.Warnings, &stats.Failed)
+	if err != nil {
+		return RunLast24hStats{}, fmt.Errorf("store: run stats last 24h: %w", classifyError(err))
+	}
+	return stats, nil
 }
 
 // FinishRun closes a running run. Status must be terminal (completed,

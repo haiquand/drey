@@ -441,6 +441,7 @@ func (s *Server) buildRouter() http.Handler {
 	s.registerSystemSettingsOperations(s.humaAPI)
 	s.registerSopsKeyOperations(s.humaAPI)
 	s.registerOperations(s.humaAPI)
+	s.registerActivityOperations(s.humaAPI)
 	s.registerAllSnapshotsOperation(s.humaAPI)
 	s.registerCheckOperation(s.humaAPI)
 	s.registerMaintenanceOperations(s.humaAPI)

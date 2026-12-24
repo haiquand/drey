@@ -141,31 +141,135 @@ func (s *Store) RevokeAgent(ctx context.Context, id string) error {
 	})
 }
 
-// DeleteAgent removes an unbound agent; its repository grants cascade. An agent
-// referenced by any backup is protected by ON DELETE RESTRICT and returns
-// ErrConflict with a count of the bound backups.
+// AgentBoundSource is one source referenced by a source-bound backup that is
+// bound to an agent. PathCount is len(Source.Paths).
+type AgentBoundSource struct {
+	ID        string
+	Name      string
+	PathCount int
+}
+
+// AgentBoundBackup is one backup bound to an agent.
+type AgentBoundBackup struct {
+	ID         string
+	Name       string
+	LastStatus string
+}
+
+// GetAgentBoundResources returns the sources and backups bound to an agent,
+// ordered by name. Sources are those referenced by the agent's backups via
+// backups.source_id; both lists are empty when nothing is bound.
+func (s *Store) GetAgentBoundResources(ctx context.Context, agentID string) ([]AgentBoundSource, []AgentBoundBackup, error) {
+	agentID = strings.TrimSpace(agentID)
+	backupRows, err := s.db.QueryContext(ctx, `SELECT id, name, last_run_status
+		FROM backups WHERE agent_id = ? ORDER BY name, id`, agentID)
+	if err != nil {
+		return nil, nil, fmt.Errorf("store: list agent bound backups: %w", classifyError(err))
+	}
+	backups := make([]AgentBoundBackup, 0, 8)
+	for backupRows.Next() {
+		var backup AgentBoundBackup
+		if err := backupRows.Scan(&backup.ID, &backup.Name, &backup.LastStatus); err != nil {
+			_ = backupRows.Close()
+			return nil, nil, fmt.Errorf("store: scan agent bound backup: %w", err)
+		}
+		backups = append(backups, backup)
+	}
+	if err := backupRows.Err(); err != nil {
+		_ = backupRows.Close()
+		return nil, nil, fmt.Errorf("store: iterate agent bound backups: %w", err)
+	}
+	if err := backupRows.Close(); err != nil {
+		return nil, nil, fmt.Errorf("store: close agent bound backups: %w", err)
+	}
+
+	sourceRows, err := s.db.QueryContext(ctx, `SELECT DISTINCT s.id, s.name, s.paths_json
+		FROM sources s
+		JOIN backups b ON b.source_id = s.id
+		WHERE b.agent_id = ?
+		ORDER BY s.name, s.id`, agentID)
+	if err != nil {
+		return nil, nil, fmt.Errorf("store: list agent bound sources: %w", classifyError(err))
+	}
+	sources := make([]AgentBoundSource, 0, 8)
+	for sourceRows.Next() {
+		var (
+			source    AgentBoundSource
+			pathsJSON string
+		)
+		if err := sourceRows.Scan(&source.ID, &source.Name, &pathsJSON); err != nil {
+			_ = sourceRows.Close()
+			return nil, nil, fmt.Errorf("store: scan agent bound source: %w", err)
+		}
+		paths, err := parseStringList("source paths", pathsJSON)
+		if err != nil {
+			_ = sourceRows.Close()
+			return nil, nil, err
+		}
+		source.PathCount = len(paths)
+		sources = append(sources, source)
+	}
+	if err := sourceRows.Err(); err != nil {
+		_ = sourceRows.Close()
+		return nil, nil, fmt.Errorf("store: iterate agent bound sources: %w", err)
+	}
+	if err := sourceRows.Close(); err != nil {
+		return nil, nil, fmt.Errorf("store: close agent bound sources: %w", err)
+	}
+	return sources, backups, nil
+}
+
+// DeleteAgent removes an unbound agent; its repository grants cascade. The
+// binding check and the delete run in one immediate transaction so a concurrent
+// backup/source binding can never race past the check. Any Source or Backup
+// reference returns ErrConflict listing the referencing names.
 func (s *Store) DeleteAgent(ctx context.Context, id string) error {
 	id = strings.TrimSpace(id)
-	var bound int
-	if err := s.db.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM backups WHERE agent_id = ?`, id).Scan(&bound); err != nil {
-		return fmt.Errorf("store: check agent backup references %q: %w", id, err)
-	}
-	if bound > 0 {
-		return fmt.Errorf("%w: agent %q is bound to %d backup(s)", ErrConflict, id, bound)
-	}
-	result, err := s.db.ExecContext(ctx, `DELETE FROM agents WHERE id = ?`, id)
-	if err != nil {
-		return fmt.Errorf("store: delete agent %q: %w", id, classifyError(err))
-	}
-	affected, err := result.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("store: delete agent %q: %w", id, err)
-	}
-	if affected == 0 {
-		return fmt.Errorf("store: agent %q: %w", id, ErrNotFound)
-	}
-	return nil
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		var agentName string
+		err := tx.QueryRowContext(ctx, `SELECT name FROM agents WHERE id = ?`, id).Scan(&agentName)
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("store: agent %q: %w", id, ErrNotFound)
+		}
+		if err != nil {
+			return fmt.Errorf("store: load agent %q: %w", id, classifyError(err))
+		}
+		backupNames, err := referencingBackupNames(ctx, tx,
+			`SELECT name FROM backups WHERE agent_id = ? ORDER BY name, id`, id)
+		if err != nil {
+			return fmt.Errorf("store: check agent backup references %q: %w", id, err)
+		}
+		sourceNames, err := referencingBackupNames(ctx, tx,
+			`SELECT DISTINCT s.name FROM sources s
+			 JOIN backups b ON b.source_id = s.id
+			 WHERE b.agent_id = ? ORDER BY s.name`, id)
+		if err != nil {
+			return fmt.Errorf("store: check agent source references %q: %w", id, err)
+		}
+		if len(backupNames) > 0 || len(sourceNames) > 0 {
+			parts := make([]string, 0, 2)
+			if len(sourceNames) > 0 {
+				parts = append(parts, "sources: "+strings.Join(sourceNames, ", "))
+			}
+			if len(backupNames) > 0 {
+				parts = append(parts, "backups: "+strings.Join(backupNames, ", "))
+			}
+			return fmt.Errorf("%w: agent %q is still bound to %s",
+				ErrConflict, agentName, strings.Join(parts, "; "))
+		}
+		result, err := tx.ExecContext(ctx, `DELETE FROM agents WHERE id = ?`, id)
+		if err != nil {
+			return fmt.Errorf("store: delete agent %q: %w", id, classifyError(err))
+		}
+		affected, err := result.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("store: delete agent %q: %w", id, err)
+		}
+		if affected == 0 {
+			return fmt.Errorf("store: agent %q: %w", id, ErrNotFound)
+		}
+		return nil
+	})
 }
 
 // UpdateAgentMetadata persists the host metadata reported in an Agent hello

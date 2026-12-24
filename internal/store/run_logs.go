@@ -22,6 +22,10 @@ const (
 	// RunLogProtectionWindow protects recent run logs from cleanup even when
 	// they appear stale relative to a snapshot listing.
 	RunLogProtectionWindow = 10 * time.Minute
+	// RunLogNonSnapshotMaxAge is the hard 30-day fallback age for non-snapshot
+	// run logs (failed backups, check/forget/restore operations, ...), so those
+	// logs cannot grow without bound even when their retention cap is large.
+	RunLogNonSnapshotMaxAge = 30 * 24 * time.Hour
 )
 
 const runLogColumns = `run_id, content, size_bytes, created_at`
@@ -146,7 +150,9 @@ func (s *Store) ListRunLogs(ctx context.Context, limit int) ([]RunLog, error) {
 //   - maintenance-type runs (check/forget/unlock) without a snapshot_id beyond
 //     the latest DefaultMaintenanceRunLogRetention per repo_id, and
 //   - other terminal no-snapshot runs beyond the newest keepNoSnapshot entries
-//     per backup_id.
+//     per backup_id, and
+//   - any terminal no-snapshot run (failed backup, check, forget, restore, ...)
+//     whose run and log are older than RunLogNonSnapshotMaxAge (30 days).
 //
 // Every run/log newer than RunLogProtectionWindow is protected and never
 // deleted, regardless of the live snapshot list. In-flight running runs are
@@ -165,8 +171,11 @@ func (s *Store) CleanupRunLogsForRepo(ctx context.Context, repoID string, liveSn
 			live[trimmed] = struct{}{}
 		}
 	}
-	cutoffMillis := s.nowMillis() - RunLogProtectionWindow.Milliseconds()
+	nowMillis := s.nowMillis()
+	cutoffMillis := nowMillis - RunLogProtectionWindow.Milliseconds()
 	cutoffText := formatTextTimestamp(toTime(cutoffMillis))
+	maxAgeCutoffMillis := nowMillis - RunLogNonSnapshotMaxAge.Milliseconds()
+	maxAgeCutoffText := formatTextTimestamp(toTime(maxAgeCutoffMillis))
 
 	var deleted int64
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
@@ -201,6 +210,12 @@ func (s *Store) CleanupRunLogsForRepo(ctx context.Context, repoID string, liveSn
 			if _, err := parseTextTimestamp("run log", "created_at", logCreatedAt); err != nil || logCreatedAt >= cutoffText {
 				protected = true
 			}
+			// Non-snapshot logs expire unconditionally after 30 days (beyond the
+			// protection window). The log row must also be old so a freshly
+			// written log for an old run is never swept.
+			expiredByAge := startedAt < maxAgeCutoffMillis &&
+				(!finishedAt.Valid || finishedAt.Int64 < maxAgeCutoffMillis) &&
+				logCreatedAt < maxAgeCutoffText
 			if strings.TrimSpace(snapshotID) != "" {
 				if !protected && isSuccessfulRunStatus(status) {
 					if _, ok := live[strings.TrimSpace(snapshotID)]; !ok {
@@ -212,13 +227,13 @@ func (s *Store) CleanupRunLogsForRepo(ctx context.Context, repoID string, liveSn
 			if isRetainedNoSnapshotStatus(status) {
 				if isMaintenanceRunOperation(operation) {
 					maintenanceCount++
-					if !protected && maintenanceCount > DefaultMaintenanceRunLogRetention {
+					if !protected && (expiredByAge || maintenanceCount > DefaultMaintenanceRunLogRetention) {
 						ids = append(ids, logRunID)
 					}
 					continue
 				}
 				noSnapshotCounts[backupID]++
-				if !protected && noSnapshotCounts[backupID] > keepNoSnapshot {
+				if !protected && (expiredByAge || noSnapshotCounts[backupID] > keepNoSnapshot) {
 					ids = append(ids, logRunID)
 				}
 			}
