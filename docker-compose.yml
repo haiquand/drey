@@ -1,0 +1,59 @@
+name: drey
+
+services:
+  server:
+    image: ghcr.io/haiquand/drey-server:latest
+    # To build locally instead of pulling the published image:
+    # build:
+    #   context: .
+    #   dockerfile: Dockerfile.server
+    container_name: drey-server
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      DREY_LISTEN_ADDR: ":8000"
+      DREY_DATA_DIR: "/data"
+      # Default info; set DREY_LOG_LEVEL=debug for troubleshooting. DEBUG exec
+      # logs are sanitized and never include passwords, tokens or key material.
+      DREY_LOG_LEVEL: "${DREY_LOG_LEVEL:-info}"
+      TZ: "${TZ:-Asia/Shanghai}"
+      # Optional first-run setup gate (minimum 16 characters). Supply from the
+      # shell/.env; never commit a real value.
+      DREY_SETUP_TOKEN: "${DREY_SETUP_TOKEN:-}"
+      # Required 32-byte master key (64 hex characters or base64). Generate:
+      #   openssl rand -hex 32
+      # and set it in the shell or a local .env file. The intentionally invalid
+      # placeholder below is rejected by the server, which refuses to start
+      # until a real key is provided.
+      DREY_MASTER_KEY: "${DREY_MASTER_KEY:-CHANGE_ME}"
+    volumes:
+      - drey-data:/data
+
+  agent:
+    image: ghcr.io/haiquand/drey-agent:latest
+    # To build locally instead of pulling the published image:
+    # build:
+    #   context: .
+    #   dockerfile: Dockerfile.agent
+    profiles: ["agent"]
+    container_name: drey-agent
+    restart: unless-stopped
+    environment:
+      # Site root URL of drey-server, e.g. https://drey.example.com. The default
+      # below reaches the compose server service over the internal network.
+      DREY_SERVER_URL: "${DREY_SERVER_URL:-http://server:8000}"
+      # Prefer DREY_AGENT_TOKEN_FILE with a read-only 0600 secret mount; when
+      # using DREY_AGENT_TOKEN, supply it from the shell/.env (never commit it).
+      DREY_AGENT_TOKEN: "${DREY_AGENT_TOKEN:-}"
+      DREY_AGENT_TOKEN_FILE: "${DREY_AGENT_TOKEN_FILE:-}"
+      DREY_LOG_LEVEL: "${DREY_LOG_LEVEL:-info}"
+      TZ: "${TZ:-Asia/Shanghai}"
+    volumes:
+      # Example: expose a host backup directory read-only to the agent.
+      - /path/to/backup:/data:ro
+      # Optional agent token file (chmod 600) instead of DREY_AGENT_TOKEN:
+      # - ./agent-token:/run/secrets/drey_agent_token:ro
+
+volumes:
+  drey-data:

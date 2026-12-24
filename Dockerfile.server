@@ -1,0 +1,99 @@
+# syntax=docker/dockerfile:1
+
+# --- Frontend build stage ---------------------------------------------------
+FROM node:26.13.1-alpine AS web-builder
+WORKDIR /src
+# Keep pnpm aligned with mise.toml (pnpm = "12.29.0").
+RUN npm install --global pnpm@12.29.0
+COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml ./web/
+RUN pnpm --dir web install --frozen-lockfile
+COPY web ./web
+COPY internal/assets ./internal/assets
+RUN pnpm --dir web build
+
+# --- Go build stage ---------------------------------------------------------
+FROM golang:1.27.4-alpine AS go-builder
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY cmd ./cmd
+COPY internal ./internal
+COPY --from=web-builder /src/internal/assets/dist ./internal/assets/dist
+# Declare build-varying args after the cached dependency/source layers so only
+# the final go build layer is invalidated by VERSION/COMMIT/TARGETARCH changes.
+ARG TARGETARCH
+ARG VERSION=0.0.0-dev
+ARG COMMIT=unknown
+RUN set -eu; \
+    arch="${TARGETARCH:-amd64}"; \
+    case "$arch" in amd64|arm64) ;; *) echo "unsupported TARGETARCH: $arch" >&2; exit 1 ;; esac; \
+    CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath \
+      -ldflags="-s -w -X github.com/haiquand/drey/internal/version.Version=${VERSION} -X github.com/haiquand/drey/internal/version.Commit=${COMMIT}" \
+      -o /out/drey-server ./cmd/server
+
+# --- Runtime stage ----------------------------------------------------------
+FROM alpine:3.21 AS runtime
+ARG TARGETARCH
+# renovate: datasource=github-releases depName=restic/restic
+ARG RESTIC_VERSION=0.18.1
+ARG RESTIC_SHA256_AMD64=680838f19d67151adba227e1570cdd8af12c19cf1735783ed1ba928bc41f363d
+ARG RESTIC_SHA256_ARM64=87f53fddde38764095e9c058a3b31834052c37e5826d2acf34e18923c006bd45
+# renovate: datasource=github-releases depName=getsops/sops
+ARG SOPS_VERSION=3.13.3
+ARG SOPS_SHA256_AMD64=e5bec3346a873ae91d871550f3e698c1aad962aff462a080e40f25fde17fef6b
+ARG SOPS_SHA256_ARM64=53b0abacd38ef1b12a66d6c100956691b9cefce018d91f81e73ddf7438b94d77
+# renovate: datasource=github-releases depName=FiloSottile/age
+ARG AGE_VERSION=1.4.0
+ARG AGE_SHA256_AMD64=63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd
+ARG AGE_SHA256_ARM64=2d6f8a8c3eb30f365103993601a71fce71e57eeccf6a4c43c42192f899eab436
+
+RUN set -eu; \
+    arch="${TARGETARCH:-amd64}"; \
+    case "$arch" in \
+      amd64) restic_sha="$RESTIC_SHA256_AMD64"; sops_sha="$SOPS_SHA256_AMD64"; age_sha="$AGE_SHA256_AMD64" ;; \
+      arm64) restic_sha="$RESTIC_SHA256_ARM64"; sops_sha="$SOPS_SHA256_ARM64"; age_sha="$AGE_SHA256_ARM64" ;; \
+      *) echo "unsupported TARGETARCH: $arch" >&2; exit 1 ;; \
+    esac; \
+    verify_sha256() { \
+      file="$1"; expected="$2"; \
+      actual="$(sha256sum "$file" | awk '{print $1}')"; \
+      if [ "$actual" != "$expected" ]; then \
+        echo "SHA-256 mismatch for $file: got $actual want $expected" >&2; \
+        exit 1; \
+      fi; \
+    }; \
+    apk add --no-cache git tzdata ca-certificates; \
+    apk add --no-cache --virtual .fetch-deps curl bzip2; \
+    tmp="$(mktemp -d)"; \
+    trap 'rm -rf "$tmp"' EXIT; \
+    curl -fsSL -o "$tmp/restic.bz2" \
+      "https://github.com/restic/restic/releases/download/v${RESTIC_VERSION}/restic_${RESTIC_VERSION}_linux_${arch}.bz2"; \
+    verify_sha256 "$tmp/restic.bz2" "$restic_sha"; \
+    bunzip2 -c "$tmp/restic.bz2" > /usr/local/bin/restic; \
+    chmod 0755 /usr/local/bin/restic; \
+    curl -fsSL -o "$tmp/sops" \
+      "https://github.com/getsops/sops/releases/download/v${SOPS_VERSION}/sops-v${SOPS_VERSION}.linux.${arch}"; \
+    verify_sha256 "$tmp/sops" "$sops_sha"; \
+    install -m 0755 "$tmp/sops" /usr/local/bin/sops; \
+    curl -fsSL -o "$tmp/age.tar.gz" \
+      "https://github.com/FiloSottile/age/releases/download/v${AGE_VERSION}/age-v${AGE_VERSION}-linux-${arch}.tar.gz"; \
+    verify_sha256 "$tmp/age.tar.gz" "$age_sha"; \
+    tar -xzf "$tmp/age.tar.gz" -C "$tmp" age/age age/age-keygen; \
+    install -m 0755 "$tmp/age/age" /usr/local/bin/age; \
+    install -m 0755 "$tmp/age/age-keygen" /usr/local/bin/age-keygen; \
+    apk del .fetch-deps; \
+    rm -rf "$tmp"
+
+COPY --from=go-builder /out/drey-server /usr/local/bin/drey-server
+
+ENV DREY_LISTEN_ADDR=:8000 \
+    DREY_DATA_DIR=/data \
+    DREY_LOG_LEVEL=info
+
+WORKDIR /data
+EXPOSE 8000
+VOLUME ["/data"]
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 CMD ["drey-server", "healthcheck"]
+
+ENTRYPOINT ["drey-server"]

@@ -1,0 +1,61 @@
+# syntax=docker/dockerfile:1
+
+# --- Go build stage ---------------------------------------------------------
+FROM golang:1.27.4-alpine AS go-builder
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY cmd ./cmd
+COPY internal ./internal
+# Declare build-varying args after the cached dependency/source layers so only
+# the final go build layer is invalidated by VERSION/COMMIT/TARGETARCH changes.
+ARG TARGETARCH
+ARG VERSION=0.0.0-dev
+ARG COMMIT=unknown
+RUN set -eu; \
+    arch="${TARGETARCH:-amd64}"; \
+    case "$arch" in amd64|arm64) ;; *) echo "unsupported TARGETARCH: $arch" >&2; exit 1 ;; esac; \
+    CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath \
+      -ldflags="-s -w -X github.com/haiquand/drey/internal/version.Version=${VERSION} -X github.com/haiquand/drey/internal/version.Commit=${COMMIT}" \
+      -o /out/drey-agent ./cmd/agent
+
+# --- Runtime stage ----------------------------------------------------------
+FROM alpine:3.21 AS runtime
+ARG TARGETARCH
+# renovate: datasource=github-releases depName=restic/restic
+ARG RESTIC_VERSION=0.18.1
+ARG RESTIC_SHA256_AMD64=680838f19d67151adba227e1570cdd8af12c19cf1735783ed1ba928bc41f363d
+ARG RESTIC_SHA256_ARM64=87f53fddde38764095e9c058a3b31834052c37e5826d2acf34e18923c006bd45
+
+RUN set -eu; \
+    arch="${TARGETARCH:-amd64}"; \
+    case "$arch" in \
+      amd64) restic_sha="$RESTIC_SHA256_AMD64" ;; \
+      arm64) restic_sha="$RESTIC_SHA256_ARM64" ;; \
+      *) echo "unsupported TARGETARCH: $arch" >&2; exit 1 ;; \
+    esac; \
+    verify_sha256() { \
+      file="$1"; expected="$2"; \
+      actual="$(sha256sum "$file" | awk '{print $1}')"; \
+      if [ "$actual" != "$expected" ]; then \
+        echo "SHA-256 mismatch for $file: got $actual want $expected" >&2; \
+        exit 1; \
+      fi; \
+    }; \
+    apk add --no-cache ca-certificates tzdata; \
+    apk add --no-cache --virtual .fetch-deps curl bzip2; \
+    tmp="$(mktemp -d)"; \
+    trap 'rm -rf "$tmp"' EXIT; \
+    curl -fsSL -o "$tmp/restic.bz2" \
+      "https://github.com/restic/restic/releases/download/v${RESTIC_VERSION}/restic_${RESTIC_VERSION}_linux_${arch}.bz2"; \
+    verify_sha256 "$tmp/restic.bz2" "$restic_sha"; \
+    bunzip2 -c "$tmp/restic.bz2" > /usr/local/bin/restic; \
+    chmod 0755 /usr/local/bin/restic; \
+    apk del .fetch-deps; \
+    rm -rf "$tmp"
+
+COPY --from=go-builder /out/drey-agent /usr/local/bin/drey-agent
+
+ENV DREY_LOG_LEVEL=info
+
+ENTRYPOINT ["drey-agent"]
