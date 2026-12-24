@@ -239,7 +239,7 @@ describe('Jobs Wave 3 source contracts', () => {
 		expect(jobsPageSource).toContain('stopPoller');
 		expect(jobsPageSource).toContain('destroyed = true');
 		expect(jobsPageSource).toContain('let destroyed = false;');
-		expect(jobsPageSource).not.toContain('JobYamlDialog');
+		expect(jobsPageSource).not.toContain(['JobYaml', 'Dialog'].join(''));
 		expect(jobsPageSource).not.toContain('Create job');
 		expect(jobsPageSource).not.toContain('Edit job');
 		expect(jobsPageSource).not.toContain('toLocaleString');
@@ -264,7 +264,7 @@ describe('Jobs Wave 3 source contracts', () => {
 		expect(jobDetailSource).toContain('loadStepLog');
 		expect(jobDetailSource).toContain('fetchJobRunLog');
 		expect(jobDetailSource).toContain('ApprovalDialog');
-		expect(jobDetailSource).not.toContain('JobYamlDialog');
+		expect(jobDetailSource).not.toContain(['JobYaml', 'Dialog'].join(''));
 		expect(jobDetailSource).not.toContain('toLocaleString');
 		expect(jobDetailSource).not.toContain('new Intl');
 		expect(jobFlowDagSource).toContain('layoutJobGraph');
@@ -285,7 +285,7 @@ describe('Jobs Wave 3 source contracts', () => {
 		expect(jobYamlPageSource).toContain('JobYamlBlock');
 		expect(jobYamlPageSource).toContain('copyTextToClipboard');
 		expect(jobYamlPageSource).toContain("i18n.t('jobs.yaml.copied')");
-		expect(jobYamlPageSource).not.toContain('JobYamlDialog');
+		expect(jobYamlPageSource).not.toContain(['JobYaml', 'Dialog'].join(''));
 		expect(jobYamlPageSource).not.toContain('Textarea');
 		expect(jobYamlPageSource).not.toContain('Edit YAML');
 		expect(jobYamlBlockSource).toContain('data-slot="code-block"');

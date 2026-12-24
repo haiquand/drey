@@ -1,12 +1,13 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
-	import Alert from '$lib/components/Alert.svelte';
-	import Button from '$lib/components/Button.svelte';
-	import Dialog from '$lib/components/Dialog.svelte';
+	import * as Alert from '$lib/components/ui/alert';
+	import { Button } from '$lib/components/ui/button';
+	import * as Dialog from '$lib/components/ui/dialog';
 	import { CodeBlock } from '$lib/components/ui/code-block';
 	import { Input } from '$lib/components/ui/input';
 	import { Label } from '$lib/components/ui/label';
 	import { Textarea } from '$lib/components/ui/textarea';
+	import { semanticAlertClass } from '$lib/semantic-alert';
 	import { createLatestRequestGuard } from '$lib/async/latest-request';
 	import { createEntityYamlApi } from '$lib/yaml/client';
 	import {
@@ -452,204 +453,232 @@
 	}
 </script>
 
-<Dialog bind:open title={dialogTitle} description={dialogDescription} maxWidth="max-w-3xl">
-	{#if activeMode === 'view'}
-		<div class="space-y-4">
-			{#if loading}
-				<p class="text-xs text-slate-500 dark:text-slate-400">Loading canonical YAML…</p>
-			{:else if localError}
-				<Alert variant="error" title="Could not load YAML">{localError}</Alert>
-			{:else}
-				<CodeBlock
-					code={yaml}
-					language="yaml"
-					title={`${entityName ?? entityId ?? meta.label}.yaml`}
-				/>
-			{/if}
-			<div class="flex flex-wrap justify-end gap-2">
-				<Button variant="outline" disabled={busy} onclick={() => (open = false)}>Close</Button>
-				<Button disabled={busy || !entityId} onclick={switchToEdit}>Edit YAML</Button>
-			</div>
-		</div>
-	{:else}
-		<form class="space-y-4" onsubmit={submit}>
-			{#if activeMode === 'import'}
-				<div class="space-y-1">
-					<Label for="yaml-import-scope">Document type</Label>
-					<select
-						id="yaml-import-scope"
-						class="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 shadow-sm outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-						bind:value={importScope}
-						onchange={handleScopeChange}
-						disabled={busy}
-					>
-						<option value="entity">{meta.title} YAML</option>
-						<option value="bundle">Bundle YAML (plan &amp; apply)</option>
-					</select>
-				</div>
-			{/if}
-
-			{#if activeMode === 'edit' && secretNotice}
-				<Alert variant="info" title="Secrets are write-only">{secretNotice}</Alert>
-			{/if}
-
-			<div class="space-y-2">
-				<div class="flex flex-wrap items-center justify-between gap-2">
-					<Label for="entity-yaml-editor">{meta.title} YAML</Label>
-					<div class="flex items-center gap-3">
-						{#if activeMode === 'import'}
-							<button
-								type="button"
-								class="text-xs font-medium text-indigo-600 hover:underline disabled:pointer-events-none disabled:opacity-50 dark:text-indigo-300"
-								disabled={busy}
-								onclick={useTemplate}
-							>
-								Use template
-							</button>
-						{/if}
-						<label
-							class="cursor-pointer text-xs font-medium text-indigo-600 hover:underline dark:text-indigo-300"
-							class:pointer-events-none={busy}
-							class:opacity-50={busy}
-						>
-							Load from file
-							<input
-								class="sr-only"
-								type="file"
-								accept=".yaml,.yml,text/yaml"
-								disabled={busy}
-								onchange={loadFile}
-							/>
-						</label>
+<Dialog.Root bind:open>
+	<Dialog.Content class="max-h-[90vh] overflow-y-auto sm:max-w-3xl">
+		<Dialog.Header>
+			<Dialog.Title class="text-lg font-semibold">{dialogTitle}</Dialog.Title>
+			<Dialog.Description>{dialogDescription}</Dialog.Description>
+		</Dialog.Header>
+		<div class="text-sm text-muted-foreground">
+			{#if activeMode === 'view'}
+				<div class="space-y-4">
+					{#if loading}
+						<p class="text-xs text-slate-500 dark:text-slate-400">Loading canonical YAML…</p>
+					{:else if localError}
+						<Alert.Root variant="destructive">
+							<Alert.Title>Could not load YAML</Alert.Title>
+							<Alert.Description>{localError}</Alert.Description>
+						</Alert.Root>
+					{:else}
+						<CodeBlock
+							code={yaml}
+							language="yaml"
+							title={`${entityName ?? entityId ?? meta.label}.yaml`}
+						/>
+					{/if}
+					<div class="flex flex-wrap justify-end gap-2">
+						<Button variant="outline" disabled={busy} onclick={() => (open = false)}>Close</Button>
+						<Button disabled={busy || !entityId} onclick={switchToEdit}>Edit YAML</Button>
 					</div>
 				</div>
-				<Textarea
-					id="entity-yaml-editor"
-					class="min-h-[20rem] font-mono text-xs leading-relaxed"
-					placeholder={activeMode === 'import' && importScope === 'bundle'
-						? bundleYamlTemplate()
-						: entityYamlTemplate(kind)}
-					bind:value={yaml}
-					oninput={handleYamlInput}
-					spellcheck={false}
-					disabled={busy}
-					required
-				/>
-				{#if loading}
-					<p class="text-xs text-slate-500 dark:text-slate-400">Loading canonical YAML…</p>
-				{:else if activeMode === 'edit'}
-					<p class="text-xs text-slate-500 dark:text-slate-400">
-						{secretNotice ??
-							'Saving replaces the stored definition; omitted optional fields are cleared.'}
-					</p>
-				{:else}
-					<p class="text-xs text-slate-500 dark:text-slate-400">
-						{importScope === 'bundle'
-							? 'Bundle YAML can declare repositories, sources, backups, hooks and jobs. Plan before apply to preview changes.'
-							: `Author a version 1 ${meta.title} YAML document, then format or import it.`}
-					</p>
-				{/if}
-			</div>
-
-			{#if formatNotice}
-				<Alert variant="success" title="Valid YAML">{formatNotice}</Alert>
-			{/if}
-			{#if successNotice}
-				<Alert variant="success" title="YAML ready">{successNotice}</Alert>
-			{/if}
-			{#if localError}
-				<Alert variant="error" title="YAML operation failed">{localError}</Alert>
-			{/if}
-
-			{#if plan && activeMode === 'import' && importScope === 'bundle'}
-				<div class="rounded-xl border border-slate-200 p-4 text-xs dark:border-slate-800">
-					<p class="font-semibold">Bundle plan</p>
-					<p class="mt-1">
-						Creates:
-						<span class="font-mono">
-							{(plan.creates ?? []).map((item) => `${item.kind}/${item.name}`).join(', ') ||
-								'none'}
-						</span>
-					</p>
-					<p class="mt-1">
-						Updates:
-						<span class="font-mono">
-							{(plan.updates ?? []).map((item) => `${item.kind}/${item.name}`).join(', ') ||
-								'none'}
-						</span>
-					</p>
-				</div>
-			{/if}
-
-			{#if warning}
-				<Alert variant="warning" title="Non-empty directory confirmation required">
-					<p>{warning.message}</p>
-					<p class="mt-2 text-xs">
-						Server <span class="font-mono">allow_init_nonempty_dir</span> is
-						<span class="font-semibold"
-							>{allowInitNonemptyDir === null
-								? 'unknown'
-								: allowInitNonemptyDir
-									? 'enabled'
-									: 'disabled'}</span
-						>.
-						{#if allowInitNonemptyDir === false}
-							Initialization is blocked until the server runs with
-							<span class="font-mono">DREY_ALLOW_INIT_NONEMPTY_DIR=true</span>.
-						{/if}
-					</p>
-					{#each warning.repoNames as repoName, index (repoName)}
-						<div class="mt-3 space-y-1">
-							<Label for={`confirm-repo-name-${index}`}>Confirm repository name</Label>
-							<Input
-								id={`confirm-repo-name-${index}`}
-								type="text"
-								value={confirmations[repoName] ?? ''}
-								placeholder={repoName}
-								autocomplete="off"
-								spellcheck={false}
+			{:else}
+				<form class="space-y-4" onsubmit={submit}>
+					{#if activeMode === 'import'}
+						<div class="space-y-1">
+							<Label for="yaml-import-scope">Document type</Label>
+							<select
+								id="yaml-import-scope"
+								class="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 shadow-sm outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+								bind:value={importScope}
+								onchange={handleScopeChange}
 								disabled={busy}
-								oninput={(event) => handleConfirmInput(repoName, event)}
-							/>
-							<p class="text-xs">
-								Type <span class="font-mono font-semibold">{repoName}</span> exactly to unlock
-								{activeMode === 'import' && importScope === 'bundle'
-									? 'Apply bundle'
-									: activeMode === 'edit'
-										? 'Save changes'
-										: `Import ${meta.label}`}.
+							>
+								<option value="entity">{meta.title} YAML</option>
+								<option value="bundle">Bundle YAML (plan &amp; apply)</option>
+							</select>
+						</div>
+					{/if}
+
+					{#if activeMode === 'edit' && secretNotice}
+						<Alert.Root class={semanticAlertClass.info}>
+							<Alert.Title>Secrets are write-only</Alert.Title>
+							<Alert.Description>{secretNotice}</Alert.Description>
+						</Alert.Root>
+					{/if}
+
+					<div class="space-y-2">
+						<div class="flex flex-wrap items-center justify-between gap-2">
+							<Label for="entity-yaml-editor">{meta.title} YAML</Label>
+							<div class="flex items-center gap-3">
+								{#if activeMode === 'import'}
+									<button
+										type="button"
+										class="text-xs font-medium text-indigo-600 hover:underline disabled:pointer-events-none disabled:opacity-50 dark:text-indigo-300"
+										disabled={busy}
+										onclick={useTemplate}
+									>
+										Use template
+									</button>
+								{/if}
+								<label
+									class="cursor-pointer text-xs font-medium text-indigo-600 hover:underline dark:text-indigo-300"
+									class:pointer-events-none={busy}
+									class:opacity-50={busy}
+								>
+									Load from file
+									<input
+										class="sr-only"
+										type="file"
+										accept=".yaml,.yml,text/yaml"
+										disabled={busy}
+										onchange={loadFile}
+									/>
+								</label>
+							</div>
+						</div>
+						<Textarea
+							id="entity-yaml-editor"
+							class="min-h-[20rem] font-mono text-xs leading-relaxed"
+							placeholder={activeMode === 'import' && importScope === 'bundle'
+								? bundleYamlTemplate()
+								: entityYamlTemplate(kind)}
+							bind:value={yaml}
+							oninput={handleYamlInput}
+							spellcheck={false}
+							disabled={busy}
+							required
+						/>
+						{#if loading}
+							<p class="text-xs text-slate-500 dark:text-slate-400">Loading canonical YAML…</p>
+						{:else if activeMode === 'edit'}
+							<p class="text-xs text-slate-500 dark:text-slate-400">
+								{secretNotice ??
+									'Saving replaces the stored definition; omitted optional fields are cleared.'}
+							</p>
+						{:else}
+							<p class="text-xs text-slate-500 dark:text-slate-400">
+								{importScope === 'bundle'
+									? 'Bundle YAML can declare repositories, sources, backups, hooks and jobs. Plan before apply to preview changes.'
+									: `Author a version 1 ${meta.title} YAML document, then format or import it.`}
+							</p>
+						{/if}
+					</div>
+
+					{#if formatNotice}
+						<Alert.Root class={semanticAlertClass.success}>
+							<Alert.Title>Valid YAML</Alert.Title>
+							<Alert.Description>{formatNotice}</Alert.Description>
+						</Alert.Root>
+					{/if}
+					{#if successNotice}
+						<Alert.Root class={semanticAlertClass.success}>
+							<Alert.Title>YAML ready</Alert.Title>
+							<Alert.Description>{successNotice}</Alert.Description>
+						</Alert.Root>
+					{/if}
+					{#if localError}
+						<Alert.Root variant="destructive">
+							<Alert.Title>YAML operation failed</Alert.Title>
+							<Alert.Description>{localError}</Alert.Description>
+						</Alert.Root>
+					{/if}
+
+					{#if plan && activeMode === 'import' && importScope === 'bundle'}
+						<div class="rounded-xl border border-slate-200 p-4 text-xs dark:border-slate-800">
+							<p class="font-semibold">Bundle plan</p>
+							<p class="mt-1">
+								Creates:
+								<span class="font-mono">
+									{(plan.creates ?? []).map((item) => `${item.kind}/${item.name}`).join(', ') ||
+										'none'}
+								</span>
+							</p>
+							<p class="mt-1">
+								Updates:
+								<span class="font-mono">
+									{(plan.updates ?? []).map((item) => `${item.kind}/${item.name}`).join(', ') ||
+										'none'}
+								</span>
 							</p>
 						</div>
-					{/each}
-				</Alert>
-			{/if}
+					{/if}
 
-			<div class="flex flex-wrap justify-end gap-2">
-				<Button variant="outline" disabled={saving || formatting || planning} onclick={() => (open = false)}>
-					Cancel
-				</Button>
-				{#if activeMode === 'import' && importScope === 'bundle'}
-					<Button variant="outline" disabled={busy} onclick={planBundle}>
-						{planning ? 'Planning…' : 'Plan bundle'}
-					</Button>
-				{/if}
-				<Button variant="outline" disabled={busy} onclick={formatYaml}>
-					{formatting ? 'Validating…' : 'Format / Validate'}
-				</Button>
-				<Button type="submit" disabled={busy || !confirmationReady}>
-					{activeMode === 'edit'
-						? saving
-							? 'Saving…'
-							: 'Save changes'
-						: activeMode === 'import' && importScope === 'bundle'
-							? saving
-								? 'Applying…'
-								: 'Apply bundle'
-							: saving
-								? 'Importing…'
-								: `Import ${meta.label}`}
-				</Button>
-			</div>
-		</form>
-	{/if}
-</Dialog>
+					{#if warning}
+						<Alert.Root class={semanticAlertClass.warning}>
+							<Alert.Title>Non-empty directory confirmation required</Alert.Title>
+							<Alert.Description>
+								<p>{warning.message}</p>
+								<p class="mt-2 text-xs">
+									Server <span class="font-mono">allow_init_nonempty_dir</span> is
+									<span class="font-semibold"
+										>{allowInitNonemptyDir === null
+											? 'unknown'
+											: allowInitNonemptyDir
+												? 'enabled'
+												: 'disabled'}</span
+									>.
+									{#if allowInitNonemptyDir === false}
+										Initialization is blocked until the server runs with
+										<span class="font-mono">DREY_ALLOW_INIT_NONEMPTY_DIR=true</span>.
+									{/if}
+								</p>
+							</Alert.Description>
+							<div class="mt-3 space-y-3">
+								{#each warning.repoNames as repoName, index (repoName)}
+									<div class="mt-3 space-y-1">
+										<Label for={`confirm-repo-name-${index}`}>Confirm repository name</Label>
+										<Input
+											id={`confirm-repo-name-${index}`}
+											type="text"
+											value={confirmations[repoName] ?? ''}
+											placeholder={repoName}
+											autocomplete="off"
+											spellcheck={false}
+											disabled={busy}
+											oninput={(event) => handleConfirmInput(repoName, event)}
+										/>
+										<p class="text-xs">
+											Type <span class="font-mono font-semibold">{repoName}</span> exactly to unlock
+											{activeMode === 'import' && importScope === 'bundle'
+												? 'Apply bundle'
+												: activeMode === 'edit'
+													? 'Save changes'
+													: `Import ${meta.label}`}.
+										</p>
+									</div>
+								{/each}
+							</div>
+						</Alert.Root>
+					{/if}
+
+					<Dialog.Footer>
+						<Button variant="outline" disabled={saving || formatting || planning} onclick={() => (open = false)}>
+							Cancel
+						</Button>
+						{#if activeMode === 'import' && importScope === 'bundle'}
+							<Button variant="outline" disabled={busy} onclick={planBundle}>
+								{planning ? 'Planning…' : 'Plan bundle'}
+							</Button>
+						{/if}
+						<Button variant="outline" disabled={busy} onclick={formatYaml}>
+							{formatting ? 'Validating…' : 'Format / Validate'}
+						</Button>
+						<Button type="submit" disabled={busy || !confirmationReady}>
+							{activeMode === 'edit'
+								? saving
+									? 'Saving…'
+									: 'Save changes'
+								: activeMode === 'import' && importScope === 'bundle'
+									? saving
+										? 'Applying…'
+										: 'Apply bundle'
+									: saving
+										? 'Importing…'
+										: `Import ${meta.label}`}
+						</Button>
+					</Dialog.Footer>
+				</form>
+			{/if}
+		</div>
+	</Dialog.Content>
+</Dialog.Root>

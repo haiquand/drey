@@ -4,7 +4,7 @@ import { compile } from 'svelte/compiler';
 import { readFileSync } from 'node:fs';
 // @ts-expect-error node builtins are available in the vitest runtime
 import { fileURLToPath } from 'node:url';
-import inputSource from '../src/lib/components/Input.svelte?raw';
+import inputSource from '../src/lib/components/ui/input/input.svelte?raw';
 import layoutSource from '../src/routes/+layout.svelte?raw';
 import { theme } from '../src/lib/theme.svelte';
 import { auth } from '../src/lib/auth.svelte';
@@ -70,11 +70,14 @@ function installStorage(): MemoryStorage {
 describe('Input component', () => {
 	it('compiles its input with two-way value binding', async () => {
 		const compiled = await compile(inputSource, {
-			filename: 'src/lib/components/Input.svelte',
+			filename: 'src/lib/components/ui/input/input.svelte',
 			generate: 'client'
 		});
-		// Wrapping the shadcn Input still compiles to a two-way value getter/setter.
-		expect(compiled.js.code).toMatch(/get value\(\)[\s\S]*set value\(\$\$value\)/);
+		// The shadcn Input keeps a bindable value prop and compiles two-way value binding.
+		expect(inputSource).toMatch(/value\s*=\s*\$bindable\(/);
+		expect(inputSource).toMatch(/\bbind:value\b/);
+		expect(compiled.js.code).toMatch(/prop\(\$\$props,\s*['"]value['"]/);
+		expect(compiled.js.code).toMatch(/\.bind_value\(input(?:_1)?,\s*value\)/);
 	});
 });
 
