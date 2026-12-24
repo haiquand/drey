@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
@@ -425,46 +424,43 @@ func TestRunRequiresMasterKey(t *testing.T) {
 	}
 }
 
-func freeLoopbackAddr(t *testing.T) string {
-	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("reserve loopback port: %v", err)
-	}
-	addr := ln.Addr().String()
-	if err := ln.Close(); err != nil {
-		t.Fatalf("release loopback port: %v", err)
-	}
-	return addr
-}
-
 func TestRunShutsDownGracefully(t *testing.T) {
 	t.Parallel()
-	addr := freeLoopbackAddr(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
 	env := envMap(map[string]string{
 		secret.EnvMasterKey: testMasterKeyHex(),
-		"DREY_LISTEN":       addr,
+		"DREY_LISTEN":       "127.0.0.1:0",
 		"DREY_DATA_DIR":     t.TempDir(),
 		"DREY_DB_PATH":      filepath.Join(t.TempDir(), "drey.db"),
 		"DREY_LOG_LEVEL":    "error",
 	})
+	addrCh := make(chan string, 1)
 	done := make(chan error, 1)
 	go func() {
-		done <- run(ctx, nil, env)
+		done <- runServer(ctx, nil, env, func(addr string) { addrCh <- addr })
 	}()
 
-	// Wait for the server to finish startup (including SQLite migrations) and
-	// answer /healthz before requesting shutdown; fixed sleeps flake on loaded CI.
+	// Bind :0 and receive the actual listener address via onListen so we never
+	// reserve-and-release a port that another parallel test can steal before
+	// runServer finishes migrating and binds.
+	var addr string
+	select {
+	case addr = <-addrCh:
+	case err := <-done:
+		t.Fatalf("runServer() exited before listening: %v", err)
+	case <-time.After(15 * time.Second):
+		t.Fatal("runServer() did not listen within 15s")
+	}
+
 	healthClient := &http.Client{Timeout: time.Second}
 	deadline := time.Now().Add(15 * time.Second)
 	healthy := false
 	for time.Now().Before(deadline) {
 		select {
 		case err := <-done:
-			t.Fatalf("run() exited before becoming healthy: %v", err)
+			t.Fatalf("runServer() exited before becoming healthy: %v", err)
 		default:
 		}
 		resp, err := healthClient.Get("http://" + addr + "/healthz")
@@ -479,17 +475,17 @@ func TestRunShutsDownGracefully(t *testing.T) {
 		time.Sleep(25 * time.Millisecond)
 	}
 	if !healthy {
-		t.Fatal("run() did not become healthy within 15s")
+		t.Fatal("runServer() did not become healthy within 15s")
 	}
 
 	cancel()
 	select {
 	case err := <-done:
 		if err != nil {
-			t.Fatalf("run() error = %v", err)
+			t.Fatalf("runServer() error = %v", err)
 		}
 	case <-time.After(30 * time.Second):
-		t.Fatal("run() did not shut down gracefully")
+		t.Fatal("runServer() did not shut down gracefully")
 	}
 }
 

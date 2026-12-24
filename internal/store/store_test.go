@@ -38,6 +38,8 @@ var (
 	templateDBBytes []byte
 )
 
+// loadTemplateDBBytes mirrors internal/store/storetest.TemplateBytes because
+// package store's internal tests cannot import storetest without a cycle.
 func loadTemplateDBBytes() ([]byte, error) {
 	templateDBMu.Lock()
 	defer templateDBMu.Unlock()

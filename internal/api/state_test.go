@@ -196,8 +196,8 @@ func TestGetStateDefaultTimezone(t *testing.T) {
 			t.Fatalf("TZ=%q status = %d: %s", tz, rec.Code, rec.Body.String())
 		}
 		decodeBody(t, rec, &body)
-		if body.DefaultTimezone != "Local" {
-			t.Fatalf("TZ=%q default_timezone = %q, want Local", tz, body.DefaultTimezone)
+		if want := time.Local.String(); body.DefaultTimezone != want {
+			t.Fatalf("TZ=%q default_timezone = %q, want %q", tz, body.DefaultTimezone, want)
 		}
 	}
 }

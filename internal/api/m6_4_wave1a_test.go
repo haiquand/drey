@@ -695,7 +695,9 @@ func TestJobFailureNotificationPayloadAndNotificationTestFailure(t *testing.T) {
 		capture.add(r)
 		w.WriteHeader(int(status.Load()))
 	}))
-	defer target.Close()
+	// Register target cleanup before newTestEnv so LIFO cleanup runs server.Close()
+	// (draining async notification goroutines) before closing target.
+	t.Cleanup(target.Close)
 	env := newTestEnv(t, func(cfg *Config) { cfg.HookAllowedHosts = hooks.AllowedHostsLoopback })
 	put := env.request(http.MethodPut, "/api/v1/settings/notifications", map[string]any{
 		"enabled": true, "url": target.URL, "events": []string{"on_error"},
@@ -729,12 +731,18 @@ func TestJobFailureNotificationPayloadAndNotificationTestFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	env.server.NotifyJobRunOutcome(ctx, storedRun)
-	requests := capture.wait(t, 1)
-	if !strings.Contains(requests[0].Body, `"event":"job.failed"`) ||
-		!strings.Contains(requests[0].Body, `"job":"job-notify"`) ||
-		!strings.Contains(requests[0].Body, `"repository":"job-notify-repo"`) ||
-		!strings.Contains(requests[0].Body, `"status":"failed"`) {
-		t.Fatalf("job failure notification body = %q", requests[0].Body)
+	req := capture.waitMatch(t, "job.failed", matchNotificationEvent("job.failed"))
+	if req.Method != http.MethodPost {
+		t.Fatalf("job failure notification method = %q, want POST", req.Method)
+	}
+	if ct := req.Header.Get("Content-Type"); !strings.Contains(ct, "application/json") {
+		t.Fatalf("job failure notification Content-Type = %q, want application/json", ct)
+	}
+	if !strings.Contains(req.Body, `"event":"job.failed"`) ||
+		!strings.Contains(req.Body, `"job":"job-notify"`) ||
+		!strings.Contains(req.Body, `"repository":"job-notify-repo"`) ||
+		!strings.Contains(req.Body, `"status":"failed"`) {
+		t.Fatalf("job failure notification body = %q", req.Body)
 	}
 	// Failing test delivery still records last_test_at/last_test_ok=false.
 	status.Store(http.StatusInternalServerError)
