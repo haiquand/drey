@@ -1,26 +1,44 @@
 import { describe, expect, it, vi } from 'vitest';
 import agentsPageSource from '../src/routes/agents/+page.svelte?raw';
+import agentDetailPageSource from '../src/routes/agents/[id]/+page.svelte?raw';
 import createAgentDialogSource from '../src/routes/agents/CreateAgentDialog.svelte?raw';
-import agentGrantsDialogSource from '../src/routes/agents/AgentGrantsDialog.svelte?raw';
+import deleteAgentDialogSource from '../src/routes/agents/DeleteAgentDialog.svelte?raw';
+import revokeAgentDialogSource from '../src/routes/agents/RevokeAgentDialog.svelte?raw';
+import agentStatusPillSource from '../src/routes/agents/AgentStatusPill.svelte?raw';
 import agentsFlowSource from '../src/lib/agents/flow.ts?raw';
 import {
+	APPEND_ONLY_PERMISSION,
+	agentCliCommand,
+	agentDeleteBlockInfo,
+	agentDockerCommand,
 	agentHostSummary,
 	agentName,
 	agentStartupCommand,
+	agentStatusKind,
 	agentStatusMeta,
+	agentTokenMask,
+	boundBackupDisplayStatus,
 	createAgent,
 	createAgentsState,
 	deleteAgent,
 	deleteGrant,
 	grantPermissionLabel,
+	grantableRepositories,
+	isAgentDeleteBlocked,
+	loadAgentDetail,
 	loadAgents,
 	loadGrants,
+	normalizePermission,
+	normalizeServerOrigin,
 	revokeAgent,
 	sanitizeAgent,
+	sanitizeAgentDetail,
 	saveGrant,
 	selectedGrant,
+	validateAgentName,
 	type Agent,
 	type AgentApi,
+	type AgentDetail,
 	type AgentGrant
 } from '../src/lib/agents/flow';
 import { runNodeName } from '../src/lib/runs/flow';
@@ -36,6 +54,7 @@ import {
 } from '../src/lib/backups/flow';
 
 const CREATED_AT = '2026-01-02T03:04:05Z';
+const SEEN_AT = '2026-01-02T04:00:00Z';
 
 function agent(overrides: Partial<Agent> = {}): Agent {
 	return {
@@ -49,9 +68,20 @@ function agent(overrides: Partial<Agent> = {}): Agent {
 		arch: 'amd64',
 		version: '0.1.0',
 		online: false,
+		last_seen_at: SEEN_AT,
 		granted_repo_count: 0,
 		created_at: CREATED_AT,
 		updated_at: CREATED_AT,
+		...overrides
+	};
+}
+
+function agentDetail(overrides: Partial<AgentDetail> = {}): AgentDetail {
+	const base = agent();
+	return {
+		...base,
+		bound_sources: [],
+		bound_backups: [],
 		...overrides
 	};
 }
@@ -87,12 +117,14 @@ function createFakeApi(): AgentApi {
 	let grants = [grant()];
 	return {
 		listAgents: vi.fn(async () => agents.map((item) => ({ ...item }))),
+		getAgent: vi.fn(async (id: string) => agentDetail({ ...agent(), id })),
 		listRepositories: vi.fn(async () => [repository()]),
 		createAgent: vi.fn(async (input) => {
 			const created = agent({
 				id: 'agent-2',
 				name: input.name,
 				online: false,
+				last_seen_at: undefined,
 				token: 'drey_ag_plaintext_once'
 			});
 			agents = [...agents, created];
@@ -124,40 +156,156 @@ function createFakeApi(): AgentApi {
 }
 
 describe('agent presentation helpers', () => {
-	it('maps revoked, online and offline states to badges', () => {
-		expect(agentStatusMeta({ online: true })).toEqual({ label: 'Online', variant: 'success' });
-		expect(agentStatusMeta({ online: false })).toEqual({ label: 'Offline', variant: 'muted' });
-		expect(agentStatusMeta({ online: false, revoked_at: CREATED_AT })).toEqual({
-			label: 'Revoked',
-			variant: 'danger'
+	it('maps revoked, online, waiting and offline states', () => {
+		expect(agentStatusKind({ online: true, last_seen_at: SEEN_AT })).toBe('online');
+		expect(agentStatusMeta({ online: true, last_seen_at: SEEN_AT })).toMatchObject({
+			kind: 'online',
+			labelKey: 'agents.status.online'
 		});
+		expect(agentStatusKind({ online: false, last_seen_at: SEEN_AT })).toBe('offline');
+		expect(agentStatusMeta({ online: false, last_seen_at: SEEN_AT })).toMatchObject({
+			kind: 'offline',
+			labelKey: 'agents.status.offline'
+		});
+		expect(agentStatusKind({ online: false })).toBe('waiting');
+		expect(agentStatusMeta({ online: false })).toMatchObject({
+			kind: 'waiting',
+			labelKey: 'agents.status.waiting'
+		});
+		expect(agentStatusKind({ online: false, revoked_at: CREATED_AT, last_seen_at: SEEN_AT })).toBe(
+			'revoked'
+		);
+		expect(
+			agentStatusMeta({ online: false, revoked_at: CREATED_AT, last_seen_at: SEEN_AT })
+		).toMatchObject({ kind: 'revoked', labelKey: 'agents.status.revoked', tone: 'revoked' });
 	});
 
-	it('builds host summaries and startup commands', () => {
+	it('masks tokens in the unified drey_ag_••••xxxx form', () => {
+		expect(agentTokenMask(agent())).toBe('drey_ag_••••abc1');
+		expect(agentTokenMask({ masked: '', token_prefix: 'drey_ag_9f2a' })).toBe(
+			'drey_ag_••••9f2a'
+		);
+		expect(agentTokenMask({ masked: '…', token_prefix: '' })).toBe('drey_ag_••••');
+	});
+
+	it('validates unique lowercase agent names', () => {
+		const existing = [agent({ id: 'a1', name: 'pve-01' })];
+		expect(validateAgentName('', existing)).toBe('required');
+		expect(validateAgentName('   ', existing)).toBe('required');
+		expect(validateAgentName('PVE-01', existing)).toBe('invalid');
+		expect(validateAgentName('-bad', existing)).toBe('invalid');
+		expect(validateAgentName('bad name', existing)).toBe('invalid');
+		expect(validateAgentName('PVE-01', existing.map((a) => ({ ...a, name: 'other' })))).toBe(
+			'invalid'
+		);
+		expect(validateAgentName('pve-01', existing)).toBe('duplicate');
+		expect(validateAgentName('PVE-01', existing.map((a) => ({ ...a, name: 'pve-01' })))).toBe(
+			'invalid'
+		);
+		expect(validateAgentName('pve-01', existing, 'a1')).toBe('ok');
+		expect(validateAgentName('edge_02', existing)).toBe('ok');
+		expect(validateAgentName('edge-02', existing)).toBe('ok');
+	});
+
+	it('builds host summaries', () => {
 		expect(agentHostSummary(agent())).toBe('nas.local · linux/amd64 · 0.1.0');
 		expect(agentHostSummary(agent({ hostname: '', os: '', arch: '', version: '' }))).toBe(
 			'No host information yet'
 		);
-		expect(agentStartupCommand('http://127.0.0.1:8080/', 'drey_ag_token')).toBe(
-			'drey-agent --server http://127.0.0.1:8080 --token drey_ag_token'
+	});
+
+	it('generates CLI and Docker commands with env-only secrets and root server URL', () => {
+		const token = 'drey_ag_plaintext_once';
+		const cli = agentCliCommand('https://drey.example.com/', token);
+		expect(cli).toContain(`export DREY_AGENT_TOKEN='${token}'`);
+		expect(cli).toContain("export DREY_SERVER_URL='https://drey.example.com'");
+		expect(cli).toContain('\ndrey-agent');
+		expect(cli).not.toContain('--token');
+		expect(cli).not.toContain('--server');
+		expect(cli).not.toContain('/api/v1/agents/ws');
+
+		const docker = agentDockerCommand('https://drey.example.com/', token);
+		expect(docker).toContain(`-e DREY_AGENT_TOKEN='${token}'`);
+		expect(docker).toContain("-e DREY_SERVER_URL='https://drey.example.com'");
+		expect(docker).toContain('-v /path/to/backup:/data:ro');
+		expect(docker).toContain('ghcr.io/haiquand/drey-agent:latest');
+		expect(docker).not.toContain('--token');
+		expect(docker).not.toContain('--server');
+		expect(docker).not.toContain('/api/v1/agents/ws');
+
+		expect(agentStartupCommand('http://127.0.0.1:8080/', token)).toBe(cli.replace(
+			'https://drey.example.com',
+			'http://127.0.0.1:8080'
+		));
+		expect(agentStartupCommand('http://127.0.0.1:8080/', token, 'docker')).toContain(
+			"ghcr.io/haiquand/drey-agent:latest"
 		);
-		expect(agentStartupCommand('', 'drey_ag_token')).toContain('<drey-server-url>');
+		expect(agentCliCommand('', token)).toContain('<drey-server-url>');
 	});
 
-	it('never stores or exposes the plaintext token in sanitized state', () => {
-		const raw = agent({ token: 'drey_ag_plaintext_once' });
-		const safe = sanitizeAgent(raw);
-		expect(safe.token).toBeUndefined();
-		expect(JSON.stringify(safe)).not.toContain('drey_ag_plaintext_once');
+	it('normalizes the site root and strips an accidentally appended WS path', () => {
+		expect(normalizeServerOrigin(' https://drey.example.com/ ')).toBe('https://drey.example.com');
+		expect(normalizeServerOrigin('https://drey.example.com/base/api/v1/agents/ws/')).toBe(
+			'https://drey.example.com/base'
+		);
 	});
 
-	it('resolves agent names and grant labels', () => {
-		expect(agentName([agent()], 'agent-1')).toBe('nas-backup');
-		expect(agentName([agent()], undefined)).toBe('Local (Server)');
-		expect(agentName([], 'missing')).toBe('missing');
-		expect(grantPermissionLabel('full')).toBe('Full');
-		expect(grantPermissionLabel('append_only')).toBe('Append only');
+	it('locks all grant helpers to append_only', () => {
+		expect(APPEND_ONLY_PERMISSION).toBe('append_only');
+		expect(normalizePermission('full')).toBe('append_only');
+		expect(normalizePermission('append_only')).toBe('append_only');
+		expect(grantPermissionLabel('full')).toBe('append_only');
+		expect(grantPermissionLabel('append_only')).toBe('append_only');
 		expect(selectedGrant([grant()], 'repo-1', 'agent-1')?.id).toBe('grant-1');
+	});
+
+	it('only lists real Local and REST Server repositories for grants', () => {
+		const repos = [
+			repository({ id: 'r-local', name: 'local', type: 'local' }),
+			repository({ id: 'r-rest', name: 'rest', type: 'rest' }),
+			repository({ id: 'r-s3', name: 's3', type: 's3' }),
+			repository({ id: 'r-upper', name: 'LOCAL', type: 'LOCAL' })
+		];
+		const names = grantableRepositories(repos).map((repo) => repo.name);
+		expect(names).toEqual(['local', 'LOCAL', 'rest']);
+		expect(names.some((name) => name.toLowerCase().includes('s3'))).toBe(false);
+	});
+
+	it('maps bound backup statuses to shared display statuses', () => {
+		expect(boundBackupDisplayStatus('running')).toBe('running');
+		expect(boundBackupDisplayStatus('completed')).toBe('success');
+		expect(boundBackupDisplayStatus('completed_with_warnings')).toBe('success');
+		expect(boundBackupDisplayStatus('failed')).toBe('failed');
+		expect(boundBackupDisplayStatus('interrupted')).toBe('failed');
+		expect(boundBackupDisplayStatus('paused')).toBe('paused');
+		expect(boundBackupDisplayStatus('never_run')).toBe('idle');
+		expect(boundBackupDisplayStatus(undefined)).toBe('idle');
+	});
+
+	it('extracts delete-block reference counts and names', () => {
+		expect(isAgentDeleteBlocked(null)).toBe(false);
+		expect(agentDeleteBlockInfo(null)).toEqual({
+			sourceCount: 0,
+			backupCount: 0,
+			total: 0,
+			sourceNames: [],
+			backupNames: []
+		});
+		const detail = agentDetail({
+			bound_sources: [{ id: 's1', name: 'daily', path_count: 3 }],
+			bound_backups: [
+				{ id: 'b1', name: 'nightly', last_status: 'completed' },
+				{ id: 'b2', name: 'weekly', last_status: 'failed' }
+			]
+		});
+		expect(isAgentDeleteBlocked(detail)).toBe(true);
+		expect(agentDeleteBlockInfo(detail)).toEqual({
+			sourceCount: 1,
+			backupCount: 2,
+			total: 3,
+			sourceNames: ['daily'],
+			backupNames: ['nightly', 'weekly']
+		});
 	});
 });
 
@@ -169,6 +317,29 @@ describe('run node labels', () => {
 	});
 });
 
+describe('agent privacy helpers', () => {
+	it('never stores or exposes the plaintext token in sanitized state', () => {
+		const raw = agent({ token: 'drey_ag_plaintext_once' });
+		const safe = sanitizeAgent(raw);
+		expect(safe.token).toBeUndefined();
+		expect(JSON.stringify(safe)).not.toContain('drey_ag_plaintext_once');
+
+		const detail = sanitizeAgentDetail(
+			agentDetail({
+				bound_sources: null as unknown as AgentDetail['bound_sources'],
+				bound_backups: undefined as unknown as AgentDetail['bound_backups']
+			})
+		);
+		expect(detail.bound_sources).toEqual([]);
+		expect(detail.bound_backups).toEqual([]);
+	});
+
+	it('resolves agent names', () => {
+		expect(agentName([agent()], 'agent-1')).toBe('nas-backup');
+		expect(agentName([agent()], undefined)).toBe('Local (Server)');
+		expect(agentName([], 'missing')).toBe('missing');
+	});
+});
 
 function deferred<T>(): {
 	promise: Promise<T>;
@@ -195,6 +366,54 @@ describe('agents state flow', () => {
 		expect(state.repositories.map((item) => item.name)).toEqual(['prod']);
 	});
 
+	it('loads bound details for revoked agents so list quick-delete can be blocked', async () => {
+		const api = createFakeApi();
+		const revoked = agent({
+			id: 'agent-rev',
+			name: 'revoked-agent',
+			online: false,
+			revoked_at: CREATED_AT
+		});
+		vi.mocked(api.listAgents).mockResolvedValueOnce([agent(), revoked]);
+		vi.mocked(api.getAgent).mockResolvedValueOnce(
+			agentDetail({
+				...revoked,
+				bound_sources: [{ id: 's1', name: 'src-a', path_count: 2 }],
+				bound_backups: [{ id: 'b1', name: 'bk-a', last_status: 'completed' }]
+			})
+		);
+		const state = createAgentsState();
+		await loadAgents(state, api);
+		expect(api.getAgent).toHaveBeenCalledWith('agent-rev');
+		expect(isAgentDeleteBlocked(state.details['agent-rev'])).toBe(true);
+		expect(agentDeleteBlockInfo(state.details['agent-rev']).sourceNames).toEqual(['src-a']);
+		expect(agentDeleteBlockInfo(state.details['agent-rev']).backupNames).toEqual(['bk-a']);
+	});
+
+	it('loads one agent detail with repositories and grants', async () => {
+		const api = createFakeApi();
+		const state = createAgentsState();
+		const detail = await loadAgentDetail(state, api, 'agent-1');
+		expect(detail?.id).toBe('agent-1');
+		expect(state.details['agent-1']?.id).toBe('agent-1');
+		expect(state.repositories.map((item) => item.name)).toEqual(['prod']);
+		expect(state.grantsAgentId).toBe('agent-1');
+		expect(state.grants).toHaveLength(1);
+		expect(state.detailLoading).toBe(false);
+		expect(state.detailError).toBeNull();
+	});
+
+	it('marks detail as not found on 404', async () => {
+		const api = createFakeApi();
+		vi.mocked(api.getAgent).mockRejectedValueOnce(
+			Object.assign(new Error('resource not found'), { status: 404 })
+		);
+		const state = createAgentsState();
+		expect(await loadAgentDetail(state, api, 'missing')).toBeNull();
+		expect(state.detailNotFound).toBe(true);
+		expect(state.detailError).toBeNull();
+	});
+
 	it('creates an agent and returns the one-time token separately from state', async () => {
 		const api = createFakeApi();
 		const state = createAgentsState();
@@ -207,12 +426,17 @@ describe('agents state flow', () => {
 		expect(state.agents.map((item) => item.name)).toEqual(['edge-node', 'nas-backup']);
 	});
 
-	it('rejects an empty agent name before calling the API', async () => {
+	it('rejects empty, invalid and duplicate agent names before calling the API', async () => {
 		const api = createFakeApi();
 		const state = createAgentsState();
-		const result = await createAgent(state, api, '  ');
-		expect(result).toBeNull();
+		await loadAgents(state, api);
+
+		expect(await createAgent(state, api, '  ')).toBeNull();
 		expect(state.error).toBe('Agent name is required.');
+		expect(await createAgent(state, api, 'Bad Name')).toBeNull();
+		expect(state.error).toContain('lowercase letters');
+		expect(await createAgent(state, api, 'nas-backup')).toBeNull();
+		expect(state.error).toContain('already in use');
 		expect(api.createAgent).not.toHaveBeenCalled();
 	});
 
@@ -225,9 +449,10 @@ describe('agents state flow', () => {
 		expect(state.grants).toHaveLength(1);
 		expect(state.agents[0].granted_repo_count).toBe(0);
 
+		// Even legacy callers passing full are forced to append_only.
 		await saveGrant(state, api, 'agent-1', 'repo-1', 'full');
-		expect(api.upsertGrant).toHaveBeenCalledWith('agent-1', 'repo-1', 'full');
-		expect(state.grants[0].permission).toBe('full');
+		expect(api.upsertGrant).toHaveBeenCalledWith('agent-1', 'repo-1', 'append_only');
+		expect(state.grants[0].permission).toBe('append_only');
 		expect(state.agents[0].granted_repo_count).toBe(1);
 
 		const deleted = await deleteGrant(state, api, 'agent-1', 'repo-1');
@@ -322,8 +547,9 @@ describe('agents state flow', () => {
 		const loading = loadGrants(state, api, 'agent-1');
 		expect(state.grantsLoading).toBe(true);
 
-		const saved = await saveGrant(state, api, 'agent-1', 'repo-2', 'full');
+		const saved = await saveGrant(state, api, 'agent-1', 'repo-2');
 		expect(saved?.repo_id).toBe('repo-2');
+		expect(saved?.permission).toBe('append_only');
 		expect(state.grants.map((item) => item.repo_id)).toEqual(['repo-2']);
 		expect(state.agents[0].granted_repo_count).toBe(1);
 		expect(state.grantsLoading).toBe(false);
@@ -335,7 +561,7 @@ describe('agents state flow', () => {
 		await loading;
 
 		expect(state.grants.map((item) => item.repo_id)).toEqual(['repo-2']);
-		expect(state.grants[0].permission).toBe('full');
+		expect(state.grants[0].permission).toBe('append_only');
 		expect(state.agents[0].granted_repo_count).toBe(1);
 		expect(state.grantsLoading).toBe(false);
 	});
@@ -358,7 +584,7 @@ describe('agents state flow', () => {
 		expect(state.grantsLoading).toBe(false);
 
 		slow.resolve([
-			grant({ id: 'stale-grant', agent_id: 'agent-1', repo_id: 'repo-1', permission: 'full' })
+			grant({ id: 'stale-grant', agent_id: 'agent-1', repo_id: 'repo-1', permission: 'append_only' })
 		]);
 		await loading;
 
@@ -380,16 +606,16 @@ describe('agents state flow', () => {
 			grant({ id: 'grant-2', agent_id: 'agent-2', repo_id: 'repo-2' })
 		];
 		vi.mocked(api.upsertGrant).mockResolvedValueOnce(
-			grant({ id: 'grant-3', agent_id: 'agent-2', repo_id: 'repo-3', permission: 'full' })
+			grant({ id: 'grant-3', agent_id: 'agent-2', repo_id: 'repo-3' })
 		);
 
-		await saveGrant(state, api, 'agent-2', 'repo-3', 'full');
+		await saveGrant(state, api, 'agent-2', 'repo-3');
 
 		expect(state.agents.find((item) => item.id === 'agent-2')?.granted_repo_count).toBe(5);
 		expect(state.grants.map((item) => item.id)).toEqual(['grant-1', 'grant-2']);
 	});
 
-	it('revokes and deletes agents and surfaces delete conflicts', async () => {
+	it('revokes and deletes agents and surfaces 409 binding conflicts with names', async () => {
 		const api = createFakeApi();
 		const state = createAgentsState();
 		await loadAgents(state, api);
@@ -398,11 +624,24 @@ describe('agents state flow', () => {
 		expect(state.agents[0].revoked_at).toBe(CREATED_AT);
 
 		vi.mocked(api.deleteAgent).mockRejectedValueOnce(
-			new Error('store: conflict: agent "agent-1" is bound to 1 backup(s)')
+			Object.assign(
+				new Error(
+					'store: conflict: agent "nas-backup" is still bound to sources: src-a; backups: bk-a'
+				),
+				{ status: 409 }
+			)
 		);
-		expect(await deleteAgent(state, api, 'agent-1')).toBe(false);
-		expect(state.error).toContain('bound to 1 backup(s)');
+		const failed = await deleteAgent(state, api, 'agent-1');
+		expect(failed.ok).toBe(false);
+		expect(failed.conflict).toBe(true);
+		expect(failed.error).toContain('src-a');
+		expect(failed.error).toContain('bk-a');
 		expect(state.agents).toHaveLength(1);
+
+		vi.mocked(api.deleteAgent).mockResolvedValueOnce(undefined);
+		const deleted = await deleteAgent(state, api, 'agent-1');
+		expect(deleted).toEqual({ ok: true, conflict: false, error: null });
+		expect(state.agents).toHaveLength(0);
 	});
 });
 
@@ -520,20 +759,49 @@ describe('remote backup payload mapping', () => {
 });
 
 describe('agents UI source contracts', () => {
-	it('never persists tokens in localStorage and safely handles clipboard probes', () => {
+	it('uses only shared ui primitives and never persists tokens in browser storage', () => {
+		for (const source of [
+			agentsPageSource,
+			agentDetailPageSource,
+			createAgentDialogSource,
+			deleteAgentDialogSource,
+			revokeAgentDialogSource,
+			agentStatusPillSource
+		]) {
+			expect(source).not.toMatch(/\$lib\/components\/(Alert|Badge|Button|Card|Dialog|Input)\.svelte/);
+			expect(source).not.toContain('localStorage');
+			expect(source).not.toContain('Sheet');
+		}
 		expect(agentsPageSource).toContain('CreateAgentDialog');
-		expect(agentsPageSource).toContain('AgentGrantsDialog');
-		expect(createAgentDialogSource).toContain('CodeBlock');
-		expect(createAgentDialogSource).toContain('agentStartupCommand');
-		expect(createAgentDialogSource).toContain('shown once');
-		expect(createAgentDialogSource).not.toContain('localStorage');
+		expect(agentsPageSource).toContain('DeleteAgentDialog');
+		expect(agentsPageSource).toContain('$lib/components/ui/');
+		expect(agentsPageSource).toContain('preferences.');
+		expect(agentDetailPageSource).toContain('RevokeAgentDialog');
+		expect(agentDetailPageSource).toContain('DeleteAgentDialog');
+		expect(agentDetailPageSource).toContain('$lib/components/ui/');
+		expect(agentDetailPageSource).toContain('append_only');
+		expect(agentDetailPageSource).toContain('detail.bound_sources');
+		expect(agentDetailPageSource).toContain('detail.bound_backups');
+		expect(agentDetailPageSource).toContain('BackupStatusBadge');
+		expect(agentDetailPageSource).not.toContain('new Intl.DateTimeFormat');
+		expect(agentDetailPageSource).not.toContain('toLocaleString');
 		expect(agentsFlowSource).not.toContain('localStorage');
 		expect(agentsFlowSource).toContain('createLatestRequestGuard');
-		expect(agentGrantsDialogSource).toContain('grant.agent_id === agent?.id');
-		expect(agentGrantsDialogSource).toContain('normalizePermission(grant.permission)');
-		const clipboardBody = createAgentDialogSource.slice(
-			createAgentDialogSource.indexOf('async function copyToken')
-		);
-		expect(clipboardBody).toMatch(/try\s*\{[\s\S]*clipboard[\s\S]*\}\s*catch/);
+		expect(agentsFlowSource).toContain('APPEND_ONLY_PERMISSION');
+		expect(agentsFlowSource).not.toContain("'full'");
+	});
+
+	it('renders a two-step reveal dialog with CLI/Docker commands and close guard', () => {
+		expect(createAgentDialogSource).toContain('validateAgentName');
+		expect(createAgentDialogSource).toContain('agentCliCommand');
+		expect(createAgentDialogSource).toContain('agentDockerCommand');
+		expect(createAgentDialogSource).toContain('copyTextToClipboard');
+		expect(createAgentDialogSource).toContain('guardOpen');
+		expect(createAgentDialogSource).toContain('agentTokenMask');
+		expect(createAgentDialogSource).not.toContain('--token');
+		expect(createAgentDialogSource).not.toContain('--server');
+		expect(deleteAgentDialogSource).toContain('confirmText === agentName');
+		expect(deleteAgentDialogSource).toContain('untrack');
+		expect(revokeAgentDialogSource).toContain('agents.revoke.title');
 	});
 });
