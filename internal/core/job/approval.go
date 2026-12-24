@@ -128,10 +128,19 @@ func (e *approvalEntry) finalize() {
 	e.notifyLocked()
 }
 
-func (e *approvalEntry) shouldPublishWaiting() bool {
+// publishWaitingIfUndecided atomically checks that the gate is still pending
+// and invokes publish while holding e.mu. A concurrent claim/finalize therefore
+// cannot interleave between the predicate check and the waiting-event publish:
+// the waiting event is either skipped or ordered strictly before the decision
+// event. publish must be non-blocking and must not re-lock e.mu.
+func (e *approvalEntry) publishWaitingIfUndecided(publish func()) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return !e.claimed && !e.resolved
+	if e.claimed || e.resolved {
+		return false
+	}
+	publish()
+	return true
 }
 
 func (e *approvalEntry) result() ApprovalOutcome {
@@ -255,12 +264,13 @@ func (m *ApprovalManager) AwaitApproval(ctx context.Context, request ApprovalReq
 	}
 
 	// Approve/Reject may have claimed or resolved the gate while
-	// MarkWaitingApproval was in flight. Only publish the waiting event if the
-	// gate is still undecided; the select below then returns the outcome once
-	// the decider has durably recorded it.
-	if entry.shouldPublishWaiting() {
+	// MarkWaitingApproval was in flight. Check the gate state and publish the
+	// non-blocking waiting event atomically under entry.mu so a concurrent
+	// decision cannot slip between the check and the publish; the select below
+	// then returns the outcome once the decider has durably recorded it.
+	entry.publishWaitingIfUndecided(func() {
 		m.publishWaiting(request)
-	}
+	})
 
 	timer := time.NewTimer(time.Until(request.Deadline))
 	defer timer.Stop()
