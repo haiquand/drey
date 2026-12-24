@@ -129,6 +129,13 @@ assert_image_env "$SERVER_IMAGE" "DREY_DATA_DIR=/data"
 assert_image_env "$SERVER_IMAGE" "DREY_LOG_LEVEL=info"
 assert_image_env "$AGENT_IMAGE" "DREY_LOG_LEVEL=info"
 
+echo "==> Verifying invalid DREY_MASTER_KEY placeholder is rejected"
+if bad_key_out="$(docker run --rm --platform "$PLATFORM" -e DREY_MASTER_KEY=CHANGE_ME "$SERVER_IMAGE" 2>&1)"; then
+  fail "server accepted invalid DREY_MASTER_KEY placeholder CHANGE_ME"
+fi
+printf '%s\n' "$bad_key_out" | grep -Fq "invalid master key" || \
+  fail "unexpected error for invalid DREY_MASTER_KEY placeholder: $bad_key_out"
+
 docker volume create "$data_volume" >/dev/null
 docker run -d \
   --name "$server_container" \

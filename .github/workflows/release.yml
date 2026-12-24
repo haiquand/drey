@@ -118,7 +118,7 @@ jobs:
               CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath \
                 -ldflags="-s -w -X github.com/haiquand/drey/internal/version.Version=${version} -X github.com/haiquand/drey/internal/version.Commit=${RELEASE_COMMIT}" \
                 -o "${stage}/${name}" "$pkg"
-              cp LICENSE "$stage/LICENSE"
+              cp LICENSE.md "$stage/LICENSE.md"
               tar -C dist -czf "dist/${name}_${version}_linux_${arch}.tar.gz" "${name}_${version}_linux_${arch}"
               rm -rf "$stage"
             done
@@ -137,7 +137,9 @@ jobs:
             for name in drey-server drey-agent; do
               archive="dist/${name}_${version}_linux_${arch}.tar.gz"
               test -s "$archive"
-              tar -tzf "$archive" | grep -qx "${name}_${version}_linux_${arch}/${name}"
+              archive_listing="$(tar -tzf "$archive")"
+              printf '%s\n' "$archive_listing" | grep -qx "${name}_${version}_linux_${arch}/${name}"
+              printf '%s\n' "$archive_listing" | grep -qx "${name}_${version}_linux_${arch}/LICENSE.md"
             done
           done
           (cd dist && sha256sum -c checksums.txt)

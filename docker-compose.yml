@@ -21,11 +21,12 @@ services:
       # Optional first-run setup gate (minimum 16 characters). Supply from the
       # shell/.env; never commit a real value.
       DREY_SETUP_TOKEN: "${DREY_SETUP_TOKEN:-}"
-      # Required 32-byte master key (hex/base64). Generate with:
+      # Required 32-byte master key (64 hex characters or base64). Generate:
       #   openssl rand -hex 32
-      # and set it in the shell or a local .env file. The placeholder is not a
-      # usable key, so the server will refuse to start until it is replaced.
-      DREY_MASTER_KEY: "${DREY_MASTER_KEY:-REPLACE_WITH_OPENSSL_RAND_HEX_32}"
+      # and set it in the shell or a local .env file. The intentionally invalid
+      # placeholder below is rejected by the server, which refuses to start
+      # until a real key is provided.
+      DREY_MASTER_KEY: "${DREY_MASTER_KEY:-CHANGE_ME}"
     volumes:
       - drey-data:/data
 

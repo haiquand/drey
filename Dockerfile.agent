@@ -2,14 +2,16 @@
 
 # --- Go build stage ---------------------------------------------------------
 FROM golang:1.27.4-alpine AS go-builder
-ARG TARGETARCH
-ARG VERSION=0.0.0-dev
-ARG COMMIT=unknown
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY cmd ./cmd
 COPY internal ./internal
+# Declare build-varying args after the cached dependency/source layers so only
+# the final go build layer is invalidated by VERSION/COMMIT/TARGETARCH changes.
+ARG TARGETARCH
+ARG VERSION=0.0.0-dev
+ARG COMMIT=unknown
 RUN set -eu; \
     arch="${TARGETARCH:-amd64}"; \
     case "$arch" in amd64|arm64) ;; *) echo "unsupported TARGETARCH: $arch" >&2; exit 1 ;; esac; \
