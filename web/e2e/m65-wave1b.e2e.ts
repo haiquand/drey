@@ -12,9 +12,11 @@ const APPROVAL_JOB_NAME = 'm65-approval-job';
 
 interface StateBody {
 	backups_paused: boolean;
+	pending_sync_count: number;
 	runs_last_24h: { total: number; succeeded: number; warnings: number; failed: number };
-	backups: { id: string; name: string }[];
+	backups: { id: string; name: string; last_run_status?: string }[];
 	repositories: { id: string; name: string }[];
+	recent_issues?: { id: string; operation?: string; status: string }[];
 }
 
 interface RunRecord {
@@ -517,5 +519,233 @@ steps:
 		await page.locator('[data-slot="select-item"]').filter({ hasText: 'Auth & Settings' }).first().click();
 		await expect(auditTable).toContainText('api_token.create');
 		await expect(auditTable).toContainText('preferences.update');
+	});
+});
+
+
+function runGit(cwd: string, args: string[]): string {
+	return execFileSync('git', args, {
+		cwd,
+		encoding: 'utf8',
+		stdio: ['ignore', 'pipe', 'pipe'],
+		env: {
+			...process.env,
+			GIT_CONFIG_NOSYSTEM: '1',
+			GIT_TERMINAL_PROMPT: '0'
+		}
+	}).trim();
+}
+
+async function createGitFixture(
+	workRoot: string,
+	files: Record<string, string>
+): Promise<{ bare: string; commit: string }> {
+	const root = path.join(workRoot, 'empty-overview-gitops');
+	const bare = path.join(root, 'repo.git');
+	const work = path.join(root, 'work');
+	await fs.mkdir(root, { recursive: true });
+	runGit(root, ['init', '--bare', '-b', 'main', bare]);
+	runGit(root, ['init', '-b', 'main', work]);
+	runGit(work, ['config', 'user.email', 'e2e@example.test']);
+	runGit(work, ['config', 'user.name', 'Drey E2E']);
+	runGit(work, ['config', 'commit.gpgsign', 'false']);
+	runGit(work, ['remote', 'add', 'origin', bare]);
+	for (const [relPath, content] of Object.entries(files)) {
+		const fullPath = path.join(work, relPath);
+		await fs.mkdir(path.dirname(fullPath), { recursive: true });
+		await fs.writeFile(fullPath, content, 'utf8');
+	}
+	runGit(work, ['add', '-A']);
+	runGit(work, ['commit', '--allow-empty', '-m', 'e2e empty overview bundle']);
+	runGit(work, ['push', 'origin', 'main']);
+	const commit = runGit(work, ['rev-parse', 'HEAD']);
+	return { bare, commit };
+}
+
+test.describe.serial('M6.5 Wave 1B empty overview banners and failure banner scope', () => {
+	test('0-backup overview keeps paused and pending banners plus paused KPI', async ({
+		page,
+		serverM65Empty
+	}) => {
+		const server = serverM65Empty;
+		await login(page, server);
+		const main = page.getByRole('main');
+
+		const repoName = 'm65-empty-bundle-repo';
+		const repoDir = path.join(server.tempDir, 'm65-empty-bundle-repo');
+		const bundleYAML = `version: 1
+repositories:
+  - name: ${repoName}
+    type: local
+    location: ${JSON.stringify(repoDir)}
+    password: "m65-empty-bundle-password-2026"
+`;
+		const fixture = await createGitFixture(server.tempDir, {
+			'bundle/bundle.yaml': bundleYAML
+		});
+		const { status: syncStatus, data: sync } = await apiRequest<{ id: string }>(
+			server,
+			'POST',
+			'/api/v1/syncs',
+			{
+				name: 'm65-empty-sync',
+				repo_url: fixture.bare,
+				branch: 'main',
+				scan_paths: ['bundle'],
+				auto_apply: false
+			}
+		);
+		expect(syncStatus).toBe(201);
+		const { status: planStatus } = await apiRequest(server, 'POST', `/api/v1/syncs/${sync.id}/plan`);
+		expect(planStatus).toBe(200);
+
+		const jobYaml = `version: 1
+name: m65-empty-approval-job
+steps:
+  - id: gate
+    uses: approval
+    with:
+      timeout: 1h
+`;
+		const { status: importStatus, data: job } = await apiRequest<{ id: string }>(
+			server,
+			'POST',
+			'/api/v1/jobs/import-yaml',
+			{ yaml: jobYaml }
+		);
+		expect(importStatus).toBe(201);
+		const { status: triggerStatus, data: trigger } = await apiRequest<{ job_run_id: string }>(
+			server,
+			'POST',
+			`/api/v1/jobs/${job.id}/run`
+		);
+		expect(triggerStatus).toBe(202);
+		await waitForJobRunStatus(server, trigger.job_run_id, ['waiting_approval']);
+
+		const { data: stateBeforePause } = await apiRequest<StateBody>(server, 'GET', '/api/v1/state');
+		expect(stateBeforePause.backups).toHaveLength(0);
+		expect(stateBeforePause.pending_sync_count).toBe(1);
+		const pauseResponse = await apiRequest(server, 'POST', '/api/v1/backups/pause-all');
+		expect(pauseResponse.status).toBe(200);
+
+		await page.goto(`${server.baseURL}/`);
+		await expect(page.getByRole('heading', { name: 'Overview', level: 1 })).toBeVisible();
+		// Empty guide stays visible.
+		await expect(main.getByRole('link', { name: 'New backup', exact: true })).toBeVisible();
+		await expect(main.getByRole('link', { name: 'Add repository', exact: true })).toBeVisible();
+		// Global pause banner and pending banner are no longer swallowed by 0 backups.
+		await expect(main.getByText('Global scheduling paused', { exact: true })).toBeVisible();
+		await expect(main.getByText('2 items awaiting your review', { exact: true })).toBeVisible();
+		await expect(main.getByRole('link', { name: 'Review Job', exact: true })).toHaveAttribute(
+			'href',
+			'/jobs'
+		);
+		await expect(main.getByRole('link', { name: 'Review GitOps', exact: true })).toHaveAttribute(
+			'href',
+			'/gitops'
+		);
+		const nextKpi = main.getByRole('link', { name: /Next scheduled run/ }).first();
+		await expect(nextKpi).toContainText('Scheduling paused');
+		await expect(nextKpi).not.toContainText('No scheduled runs');
+		await expect(main.getByText(/backups failed recently/)).toHaveCount(0);
+		await expect(main.getByRole('link', { name: 'View failures', exact: true })).toHaveCount(0);
+	});
+
+	test('non-backup failures and retried backup successes do not trigger the failure banner', async ({
+		page,
+		serverM65Empty
+	}) => {
+		const server = serverM65Empty;
+		await login(page, server);
+		const main = page.getByRole('main');
+
+		const repoDir = path.join(server.tempDir, 'm65-retry-repo');
+		const sourceDir = path.join(server.tempDir, 'm65-retry-source');
+		await fs.mkdir(sourceDir, { recursive: true });
+		await fs.writeFile(path.join(sourceDir, 'payload.txt'), 'm65 retry payload\n');
+
+		const { status: repoStatus, data: repo } = await apiRequest<{ id: string }>(
+			server,
+			'POST',
+			'/api/v1/repos',
+			{
+				name: 'm65-retry-repo',
+				type: 'local',
+				location: repoDir,
+				origin: 'init',
+				password: 'm65-retry-password-2026'
+			}
+		);
+		expect(repoStatus).toBe(201);
+		const { status: sourceStatus, data: source } = await apiRequest<{ id: string }>(
+			server,
+			'POST',
+			'/api/v1/sources',
+			{ name: 'm65-retry-source', paths: [sourceDir] }
+		);
+		expect(sourceStatus).toBe(201);
+		const { status: backupStatus, data: backup } = await apiRequest<{ id: string }>(
+			server,
+			'POST',
+			'/api/v1/backups',
+			{
+				name: 'm65-retry-backup',
+				repo_id: repo.id,
+				source_id: source.id,
+				schedule: { enabled: false, cron_expr: '', timezone: 'UTC', overlap_policy: 'skip' }
+			}
+		);
+		expect(backupStatus).toBe(201);
+
+		// First run fails because the source directory disappears.
+		await fs.rm(sourceDir, { recursive: true, force: true });
+		const { status: failingStartStatus, data: failingQueued } = await apiRequest<RunRecord>(
+			server,
+			'POST',
+			`/api/v1/backups/${backup.id}/backup`
+		);
+		expect(failingStartStatus).toBe(202);
+		const failedRun = await waitForRun(server, failingQueued.id);
+		expect(failedRun.status).toBe('failed');
+
+		// Retry succeeds; the old failed run stays in recent history.
+		await fs.mkdir(sourceDir, { recursive: true });
+		await fs.writeFile(path.join(sourceDir, 'payload.txt'), 'm65 retry payload\n');
+		const { status: retryStartStatus, data: retryQueued } = await apiRequest<RunRecord>(
+			server,
+			'POST',
+			`/api/v1/backups/${backup.id}/backup`
+		);
+		expect(retryStartStatus).toBe(202);
+		const retriedRun = await waitForRun(server, retryQueued.id);
+		expect(['completed', 'completed_with_warnings']).toContain(retriedRun.status);
+
+		// A repo integrity check failure is a non-backup failure.
+		await fs.rm(repoDir, { recursive: true, force: true });
+		const { status: checkStatus, data: checkRun } = await apiRequest<RunRecord>(
+			server,
+			'POST',
+			`/api/v1/repos/${repo.id}/check`
+		);
+		expect(checkStatus).toBe(200);
+		expect(checkRun.status).toBe('failed');
+
+		const { data: stateAfter } = await apiRequest<StateBody>(server, 'GET', '/api/v1/state');
+		expect(stateAfter.backups).toHaveLength(1);
+		expect(stateAfter.backups[0].last_run_status).toBe('completed');
+		expect(
+			(stateAfter.recent_issues ?? []).some(
+				(issue) => issue.operation === 'check' && issue.status === 'failed'
+			)
+		).toBe(true);
+
+		await page.goto(`${server.baseURL}/`);
+		await expect(page.getByRole('heading', { name: 'Overview', level: 1 })).toBeVisible();
+		await expect(main.getByRole('link', { name: /Healthy backups/ }).first()).toContainText(
+			'1/1',
+			{ timeout: 15_000 }
+		);
+		await expect(main.getByText(/backups failed recently/)).toHaveCount(0);
+		await expect(main.getByRole('link', { name: 'View failures', exact: true })).toHaveCount(0);
 	});
 });
