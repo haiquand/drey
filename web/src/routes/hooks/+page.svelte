@@ -7,6 +7,7 @@
 	import ManagedByBadge from '$lib/components/ManagedByBadge.svelte';
 	import { createHooksApi } from '$lib/hooks/client';
 	import { preferences } from '$lib/preferences.svelte';
+	import { semanticAlertClass } from '$lib/semantic-alert';
 	import { gitManagedTitle, isGitManaged } from '$lib/syncs/flow';
 	import {
 		createHook,
@@ -145,13 +146,13 @@
 		</Alert.Root>
 	{/if}
 	{#if hooksState.notice}
-		<Alert.Root>
+		<Alert.Root class={semanticAlertClass.success}>
 			<Alert.Title>Done</Alert.Title>
 			<Alert.Description>{hooksState.notice}</Alert.Description>
 		</Alert.Root>
 	{/if}
 	{#if hooksState.testResult}
-		<Alert.Root>
+		<Alert.Root class={semanticAlertClass.success}>
 			<Alert.Title>Hook test succeeded</Alert.Title>
 			<Alert.Description>
 				{testedHookName()} returned HTTP {hooksState.testResult.statusCode} in {hooksState.testResult.durationMs} ms.

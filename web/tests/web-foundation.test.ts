@@ -73,8 +73,10 @@ describe('Input component', () => {
 			filename: 'src/lib/components/ui/input/input.svelte',
 			generate: 'client'
 		});
-		// The shadcn Input compiles with a bindable value prop and two-way value binding.
-		expect(compiled.js.code).toContain("$.prop($$props, 'value', 15)");
+		// The shadcn Input keeps a bindable value prop and compiles two-way value binding.
+		expect(inputSource).toMatch(/value\s*=\s*\$bindable\(/);
+		expect(inputSource).toMatch(/\bbind:value\b/);
+		expect(compiled.js.code).toMatch(/prop\(\$\$props,\s*['"]value['"]/);
 		expect(compiled.js.code).toMatch(/\.bind_value\(input(?:_1)?,\s*value\)/);
 	});
 });

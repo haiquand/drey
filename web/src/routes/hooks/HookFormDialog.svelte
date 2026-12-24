@@ -6,6 +6,7 @@
 	import * as Dialog from '$lib/components/ui/dialog';
 	import { Input } from '$lib/components/ui/input';
 	import { Textarea } from '$lib/components/ui/textarea';
+	import { semanticAlertClass } from '$lib/semantic-alert';
 	import {
 		HOOK_METHODS,
 		emptyHookForm,
@@ -248,7 +249,7 @@
 			</label>
 
 			{#if testResult}
-				<Alert.Root>
+				<Alert.Root class={semanticAlertClass.success}>
 					<Alert.Title>Hook test succeeded</Alert.Title>
 					<Alert.Description>
 						{testResult.label ?? hook?.name ?? testResult.hookId} returned HTTP {testResult.statusCode} in {testResult.durationMs} ms.

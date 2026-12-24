@@ -7,6 +7,7 @@
 	import { Input } from '$lib/components/ui/input';
 	import { Label } from '$lib/components/ui/label';
 	import { Textarea } from '$lib/components/ui/textarea';
+	import { semanticAlertClass } from '$lib/semantic-alert';
 	import { createLatestRequestGuard } from '$lib/async/latest-request';
 	import { createEntityYamlApi } from '$lib/yaml/client';
 	import {
@@ -499,7 +500,7 @@
 					{/if}
 
 					{#if activeMode === 'edit' && secretNotice}
-						<Alert.Root>
+						<Alert.Root class={semanticAlertClass.info}>
 							<Alert.Title>Secrets are write-only</Alert.Title>
 							<Alert.Description>{secretNotice}</Alert.Description>
 						</Alert.Root>
@@ -564,13 +565,13 @@
 					</div>
 
 					{#if formatNotice}
-						<Alert.Root>
+						<Alert.Root class={semanticAlertClass.success}>
 							<Alert.Title>Valid YAML</Alert.Title>
 							<Alert.Description>{formatNotice}</Alert.Description>
 						</Alert.Root>
 					{/if}
 					{#if successNotice}
-						<Alert.Root>
+						<Alert.Root class={semanticAlertClass.success}>
 							<Alert.Title>YAML ready</Alert.Title>
 							<Alert.Description>{successNotice}</Alert.Description>
 						</Alert.Root>
@@ -603,7 +604,7 @@
 					{/if}
 
 					{#if warning}
-						<Alert.Root>
+						<Alert.Root class={semanticAlertClass.warning}>
 							<Alert.Title>Non-empty directory confirmation required</Alert.Title>
 							<Alert.Description>
 								<p>{warning.message}</p>

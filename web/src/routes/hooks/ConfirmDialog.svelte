@@ -2,6 +2,7 @@
 	import * as Alert from '$lib/components/ui/alert';
 	import { Button } from '$lib/components/ui/button';
 	import * as Dialog from '$lib/components/ui/dialog';
+	import { semanticAlertClass } from '$lib/semantic-alert';
 
 	interface Props {
 		open?: boolean;
@@ -35,7 +36,7 @@
 			{/if}
 		</Dialog.Header>
 		<div class="space-y-3">
-			<Alert.Root>
+			<Alert.Root class={semanticAlertClass.warning}>
 				<Alert.Description>{message}</Alert.Description>
 			</Alert.Root>
 			{#if error}

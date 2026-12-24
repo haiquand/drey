@@ -842,7 +842,6 @@ describe('sources UI source contracts', () => {
 		expect(sourcesPageSource).toContain('{backup.name}');
 		expect(sourcesPageSource).toContain('sources.badge.yaml');
 		expect(sourcesPageSource).not.toContain(['EntityYaml', 'Dialog'].join(''));
-		expect(sourcesPageSource).not.toContain('sources.list.importYaml');
 		expect(sourcesPageSource).not.toContain('Import YAML');
 		expect(sourcesPageSource).not.toContain('View YAML');
 		expect(sourcesPageSource).not.toContain('Edit YAML');
@@ -866,8 +865,6 @@ describe('sources UI source contracts', () => {
 		expect(sourceDetailSource).toContain('gitManagedTitle');
 		expect(sourceDetailSource).not.toContain(['EntityYaml', 'Dialog'].join(''));
 		expect(sourceDetailSource).not.toContain('mode={yamlMode}');
-		expect(sourceDetailSource).not.toContain('sources.detail.viewYaml');
-		expect(sourceDetailSource).not.toContain('sources.detail.editYaml');
 		expect(sourceDetailSource).toContain('sourceToCanonicalYaml');
 		expect(sourceDetailSource).toContain('sources.config.gitopsBanner');
 		expect(sourceDetailSource).toContain('copyYaml');

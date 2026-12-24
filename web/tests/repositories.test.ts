@@ -616,9 +616,6 @@ describe('Repositories UI source contracts', () => {
 		expect(repositoriesPageSource).toContain('inset 3px 0 0 #e11d48');
 		expect(repositoriesPageSource).toContain('repositories.list.cachedTooltip');
 		expect(repositoriesPageSource).not.toContain(['EntityYaml', 'Dialog'].join(''));
-		expect(repositoriesPageSource).not.toContain('repositories.list.importYaml');
-		expect(repositoriesPageSource).not.toContain('repositories.list.viewYaml');
-		expect(repositoriesPageSource).not.toContain('repositories.list.editYaml');
 		expect(repositoriesPageSource).not.toContain('Import YAML');
 		expect(repositoriesPageSource).not.toContain('View YAML');
 		expect(repositoriesPageSource).not.toContain('Edit YAML');

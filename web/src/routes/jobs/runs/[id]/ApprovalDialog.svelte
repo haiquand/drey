@@ -109,6 +109,7 @@
 				<Button
 					type="submit"
 					variant={mode === 'approve' ? 'default' : 'destructive'}
+					class={mode === 'reject' ? 'bg-rose-600 text-white hover:bg-rose-700' : undefined}
 					disabled={busy}
 				>
 					{busy
