@@ -11,6 +11,9 @@ import jobYamlBlockSource from '../src/lib/components/jobs/JobYamlBlock.svelte?r
 import snapshotsPageSource from '../src/routes/snapshots/+page.svelte?raw';
 import settingsPageSource from '../src/routes/settings/+page.svelte?raw';
 import activityPageSource from '../src/routes/activity/+page.svelte?raw';
+import activityKindChipSource from '../src/lib/runs/ActivityKindChip.svelte?raw';
+import { en } from '../src/lib/i18n/en';
+import { zhCN } from '../src/lib/i18n/zh-CN';
 
 describe('v0.1.1 wave 2 unit coverage', () => {
 	describe('#10 parseBackupLog', () => {
@@ -94,9 +97,13 @@ describe('v0.1.1 wave 2 unit coverage', () => {
 	});
 
 	describe('#5 unlock activity & maintenance log', () => {
-		it('classifies unlock operation and links it to the repository page', () => {
+		it('classifies unlock operation, localizes kind chip, and links it to the repository page', () => {
 			expect(activityOperationKind('unlock')).toBe('unlock');
 			expect(activityRunKindLabelKey('unlock')).toBe('activity.runs.kind.unlock');
+			expect(en['activity.runs.kind.unlock']).toBe('Unlock');
+			expect(zhCN['activity.runs.kind.unlock']).toBe('解除锁定');
+			expect(activityKindChipSource).toContain('activityRunKindLabelKey(activityRunKind(item))');
+			expect(activityKindChipSource).not.toContain('switch (kind)');
 			expect(
 				activityRunDestination({
 					id: 'run-unlock-1',

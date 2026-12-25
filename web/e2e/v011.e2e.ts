@@ -122,7 +122,29 @@ test.describe.serial('v0.1.1 bugfixes and UX polish', () => {
 		await page.getByRole('alertdialog').getByRole('button', { name: 'Unlock repository', exact: true }).click();
 		await expect(page.getByText(/unlock|removed|no locks/i).first()).toBeVisible();
 
+		// #5: Activity Runs list and Log Dialog render the localized "Unlock" badge (never generic "Run").
+		await page.goto(`${server.baseURL}/activity`);
+		const unlockRow = page.locator('tbody tr', { hasText: 'Unlock run' }).first();
+		await expect(unlockRow).toBeVisible();
+		await expect(unlockRow.locator('[data-slot="badge"]').filter({ hasText: /^Unlock$/ })).toBeVisible();
+		await expect(unlockRow.locator('[data-slot="badge"]').filter({ hasText: /^Run$/ })).toHaveCount(0);
+		await unlockRow.getByRole('button', { name: 'View log', exact: true }).click();
+		const logDialog = page.getByRole('dialog');
+		await expect(logDialog).toBeVisible();
+		await expect(logDialog.locator('[data-slot="badge"]').filter({ hasText: /^Unlock$/ })).toBeVisible();
+		await expect(logDialog.locator('[data-slot="badge"]').filter({ hasText: /^Run$/ })).toHaveCount(0);
+		await page.keyboard.press('Escape');
+		await expect(logDialog).toBeHidden();
+
+		// #5: Overview recent activity also renders the localized "Unlock" badge.
+		await page.goto(`${server.baseURL}/`);
+		const overviewUnlockRow = page.locator('a', { hasText: 'Unlock run' }).first();
+		await expect(overviewUnlockRow).toBeVisible();
+		await expect(overviewUnlockRow.locator('[data-slot="badge"]').filter({ hasText: /^Unlock$/ })).toBeVisible();
+		await expect(overviewUnlockRow.locator('[data-slot="badge"]').filter({ hasText: /^Run$/ })).toHaveCount(0);
+
 		// #6: "View snapshots" links to /snapshots?repo_id=<id> and preselects the repository.
+		await page.goto(`${server.baseURL}/repositories/${encodeURIComponent(repo.id)}`);
 		const viewSnapshotsLink = page.getByRole('link', { name: 'View snapshots' });
 		await expect(viewSnapshotsLink).toHaveAttribute(
 			'href',
