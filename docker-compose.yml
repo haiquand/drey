@@ -19,9 +19,15 @@ services:
       # targets after a successful restore (unset keeps restic's UID/GID).
       DREY_RESTORE_UID: "${DREY_RESTORE_UID:-}"
       DREY_RESTORE_GID: "${DREY_RESTORE_GID:-}"
-      # Default info; set DREY_LOG_LEVEL=debug for troubleshooting. DEBUG exec
-      # logs are sanitized and never include passwords, tokens or key material.
+      # Optional strict GitOps-only mode: blocks direct UI/API writes to
+      # repositories, sources and backups (403 gitops_only_mode) and auto-applies
+      # conflict-free GitOps syncs while keeping safety guardrails enabled.
+      DREY_GITOPS_ONLY: "${DREY_GITOPS_ONLY:-false}"
+      # Default info (no HTTP/healthz spam); use debug or trace (alias verb)
+      # for troubleshooting. DEBUG/TRACE logs are sanitized and never include
+      # passwords, tokens or key material. Format: text (default) or json.
       DREY_LOG_LEVEL: "${DREY_LOG_LEVEL:-info}"
+      DREY_LOG_FORMAT: "${DREY_LOG_FORMAT:-text}"
       TZ: "${TZ:-Asia/Shanghai}"
       # Optional first-run setup gate (minimum 16 characters). Supply from the
       # shell/.env; never commit a real value.
@@ -55,6 +61,7 @@ services:
       DREY_AGENT_TOKEN: "${DREY_AGENT_TOKEN:-}"
       DREY_AGENT_TOKEN_FILE: "${DREY_AGENT_TOKEN_FILE:-}"
       DREY_LOG_LEVEL: "${DREY_LOG_LEVEL:-info}"
+      DREY_LOG_FORMAT: "${DREY_LOG_FORMAT:-text}"
       TZ: "${TZ:-Asia/Shanghai}"
     volumes:
       # Example: expose a host backup directory read-only to the agent.

@@ -379,15 +379,136 @@ test.describe('v0.1.2 Wave 2B: backups inheritance/grants, agents update pill an
 
 		// Non-declarative operational pages remain available.
 		await page.goto(`${server.baseURL}/agents`);
-		await expect(page.getByRole('button', { name: 'Register Agent', exact: true })).toBeVisible();
+		await expect(
+			page.getByRole('button', { name: 'Register Agent', exact: true }).first()
+		).toBeVisible();
 		await page.goto(`${server.baseURL}/gitops`);
 		await expect(page.getByRole('heading', { name: /GitOps/i, level: 1 })).toBeVisible();
 		await page.goto(`${server.baseURL}/jobs`);
 		await expect(page.getByRole('heading', { name: 'Jobs', level: 1 })).toBeVisible();
+		await expect(
+			page.getByText(
+				'Read-only workflow definitions. Manage jobs through GitOps; inspect runs, DAG steps, logs, and hook status here.'
+			)
+		).toBeVisible();
+		await expect(
+			page.getByText(
+				'Create jobs through GitOps to orchestrate backup, check, forget, and approval steps.'
+			)
+		).toBeVisible();
+		await expect(page.getByText(/or API/i)).toHaveCount(0);
 		await page.goto(`${server.baseURL}/snapshots`);
 		await expect(page.getByRole('heading', { name: 'Snapshots', level: 1 })).toBeVisible();
 		await page.goto(`${server.baseURL}/settings`);
 		await expect(page.getByRole('tablist', { name: 'Settings sections' })).toBeVisible();
 		await expect(page.getByRole('heading', { name: 'Preferences', level: 1 })).toBeVisible();
+
+		// Real server rejects direct declarative writes with 403 gitops_only_mode.
+		const blockedRepo = await apiRequest<{ error?: { code?: string } }>(
+			server,
+			'POST',
+			'/api/v1/repos',
+			{ name: 'e2e-blocked-repo', type: 'local', origin: 'init', location: path.join(server.tempDir, 'blocked-repo'), password: 'blocked-password-123!' }
+		);
+		expect(blockedRepo.status).toBe(403);
+		expect(blockedRepo.data.error?.code).toBe('gitops_only_mode');
+	});
+
+	test('locks existing resource detail pages and backup enable switch in gitops_only mode', async ({
+		page,
+		serverWave2B
+	}) => {
+		const server = serverWave2B;
+		await login(page, server);
+
+		const repoDir = path.join(server.tempDir, 'w2b-lock-repo');
+		const srcDir = path.join(server.tempDir, 'w2b-lock-src');
+		await fs.mkdir(srcDir, { recursive: true });
+		await fs.writeFile(path.join(srcDir, 'data.txt'), 'lock-test\n');
+
+		const { status: repoStatus, data: repo } = await apiRequest<RepoPayload>(
+			server,
+			'POST',
+			'/api/v1/repos',
+			{
+				name: 'w2b-lock-repo',
+				type: 'local',
+				origin: 'init',
+				location: repoDir,
+				password: 'wave2b-lock-password-123!'
+			}
+		);
+		expect(repoStatus).toBe(201);
+
+		const { status: srcStatus, data: source } = await apiRequest<SourcePayload>(
+			server,
+			'POST',
+			'/api/v1/sources',
+			{ name: 'w2b-lock-src', paths: [srcDir] }
+		);
+		expect(srcStatus).toBe(201);
+
+		const { status: backupStatus, data: backup } = await apiRequest<BackupPayload>(
+			server,
+			'POST',
+			'/api/v1/backups',
+			{
+				name: 'w2b-lock-backup',
+				repo_id: repo.id,
+				source_id: source.id,
+				schedule: { enabled: true, cron_expr: '0 4 * * *', timezone: 'UTC', overlap_policy: 'skip' }
+			}
+		);
+		expect(backupStatus).toBe(201);
+
+		// Flip gitops_only=true in GET /api/v1/state responses so real SQLite-backed
+		// resources render under strict mode (real backend 403 enforcement is
+		// covered above and in TestV012GitOpsOnlyModeSmoke).
+		await page.route('**/api/v1/state', async (route) => {
+			if (route.request().method() !== 'GET') {
+				await route.continue();
+				return;
+			}
+			const response = await route.fetch();
+			const body = (await response.json()) as Record<string, unknown>;
+			await route.fulfill({
+				response,
+				json: { ...body, gitops_only: true }
+			});
+		});
+
+		try {
+			// Backup list page: schedule enable switch is locked/disabled.
+			await page.goto(`${server.baseURL}/backups`);
+			await expect(page.getByTestId('gitops-only-badge')).toBeVisible();
+			const backupRow = page.locator('tr', { hasText: backup.name });
+			await expect(backupRow).toBeVisible();
+			await expect(backupRow.getByRole('switch')).toBeDisabled();
+
+			// Repository detail: badge shown, Config hidden, Check & Unlock allowed.
+			await page.goto(`${server.baseURL}/repositories/${repo.id}`);
+			await expect(page.getByTestId('gitops-only-badge')).toBeVisible();
+			await expect(page.getByRole('link', { name: 'Config', exact: true })).toHaveCount(0);
+			await expect(page.getByRole('button', { name: 'Check', exact: true })).toBeVisible();
+			await expect(page.getByRole('button', { name: 'Unlock', exact: true })).toBeVisible();
+
+			// Source detail: badge shown, Config/Delete hidden, Copy YAML allowed.
+			await page.goto(`${server.baseURL}/sources/${source.id}`);
+			await expect(page.getByTestId('gitops-only-badge')).toBeVisible();
+			await expect(page.getByRole('link', { name: 'Config', exact: true })).toHaveCount(0);
+			await expect(page.getByRole('button', { name: 'Delete', exact: true })).toHaveCount(0);
+			await expect(page.getByRole('button', { name: 'Copy YAML', exact: true }).first()).toBeVisible();
+
+			// Backup detail: badge shown, Config/Delete hidden, Run now allowed.
+			await page.goto(`${server.baseURL}/backups/${backup.id}`);
+			await expect(page.getByTestId('gitops-only-badge')).toBeVisible();
+			await expect(page.getByRole('link', { name: 'Config', exact: true })).toHaveCount(0);
+			await expect(page.getByRole('button', { name: 'Delete', exact: true })).toHaveCount(0);
+			await expect(page.getByRole('button', { name: 'Run now', exact: true })).toBeVisible();
+		} finally {
+			await apiRequest<void>(server, 'DELETE', `/api/v1/backups/${backup.id}`);
+			await apiRequest<void>(server, 'DELETE', `/api/v1/sources/${source.id}`);
+			await apiRequest<void>(server, 'DELETE', `/api/v1/repos/${repo.id}`);
+		}
 	});
 });

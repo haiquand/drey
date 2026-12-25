@@ -30,7 +30,7 @@ The repository ships an out-of-the-box [`docker-compose.yml`](./docker-compose.y
    docker compose up -d
    ```
 
-   The server listens on port `8000` and persists its SQLite database (`/data/data/drey.db`), managed local restic repositories (`/data/restic-repos`), and GitOps working tree state (`/data/gitops`) in the `drey-data` volume mounted at `/data`. The restic cache remains inside the container filesystem (`/root/.cache/restic`) and is not part of the volume.
+   The server listens on port `8000` and persists its SQLite database (`/data/data/drey.db`), managed local restic repositories (`/data/restic-repos`), and GitOps working tree state (`/data/gitops`) in the `drey-data` volume mounted at `/data`. The restic cache remains inside the container filesystem (`/root/.cache/restic`) and is not part of the volume. By default the server image starts the source directory picker at `/sources` (`DREY_DEFAULT_SOURCE_DIR=/sources`), where you can mount host backup directories read-only.
 
 3. Open `http://<host>:8000`.
 
@@ -56,23 +56,28 @@ The repository ships an out-of-the-box [`docker-compose.yml`](./docker-compose.y
 | `DREY_MASTER_KEY` | — (required unless `DREY_MASTER_KEY_FILE` is set) | 32-byte master key used for AES-256-GCM sealing of repository passwords, tokens, and other secrets. Accepts 64 hex characters, a base64 encoding of 32 bytes, or 32 raw bytes. Generate with `openssl rand -hex 32`. Mutually exclusive with `DREY_MASTER_KEY_FILE`. The compose placeholder `CHANGE_ME` is intentionally invalid. |
 | `DREY_MASTER_KEY_FILE` | — | Path to a file containing the master key material (for example a Docker/Kubernetes secret or systemd `LoadCredential` mount). Mutually exclusive with `DREY_MASTER_KEY`. |
 | `DREY_LISTEN_ADDR` | `:8000` | HTTP listen address. Precedence: `--listen` > `DREY_LISTEN_ADDR` > legacy `DREY_LISTEN` > `:8000`. |
-| `DREY_DATA_DIR` | `/var/lib/drey` | Root directory for Drey-owned state (`data/drey.db`, `restic-repos/`, `gitops/`). The server image sets `/data`. |
+| `DREY_DATA_DIR` | `/var/lib/drey` | Root directory for Drey-owned state (`data/drey.db`, `restic-repos/`, `gitops/`). The server image sets `/data`. Self-backups overlapping this directory are rejected for local sources. |
 | `DREY_DB_PATH` | `<DREY_DATA_DIR>/data/drey.db` | Optional explicit SQLite database path. |
-| `DREY_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, or `error`. In `debug`, external `restic`/`git`/`sops` executions log sanitized `exec.start`/`exec.done` metadata. |
+| `DREY_LOG_LEVEL` | `info` | `error`, `warn`, `info`, `debug`, or `trace` (alias `verb`, mapped to `slog.LevelDebug - 4`). Default `info` logs only key business and lifecycle events (no normal `2xx`/`3xx` HTTP or `/healthz` spam). `debug` adds routine HTTP requests (`/api/v1/*`, `/hooks/*`, `/rest/*`, doc routes) and sanitized `exec.start`/`exec.done` metadata for `restic`/`git`/`sops`. `trace` (`verb`) adds `/healthz`, static/SPA assets, WSS ping/pong heartbeats, and SSE broadcast details. |
+| `DREY_LOG_FORMAT` | `text` | Log output format: `text` (`slog.NewTextHandler`, default) or `json` (`slog.NewJSONHandler`). |
 | `TZ` | Host/container local timezone | Default timezone for schedules and UI display. The image ships `tzdata`; the compose example sets `Asia/Shanghai`. |
 | `DREY_SETUP_TOKEN` | empty (disabled) | Optional first-run setup gate. Must be at least 16 characters. While the owner does not exist, non-public API routes require this token; the value is never logged. |
 | `DREY_MAX_CONCURRENT_BACKUPS` | UI setting, default `4` | Optional integer `1`–`16`. When set, it overrides and locks the System → Max concurrent backups setting. |
-| `DREY_BROWSE_ROOTS` | `/` | Comma-separated (or platform-list separated) absolute paths that `GET /api/v1/fs/tree` and the source directory picker may browse. Restrict this in production. |
+| `DREY_BROWSE_ROOTS` | `/` | Comma-separated (or platform-list separated) absolute paths that `GET /api/v1/fs/tree` and the local source directory picker may browse (symlinks cannot escape these roots). Restrict this in production. |
+| `DREY_DEFAULT_SOURCE_DIR` | `/` (Docker: `/sources`) | Optional default starting directory for `GET /api/v1/fs/tree` and the source directory picker (exposed in `GET /api/v1/state` as `default_source_dir`). Defaults to `/` on bare metal and `/sources` in `Dockerfile.server` / `docker-compose.yml`. When `DREY_BROWSE_ROOTS` is unset, browsing starts here if readable (with parent `..` and root `/` shortcuts); when `DREY_BROWSE_ROOTS` is set, the allowlist remains the strict boundary and falls back to the first allowed root if this path is outside or unavailable. |
+| `DREY_RESTORE_UID` | — (unset) | Optional positive integer UID applied recursively to the restore target after a successful restore. Must be set together with `DREY_RESTORE_GID` (setting only one, `0`, negative, or non-numeric values fails startup). When both are unset, `restic restore` ownership is preserved. Symlinks are skipped (keeping restic's original owner), failed or canceled restores are not chowned, and partial chown errors promote the run to `completed_with_warnings`. |
+| `DREY_RESTORE_GID` | — (unset) | Optional positive integer GID paired with `DREY_RESTORE_UID`. See `DREY_RESTORE_UID` for validation and symlink/error behavior. |
+| `DREY_GITOPS_ONLY` | `false` | Set to `true` to enable strict GitOps-only mode (exposed in `GET /api/v1/state` as `gitops_only`). Rejects direct UI/API writes to `repositories`, `sources`, `backups`, and declarative `POST /api/v1/yaml/apply` bundles with `403 Forbidden` (`gitops_only_mode`), while keeping reads, manual runs, maintenance, snapshots, GitOps sync, auth, settings, and agents allowed. Conflict-free GitOps syncs auto-apply without manual confirmation while still enforcing safety guardrails (such as `DREY_ALLOW_INIT_NONEMPTY_DIR`). |
 | `DREY_PUBLIC_URL` | empty | Optional `http://` or `https://` base URL advertised to remote Agents for built-in REST repositories and webhook URLs. |
 | `DREY_TRUSTED_PROXIES` | loopback only | Comma-separated IPs/CIDRs allowed to assert `X-Forwarded-Proto` (for Secure cookies behind a reverse proxy). |
 | `DREY_HOOK_ALLOWED_HOSTS` | `external` | Hook egress policy: `external` blocks private/loopback/link-local targets; `loopback` additionally permits loopback targets. Metadata/link-local addresses are always blocked. |
 | `DREY_GITOPS_ALLOW_LOCAL_REPOS` | disabled | Set to exactly `true` to allow local filesystem/`file://` GitOps repository URLs. Keep disabled in production. |
-| `DREY_ALLOW_INIT_NONEMPTY_DIR` | `false` | When `true`, declarative restic initialization in a non-empty directory is allowed only after exact repository-name confirmation. |
+| `DREY_ALLOW_INIT_NONEMPTY_DIR` | `false` | When `true`, declarative restic initialization in a non-empty directory is allowed only after exact repository-name confirmation (`confirm_repo_name`). Remains enforced in both default and `DREY_GITOPS_ONLY=true` modes. |
 | `DREY_RESTIC_PATH` | `restic` | Path or name of the `restic` executable on the server host. |
 | `SOPS_AGE_KEY_FILE` | empty | Path to an age private key file for GitOps SOPS decryption. |
 | `SOPS_AGE_KEY` | empty | Inline age private key for GitOps SOPS decryption (alternative to `SOPS_AGE_KEY_FILE`). When neither is set, the age key can be stored encrypted via Settings → Credentials. |
 
-`drey-server` also accepts CLI flags (`--listen`, `--data-dir`, `--db`, `--restic`, `--public-url`, `--allow-init-nonempty-dir`, `--log-level`, `--version`) and offline subcommands (`fmt`, `lint`, `healthcheck`).
+`drey-server` also accepts CLI flags (`--listen`, `--data-dir`, `--db`, `--restic`, `--public-url`, `--allow-init-nonempty-dir`, `--log-level`, `--log-format`, `--version`) and offline subcommands (`fmt`, `lint`, `healthcheck`).
 
 ### `drey-agent` environment variables
 
@@ -81,11 +86,12 @@ The repository ships an out-of-the-box [`docker-compose.yml`](./docker-compose.y
 | `DREY_SERVER_URL` | — (required) | Site root URL of `drey-server`, e.g. `https://drey.example.com`. Scheme must be `http`, `https`, `ws`, or `wss`; do not embed credentials or append `/api/v1/agents/ws` (the agent derives the endpoint). |
 | `DREY_AGENT_TOKEN` | — (one token source required) | Agent bearer token (`drey_ag_...`) created in the Drey UI. Mutually exclusive with `DREY_AGENT_TOKEN_FILE` (and with `--token-file`). |
 | `DREY_AGENT_TOKEN_FILE` | — (one token source required) | Path to a file containing the agent token. Use a read-only `0600` file/secret mount; the agent warns when permissions are too permissive. Mutually exclusive with `DREY_AGENT_TOKEN`. |
-| `DREY_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, or `error`. |
+| `DREY_LOG_LEVEL` | `info` | `error`, `warn`, `info`, `debug`, or `trace` (alias `verb`). Shares the same 5-level semantics as `drey-server`. |
+| `DREY_LOG_FORMAT` | `text` | Log output format: `text` (default) or `json`. |
 | `RESTIC_BIN` | `restic` | Path to the local `restic` executable (or pass `--restic-bin`). |
 | `TZ` | Host/container local timezone | Timezone for local log timestamps and restic behavior; the agent image ships `tzdata`. |
 
-`drey-agent` also accepts CLI flags: `--server`, `--token`, `--token-file`, `--restic-bin`, `--log-level`, `--insecure-skip-verify` (opt-in for `wss://` only), and `--version`.
+`drey-agent` also accepts CLI flags: `--server`, `--token`, `--token-file`, `--restic-bin`, `--log-level`, `--log-format`, `--insecure-skip-verify` (opt-in for `wss://` only), and `--version`.
 
 ## Deploying `drey-agent`
 
@@ -153,13 +159,86 @@ sudo systemctl enable --now drey-agent
 sudo journalctl -u drey-agent -f
 ```
 
+## Advanced Security & Deployment Guidance
+
+### Docker non-root (`user:`) deployment
+
+Both container images default to running as `root` so local backups can read host files owned by `root` out of the box. If your backup sources are readable by a dedicated UID/GID and you want to drop container privileges, set `user:` in Compose:
+
+```yaml
+services:
+  server:
+    user: "1000:1000"
+    environment:
+      DREY_MASTER_KEY: "${DREY_MASTER_KEY:?set DREY_MASTER_KEY}"
+      RESTIC_CACHE_DIR: "/data/.cache/restic"
+    volumes:
+      - /srv/drey/data:/data
+      - /srv/backup-sources:/sources:ro
+```
+
+- Ensure the host `/data` bind mount (or named volume) is owned by `1000:1000` (`chown -R 1000:1000 /srv/drey/data`) and every mounted source directory is readable by that UID/GID.
+- Point `RESTIC_CACHE_DIR` (or `XDG_CACHE_HOME`) to a writable location inside `/data`, since the default `/root/.cache/restic` is not writable by non-root users.
+- Trade-off: non-root shrinks container blast radius, while default `root` is required when backing up arbitrary root-owned host paths directly.
+
+### Host directory `chown` and `DREY_RESTORE_UID`/`DREY_RESTORE_GID`
+
+When running `drey-server` as `root` in Docker, restored files keep the original UID/GID recorded by `restic`. To automatically hand restored files back to a host user after a successful restore, set **both** positive integers:
+
+```yaml
+services:
+  server:
+    environment:
+      DREY_RESTORE_UID: "1000"
+      DREY_RESTORE_GID: "1000"
+    volumes:
+      - /srv/restores:/restores
+```
+
+- Only the current restore target directory is traversed recursively (confined with `os.Root`).
+- Symlinks are skipped and keep restic's original ownership.
+- Failed or canceled restores are never chowned; partial chown failures promote the run to `completed_with_warnings`.
+- If you prefer not to set these variables, run `chown -R 1000:1000 /srv/restores/<subdir>` manually on the host after restoring.
+
+### Bare-metal `systemd` least privilege (`CAP_DAC_READ_SEARCH`)
+
+On Linux hosts, a bare-metal `drey-server` or `drey-agent` can read root-owned backup sources without running as full `root` by granting only `CAP_DAC_READ_SEARCH`:
+
+```ini
+[Service]
+User=drey
+Group=drey
+AmbientCapabilities=CAP_DAC_READ_SEARCH
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+NoNewPrivileges=true
+EnvironmentFile=/etc/drey/server.env
+ExecStart=/usr/local/bin/drey-server
+```
+
+Make sure the `drey` user still owns its state directory (for `drey-server`, `DREY_DATA_DIR`). For `drey-agent`, keep its token file readable only by `drey` (`chmod 600` and `chown drey:drey`).
+
+### GitOps Strict Mode (`DREY_GITOPS_ONLY=true`)
+
+- **Default (`DREY_GITOPS_ONLY=false`)**: Co-existence mode. Manage resources directly in the UI/API, or mix GitOps-managed (read-only locked) and UI-managed resources and use `Copy YAML` to move changes into Git.
+- **Strict (`DREY_GITOPS_ONLY=true`)**: Direct UI/API mutations to `repositories`, `sources`, `backups`, and declarative `POST /api/v1/yaml/apply` bundles are rejected with `403 Forbidden` (`gitops_only_mode`). Read-only views, manual `Run`, `check`/`unlock`/`restore`, repository tokens, `pause-all`/`resume-all`, Job approvals/rejections/cancels, Snapshots, GitOps Sync configuration/triggers, Auth, Settings, and Agents remain allowed. Conflict-free GitOps syncs auto-apply automatically without manual confirmation, while still respecting safety guardrails such as `DREY_ALLOW_INIT_NONEMPTY_DIR`.
+
+### API Subtraction Note
+
+Declarative resource management is converging on GitOps/YAML. The following legacy Job write endpoints and duplicate alias have been removed:
+
+- `POST /api/v1/jobs`, `PUT /api/v1/jobs/{id}`, `DELETE /api/v1/jobs/{id}`
+- `POST /api/v1/jobs/import-yaml`, `PUT /api/v1/jobs/{id}/yaml`, `POST /api/v1/jobs/format-yaml`
+- Duplicate alias `PUT /api/v1/backups/{backupID}`
+
+Read endpoints (`GET /api/v1/jobs`, `GET /api/v1/jobs/{id}`), manual run triggering (`POST /api/v1/jobs/{id}/run`), and `job-runs` approval/rejection/cancel endpoints remain available.
+
 ## Security and Trust Boundaries
 
 - **Authentication**: Single-owner authentication with an HttpOnly `SameSite=Lax` `drey_session` cookie. Mutating cookie-authenticated `/api/v1` requests are protected by Go's `CrossOriginProtection`. Cookie-only admin routes (password change and personal API token CRUD) reject Bearer session tokens and `drey_pat_` personal access tokens with `403`. Personal access tokens are stored hashed and are shown in plaintext once at creation.
 - **Append-only REST Server**: The restic REST backend mounted by `drey-server` is append-only. Repository tokens (`drey_rp_`) and remote Agent repository grants are always `append_only`; Agents can create snapshots but cannot delete or prune repository data through the REST backend. Run-scoped ephemeral `drey_ep_` credentials are short-lived and revoked immediately when the Agent disconnects, interrupting in-flight work.
 - **Sealed credentials at rest**: Repository passwords, Agent tokens, webhook secrets, Git provider secrets, and optional stored SOPS keys are sealed with **AES-256-GCM** under the master key from `DREY_MASTER_KEY`/`DREY_MASTER_KEY_FILE`. Plaintext secrets are never written to logs or persisted in the clear. One-time secrets (such as Agent tokens, webhook secrets, and personal access tokens) are returned in plaintext only at creation or rotation and are never returned again; all later API views expose only masked or fingerprint metadata. Repository passwords, Git provider secrets, and stored SOPS keys are never returned at all. Only a short master-key fingerprint is logged at startup.
 - **SOPS in-memory decryption**: GitOps bundles using SOPS are decrypted with the age key from `SOPS_AGE_KEY_FILE` / `SOPS_AGE_KEY` or the sealed key stored under Settings → Credentials. Decrypted documents are processed in memory for validation/planning and are not written back to the Git workspace or returned unmasked; secrets are redacted in plans, YAML previews, logs, and audit records.
-- **Sanitized DEBUG logs**: `DREY_LOG_LEVEL=debug` (`DREY_LOG_LEVEL: debug` in compose) emits external command traces with executable, sanitized arguments, working directory, duration, and exit code. It never prints environment variable values (`RESTIC_PASSWORD`, `RESTIC_REST_PASSWORD`, `SOPS_AGE_KEY`, `DREY_AGENT_TOKEN`, `DREY_MASTER_KEY`, `drey_pat_`, `drey_ag_`, `drey_ep_`, Git PATs), and credential-bearing URLs are redacted.
+- **Sanitized DEBUG/TRACE logs**: `DREY_LOG_LEVEL=debug` or `trace` (alias `verb`; `DREY_LOG_FORMAT=text|json`) emits external command traces and transport diagnostics without ever printing environment variable values (`RESTIC_PASSWORD`, `RESTIC_REST_PASSWORD`, `SOPS_AGE_KEY`, `DREY_AGENT_TOKEN`, `DREY_MASTER_KEY`, `drey_pat_`, `drey_ag_`, `drey_ep_`, Git PATs), and credential-bearing URLs are redacted. At the default `info` level, normal HTTP requests and `/healthz` polls are silent to keep logs clean.
 - **Fail-closed defaults**: External HTTP hooks block private, loopback, and metadata/link-local targets by default (`DREY_HOOK_ALLOWED_HOSTS=external`). Local GitOps repositories are disabled unless explicitly opted in. Local repository locations are immutable after creation. Self-backups that would include Drey's own state or repository directories are rejected. Feature/audit responses mask passwords as `***`, and env secret references are restricted to the `DREY_SECRET_*` allowlist.
 
 ## Local Development and Testing
