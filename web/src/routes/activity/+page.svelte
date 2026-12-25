@@ -17,12 +17,12 @@
 	];
 
 	function selectTab(tab: ActivityTab): void {
+		if (tab === activeTab) return;
 		const params = new URLSearchParams(page.url.searchParams);
 		if (tab === 'audits') params.set('tab', 'audits');
 		else params.delete('tab');
 		const qs = params.toString();
 		void goto(qs ? `/activity?${qs}` : '/activity', {
-			replaceState: true,
 			noScroll: true,
 			keepFocus: true
 		});

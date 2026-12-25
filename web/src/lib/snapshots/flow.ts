@@ -268,6 +268,10 @@ export function sortSnapshotsNewestFirst(items: readonly SnapshotListItem[]): Sn
 	});
 }
 
+export function snapshotRowKey(snapshot: Pick<SnapshotListItem, 'repo_id' | 'id'>): string {
+	return `${snapshot.repo_id}:${snapshot.id}`;
+}
+
 export function isExternalSnapshot(snapshot: Pick<SnapshotListItem, 'origin'>): boolean {
 	return snapshot.origin === 'external';
 }

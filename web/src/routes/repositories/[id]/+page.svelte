@@ -375,7 +375,10 @@
 							n: formatNumber(repository.snapshot_count ?? 0, i18n.locale)
 						})}
 					</span>
-					<a href="/snapshots" class="inline-flex items-center gap-1 font-medium hover:underline">
+					<a
+						href={`/snapshots?repo_id=${encodeURIComponent(repository.id)}`}
+						class="inline-flex items-center gap-1 font-medium hover:underline"
+					>
 						{i18n.t('repositories.detail.viewSnapshots')}
 						<ArrowUpRightIcon class="size-3.5" aria-hidden="true" />
 					</a>
@@ -513,7 +516,7 @@
 					<div
 						class="max-h-[220px] space-y-1 overflow-auto rounded-2xl bg-zinc-950 p-4 font-mono text-[11px] leading-relaxed text-zinc-200"
 					>
-						{#each logContent().split('\n') as line (line)}
+						{#each logContent().split('\n') as line, idx (idx)}
 							<div
 								class={cn(
 									'whitespace-pre',

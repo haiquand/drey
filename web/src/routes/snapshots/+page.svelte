@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
+	import { page } from '$app/state';
 	import { toast } from 'svelte-sonner';
 	import ChevronLeftIcon from '@lucide/svelte/icons/chevron-left';
 	import ChevronRightIcon from '@lucide/svelte/icons/chevron-right';
@@ -22,6 +23,7 @@
 		isExternalSnapshot,
 		snapshotMappingLabel,
 		snapshotPageSummary,
+		snapshotRowKey,
 		type SnapshotBackupOption,
 		type SnapshotListItem,
 		type SnapshotListPage,
@@ -41,7 +43,7 @@
 		limit: DEFAULT_SNAPSHOT_PAGE_LIMIT,
 		offline_repos: []
 	});
-	let repoFilter = $state('all');
+	let repoFilter = $state(page.url.searchParams.get('repo_id')?.trim() || 'all');
 	let backupFilter = $state('all');
 	let currentPage = $state(1);
 	let allTotal = $state(0);
@@ -67,16 +69,24 @@
 		const seq = ++requestSeq;
 		loading = true;
 		error = null;
+		const initialRepo = repoFilter;
 		try {
-			const [repoList, backupList, firstPage] = await Promise.all([
+			const [repoList, backupList, firstPage, totalPage] = await Promise.all([
 				api.listRepositories(),
 				api.listBackups(),
-				api.listSnapshots({ page: 1, limit: DEFAULT_SNAPSHOT_PAGE_LIMIT })
+				api.listSnapshots({
+					...(initialRepo !== 'all' ? { repo_id: initialRepo } : {}),
+					page: 1,
+					limit: DEFAULT_SNAPSHOT_PAGE_LIMIT
+				}),
+				initialRepo !== 'all'
+					? api.listSnapshots({ page: 1, limit: 1 })
+					: Promise.resolve(null)
 			]);
 			if (seq !== requestSeq) return;
 			repositories = repoList;
 			backups = backupList;
-			allTotal = firstPage.total;
+			allTotal = totalPage ? totalPage.total : firstPage.total;
 			pageData = firstPage;
 			currentPage = firstPage.page;
 		} catch (caught) {
@@ -88,6 +98,14 @@
 			}
 		}
 	}
+
+	$effect(() => {
+		const urlRepo = page.url.searchParams.get('repo_id')?.trim() || 'all';
+		if (!initialized || urlRepo === repoFilter) return;
+		repoFilter = urlRepo;
+		currentPage = 1;
+		void loadPage();
+	});
 
 	async function loadPage(): Promise<void> {
 		const seq = ++requestSeq;
@@ -115,6 +133,14 @@
 		if (!initialized || repoFilter === value) return;
 		repoFilter = value;
 		currentPage = 1;
+		const params = new URLSearchParams(page.url.searchParams);
+		if (value === 'all') params.delete('repo_id');
+		else params.set('repo_id', value);
+		const qs = params.toString();
+		void goto(qs ? `/snapshots?${qs}` : '/snapshots', {
+			keepFocus: true,
+			noScroll: true
+		});
 		void loadPage();
 	}
 
@@ -274,7 +300,7 @@
 							</Table.Cell>
 						</Table.Row>
 					{:else}
-						{#each pageData.items as snapshot (snapshot.id)}
+						{#each pageData.items as snapshot (snapshotRowKey(snapshot))}
 							{@const external = isExternalSnapshot(snapshot)}
 							{@const changes = formatSnapshotChangeCounts(snapshot)}
 							<Table.Row

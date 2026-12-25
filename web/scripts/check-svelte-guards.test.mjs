@@ -170,4 +170,64 @@ describe('check-svelte-guards', () => {
 			).map((v) => v.rule)
 		).toEqual(['no-bare-local-storage']);
 	});
+
+	it('flags text line content used as {#each} key', () => {
+		expect(
+			checkSvelteSource(
+				'src/routes/repositories/[id]/+page.svelte',
+				"{#each logContent().split('\\n') as line (line)}<div>{line}</div>{/each}"
+			).map((v) => v.rule)
+		).toEqual(['no-text-line-each-key']);
+		expect(
+			checkSvelteSource(
+				'src/routes/logs.svelte',
+				'{#each logLines as entry (entry)}<div>{entry}</div>{/each}'
+			).map((v) => v.rule)
+		).toEqual(['no-text-line-each-key']);
+		expect(
+			checkSvelteSource(
+				'src/routes/raw.svelte',
+				'{#each output.split(/\\r?\\n/) as row (row)}<div>{row}</div>{/each}'
+			).map((v) => v.rule)
+		).toEqual(['no-text-line-each-key']);
+		expect(
+			checkSvelteSource(
+				'src/routes/item.svelte',
+				'{#each rows as line (line)}<div>{line}</div>{/each}'
+			).map((v) => v.rule)
+		).toEqual(['no-text-line-each-key']);
+	});
+
+	it('allows index keys, object property keys, and non-line string lists in {#each}', () => {
+		expect(
+			checkSvelteSource(
+				'src/routes/repositories/[id]/+page.svelte',
+				"{#each logContent().split('\\n') as line, idx (idx)}<div>{line}</div>{/each}"
+			)
+		).toEqual([]);
+		expect(
+			checkSvelteSource(
+				'src/routes/snapshots/+page.svelte',
+				'{#each pageData.items as snapshot (`${snapshot.repo_id}:${snapshot.id}`)}<div>{snapshot.id}</div>{/each}'
+			)
+		).toEqual([]);
+		expect(
+			checkSvelteSource(
+				'src/routes/settings/+page.svelte',
+				'{#each TABS as tab (tab)}<button>{tab}</button>{/each}'
+			)
+		).toEqual([]);
+		expect(
+			checkSvelteSource(
+				'src/routes/backups/+page.svelte',
+				'{#each draft.tags as tag (tag)}<span>{tag}</span>{/each}'
+			)
+		).toEqual([]);
+		expect(
+			checkSvelteSource(
+				'src/routes/ignored.svelte',
+				"// svelte-guard-ignore\n{#each logContent().split('\\n') as line (line)}<div>{line}</div>{/each}"
+			)
+		).toEqual([]);
+	});
 });

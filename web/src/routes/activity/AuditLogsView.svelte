@@ -312,7 +312,7 @@
 					<Table.Body>
 						{#each audits as audit (audit.id)}
 							{@const expanded = expandedId === audit.id}
-							{@const status = auditStatusMeta(audit.status)}
+							{@const status = auditStatusMeta(audit.status, audit)}
 							{@const lines = expanded ? auditDetailLines(audit) : []}
 							<Table.Row
 								tabindex={0}
