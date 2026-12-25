@@ -148,8 +148,22 @@ func TestBundleYAMLSourceAgentNamePlanApplyLayered(t *testing.T) {
 		t.Fatalf("revoke agent status = %d: %s", rec.Code, rec.Body.String())
 	}
 
-	// Source + backup declared in same bundle with conflicting agent_name -> 400 on Plan & Apply.
-	conflictBundle := "version: 1\nsources:\n  - name: b-src\n    agent_name: bundle-agent-a\n    paths: [" + dataDir + "]\nbackups:\n  - name: b-bk\n    repo_name: " + repo.Name + "\n    source_name: b-src\n    agent_name: bundle-agent-b\n"
+	// Source + backup declared in same bundle with conflicting agent_name -> 400 on Format, Plan & Apply.
+	conflictSecret := "format-conflict-secret-259"
+	conflictBundle := "version: 1\nrepositories:\n  - name: " + repo.Name + "\n    type: local\n    location: " + repo.Location + "\n    password: " + conflictSecret + "\nsources:\n  - name: b-src\n    agent_name: bundle-agent-a\n    paths: [" + dataDir + "]\nbackups:\n  - name: b-bk\n    repo_name: " + repo.Name + "\n    source_name: b-src\n    agent_name: bundle-agent-b\n"
+	if rec := env.request(http.MethodPost, "/api/v1/yaml/format", map[string]any{"yaml": conflictBundle}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("format conflict = %d %s, want 400", rec.Code, rec.Body.String())
+	} else {
+		body := rec.Body.String()
+		for _, want := range []string{"conflicts", "b-bk", "b-src", "bundle-agent-a", "bundle-agent-b"} {
+			if !strings.Contains(body, want) {
+				t.Fatalf("format conflict body = %q, want substring %q", body, want)
+			}
+		}
+		if strings.Contains(body, conflictSecret) {
+			t.Fatalf("format conflict body leaked secret")
+		}
+	}
 	if rec := env.request(http.MethodPost, "/api/v1/yaml/plan", map[string]any{"yaml": conflictBundle}); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "conflicts") {
 		t.Fatalf("plan conflict = %d %s, want 400 conflict", rec.Code, rec.Body.String())
 	}
@@ -158,6 +172,29 @@ func TestBundleYAMLSourceAgentNamePlanApplyLayered(t *testing.T) {
 	}
 	if _, err := env.store.GetSourceByName(t.Context(), "b-src"); err == nil {
 		t.Fatal("apply conflict left partial source")
+	}
+
+	// Matching and single-side agent_name bundles still format cleanly.
+	for _, tc := range []struct {
+		name string
+		yaml string
+	}{
+		{
+			name: "matching",
+			yaml: "version: 1\nrepositories:\n  - name: " + repo.Name + "\n    type: local\n    location: " + repo.Location + "\nsources:\n  - name: ok-src\n    agent_name: bundle-agent-a\n    paths: [" + dataDir + "]\nbackups:\n  - name: ok-bk\n    repo_name: " + repo.Name + "\n    source_name: ok-src\n    agent_name: bundle-agent-a\n",
+		},
+		{
+			name: "source-only",
+			yaml: "version: 1\nrepositories:\n  - name: " + repo.Name + "\n    type: local\n    location: " + repo.Location + "\nsources:\n  - name: ok-src\n    agent_name: bundle-agent-a\n    paths: [" + dataDir + "]\nbackups:\n  - name: ok-bk\n    repo_name: " + repo.Name + "\n    source_name: ok-src\n",
+		},
+		{
+			name: "backup-only",
+			yaml: "version: 1\nrepositories:\n  - name: " + repo.Name + "\n    type: local\n    location: " + repo.Location + "\nsources:\n  - name: ok-src\n    paths: [" + dataDir + "]\nbackups:\n  - name: ok-bk\n    repo_name: " + repo.Name + "\n    source_name: ok-src\n    agent_name: bundle-agent-b\n",
+		},
+	} {
+		if rec := env.request(http.MethodPost, "/api/v1/yaml/format", map[string]any{"yaml": tc.yaml}); rec.Code != http.StatusOK {
+			t.Fatalf("format %s = %d %s, want 200", tc.name, rec.Code, rec.Body.String())
+		}
 	}
 
 	// Revoked agent on sources[] -> 400 on Plan & Apply.

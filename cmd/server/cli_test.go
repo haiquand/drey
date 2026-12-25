@@ -501,3 +501,72 @@ sources:
 		t.Fatalf("runLintCommand(explicit legacy job with sibling file) error = %v", err)
 	}
 }
+
+func TestLintAndFmtRejectConflictingSourceBackupAgentName(t *testing.T) {
+	t.Parallel()
+	const conflictBundle = `version: 1
+repositories:
+  - name: local-main
+    type: local
+    location: /var/lib/drey/repo
+sources:
+  - name: photos
+    paths:
+      - /data/photos
+    agent_name: agent-alpha
+backups:
+  - name: photos-daily
+    repo_name: local-main
+    source_name: photos
+    agent_name: agent-beta
+`
+	for name, fn := range map[string]func() error{
+		"lint stdin": func() error { return runLintCommand([]string{"-"}, strings.NewReader(conflictBundle), &bytes.Buffer{}) },
+		"fmt stdin":  func() error { return runFmtCommand([]string{"-"}, strings.NewReader(conflictBundle), &bytes.Buffer{}) },
+	} {
+		err := fn()
+		if err == nil {
+			t.Fatalf("%s accepted conflicting source/backup agent_name", name)
+		}
+		for _, want := range []string{"conflicts", "photos-daily", "photos", "agent-alpha", "agent-beta"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Fatalf("%s error = %v, want substring %q", name, err, want)
+			}
+		}
+	}
+
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "sources.yaml"), []byte(`version: 1
+repositories:
+  - name: local-main
+    type: local
+    location: /var/lib/drey/repo
+sources:
+  - name: photos
+    paths:
+      - /data/photos
+    agent_name: agent-alpha
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "backups.yaml"), []byte(`version: 1
+backups:
+  - name: photos-daily
+    repo_name: local-main
+    source_name: photos
+    agent_name: agent-beta
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := runLintCommand([]string{dir}, strings.NewReader(""), &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "conflicts") {
+		t.Fatalf("lint dir conflict error = %v, want conflict error", err)
+	}
+
+	matchingBundle := strings.Replace(conflictBundle, "agent_name: agent-beta", "agent_name: agent-alpha", 1)
+	if err := runLintCommand([]string{"-"}, strings.NewReader(matchingBundle), &bytes.Buffer{}); err != nil {
+		t.Fatalf("lint stdin matching agent_name error = %v", err)
+	}
+	if err := runFmtCommand([]string{"-"}, strings.NewReader(matchingBundle), &bytes.Buffer{}); err != nil {
+		t.Fatalf("fmt stdin matching agent_name error = %v", err)
+	}
+}
