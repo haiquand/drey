@@ -1,15 +1,13 @@
 import { api } from '$lib/api/client';
 import type { components } from '$lib/api/schema';
 import type {
-	CreateJobRequest,
 	Job,
 	JobApi,
 	JobRun,
 	JobRunLog,
 	JobRunQuery,
 	JobStepRun,
-	JobTriggerResult,
-	UpdateJobRequest
+	JobTriggerResult
 } from './flow';
 
 type ErrorModel = components['schemas']['ErrorModel'];
@@ -32,12 +30,6 @@ function unwrap<T>(result: ApiResult<T>): T {
 	return result.data;
 }
 
-function ensureOk(result: { error?: unknown; response: Response }): void {
-	if (result.error || !result.response.ok) {
-		throw new Error(problemMessage(result.error, result.response.status));
-	}
-}
-
 /** Typed OpenAPI adapter for jobs and job runs. */
 export function createJobsApi(): JobApi {
 	return {
@@ -54,69 +46,12 @@ export function createJobsApi(): JobApi {
 			);
 		},
 
-		async createJob(input: CreateJobRequest): Promise<Job> {
-			return unwrap(await api.POST('/api/v1/jobs', { body: input }));
-		},
-
-		async updateJob(id: string, input: UpdateJobRequest): Promise<Job> {
-			return unwrap(
-				await api.PUT('/api/v1/jobs/{id}', {
-					params: { path: { id } },
-					body: input
-				})
-			);
-		},
-
-		async deleteJob(id: string): Promise<void> {
-			ensureOk(
-				await api.DELETE('/api/v1/jobs/{id}', {
-					params: { path: { id } }
-				})
-			);
-		},
-
 		async runJob(id: string): Promise<JobTriggerResult> {
 			return unwrap(
 				await api.POST('/api/v1/jobs/{id}/run', {
 					params: { path: { id } }
 				})
 			);
-		},
-
-		async importJobYaml(yaml: string): Promise<Job> {
-			return unwrap(await api.POST('/api/v1/jobs/import-yaml', { body: { yaml } }));
-		},
-
-		async importJobYAML(yaml: string): Promise<Job> {
-			return unwrap(await api.POST('/api/v1/jobs/import-yaml', { body: { yaml } }));
-		},
-
-		async updateJobYaml(id: string, yaml: string): Promise<Job> {
-			return unwrap(
-				await api.PUT('/api/v1/jobs/{id}/yaml', {
-					params: { path: { id } },
-					body: { yaml }
-				})
-			);
-		},
-
-		async updateJobYAML(id: string, yaml: string): Promise<Job> {
-			return unwrap(
-				await api.PUT('/api/v1/jobs/{id}/yaml', {
-					params: { path: { id } },
-					body: { yaml }
-				})
-			);
-		},
-
-		async formatJobYaml(yaml: string): Promise<string> {
-			const data = unwrap(await api.POST('/api/v1/jobs/format-yaml', { body: { yaml } }));
-			return data.yaml;
-		},
-
-		async formatJobYAML(yaml: string): Promise<string> {
-			const data = unwrap(await api.POST('/api/v1/jobs/format-yaml', { body: { yaml } }));
-			return data.yaml;
 		},
 
 		async getJobYaml(id: string): Promise<string> {

@@ -75,14 +75,12 @@ func TestOpenAPISpec(t *testing.T) {
 		"/api/v1/repos/{repoID}/tokens/{tokenID}":        {"delete"},
 		"/api/v1/repos/{repoID}/snapshots":               {"get"},
 		"/api/v1/backups":                                {"get", "post"},
-		"/api/v1/backups/{backupID}":                     {"get", "patch", "put", "delete"},
+		"/api/v1/backups/{backupID}":                     {"get", "patch", "delete"},
 		"/api/v1/backups/{backupID}/backup":              {"post"},
-		"/api/v1/jobs":                                   {"get", "post"},
-		"/api/v1/jobs/import-yaml":                       {"post"},
-		"/api/v1/jobs/format-yaml":                       {"post"},
-		"/api/v1/jobs/{id}":                              {"get", "put", "delete"},
+		"/api/v1/jobs":                                   {"get"},
+		"/api/v1/jobs/{id}":                              {"get"},
 		"/api/v1/jobs/{id}/run":                          {"post"},
-		"/api/v1/jobs/{id}/yaml":                         {"get", "put"},
+		"/api/v1/jobs/{id}/yaml":                         {"get"},
 		"/api/v1/job-runs":                               {"get"},
 		"/api/v1/job-runs/{id}":                          {"get"},
 		"/api/v1/job-runs/{id}/cancel":                   {"post"},
@@ -125,6 +123,27 @@ func TestOpenAPISpec(t *testing.T) {
 		for _, method := range methods {
 			if _, ok := item[method]; !ok {
 				t.Fatalf("operation %s %s is missing", method, path)
+			}
+		}
+	}
+	// Retired Job CRUD/import/update/format routes and duplicate backup PUT
+	// alias must not reappear in the OpenAPI contract.
+	removedOperations := map[string][]string{
+		"/api/v1/jobs":               {"post"},
+		"/api/v1/jobs/{id}":          {"put", "delete"},
+		"/api/v1/jobs/import-yaml":   {"post"},
+		"/api/v1/jobs/format-yaml":   {"post"},
+		"/api/v1/jobs/{id}/yaml":     {"put"},
+		"/api/v1/backups/{backupID}": {"put"},
+	}
+	for path, methods := range removedOperations {
+		item, ok := paths[path].(map[string]any)
+		if !ok {
+			continue
+		}
+		for _, method := range methods {
+			if _, ok := item[method]; ok {
+				t.Fatalf("removed operation %s %s must not be in the OpenAPI contract", method, path)
 			}
 		}
 	}

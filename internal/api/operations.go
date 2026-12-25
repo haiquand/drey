@@ -244,14 +244,6 @@ func (s *Server) registerOperations(api huma.API) {
 		MaxBodyBytes: MaxRequestBodyBytes,
 	}, s.updateBackup)
 	huma.Register(api, huma.Operation{
-		OperationID:  "replaceBackup",
-		Method:       http.MethodPut,
-		Path:         apiPrefix + "/backups/{backupID}",
-		Summary:      "Replace a backup",
-		Tags:         []string{"backups"},
-		MaxBodyBytes: MaxRequestBodyBytes,
-	}, s.updateBackup)
-	huma.Register(api, huma.Operation{
 		OperationID:   "deleteBackup",
 		Method:        http.MethodDelete,
 		Path:          apiPrefix + "/backups/{backupID}",

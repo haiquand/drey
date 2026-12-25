@@ -21,6 +21,7 @@ function state(overrides: Partial<StateResponse> = {}): StateResponse {
 	return {
 		version: { component: 'drey-server', version: 'test', go_version: 'go' },
 		allow_init_nonempty_dir: false,
+		gitops_only: false,
 		default_repo_dir: '/var/lib/drey/restic-repos',
 		default_timezone: 'UTC',
 		online_agents: 0,

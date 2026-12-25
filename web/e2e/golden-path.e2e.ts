@@ -470,13 +470,20 @@ steps:
       repo_name: ${repoName}
     timeout: 1m
 `;
-			const { status: importStatus, data: job } = await apiRequest<JobResponse>(
+			const { status: importStatus } = await apiRequest(
 				server,
 				'POST',
-				'/api/v1/jobs/import-yaml',
+				'/api/v1/yaml/apply',
 				{ yaml: jobYaml }
 			);
-			expect(importStatus).toBe(201);
+			expect(importStatus).toBe(200);
+			const { data: jobList } = await apiRequest<{ jobs: JobResponse[] }>(
+				server,
+				'GET',
+				'/api/v1/jobs'
+			);
+			const job = (jobList.jobs ?? []).find((candidate) => candidate.name === jobName);
+			if (!job) throw new Error(`applied job ${jobName} missing from catalog`);
 			const { data: storedJob } = await apiRequest<
 				JobResponse & { hooks?: Record<string, unknown> | null }
 			>(server, 'GET', `/api/v1/jobs/${job.id}`);
@@ -617,13 +624,20 @@ steps:
     timeout: 1h
 `;
 
-		const { status: importStatus, data: importedJob } = await apiRequest<JobResponse>(
+		const { status: importStatus } = await apiRequest(
 			server,
 			'POST',
-			'/api/v1/jobs/import-yaml',
+			'/api/v1/yaml/apply',
 			{ yaml: document }
 		);
-		expect(importStatus).toBe(201);
+		expect(importStatus).toBe(200);
+		const { data: yamlJobList } = await apiRequest<{ jobs: JobResponse[] }>(
+			server,
+			'GET',
+			'/api/v1/jobs'
+		);
+		const importedJob = (yamlJobList.jobs ?? []).find((candidate) => candidate.name === yamlJobName);
+		if (!importedJob) throw new Error(`applied job ${yamlJobName} missing from catalog`);
 
 		await page.goto(`${server.baseURL}/jobs`);
 		const jobRow = page.getByRole('row').filter({ hasText: yamlJobName }).first();

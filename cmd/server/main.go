@@ -86,6 +86,7 @@ type config struct {
 	resticPath           string
 	browseRoots          []string
 	allowInitNonemptyDir bool
+	gitopsOnly           bool
 	logLevel             slog.Level
 	logFormat            logging.Format
 	shutdownTimeout      time.Duration
@@ -140,6 +141,11 @@ func loadConfig(args []string, getenv func(string) string) (config, error) {
 		return config{}, err
 	}
 	cfg.allowInitNonemptyDir = allowInitNonemptyDir
+	gitopsOnly, err := parseBoolEnv(api.EnvGitOpsOnly, getenv(api.EnvGitOpsOnly))
+	if err != nil {
+		return config{}, err
+	}
+	cfg.gitopsOnly = gitopsOnly
 	trustedProxies, err := api.LoadTrustedProxiesFromEnv(getenv)
 	if err != nil {
 		return config{}, err
@@ -523,7 +529,7 @@ func runServer(ctx context.Context, args []string, getenv func(string) string, o
 		return err
 	}
 	defer hub.Close()
-	deps, err := newM3DependenciesWithRuntimeConfig(st, runner, bus, restHandler, setupToken, cfg.repoDir, cfg.allowInitNonemptyDir, logger, hub, snapshotCache, cfg.dataDir, cfg.publicURL, cfg.hookAllowedHosts, cfg.trustedProxies, resticVersion, cfg.maxConcurrentEnv, cfg.schedulerTestTick, cfg.browseRoots...)
+	deps, err := newM3DependenciesWithRuntimeConfig(st, runner, bus, restHandler, setupToken, cfg.repoDir, cfg.allowInitNonemptyDir, cfg.gitopsOnly, logger, hub, snapshotCache, cfg.dataDir, cfg.publicURL, cfg.hookAllowedHosts, cfg.trustedProxies, resticVersion, cfg.maxConcurrentEnv, cfg.schedulerTestTick, cfg.browseRoots...)
 	if err != nil {
 		return err
 	}
@@ -560,6 +566,7 @@ func runServer(ctx context.Context, args []string, getenv func(string) string, o
 		"gitops_dir", cfg.gitopsDir,
 		"hook_allowed_hosts", string(cfg.hookAllowedHosts),
 		"allow_init_nonempty_dir", cfg.allowInitNonemptyDir,
+		"gitops_only", cfg.gitopsOnly,
 		"restic", cfg.resticPath,
 		"rest_prefix", restHandler.Prefix(),
 		"public_url", cfg.publicURL,

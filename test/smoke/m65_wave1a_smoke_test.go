@@ -225,22 +225,15 @@ func TestM65Wave1ASmoke(t *testing.T) {
 
 	// #14: job.approve and job.reject record "<job_name> #<run_number>" as
 	// resource_name and preserve detail.decision.
-	approvalJobRes := server.api(t, http.MethodPost, "/api/v1/jobs", map[string]any{
-		"name": "smoke-approval-audit",
-		"mode": "graph",
-		"definition": map[string]any{
-			"steps": []any{
-				map[string]any{
-					"id":     "gate",
-					"action": "approval",
-					"params": map[string]any{"message": "confirm", "timeout": "5m"},
-				},
-			},
-		},
-	})
-	requireStatus(t, approvalJobRes, http.StatusCreated)
-	var approvalJob job
-	approvalJobRes.decode(t, &approvalJob)
+	approvalJob := applyJobYAML(t, server, "smoke-approval-audit", `version: 1
+name: smoke-approval-audit
+steps:
+  - id: gate
+    uses: approval
+    with:
+      timeout: 5m
+      message: confirm
+`)
 	runApprovalCase := func(decisionPath, actorKey, actor, expectedAction, expectedDecision string) {
 		t.Helper()
 		triggerRes := server.api(t, http.MethodPost, "/api/v1/jobs/"+url.PathEscape(approvalJob.ID)+"/run", map[string]any{})

@@ -18,11 +18,6 @@ export type Job = components['schemas']['JobResponse'];
 export type JobRun = components['schemas']['JobRunResponse'];
 export type JobStepRun = components['schemas']['JobStepRunResponse'];
 export type JobTriggerResult = components['schemas']['JobRunTriggerResponse'];
-export type CreateJobRequest = components['schemas']['CreateJobRequest'];
-export type UpdateJobRequest = components['schemas']['UpdateJobRequest'];
-export type ImportJobYAMLRequest = components['schemas']['ImportJobYAMLRequest'];
-export type UpdateJobYAMLRequest = components['schemas']['UpdateJobYAMLRequest'];
-export type FormatJobYAMLRequest = components['schemas']['FormatJobYAMLRequest'];
 export type JobYAMLResponse = components['schemas']['JobYAMLResponse'];
 export type JobRunWarning = components['schemas']['JobRunWarning'];
 export type JobRunLog = components['schemas']['RunLogResponse'];
@@ -65,16 +60,7 @@ export interface JobRunQuery {
 export type JobApi = {
 	listJobs(): Promise<Job[]>;
 	getJob(id: string): Promise<Job>;
-	createJob(input: CreateJobRequest): Promise<Job>;
-	updateJob(id: string, input: UpdateJobRequest): Promise<Job>;
-	deleteJob(id: string): Promise<void>;
 	runJob(id: string): Promise<JobTriggerResult>;
-	importJobYaml?(yaml: string): Promise<Job>;
-	importJobYAML?(yaml: string): Promise<Job>;
-	updateJobYaml?(id: string, yaml: string): Promise<Job>;
-	updateJobYAML?(id: string, yaml: string): Promise<Job>;
-	formatJobYaml?(yaml: string): Promise<string>;
-	formatJobYAML?(yaml: string): Promise<string>;
 	getJobYaml?(id: string): Promise<string>;
 	getJobYAML?(id: string): Promise<string>;
 	listRuns(query?: JobRunQuery): Promise<JobRun[]>;
@@ -435,8 +421,16 @@ export function parseJobDefinition(raw: string, mode: JobMode): DefinitionParse 
 	return { ok: true, definition };
 }
 
+export interface CreateJobPayload {
+	name: string;
+	mode: JobMode;
+	definition: Record<string, unknown>;
+	hooks: Record<string, unknown>;
+	schedule?: ScheduleRequest;
+}
+
 export type JobPayloadResult =
-	| { ok: true; payload: CreateJobRequest }
+	| { ok: true; payload: CreateJobPayload }
 	| { ok: false; error: string };
 
 export function buildJobPayload(values: JobFormValues): JobPayloadResult {
@@ -463,7 +457,7 @@ export function buildJobPayload(values: JobFormValues): JobPayloadResult {
 }
 
 /** Update requests accept the same fields as create, all optional on the wire. */
-export function toUpdateJobRequest(payload: CreateJobRequest): UpdateJobRequest {
+export function toUpdateJobRequest(payload: CreateJobPayload): Partial<CreateJobPayload> {
 	return {
 		name: payload.name,
 		mode: payload.mode,
@@ -618,82 +612,6 @@ export async function loadJobs(state: JobsState, api: JobApi): Promise<void> {
 	}
 }
 
-export async function createJob(
-	state: JobsState,
-	api: JobApi,
-	values: JobFormValues
-): Promise<Job | null> {
-	const built = buildJobPayload(values);
-	if (!built.ok) {
-		state.error = built.error;
-		return null;
-	}
-	state.mutating = true;
-	state.error = null;
-	state.notice = null;
-	try {
-		const created = await api.createJob(built.payload);
-		state.jobs = sortJobs([...state.jobs, created]);
-		state.notice = `Job ${created.name} created.`;
-		return created;
-	} catch (error) {
-		state.error = describeError(error);
-		return null;
-	} finally {
-		state.mutating = false;
-	}
-}
-
-export async function updateJob(
-	state: JobsState,
-	api: JobApi,
-	id: string,
-	values: JobFormValues
-): Promise<Job | null> {
-	const built = buildJobPayload(values);
-	if (!built.ok) {
-		state.error = built.error;
-		return null;
-	}
-	state.mutating = true;
-	state.error = null;
-	state.notice = null;
-	try {
-		const updated = await api.updateJob(id, toUpdateJobRequest(built.payload));
-		state.jobs = sortJobs(
-			state.jobs.map((job) => (job.id === id ? updated : job))
-		);
-		state.notice = `Job ${updated.name} updated.`;
-		return updated;
-	} catch (error) {
-		state.error = describeError(error);
-		return null;
-	} finally {
-		state.mutating = false;
-	}
-}
-
-export async function deleteJob(
-	state: JobsState,
-	api: JobApi,
-	id: string
-): Promise<boolean> {
-	state.mutating = true;
-	state.error = null;
-	state.notice = null;
-	try {
-		await api.deleteJob(id);
-		state.jobs = state.jobs.filter((job) => job.id !== id);
-		state.notice = 'Job deleted.';
-		return true;
-	} catch (error) {
-		state.error = describeError(error);
-		return false;
-	} finally {
-		state.mutating = false;
-	}
-}
-
 export async function runJob(
 	state: JobsState,
 	api: JobApi,
@@ -714,14 +632,6 @@ export async function runJob(
 	}
 }
 
-function yamlImporter(api: JobApi): (yaml: string) => Promise<Job> {
-	const importer = api.importJobYaml ?? api.importJobYAML;
-	if (!importer) {
-		throw new Error('Job YAML import is not available in this client.');
-	}
-	return (yaml: string) => importer.call(api, yaml);
-}
-
 function yamlLoader(api: JobApi): (id: string) => Promise<string> {
 	const loader = api.getJobYaml ?? api.getJobYAML;
 	if (!loader) {
@@ -730,89 +640,8 @@ function yamlLoader(api: JobApi): (id: string) => Promise<string> {
 	return (id: string) => loader.call(api, id);
 }
 
-export async function importJobYaml(
-	state: JobsState,
-	api: JobApi,
-	yaml: string
-): Promise<Job | null> {
-	if (!yaml || yaml.trim() === '') {
-		state.error = 'Paste a Job YAML document first.';
-		return null;
-	}
-	state.mutating = true;
-	state.error = null;
-	state.notice = null;
-	try {
-		const created = await yamlImporter(api)(yaml);
-		state.jobs = sortJobs([
-			...state.jobs.filter((job) => job.id !== created.id && job.name !== created.name),
-			created
-		]);
-		state.notice = `Job ${created.name} imported from YAML.`;
-		return created;
-	} catch (error) {
-		state.error = describeError(error);
-		return null;
-	} finally {
-		state.mutating = false;
-	}
-}
-
 export async function fetchJobYaml(api: JobApi, id: string): Promise<string> {
 	return yamlLoader(api)(id);
-}
-
-function yamlUpdater(api: JobApi): (id: string, yaml: string) => Promise<Job> {
-	const updater = api.updateJobYaml ?? api.updateJobYAML;
-	if (!updater) {
-		throw new Error('Job YAML update is not available in this client.');
-	}
-	return (id: string, yaml: string) => updater.call(api, id, yaml);
-}
-
-function yamlFormatter(api: JobApi): (yaml: string) => Promise<string> {
-	const formatter = api.formatJobYaml ?? api.formatJobYAML;
-	if (!formatter) {
-		throw new Error('Job YAML formatting is not available in this client.');
-	}
-	return (yaml: string) => formatter.call(api, yaml);
-}
-
-export async function updateJobYaml(
-	state: JobsState,
-	api: JobApi,
-	id: string,
-	yaml: string
-): Promise<Job | null> {
-	if (!yaml || yaml.trim() === '') {
-		state.error = 'Paste a Job YAML document first.';
-		return null;
-	}
-	state.mutating = true;
-	state.error = null;
-	state.notice = null;
-	try {
-		const updated = await yamlUpdater(api)(id, yaml);
-		state.jobs = sortJobs(
-			state.jobs.some((job) => job.id === id)
-				? state.jobs.map((job) => (job.id === id ? updated : job))
-				: [...state.jobs, updated]
-		);
-		state.notice = `Job ${updated.name} updated from YAML.`;
-		return updated;
-	} catch (error) {
-		state.error = describeError(error);
-		return null;
-	} finally {
-		state.mutating = false;
-	}
-}
-
-export async function formatJobYaml(api: JobApi, yaml: string): Promise<string> {
-	if (!yaml || yaml.trim() === '') {
-		throw new Error('Paste a Job YAML document first.');
-	}
-	return yamlFormatter(api)(yaml);
 }
 
 const jobYamlGuards = new WeakMap<JobYamlState, LatestRequestGuard>();
@@ -1007,9 +836,6 @@ export async function rejectJobStep(
 }
 
 // Acronym-friendly aliases kept for callers that spell YAML in upper case.
-export const importJobYAML = importJobYaml;
-export const updateJobYAML = updateJobYaml;
-export const formatJobYAML = formatJobYaml;
 export const loadJobYAML = loadJobYaml;
 export const fetchJobYAML = fetchJobYaml;
 

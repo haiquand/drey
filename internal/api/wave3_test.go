@@ -545,32 +545,21 @@ func TestJobInlineHookYAMLImportRenderRoundTrip(t *testing.T) {
 	env := newTestEnv(t)
 	repo := env.createRepositoryViaStore("inline-job-repo", "/srv/restic/inline-job", "pw")
 	env.createBackupViaStore("inline-job-backup", repo, t.TempDir())
-	yamlDoc := `version: 1
-name: inline-job
-hooks:
-  on_success:
-    - name: inline-hook
-      http:
-        url: https://hooks.example.com/inline
-        method: POST
-        body_template: '{"ok":true}'
-steps:
-  - id: run
-    uses: backup
-    with:
-      backup_name: inline-job-backup
-  - id: notify
-    http:
-      url: https://hooks.example.com/step
-      method: PUT
-      body_template: "done"
-`
-	importRes := env.request(http.MethodPost, "/api/v1/jobs/import-yaml", map[string]any{"yaml": yamlDoc})
-	if importRes.Code != http.StatusCreated {
-		t.Fatalf("import inline job status = %d: %s", importRes.Code, importRes.Body.String())
+	bundleDoc := "version: 1\njobs:\n  - name: inline-job\n    hooks:\n      on_start:\n        - name: start-hook\n          http:\n            url: https://hooks.example.com/inline\n            method: POST\n            body_template: \"start\"\n    steps:\n      - id: run\n        uses: backup\n        with:\n          backup_name: inline-job-backup\n      - id: notify\n        http:\n          url: https://hooks.example.com/step\n          method: PUT\n          body_template: \"done\"\n"
+	importRes := env.request(http.MethodPost, "/api/v1/yaml/apply", map[string]any{"yaml": bundleDoc})
+	if importRes.Code != http.StatusOK {
+		t.Fatalf("apply inline job bundle status = %d: %s", importRes.Code, importRes.Body.String())
+	}
+	stored, err := env.store.GetJobByName(context.Background(), "inline-job")
+	if err != nil {
+		t.Fatal(err)
+	}
+	getRes := env.request(http.MethodGet, "/api/v1/jobs/"+stored.ID, nil)
+	if getRes.Code != http.StatusOK {
+		t.Fatalf("get inline job status = %d: %s", getRes.Code, getRes.Body.String())
 	}
 	var created jobResponse
-	decodeBody(t, importRes, &created)
+	decodeBody(t, getRes, &created)
 	if created.ID == "" {
 		t.Fatal("imported job id is empty")
 	}
@@ -586,7 +575,7 @@ steps:
 		strings.Contains(string(rawDef), "/inline") || strings.Contains(string(rawDef), "/step") {
 		t.Fatalf("job definition response not URL-sanitized: %s", rawDef)
 	}
-	stored, err := env.store.GetJob(context.Background(), created.ID)
+	stored, err = env.store.GetJob(context.Background(), created.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -664,25 +653,31 @@ func TestJobInlineHookLiteralSecretRejectedAndEnvRefRedacted(t *testing.T) {
 	repo := env.createRepositoryViaStore("inline-secret-repo", "/srv/restic/inline-secret", "pw")
 	env.createBackupViaStore("inline-secret-backup", repo, t.TempDir())
 
-	// JSON job CRUD rejects literal inline hook secrets.
-	badHooks := map[string]any{
-		"on_success": []any{map[string]any{
-			"http": map[string]any{
-				"url":    "https://hooks.example.com/inline",
-				"secret": "literal-plaintext-secret",
-			},
-		}},
+	// Retired POST /api/v1/jobs is gone; declarative apply rejects literal
+	// inline hook secrets.
+	badBundle := `version: 1
+jobs:
+  - name: bad-inline-secret-job
+    hooks:
+      on_success:
+        - http:
+            url: https://hooks.example.com/inline
+            secret: literal-plaintext-secret
+    steps:
+      - id: run
+        uses: backup
+        with:
+          backup_name: inline-secret-backup
+`
+	if rec := env.request(http.MethodPost, "/api/v1/jobs", map[string]any{"name": "bad"}); rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("POST /api/v1/jobs status = %d, want 405", rec.Code)
 	}
-	badJob := env.request(http.MethodPost, "/api/v1/jobs", map[string]any{
-		"name": "bad-inline-secret-job", "mode": "graph",
-		"definition": map[string]any{"steps": []any{map[string]any{"id": "plan", "action": "plan"}}},
-		"hooks":      badHooks,
-	})
+	badJob := env.request(http.MethodPost, "/api/v1/yaml/apply", map[string]any{"yaml": badBundle})
 	if badJob.Code != http.StatusBadRequest {
 		t.Fatalf("literal inline hook secret status = %d, want 400: %s", badJob.Code, badJob.Body.String())
 	}
 
-	// YAML import accepts only an env:// reference, persists the reference,
+	// Declarative apply accepts only an env:// reference, persists the reference,
 	// and never returns/renders the secret value.
 	const resolvedSecret = "resolved-inline-secret-not-for-response"
 	t.Setenv("DREY_SECRET_INLINE_API", resolvedSecret)
@@ -706,19 +701,18 @@ steps:
       method: POST
       secret: env://DREY_SECRET_INLINE_API
 `
-	create := env.request(http.MethodPost, "/api/v1/jobs/import-yaml", map[string]any{"yaml": yamlDoc})
-	if create.Code != http.StatusCreated {
-		t.Fatalf("env-ref inline job import status = %d: %s", create.Code, create.Body.String())
+	create := env.request(http.MethodPost, "/api/v1/yaml/apply", map[string]any{"yaml": yamlDoc})
+	if create.Code != http.StatusOK {
+		t.Fatalf("env-ref inline job apply status = %d: %s", create.Code, create.Body.String())
 	}
 	if strings.Contains(create.Body.String(), resolvedSecret) || strings.Contains(create.Body.String(), "env://DREY_SECRET_INLINE_API") {
-		t.Fatalf("job response leaked inline secret/ref: %s", create.Body.String())
+		t.Fatalf("job apply response leaked inline secret/ref: %s", create.Body.String())
 	}
-	var created jobResponse
-	decodeBody(t, create, &created)
-	stored, err := env.store.GetJob(context.Background(), created.ID)
+	stored, err := env.store.GetJobByName(context.Background(), "inline-secret-job")
 	if err != nil {
 		t.Fatal(err)
 	}
+	created := jobResponse{ID: stored.ID}
 	rawStored, _ := json.Marshal(stored.Hooks)
 	if !strings.Contains(string(rawStored), "env://DREY_SECRET_INLINE_API") || strings.Contains(string(rawStored), resolvedSecret) {
 		t.Fatalf("stored hooks = %s, want env ref only", rawStored)
@@ -752,9 +746,9 @@ steps:
 	}
 	var rendered jobYAMLResponse
 	decodeBody(t, render, &rendered)
-	putYAML := env.request(http.MethodPut, "/api/v1/jobs/"+created.ID+"/yaml", map[string]any{"yaml": yamlDoc})
-	if putYAML.Code != http.StatusOK {
-		t.Fatalf("PUT job yaml status = %d: %s", putYAML.Code, putYAML.Body.String())
+	reapply := env.request(http.MethodPost, "/api/v1/yaml/apply", map[string]any{"yaml": yamlDoc})
+	if reapply.Code != http.StatusOK {
+		t.Fatalf("reapply job yaml status = %d: %s", reapply.Code, reapply.Body.String())
 	}
 	storedAfter, err := env.store.GetJob(context.Background(), created.ID)
 	if err != nil {
@@ -768,16 +762,17 @@ steps:
 		t.Fatalf("YAML round-trip lost env ref or leaked resolved secret: hooks=%s def=%s", rawHooksAfter, rawDefAfter)
 	}
 
-	// Direct JSON create with literal inline step secret is rejected too.
-	badStep := env.request(http.MethodPost, "/api/v1/jobs", map[string]any{
-		"name": "bad-inline-step-secret", "mode": "graph",
-		"definition": map[string]any{"steps": []any{map[string]any{
-			"id": "notify", "action": "http",
-			"params": map[string]any{"http": map[string]any{
-				"url": "https://hooks.example.com/step", "secret": "literal-step-secret",
-			}},
-		}}},
-	})
+	// Declarative apply with literal inline step secret is rejected too.
+	badStepBundle := `version: 1
+jobs:
+  - name: bad-inline-step-secret
+    steps:
+      - id: notify
+        http:
+          url: https://hooks.example.com/step
+          secret: literal-step-secret
+`
+	badStep := env.request(http.MethodPost, "/api/v1/yaml/apply", map[string]any{"yaml": badStepBundle})
 	if badStep.Code != http.StatusBadRequest {
 		t.Fatalf("literal inline step secret status = %d, want 400: %s", badStep.Code, badStep.Body.String())
 	}

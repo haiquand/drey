@@ -1439,11 +1439,11 @@ export const zhCN: Record<MessageKey, string> = {
 	'gitops.apply.reasons.unresolvedRepoWarnings': '计划包含仓库警告但缺少对应确认项；请重新刷新计划或先解决警告后再应用。',
 
 	'jobs.title': '作业',
-	'jobs.subtitle': '只读流程定义。请通过 GitOps 或 API 管理作业；在此查看运行、DAG 步骤、日志与 Hook 状态。',
+	'jobs.subtitle': '只读流程定义。请通过 GitOps 管理作业；在此查看运行、DAG 步骤、日志与 Hook 状态。',
 	'jobs.refresh': '刷新',
 	'jobs.loading': '正在加载作业…',
 	'jobs.emptyTitle': '暂无作业',
-	'jobs.emptyDescription': '通过 GitOps 或 API 创建作业，编排备份、检查、遗忘与审批步骤。',
+	'jobs.emptyDescription': '通过 GitOps 创建作业，编排备份、检查、遗忘与审批步骤。',
 	'jobs.error.title': '作业暂不可用',
 	'jobs.error.action': '作业操作失败',
 	'jobs.filter.all': '全部',

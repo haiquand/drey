@@ -139,6 +139,11 @@ type Config struct {
 	// repository, provided the caller confirms the repository name. It is
 	// loaded from DREY_ALLOW_INIT_NONEMPTY_DIR / --allow-init-nonempty-dir.
 	AllowInitNonemptyDir bool
+	// GitOpsOnly enables strict GitOps-only mode (DREY_GITOPS_ONLY=true):
+	// direct mutating API/UI writes to repositories, sources, and backups
+	// return 403 gitops_only_mode, and GitOps syncs auto-apply when
+	// conflict-free.
+	GitOpsOnly bool
 	// BrowseRoots optionally restricts GET /api/v1/fs/tree to these absolute
 	// directories (DREY_BROWSE_ROOTS). Empty defaults to "/".
 	BrowseRoots []string
@@ -192,6 +197,7 @@ type Server struct {
 	dataDir              string
 	dumpSem              chan struct{}
 	allowInitNonemptyDir bool
+	gitopsOnly           bool
 	browseRoots          []string
 	browseRootsReal      []string
 	version              string
@@ -323,6 +329,7 @@ func New(cfg Config) (*Server, error) {
 		dataDir:              cfg.DataDir,
 		dumpSem:              make(chan struct{}, MaxConcurrentSnapshotDumps),
 		allowInitNonemptyDir: cfg.AllowInitNonemptyDir,
+		gitopsOnly:           cfg.GitOpsOnly,
 		browseRoots:          browseRoots,
 		browseRootsReal:      browseRootsReal,
 		version:              cfg.Version,
@@ -375,6 +382,7 @@ func (s *Server) buildRouter() http.Handler {
 	// Go's stdlib CrossOriginProtection; /hooks/* and /api/v1/agents/ws bypass it.
 	r.Use(s.requireAdmin)
 	r.Use(s.cookieCrossOriginProtection)
+	r.Use(s.requireWritableDeclarativeMode)
 
 	r.Get("/healthz", s.handleHealthz)
 	// SSE is a streaming endpoint, not a JSON request/response operation, so it

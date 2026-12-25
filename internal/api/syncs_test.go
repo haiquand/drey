@@ -466,9 +466,6 @@ func TestEntityDetachAndGitManagedReadOnlyLock(t *testing.T) {
 		{"hook update", http.MethodPut, "/api/v1/hooks/" + hook.ID, map[string]any{"name": "changed"}},
 		{"hook delete", http.MethodDelete, "/api/v1/hooks/" + hook.ID, nil},
 		{"hook yaml", http.MethodPut, "/api/v1/hooks/" + hook.ID + "/yaml", map[string]any{"yaml": ""}},
-		{"job update", http.MethodPut, "/api/v1/jobs/" + job.ID, map[string]any{"name": "changed"}},
-		{"job delete", http.MethodDelete, "/api/v1/jobs/" + job.ID, nil},
-		{"job yaml", http.MethodPut, "/api/v1/jobs/" + job.ID + "/yaml", map[string]any{"yaml": ""}},
 	}
 	for _, tc := range locked {
 		t.Run(tc.label, func(t *testing.T) {
@@ -481,6 +478,21 @@ func TestEntityDetachAndGitManagedReadOnlyLock(t *testing.T) {
 				t.Fatalf("%s conflict message lacks owning sync/read-only guidance: %s", tc.label, rec.Body.String())
 			}
 		})
+	}
+	// Job write routes are retired entirely and return 405 Method Not Allowed.
+	for _, tc := range []struct {
+		method string
+		path   string
+		body   any
+	}{
+		{http.MethodPut, "/api/v1/jobs/" + job.ID, map[string]any{"name": "changed"}},
+		{http.MethodDelete, "/api/v1/jobs/" + job.ID, nil},
+		{http.MethodPut, "/api/v1/jobs/" + job.ID + "/yaml", map[string]any{"yaml": ""}},
+	} {
+		rec := env.request(tc.method, tc.path, tc.body)
+		if rec.Code != http.StatusMethodNotAllowed {
+			t.Fatalf("%s %s status = %d, want 405: %s", tc.method, tc.path, rec.Code, rec.Body.String())
+		}
 	}
 
 	detaches := []struct {

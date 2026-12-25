@@ -74,6 +74,7 @@ type stateResponse struct {
 	Version              versionResponse             `json:"version"`
 	DefaultRepoDir       string                      `json:"default_repo_dir,omitempty"`
 	AllowInitNonemptyDir bool                        `json:"allow_init_nonempty_dir"`
+	GitOpsOnly           bool                        `json:"gitops_only"`
 	DefaultTimezone      string                      `json:"default_timezone"`
 	OnlineAgents         int                         `json:"online_agents"`
 	PendingSyncCount     int                         `json:"pending_sync_count"`
@@ -214,6 +215,7 @@ func (s *Server) getState(ctx context.Context, _ *struct{}) (*stateOutput, error
 		},
 		DefaultRepoDir:       s.repoDir,
 		AllowInitNonemptyDir: s.allowInitNonemptyDir,
+		GitOpsOnly:           s.gitopsOnly,
 		DefaultTimezone:      resolveDefaultTimezone(),
 		OnlineAgents:         onlineAgents,
 		PendingSyncCount:     pendingSyncCount,

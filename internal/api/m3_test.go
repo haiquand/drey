@@ -115,68 +115,36 @@ func createM3Job(t *testing.T, st *store.Store, name string) *store.Job {
 func TestJobCRUDAndDAGValidation(t *testing.T) {
 	t.Parallel()
 	env := newTestEnv(t)
-	valid := map[string]any{
-		"name": "nightly", "mode": "graph",
-		"definition": map[string]any{"steps": []any{
-			map[string]any{"id": "backup", "action": "backup"},
-			map[string]any{"id": "check", "action": "check", "depends": []any{"backup"}},
-		}},
-		"hooks": map[string]any{"on_success": []any{}},
-	}
-	rec := env.request(http.MethodPost, "/api/v1/jobs", valid)
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("create status = %d: %s", rec.Code, rec.Body.String())
-	}
-	var created jobResponse
-	decodeBody(t, rec, &created)
-	if created.Name != "nightly" || created.Mode != "graph" || created.ID == "" {
-		t.Fatalf("created job = %+v", created)
-	}
+	proc := createM3Job(t, env.store, "nightly")
 
-	rec = env.request(http.MethodGet, "/api/v1/jobs", nil)
+	rec := env.request(http.MethodGet, "/api/v1/jobs", nil)
 	var list jobListResponse
 	decodeBody(t, rec, &list)
-	if rec.Code != http.StatusOK || len(list.Jobs) != 1 {
+	if rec.Code != http.StatusOK || len(list.Jobs) != 1 || list.Jobs[0].ID != proc.ID {
 		t.Fatalf("list = %d %+v", rec.Code, list)
 	}
-	rec = env.request(http.MethodGet, "/api/v1/jobs/"+created.ID, nil)
+	rec = env.request(http.MethodGet, "/api/v1/jobs/"+proc.ID, nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("get status = %d", rec.Code)
 	}
 
-	update := map[string]any{
-		"name": "nightly-v2",
-		"definition": map[string]any{"steps": []any{
-			map[string]any{"id": "backup", "action": "backup"},
-		}},
-	}
-	rec = env.request(http.MethodPut, "/api/v1/jobs/"+created.ID, update)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("update status = %d: %s", rec.Code, rec.Body.String())
-	}
-	var updated jobResponse
-	decodeBody(t, rec, &updated)
-	if updated.Name != "nightly-v2" || len(updated.Definition["steps"].([]any)) != 1 {
-		t.Fatalf("updated = %+v", updated)
-	}
-
-	invalid := map[string]any{
-		"name": "broken", "mode": "graph",
-		"definition": map[string]any{"steps": []any{
-			map[string]any{"id": "a", "action": "backup", "depends": []any{"b"}},
-			map[string]any{"id": "b", "action": "check", "depends": []any{"a"}},
-		}},
-	}
-	rec = env.request(http.MethodPost, "/api/v1/jobs", invalid)
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("invalid DAG status = %d: %s", rec.Code, rec.Body.String())
-	}
-	if !strings.Contains(strings.ToLower(rec.Body.String()), "cycle") {
-		t.Fatalf("invalid DAG error lost detail: %s", rec.Body.String())
-	}
-
-	if rec = env.request(http.MethodDelete, "/api/v1/jobs/"+created.ID, nil); rec.Code != http.StatusNoContent {
-		t.Fatalf("delete status = %d", rec.Code)
+	// Job CRUD/import/update/format write endpoints are removed in v0.1.2.
+	for _, tc := range []struct {
+		method string
+		path   string
+		body   any
+	}{
+		{http.MethodPost, "/api/v1/jobs", map[string]any{"name": "blocked"}},
+		{http.MethodPut, "/api/v1/jobs/" + proc.ID, map[string]any{"name": "blocked"}},
+		{http.MethodDelete, "/api/v1/jobs/" + proc.ID, nil},
+		{http.MethodPost, "/api/v1/jobs/import-yaml", map[string]any{"yaml": "version: 1\n"}},
+		{http.MethodPut, "/api/v1/jobs/" + proc.ID + "/yaml", map[string]any{"yaml": "version: 1\n"}},
+		{http.MethodPost, "/api/v1/jobs/format-yaml", map[string]any{"yaml": "version: 1\n"}},
+	} {
+		rec = env.request(tc.method, tc.path, tc.body)
+		if rec.Code != http.StatusMethodNotAllowed && rec.Code != http.StatusNotFound {
+			t.Fatalf("%s %s status = %d, want 404/405: %s", tc.method, tc.path, rec.Code, rec.Body.String())
+		}
 	}
 }
 
@@ -405,34 +373,25 @@ func TestBackupAndJobEmbeddedScheduleAPI(t *testing.T) {
 		t.Fatalf("bad timezone status = %d: %s", rec.Code, rec.Body.String())
 	}
 
-	jobCreate := map[string]any{
-		"name": "scheduled-job", "mode": "graph",
-		"definition": map[string]any{"steps": []any{
+	storedProc, err := env.store.CreateJob(t.Context(), store.CreateJobParams{
+		Name: "scheduled-job", Mode: store.JobModeGraph,
+		Definition: map[string]any{"steps": []any{
 			map[string]any{"id": "backup", "action": "backup"},
 		}},
-		"schedule": map[string]any{"cron_expr": "0 3 * * *", "enabled": true},
+		Schedule: &store.Schedule{CronExpr: "0 3 * * *", Timezone: "UTC", OverlapPolicy: store.ScheduleOverlapSkip, Enabled: true},
+	})
+	if err != nil {
+		t.Fatalf("CreateJob() error = %v", err)
 	}
-	rec = env.request(http.MethodPost, "/api/v1/jobs", jobCreate)
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("create job status = %d: %s", rec.Code, rec.Body.String())
+	rec = env.request(http.MethodGet, "/api/v1/jobs/"+storedProc.ID, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("get job status = %d: %s", rec.Code, rec.Body.String())
 	}
 	var proc jobResponse
 	decodeBody(t, rec, &proc)
 	if proc.Schedule == nil || proc.Schedule.CronExpr != "0 3 * * *" || !proc.Schedule.Enabled ||
 		proc.Schedule.Timezone != "UTC" {
-		t.Fatalf("created job schedule = %+v", proc.Schedule)
-	}
-	rec = env.request(http.MethodPut, "/api/v1/jobs/"+proc.ID, map[string]any{
-		"schedule": map[string]any{"enabled": false},
-	})
-	if rec.Code != http.StatusOK {
-		t.Fatalf("disable job schedule status = %d: %s", rec.Code, rec.Body.String())
-	}
-	var disabledProc jobResponse
-	decodeBody(t, rec, &disabledProc)
-	if disabledProc.Schedule == nil || disabledProc.Schedule.Enabled ||
-		disabledProc.Schedule.CronExpr != "0 3 * * *" || disabledProc.Schedule.Timezone != "UTC" {
-		t.Fatalf("partial job schedule update = %+v", disabledProc.Schedule)
+		t.Fatalf("fetched job schedule = %+v", proc.Schedule)
 	}
 
 	// The standalone schedule routes are gone.

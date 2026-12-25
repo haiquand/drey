@@ -83,10 +83,10 @@ func newM3DependenciesWithGitOpsSecurity(st *store.Store, runner *core.Runner, b
 }
 
 func newM3DependenciesWithGitOpsSecurityAndProxies(st *store.Store, runner *core.Runner, bus *core.EventBus, restHandler interface{ InvalidateRepository(string) }, setupToken, repoDir string, allowInitNonemptyDir bool, logger *slog.Logger, hub *agenthub.Hub, snapshotCache *core.SnapshotCache, dataDir, publicURL string, hookAllowedHosts hooks.AllowedHosts, trustedProxies []netip.Prefix, browseRoots ...string) (*m3Dependencies, error) {
-	return newM3DependenciesWithRuntimeConfig(st, runner, bus, restHandler, setupToken, repoDir, allowInitNonemptyDir, logger, hub, snapshotCache, dataDir, publicURL, hookAllowedHosts, trustedProxies, "", nil, 0, browseRoots...)
+	return newM3DependenciesWithRuntimeConfig(st, runner, bus, restHandler, setupToken, repoDir, allowInitNonemptyDir, false, logger, hub, snapshotCache, dataDir, publicURL, hookAllowedHosts, trustedProxies, "", nil, 0, browseRoots...)
 }
 
-func newM3DependenciesWithRuntimeConfig(st *store.Store, runner *core.Runner, bus *core.EventBus, restHandler interface{ InvalidateRepository(string) }, setupToken, repoDir string, allowInitNonemptyDir bool, logger *slog.Logger, hub *agenthub.Hub, snapshotCache *core.SnapshotCache, dataDir, publicURL string, hookAllowedHosts hooks.AllowedHosts, trustedProxies []netip.Prefix, resticVersion string, maxConcurrentEnv *int, schedulerTestTick time.Duration, browseRoots ...string) (*m3Dependencies, error) {
+func newM3DependenciesWithRuntimeConfig(st *store.Store, runner *core.Runner, bus *core.EventBus, restHandler interface{ InvalidateRepository(string) }, setupToken, repoDir string, allowInitNonemptyDir, gitopsOnly bool, logger *slog.Logger, hub *agenthub.Hub, snapshotCache *core.SnapshotCache, dataDir, publicURL string, hookAllowedHosts hooks.AllowedHosts, trustedProxies []netip.Prefix, resticVersion string, maxConcurrentEnv *int, schedulerTestTick time.Duration, browseRoots ...string) (*m3Dependencies, error) {
 	if snapshotCache == nil {
 		snapshotCache = core.NewSnapshotCache(core.DefaultSnapshotCacheTTL, time.Now)
 	}
@@ -128,6 +128,7 @@ func newM3DependenciesWithRuntimeConfig(st *store.Store, runner *core.Runner, bu
 	}
 	engineOpts := []gitopssync.Option{
 		gitopssync.WithAllowInitNonEmptyDir(allowInitNonemptyDir),
+		gitopssync.WithGitOpsOnly(gitopsOnly),
 		gitopssync.WithRepoInitializer(func(ctx context.Context, repo core.Repository) error {
 			_, err := runner.Init(ctx, repo, core.InitOptions{})
 			return err
@@ -154,7 +155,10 @@ func newM3DependenciesWithRuntimeConfig(st *store.Store, runner *core.Runner, bu
 		_ = dispatcher.Close()
 		return nil, err
 	}
-	syncPoller, err := scheduler.NewSyncPoller(st, syncEngine, scheduler.WithSyncPollerLogger(logger))
+	syncPoller, err := scheduler.NewSyncPoller(st, syncEngine,
+		scheduler.WithSyncPollerLogger(logger),
+		scheduler.WithSyncPollerGitOpsOnly(gitopsOnly),
+	)
 	if err != nil {
 		_ = dispatcher.Close()
 		return nil, err
@@ -180,6 +184,7 @@ func newM3DependenciesWithRuntimeConfig(st *store.Store, runner *core.Runner, bu
 		RepoDir:                 repoDir,
 		DataDir:                 dataDir,
 		AllowInitNonemptyDir:    allowInitNonemptyDir,
+		GitOpsOnly:              gitopsOnly,
 		BrowseRoots:             browseRoots,
 		Version:                 versionString(),
 		SetupToken:              setupToken,

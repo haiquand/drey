@@ -1448,12 +1448,12 @@ export const en = {
 
 	'jobs.title': 'Jobs',
 	'jobs.subtitle':
-		'Read-only workflow definitions. Manage jobs through GitOps or the API; inspect runs, DAG steps, logs, and hook status here.',
+		'Read-only workflow definitions. Manage jobs through GitOps; inspect runs, DAG steps, logs, and hook status here.',
 	'jobs.refresh': 'Refresh',
 	'jobs.loading': 'Loading jobs…',
 	'jobs.emptyTitle': 'No jobs yet',
 	'jobs.emptyDescription':
-		'Create jobs through GitOps or the API to orchestrate backup, check, forget, and approval steps.',
+		'Create jobs through GitOps to orchestrate backup, check, forget, and approval steps.',
 	'jobs.error.title': 'Jobs unavailable',
 	'jobs.error.action': 'Job action failed',
 	'jobs.filter.all': 'All',
