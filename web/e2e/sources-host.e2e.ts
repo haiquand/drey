@@ -1,0 +1,256 @@
+import path from 'node:path';
+import { apiRequest, expect, login, test } from './fixtures';
+
+interface AgentPayload {
+	id: string;
+	name: string;
+	online: boolean;
+	revoked_at?: string;
+}
+
+interface SourcePayload {
+	id: string;
+	name: string;
+	agent_id?: string;
+	paths: string[];
+}
+
+test.describe('v0.1.2 Wave 2A: sources host selector, remote tree and default start dir', () => {
+	test('uses default_source_dir, supports parent/root navigation and enforces browse-root boundary', async ({
+		page,
+		serverDefaultSourceDir
+	}) => {
+		const server = serverDefaultSourceDir;
+		const defaultDir = path.join(server.tempDir, 'default-sources');
+		await login(page, server);
+
+		await page.goto(`${server.baseURL}/sources/new`);
+		await expect(page.getByRole('heading', { name: 'New source', level: 1 })).toBeVisible();
+
+		// Starts directly at DREY_DEFAULT_SOURCE_DIR rather than server.tempDir.
+		const currentPath = page.getByTestId('source-tree-current-path');
+		await expect(currentPath).toHaveText(defaultDir);
+		await expect(page.locator(`[data-tree-row="${path.join(defaultDir, 'app-data')}"]`)).toBeVisible();
+
+		// Parent navigation moves up to server.tempDir.
+		const parentButton = page.getByRole('button', { name: 'Parent directory', exact: true });
+		const rootButton = page.getByRole('button', { name: 'Root directory', exact: true });
+		await parentButton.click();
+		await expect(currentPath).toHaveText(server.tempDir);
+		await expect(page.locator(`[data-tree-row="${defaultDir}"]`)).toBeVisible();
+
+		// Going above DREY_BROWSE_ROOTS returns 403 -> shows boundary notice and keeps valid entries.
+		const forbiddenParentPromise = page.waitForResponse(
+			(response) =>
+				response.request().method() === 'GET' &&
+				new URL(response.url()).pathname === '/api/v1/fs/tree' &&
+				response.status() === 403
+		);
+		await parentButton.click();
+		await forbiddenParentPromise;
+		await expect(
+			page.getByText('Navigation stopped at the allowed browse root boundary (HTTP 403).')
+		).toBeVisible();
+		await expect(currentPath).toHaveText(server.tempDir);
+		await expect(parentButton).toBeDisabled();
+
+		// Jumping to "/" also stops safely at the browse-root boundary.
+		const forbiddenRootPromise = page.waitForResponse(
+			(response) =>
+				response.request().method() === 'GET' &&
+				new URL(response.url()).pathname === '/api/v1/fs/tree' &&
+				new URL(response.url()).searchParams.get('path') === '/' &&
+				response.status() === 403
+		);
+		await rootButton.click();
+		await forbiddenRootPromise;
+		await expect(currentPath).toHaveText(server.tempDir);
+		await expect(rootButton).toBeDisabled();
+		await expect(page.locator(`[data-tree-row="${defaultDir}"]`)).toBeVisible();
+	});
+
+	test('selects offline agent (manual fallback), hides revoked agent, saves and echoes agent_id', async ({
+		page,
+		serverDefaultSourceDir
+	}) => {
+		const server = serverDefaultSourceDir;
+		await login(page, server);
+
+		const { status: offlineStatus, data: offlineAgent } = await apiRequest<AgentPayload>(
+			server,
+			'POST',
+			'/api/v1/agents',
+			{ name: 'e2e-offline-host' }
+		);
+		expect(offlineStatus).toBe(201);
+
+		const { status: revokedStatus, data: revokedAgent } = await apiRequest<AgentPayload>(
+			server,
+			'POST',
+			'/api/v1/agents',
+			{ name: 'e2e-revoked-host' }
+		);
+		expect(revokedStatus).toBe(201);
+		const { status: revokeRes } = await apiRequest<AgentPayload>(
+			server,
+			'POST',
+			`/api/v1/agents/${revokedAgent.id}/revoke`
+		);
+		expect(revokeRes).toBe(200);
+
+		await page.goto(`${server.baseURL}/sources/new`);
+		const hostTrigger = page.locator('#source-host');
+		await expect(hostTrigger).toContainText('Local Server');
+
+		// Open dropdown: offline agent appears, revoked agent is excluded.
+		await hostTrigger.click();
+		await expect(page.locator('[data-slot="select-item"]').filter({ hasText: 'e2e-offline-host' })).toBeVisible();
+		await expect(page.locator('[data-slot="select-item"]').filter({ hasText: 'e2e-revoked-host' })).toHaveCount(0);
+
+		// Select offline agent -> degrades to manual path input with mild banner.
+		await page.locator('[data-slot="select-item"]').filter({ hasText: 'e2e-offline-host' }).click();
+		await expect(hostTrigger).toContainText('e2e-offline-host');
+		await expect(
+			page.getByText(/Agent "e2e-offline-host" is currently offline\./)
+		).toBeVisible();
+
+		await page.locator('#source-name').fill('e2e-remote-offline-src');
+		await page.locator('#source-manual-path').fill('/data');
+		await page.getByRole('button', { name: '+ Add', exact: true }).click();
+		await expect(page.locator('pre[aria-readonly="true"]')).toContainText('agent_name: e2e-offline-host');
+		await expect(page.locator('pre[aria-readonly="true"]')).toContainText('- /data');
+
+		const createPromise = page.waitForResponse(
+			(response) =>
+				response.request().method() === 'POST' &&
+				new URL(response.url()).pathname === '/api/v1/sources'
+		);
+		await page.getByRole('button', { name: 'Create source', exact: true }).click();
+		const createRes = await createPromise;
+		expect(createRes.status()).toBe(201);
+		const created = (await createRes.json()) as SourcePayload;
+		expect(created.agent_id).toBe(offlineAgent.id);
+
+		// Detail page echoes agent badge & agent_name in YAML.
+		await expect(page).toHaveURL(new RegExp(`/sources/${created.id}$`));
+		await expect(page.getByText('e2e-offline-host', { exact: true }).first()).toBeVisible();
+		await expect(page.locator('pre[aria-readonly="true"]')).toContainText('agent_name: e2e-offline-host');
+
+		// Config page echoes agent_id; switching back to Local Server keeps paths and clears agent_id.
+		await page.getByRole('link', { name: 'Config', exact: true }).click();
+		await expect(page.locator('#source-host')).toContainText('e2e-offline-host');
+		await page.locator('#source-host').click();
+		await page.locator('[data-slot="select-item"]').filter({ hasText: 'Local Server' }).click();
+		await expect(page.getByText(/Execution host changed\. Existing paths \(1\)/)).toBeVisible();
+		await expect(page.getByRole('button', { name: 'Remove /data', exact: true })).toBeVisible();
+
+		// Clean up created source.
+		const { status: deleteStatus } = await apiRequest<void>(
+			server,
+			'DELETE',
+			`/api/v1/sources/${created.id}`
+		);
+		expect(deleteStatus).toBe(204);
+	});
+
+	test('browses online remote Agent tree and surfaces agent_timeout error with retry', async ({
+		page,
+		serverDefaultSourceDir
+	}) => {
+		const server = serverDefaultSourceDir;
+		await login(page, server);
+
+		let remoteCalls = 0;
+		await page.route('**/api/v1/agents', async (route) => {
+			if (route.request().method() !== 'GET') {
+				await route.continue();
+				return;
+			}
+			await route.fulfill({
+				status: 200,
+				contentType: 'application/json',
+				body: JSON.stringify({
+					agents: [
+						{
+							id: 'ag-mock-online',
+							name: 'pve-online',
+							hostname: 'pve-online',
+							os: 'linux',
+							arch: 'amd64',
+							version: '0.1.2',
+							token_prefix: 'drey_ag_mock',
+							masked: 'drey_ag_••••mock',
+							online: true,
+							granted_repo_count: 1,
+							created_at: '2026-12-25T00:00:00Z',
+							last_seen_at: '2026-12-25T00:00:00Z'
+						}
+					]
+				})
+			});
+		});
+
+		await page.route('**/api/v1/agents/ag-mock-online/fs/tree**', async (route) => {
+			remoteCalls += 1;
+			const url = new URL(route.request().url());
+			const reqPath = url.searchParams.get('path') || '/';
+			if (reqPath === '/slow') {
+				await route.fulfill({
+					status: 504,
+					contentType: 'application/problem+json',
+					body: JSON.stringify({
+						status: 504,
+						title: 'agent_timeout',
+						detail: 'directory listing timed out'
+					})
+				});
+				return;
+			}
+			if (reqPath === '/srv') {
+				await route.fulfill({
+					status: 200,
+					contentType: 'application/json',
+					body: JSON.stringify({
+						path: '/srv',
+						entries: [
+							{ name: 'remote.txt', path: '/srv/remote.txt', is_dir: false, has_children: false, size: 128 }
+						],
+						truncated: false
+					})
+				});
+				return;
+			}
+			await route.fulfill({
+				status: 200,
+				contentType: 'application/json',
+				body: JSON.stringify({
+					path: '/',
+					entries: [
+						{ name: 'srv', path: '/srv', is_dir: true, has_children: true },
+						{ name: 'slow', path: '/slow', is_dir: true, has_children: true }
+					],
+					truncated: false
+				})
+			});
+		});
+
+		await page.goto(`${server.baseURL}/sources/new`);
+		const hostTrigger = page.locator('#source-host');
+		await hostTrigger.click();
+		await page.locator('[data-slot="select-item"]').filter({ hasText: 'pve-online' }).click();
+
+		await expect(page.getByTestId('source-tree-current-path')).toHaveText('/');
+		const srvRow = page.locator('[data-tree-row="/srv"]');
+		await expect(srvRow).toBeVisible();
+		await srvRow.getByRole('button', { name: 'Expand', exact: true }).click();
+		await expect(page.locator('[data-tree-row="/srv/remote.txt"]')).toBeVisible();
+
+		// Expanding a timed-out remote directory displays localized error + retry button.
+		await page.locator('[data-tree-row="/slow"]').getByRole('button', { name: 'Expand', exact: true }).click();
+		await expect(
+			page.getByText('Timed out waiting for the remote Agent to list this directory.')
+		).toBeVisible();
+		await expect(page.getByRole('button', { name: 'Retry', exact: true })).toBeVisible();
+		expect(remoteCalls).toBeGreaterThanOrEqual(3);
+	});
+});

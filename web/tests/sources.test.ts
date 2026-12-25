@@ -22,8 +22,11 @@ import {
 	type FileTreeEntry
 } from '../src/lib/components/file-tree';
 import {
+	LOCAL_HOST_VALUE,
 	SOURCE_DELETE_CONFLICT_MESSAGE,
 	addPresetExclude,
+	agentHostAvailability,
+	agentIdToHostValue,
 	buildSourcePayload,
 	canLocatePath,
 	canonicalTreePath as flowCanonicalTreePath,
@@ -35,15 +38,21 @@ import {
 	emptySourceDraft,
 	emptySourceForm,
 	excludesToText,
+	hostValueToAgentId,
+	isBrowseRootForbiddenError,
 	isConflictError,
 	isPathMissing,
+	isSourceDraftDirty,
 	loadSources,
+	normalizeDefaultSourceDir,
 	normalizeSourcePaths,
 	parseConflictBackupNames,
+	resolveAgentName,
 	resolveConflictBackupRefs,
 	parseExcludeLines,
 	parseSourceList,
 	previewToggleAction,
+	selectableAgentsForSource,
 	selectedSource,
 	sortSources,
 	sourceDraftToPayload,
@@ -53,9 +62,11 @@ import {
 	sourceToCanonicalYaml,
 	sourceToDraft,
 	sourceToForm,
+	sourceTreeErrorKind,
 	loadTreeAncestorsWithinRoot,
 	treeAncestorPaths,
 	treeAncestorPathsWithinRoot,
+	treeNavigationState,
 	treeParentPath,
 	treeSelectionOptions,
 	validateSourceDraft,
@@ -125,6 +136,22 @@ function createFakeApi(sources: Source[] = [source()]): SourcesApi {
 				truncated: false
 			})
 		),
+		browseAgentTree: vi.fn(
+			async (_agentId: string, path?: string, includeFiles?: boolean): Promise<FsTreeResponse> => ({
+				path: path ?? '/',
+				entries: [
+					{
+						name: includeFiles ? 'remote.txt' : 'data',
+						path: `${path ?? '/'}${includeFiles ? 'remote.txt' : 'data'}`,
+						is_dir: !includeFiles,
+						has_children: false,
+						...(includeFiles ? { size: 512 } : {})
+					}
+				],
+				truncated: false
+			})
+		),
+		getDefaultSourceDir: vi.fn(async () => '/'),
 		listBackups: vi.fn(async (): Promise<SourceBackupRef[]> => [
 			{ id: 'bk-1', name: 'home-documents', source_id: 'source-1', status: 'success' }
 		])
@@ -998,5 +1025,150 @@ describe('Mock Sources client', () => {
 		await expect(api.deleteSource('src-scratch')).resolves.toBeUndefined();
 		const backups = await api.listBackups();
 		expect(backups.some((backup) => backup.source_id === 'src-core')).toBe(true);
+	});
+
+	it('persists agent_id and serves remote tree and default source dir in mock client', async () => {
+		const api = createMockSourcesApi();
+		expect(await api.getDefaultSourceDir()).toBe('/');
+		const created = await api.createSource({
+			name: 'remote-src',
+			paths: ['/nonexistent-on-server/data'],
+			excludes: [],
+			agent_id: 'ag-1'
+		});
+		expect(created.agent_id).toBe('ag-1');
+		expect(created.missing_paths).toBeUndefined();
+
+		const remoteTree = await api.browseAgentTree('ag-1', '/srv/data', true);
+		expect(remoteTree.path).toBe('/srv/data');
+		expect(remoteTree.entries.length).toBeGreaterThan(0);
+
+		const cleared = await api.updateSource(created.id, { agent_id: '' });
+		expect(cleared.agent_id).toBeUndefined();
+	});
+});
+
+describe('execution host selector, remote tree errors and navigation (#240)', () => {
+	const agents = [
+		{ id: 'ag-revoked', name: 'old-box', online: false, revoked_at: '2026-12-01T00:00:00Z' },
+		{ id: 'ag-offline', name: 'pve-vm2', online: false, last_seen_at: '2026-12-20T00:00:00Z' },
+		{ id: 'ag-online', name: 'pve-vm1', online: true, last_seen_at: '2026-12-25T00:00:00Z' }
+	];
+
+	it('maps host sentinel values and excludes revoked agents from dropdown options', () => {
+		expect(LOCAL_HOST_VALUE).toBe('__local__');
+		expect(hostValueToAgentId(LOCAL_HOST_VALUE)).toBe('');
+		expect(hostValueToAgentId('')).toBe('');
+		expect(hostValueToAgentId(' ag-online ')).toBe('ag-online');
+		expect(agentIdToHostValue('')).toBe(LOCAL_HOST_VALUE);
+		expect(agentIdToHostValue(undefined)).toBe(LOCAL_HOST_VALUE);
+		expect(agentIdToHostValue('ag-online')).toBe('ag-online');
+
+		expect(selectableAgentsForSource(agents).map((agent) => agent.id)).toEqual([
+			'ag-online',
+			'ag-offline'
+		]);
+		expect(agentHostAvailability('', agents)).toBe('local');
+		expect(agentHostAvailability('ag-online', agents)).toBe('online');
+		expect(agentHostAvailability('ag-offline', agents)).toBe('offline');
+		expect(agentHostAvailability('ag-revoked', agents)).toBe('revoked');
+		expect(agentHostAvailability('ag-missing', agents)).toBe('unknown');
+		expect(resolveAgentName('ag-online', agents)).toBe('pve-vm1');
+		expect(resolveAgentName('', agents)).toBe('');
+		expect(resolveAgentName('ag-missing', agents)).toBe('');
+	});
+
+	it('tracks agent_id in draft, dirty checks, payload and YAML preview', () => {
+		const remote = source({ agent_id: 'ag-online', paths: ['/data'] });
+		const draft = sourceToDraft(remote);
+		expect(draft.agent_id).toBe('ag-online');
+		expect(sourceDraftToPayload(draft)).toMatchObject({ agent_id: 'ag-online' });
+		expect(isSourceDraftDirty(draft, cloneSourceDraft(draft))).toBe(false);
+		expect(isSourceDraftDirty({ ...draft, agent_id: '' }, draft)).toBe(true);
+
+		const localYaml = sourceToCanonicalYaml({ name: 'local-src', paths: ['/srv/data'], excludes: [] });
+		expect(localYaml).not.toContain('agent_name:');
+		const remoteYaml = sourceToCanonicalYaml(
+			{ name: 'remote-src', paths: ['/data'], excludes: [] },
+			'pve-vm1'
+		);
+		expect(remoteYaml).toContain('  - name: remote-src\n    agent_name: pve-vm1\n');
+	});
+
+	it('classifies remote tree and browse-root 403 errors cleanly', () => {
+		expect(sourceTreeErrorKind(new SourceApiError('agent is offline', 503, 'agent_offline'))).toBe(
+			'agent_offline'
+		);
+		expect(sourceTreeErrorKind(new SourceApiError('agent is revoked', 409, 'agent_revoked'))).toBe(
+			'agent_revoked'
+		);
+		expect(sourceTreeErrorKind(new SourceApiError('timed out', 504, 'agent_timeout'))).toBe(
+			'agent_timeout'
+		);
+		expect(sourceTreeErrorKind(new SourceApiError('boom', 502, 'agent_error'))).toBe('agent_error');
+		expect(sourceTreeErrorKind(new SourceApiError('outside roots', 403))).toBe('forbidden');
+		expect(sourceTreeErrorKind(new SourceApiError('missing', 404))).toBe('not_found');
+		expect(sourceTreeErrorKind(new Error('network down'))).toBe('generic');
+		expect(isBrowseRootForbiddenError(new SourceApiError('forbidden', 403))).toBe(true);
+		expect(isBrowseRootForbiddenError(new SourceApiError('not found', 404))).toBe(false);
+	});
+
+	it('computes default source dir and parent/root navigation states', () => {
+		expect(normalizeDefaultSourceDir(undefined)).toBe('/');
+		expect(normalizeDefaultSourceDir('  ')).toBe('/');
+		expect(normalizeDefaultSourceDir('/sources/')).toBe('/sources');
+
+		expect(treeNavigationState('/')).toEqual({
+			canonical: '/',
+			parentPath: null,
+			canGoUp: false,
+			canGoRoot: false
+		});
+		expect(treeNavigationState('/sources')).toEqual({
+			canonical: '/sources',
+			parentPath: '/',
+			canGoUp: true,
+			canGoRoot: true
+		});
+		expect(treeNavigationState('/srv/data', { parentForbidden: true })).toEqual({
+			canonical: '/srv/data',
+			parentPath: '/srv',
+			canGoUp: false,
+			canGoRoot: true
+		});
+		expect(treeNavigationState('/srv/data', { rootForbidden: true })).toEqual({
+			canonical: '/srv/data',
+			parentPath: '/srv',
+			canGoUp: true,
+			canGoRoot: false
+		});
+		expect(treeNavigationState('/srv/data', { loading: true })).toEqual({
+			canonical: '/srv/data',
+			parentPath: '/srv',
+			canGoUp: false,
+			canGoRoot: false
+		});
+	});
+
+	it('wires Host selector, remote tree, navigation and localized errors in SourceEditor and detail page', () => {
+		expect(sourceEditorSource).toContain('sources.config.field.host');
+		expect(sourceEditorSource).toContain('sources.config.field.hostLocal');
+		expect(sourceEditorSource).toContain('selectableAgentsForSource');
+		expect(sourceEditorSource).toContain('browseAgentTree');
+		expect(sourceEditorSource).toContain('getDefaultSourceDir');
+		expect(sourceEditorSource).toContain('goParentDir');
+		expect(sourceEditorSource).toContain('goRootDir');
+		expect(sourceEditorSource).toContain('sources.config.host.offlineBanner');
+		expect(sourceEditorSource).toContain('sources.config.host.revokedBanner');
+		expect(sourceEditorSource).toContain('sources.config.host.switchedKeepPaths');
+		expect(sourceEditorSource).toContain('sources.config.tree.browseRootBoundary');
+		expect(sourceEditorSource).toContain('sources.config.tree.errorAgentOffline');
+		expect(sourceEditorSource).toContain('sources.config.tree.errorAgentRevoked');
+		expect(sourceEditorSource).toContain('sources.config.tree.errorAgentTimeout');
+		expect(sourceEditorSource).toContain('agent_id: agentId');
+		expect(sourceEditorSource).toContain('source-tree-current-path');
+		expect(sourceDetailSource).toContain('browseAgentTree');
+		expect(sourceDetailSource).toContain('sourceTreeErrorKind');
+		expect(sourceDetailSource).toContain('sources.badge.localHost');
 	});
 });

@@ -17,13 +17,18 @@
 	import { Skeleton } from '$lib/components/ui/skeleton';
 	import ManagedByBadge from '$lib/components/ManagedByBadge.svelte';
 	import { copyTextToClipboard } from '$lib/components/clipboard';
+	import { createAgentsApi } from '$lib/agents/client';
+	import type { Agent } from '$lib/agents/flow';
 	import { i18n } from '$lib/i18n/index.svelte';
 	import { createSourcesApi } from '$lib/sources/client';
 	import {
+		agentHostAvailability,
 		describeError,
 		isPathMissing,
 		previewToggleAction,
+		resolveAgentName,
 		sourceToCanonicalYaml,
+		sourceTreeErrorKind,
 		type FsTreeEntry,
 		type Source,
 		type SourceBackupRef
@@ -35,6 +40,7 @@
 	import SourceTree from '../SourceTree.svelte';
 
 	const api = createSourcesApi();
+	const agentsApi = createAgentsApi();
 	const sourceId = $derived(page.params.id ?? '');
 
 	let loading = $state(true);
@@ -42,6 +48,7 @@
 	let error = $state<string | null>(null);
 	let source = $state<Source | null>(null);
 	let backups = $state<SourceBackupRef[]>([]);
+	let agents = $state<Agent[]>([]);
 
 	let previewRoots = $state<FileTreeEntry[]>([]);
 	let childrenByPath = $state<Record<string, FileTreeEntry[]>>({});
@@ -54,11 +61,16 @@
 	let deleteError = $state<string | null>(null);
 
 	const gitops = $derived(source ? isGitManaged(source.managed_by) : false);
+	const boundAgentId = $derived((source?.agent_id ?? '').trim());
+	const boundAgentName = $derived(resolveAgentName(boundAgentId, agents));
+	const boundHostAvailability = $derived(agentHostAvailability(boundAgentId, agents));
 	const usedBy = $derived.by(() => {
 		const current = source;
 		return current ? backups.filter((backup) => backup.source_id === current.id) : [];
 	});
-	const yamlText = $derived(source ? sourceToCanonicalYaml(source) : '');
+	const yamlText = $derived(
+		source ? sourceToCanonicalYaml(source, boundAgentName || undefined) : ''
+	);
 	const yamlLines = $derived(yamlText.replace(/\n$/, '').split('\n'));
 	const missingPaths = $derived(source?.missing_paths ?? []);
 
@@ -86,13 +98,15 @@
 		notFound = false;
 		error = null;
 		try {
-			const [loadedSource, backupList] = await Promise.all([
+			const [loadedSource, backupList, agentList] = await Promise.all([
 				api.getSource(currentId),
-				api.listBackups()
+				api.listBackups(),
+				agentsApi.listAgents().catch(() => [] as Agent[])
 			]);
 			if (seq !== loadSeq || currentId !== sourceId) return;
 			source = loadedSource;
 			backups = backupList;
+			agents = agentList;
 			preparePreview(loadedSource);
 		} catch (caught) {
 			if (seq !== loadSeq || currentId !== sourceId) return;
@@ -137,6 +151,17 @@
 		};
 	}
 
+	function formatTreeError(caught: unknown): string {
+		const kind = sourceTreeErrorKind(caught);
+		if (kind === 'agent_offline') return i18n.t('sources.config.tree.errorAgentOffline');
+		if (kind === 'agent_revoked') return i18n.t('sources.config.tree.errorAgentRevoked');
+		if (kind === 'agent_timeout') return i18n.t('sources.config.tree.errorAgentTimeout');
+		if (kind === 'agent_error') return i18n.t('sources.config.tree.errorAgentGeneric');
+		if (kind === 'forbidden') return i18n.t('sources.config.tree.browseRootBoundary');
+		if (kind === 'not_found') return i18n.t('sources.config.tree.errorNotFound');
+		return describeError(caught);
+	}
+
 	async function togglePreview(entry: FileTreeEntry): Promise<void> {
 		const seq = ++previewSeq;
 		const path = canonicalTreePath(entry.path || entry.name);
@@ -157,7 +182,10 @@
 		treeLoadingPath = path;
 		treeError = null;
 		try {
-			const tree = await api.browseTree(path, true);
+			const agentId = (source?.agent_id ?? '').trim();
+			const tree = agentId
+				? await api.browseAgentTree(agentId, path, true)
+				: await api.browseTree(path, true);
 			if (seq !== previewSeq) return;
 			childrenByPath = {
 				...childrenByPath,
@@ -165,7 +193,7 @@
 			};
 			expandedPaths = new Set([...expandedPaths, path]);
 		} catch (caught) {
-			if (seq === previewSeq) treeError = describeError(caught);
+			if (seq === previewSeq) treeError = formatTreeError(caught);
 		} finally {
 			if (seq === previewSeq && treeLoadingPath === path) treeLoadingPath = null;
 		}
@@ -258,6 +286,21 @@
 						<Badge variant="secondary" title={gitManagedTitle(source.managed_by)}>
 							<LockIcon class="size-3" aria-hidden="true" />
 							{i18n.t('sources.badge.yaml')}
+						</Badge>
+					{/if}
+					{#if boundAgentId}
+						<Badge variant="outline" class="gap-1.5 font-mono text-[11px]">
+							<span
+								class={boundHostAvailability === 'online'
+									? 'size-1.5 rounded-full bg-emerald-500'
+									: 'size-1.5 rounded-full bg-zinc-400'}
+								aria-hidden="true"
+							></span>
+							{boundAgentName || boundAgentId}
+						</Badge>
+					{:else}
+						<Badge variant="outline" class="text-[11px]">
+							{i18n.t('sources.badge.localHost')}
 						</Badge>
 					{/if}
 					<ManagedByBadge managedBy={source.managed_by} />
