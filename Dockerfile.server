@@ -78,9 +78,8 @@ RUN set -eu; \
     curl -fsSL -o "$tmp/age.tar.gz" \
       "https://github.com/FiloSottile/age/releases/download/v${AGE_VERSION}/age-v${AGE_VERSION}-linux-${arch}.tar.gz"; \
     verify_sha256 "$tmp/age.tar.gz" "$age_sha"; \
-    tar -xzf "$tmp/age.tar.gz" -C "$tmp" age/age age/age-keygen; \
+    tar -xzf "$tmp/age.tar.gz" -C "$tmp" age/age; \
     install -m 0755 "$tmp/age/age" /usr/local/bin/age; \
-    install -m 0755 "$tmp/age/age-keygen" /usr/local/bin/age-keygen; \
     apk del .fetch-deps; \
     rm -rf "$tmp"
 

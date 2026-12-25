@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -47,6 +48,10 @@ func TestDecryptDebugExecLogsAreSanitized(t *testing.T) {
 			t.Fatalf("sops DEBUG exec logs leaked %q:\n%s", secret, all)
 		}
 	}
+	wantCWD, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("os.Getwd() error = %v", err)
+	}
 	var sawStart, sawDone bool
 	for _, line := range strings.Split(strings.TrimSpace(all), "\n") {
 		var entry map[string]any
@@ -63,8 +68,8 @@ func TestDecryptDebugExecLogsAreSanitized(t *testing.T) {
 			if len(args) != 3 || args[0] != "-d" || args[1] != "--" || args[2] != filePath {
 				t.Fatalf("exec.start args = %v, want [-d -- %s]", entry["args"], filePath)
 			}
-			if _, hasDir := entry["dir"]; hasDir {
-				t.Fatalf("exec.start unexpectedly included empty dir: %v", entry)
+			if entry["dir"] != wantCWD {
+				t.Fatalf("exec.start dir = %v, want %q", entry["dir"], wantCWD)
 			}
 		case "exec.done":
 			sawDone = true

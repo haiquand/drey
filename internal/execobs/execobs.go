@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"os"
 	"os/exec"
 	"strings"
 	"time"
@@ -119,7 +120,12 @@ func Begin(ctx context.Context, logger *slog.Logger, bin string, args []string, 
 		"bin", trace.bin,
 		"args", SanitizeArgs(args),
 	}
-	if dir = strings.TrimSpace(dir); dir != "" {
+	if dir = strings.TrimSpace(dir); dir == "" {
+		if cwd, err := os.Getwd(); err == nil {
+			dir = strings.TrimSpace(cwd)
+		}
+	}
+	if dir != "" {
 		attrs = append(attrs, "dir", SanitizeText(dir))
 	}
 	logger.Log(ctx, slog.LevelDebug, "exec.start", attrs...)

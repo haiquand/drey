@@ -53,6 +53,10 @@ func TestRunnerDebugExecLogsAreSanitized(t *testing.T) {
 			t.Fatalf("DEBUG exec logs leaked %q:\n%s", secret, all)
 		}
 	}
+	wantCWD, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("os.Getwd() error = %v", err)
+	}
 	lines := strings.Split(strings.TrimSpace(all), "\n")
 	var sawStart, sawDone bool
 	for _, line := range lines {
@@ -65,6 +69,9 @@ func TestRunnerDebugExecLogsAreSanitized(t *testing.T) {
 			sawStart = true
 			if entry["bin"] != os.Args[0] {
 				t.Fatalf("exec.start bin = %v, want %s", entry["bin"], os.Args[0])
+			}
+			if entry["dir"] != wantCWD {
+				t.Fatalf("exec.start dir = %v, want %q", entry["dir"], wantCWD)
 			}
 			args, ok := entry["args"].([]any)
 			if !ok || len(args) == 0 {
