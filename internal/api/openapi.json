@@ -168,7 +168,7 @@
             "type": "string"
           },
           "missing_paths": {
-            "description": "Best-effort local existence check (os.Stat) for source paths; remote Agent paths may legitimately not exist on the server host, so treat this as an advisory hint only.",
+            "description": "Always omitted for remote Agent sources because paths live on the Agent host rather than the server.",
             "items": {
               "type": "string"
             },
@@ -1460,6 +1460,9 @@
             ],
             "format": "uri",
             "readOnly": true,
+            "type": "string"
+          },
+          "agent_id": {
             "type": "string"
           },
           "excludes": {
@@ -3674,6 +3677,9 @@
             "readOnly": true,
             "type": "string"
           },
+          "agent_id": {
+            "type": "string"
+          },
           "created_at": {
             "format": "date-time",
             "type": "string"
@@ -4663,6 +4669,9 @@
             "readOnly": true,
             "type": "string"
           },
+          "agent_id": {
+            "type": "string"
+          },
           "excludes": {
             "items": {
               "type": "string"
@@ -5291,6 +5300,70 @@
         "summary": "Get one agent",
         "tags": [
           "agents"
+        ]
+      }
+    },
+    "/api/v1/agents/{agentID}/fs/tree": {
+      "get": {
+        "operationId": "browseAgentFilesystemTree",
+        "parameters": [
+          {
+            "description": "Agent id",
+            "in": "path",
+            "name": "agentID",
+            "required": true,
+            "schema": {
+              "description": "Agent id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Absolute directory path on the remote agent (defaults to /)",
+            "explode": false,
+            "in": "query",
+            "name": "path",
+            "schema": {
+              "description": "Absolute directory path on the remote agent (defaults to /)",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Include regular files in the listing",
+            "explode": false,
+            "in": "query",
+            "name": "include_files",
+            "schema": {
+              "description": "Include regular files in the listing",
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FsTreeResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Browse remote agent directories (read-only, admin only)",
+        "tags": [
+          "agents",
+          "filesystem"
         ]
       }
     },

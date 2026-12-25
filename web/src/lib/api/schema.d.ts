@@ -60,6 +60,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/agents/{agentID}/fs/tree": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Browse remote agent directories (read-only, admin only) */
+        get: operations["browseAgentFilesystemTree"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/agents/{agentID}/grants": {
         parameters: {
             query?: never;
@@ -1431,7 +1448,7 @@ export interface components {
         };
         AgentBoundSourceResponse: {
             id: string;
-            /** @description Best-effort local existence check (os.Stat) for source paths; remote Agent paths may legitimately not exist on the server host, so treat this as an advisory hint only. */
+            /** @description Always omitted for remote Agent sources because paths live on the Agent host rather than the server. */
             missing_paths?: string[] | null;
             name: string;
             /** Format: int64 */
@@ -1903,6 +1920,7 @@ export interface components {
              * @example https://example.com/CreateSourceRequest.json
              */
             readonly $schema?: string;
+            agent_id?: string;
             excludes?: string[] | null;
             managed_by?: string;
             name?: string;
@@ -2699,6 +2717,7 @@ export interface components {
              * @example https://example.com/SourceResponse.json
              */
             readonly $schema?: string;
+            agent_id?: string;
             /** Format: date-time */
             created_at: string;
             excludes: string[] | null;
@@ -3054,6 +3073,7 @@ export interface components {
              * @example https://example.com/UpdateSourceRequest.json
              */
             readonly $schema?: string;
+            agent_id?: string;
             excludes?: string[];
             managed_by?: string;
             name?: string;
@@ -3340,6 +3360,43 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    browseAgentFilesystemTree: {
+        parameters: {
+            query?: {
+                /** @description Absolute directory path on the remote agent (defaults to /) */
+                path?: string;
+                /** @description Include regular files in the listing */
+                include_files?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description Agent id */
+                agentID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FsTreeResponse"];
+                };
             };
             /** @description Error */
             default: {

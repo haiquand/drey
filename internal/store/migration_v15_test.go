@@ -98,8 +98,8 @@ func TestMigrationV15BackfillsSourceNameAndIsIdempotent(t *testing.T) {
 	if version, err := s.SchemaVersion(ctx); err != nil || version != len(migrations) {
 		t.Fatalf("SchemaVersion() = %d, %v, want %d", version, err, len(migrations))
 	}
-	if len(migrations) != 15 {
-		t.Fatalf("len(migrations) = %d, want 15", len(migrations))
+	if len(migrations) != 16 {
+		t.Fatalf("len(migrations) = %d, want 16", len(migrations))
 	}
 	if !tableHasColumn(t, s, "runs", "source_name") {
 		t.Fatal("runs.source_name column missing after v15")

@@ -261,11 +261,17 @@ func (s *Server) validateBundleForPlanApply(ctx context.Context, bundle *declara
 		if err != nil {
 			return huma.Error400BadRequest("source " + spec.Name + ": " + err.Error())
 		}
-		if err := s.validateSourcePathsAgainstDreyState(ctx, paths); err != nil {
-			return huma.Error400BadRequest("source " + spec.Name + ": " + err.Error())
+		isRemote := false
+		if existing, getErr := s.store.GetSourceByName(ctx, spec.Name); getErr == nil && strings.TrimSpace(existing.AgentID) != "" {
+			isRemote = true
 		}
-		if err := validateSourceContainment(paths, bundleLocalRepos); err != nil {
-			return huma.Error400BadRequest("source " + spec.Name + ": " + err.Error())
+		if !isRemote {
+			if err := s.validateSourcePathsAgainstDreyState(ctx, paths); err != nil {
+				return huma.Error400BadRequest("source " + spec.Name + ": " + err.Error())
+			}
+			if err := validateSourceContainment(paths, bundleLocalRepos); err != nil {
+				return huma.Error400BadRequest("source " + spec.Name + ": " + err.Error())
+			}
 		}
 		if _, err := validateBackupExcludes(spec.Excludes); err != nil {
 			return huma.Error400BadRequest("source " + spec.Name + ": " + err.Error())
@@ -307,7 +313,13 @@ func (s *Server) validateBundleForPlanApply(ctx context.Context, bundle *declara
 		if name := strings.TrimSpace(spec.SourceName); name != "" {
 			if paths, ok := sourcePathsByName[name]; ok {
 				backupPaths = paths
+				if existingSource, err := s.store.GetSourceByName(ctx, name); err == nil && strings.TrimSpace(existingSource.AgentID) != "" {
+					remote = true
+				}
 			} else if source, err := s.store.GetSourceByName(ctx, name); err == nil {
+				if strings.TrimSpace(source.AgentID) != "" {
+					remote = true
+				}
 				backupPaths = source.Paths
 			} else if !errors.Is(err, store.ErrNotFound) {
 				return apiError(err)
@@ -318,6 +330,9 @@ func (s *Server) validateBundleForPlanApply(ctx context.Context, bundle *declara
 				return huma.Error400BadRequest("backup " + spec.Name + ": " + err.Error())
 			}
 			backupPaths = paths
+		}
+		if remote {
+			continue
 		}
 		protected := protectedDreyPaths(nil, s.dataDir, s.repoDir)
 		protected = append(protected, bundleLocalRepos...)
@@ -543,9 +558,6 @@ func (s *Server) applyDeclarativeYAML(ctx context.Context, in *applyYAMLInput) (
 		if err != nil {
 			return nil, huma.Error400BadRequest("source " + spec.Name + ": " + err.Error())
 		}
-		if err := s.validateSourcePathsAgainstDreyState(ctx, paths); err != nil {
-			return nil, huma.Error400BadRequest("source " + spec.Name + ": " + err.Error())
-		}
 		excludes, err := validateBackupExcludes(spec.Excludes)
 		if err != nil {
 			return nil, huma.Error400BadRequest("source " + spec.Name + ": " + err.Error())
@@ -555,11 +567,19 @@ func (s *Server) applyDeclarativeYAML(ctx context.Context, in *applyYAMLInput) (
 			return nil, apiError(err)
 		}
 		if errors.Is(err, store.ErrNotFound) {
+			if err := s.validateSourcePathsAgainstDreyState(ctx, paths); err != nil {
+				return nil, huma.Error400BadRequest("source " + spec.Name + ": " + err.Error())
+			}
 			if _, err := s.store.CreateSource(ctx, store.CreateSourceParams{Name: spec.Name, Paths: paths, Excludes: excludes}); err != nil {
 				return nil, apiError(err)
 			}
 			record(string(declarative.EntitySources), spec.Name, false)
 			continue
+		}
+		if strings.TrimSpace(existing.AgentID) == "" {
+			if err := s.validateSourcePathsAgainstDreyState(ctx, paths); err != nil {
+				return nil, huma.Error400BadRequest("source " + spec.Name + ": " + err.Error())
+			}
 		}
 		name := spec.Name
 		if _, err := s.store.UpdateSource(ctx, existing.ID, store.UpdateSourceParams{Name: &name, Paths: &paths, Excludes: &excludes}); err != nil {

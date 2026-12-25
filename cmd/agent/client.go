@@ -224,7 +224,7 @@ func (c *agentClient) connectAndServe(ctx context.Context) (connected bool, heal
 		OS:           runtime.GOOS,
 		Arch:         runtime.GOARCH,
 		Version:      version,
-		Capabilities: []string{"restic.backup"},
+		Capabilities: []string{"restic.backup", "fs.list_dir"},
 	})
 	if err != nil {
 		return false, 0, false, errors.New("failed to encode hello frame")

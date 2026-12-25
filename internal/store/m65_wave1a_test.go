@@ -285,6 +285,7 @@ func TestAgentBoundResourcesAndTransactionalDelete(t *testing.T) {
 	}
 	source, err := s.CreateSource(ctx, CreateSourceParams{
 		Name: "bound-source", Paths: []string{"/data/a", "/data/b", "/data/c"},
+		AgentID: agent.ID,
 	})
 	if err != nil {
 		t.Fatal(err)

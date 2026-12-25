@@ -237,10 +237,36 @@ func (s *session) readLoop() error {
 				continue
 			}
 			s.cancelRun(payload.RunID, payload.Reason)
+		case agentproto.FrameListDirRequest:
+			payload, err := agentproto.DecodePayload[agentproto.ListDirRequestPayload](frame)
+			if err != nil {
+				s.client.logger.Warn("ignoring invalid fs.list_dir frame",
+					"error", redactSecrets(err.Error(), s.client.cfg.Token))
+				continue
+			}
+			go s.handleListDir(payload)
 		default:
 			// Ignore duplicate or unexpected server frames without tearing down
 			// an otherwise healthy control connection.
 		}
+	}
+}
+
+func (s *session) handleListDir(req agentproto.ListDirRequestPayload) {
+	ctx, cancel := context.WithTimeout(s.ctx, defaultListDirTimeout)
+	defer cancel()
+	resp := listDir(ctx, req)
+	if s.ctx.Err() != nil {
+		return
+	}
+	frame, err := agentproto.NewFrame(agentproto.FrameListDirResponse, resp)
+	if err != nil {
+		s.client.logger.Warn("failed to encode fs.list_dir.result frame", "req_id", req.ReqID)
+		return
+	}
+	if err := s.writeFrame(frame); err != nil && s.ctx.Err() == nil {
+		s.client.logger.Warn("failed to send fs.list_dir.result frame", "req_id", req.ReqID,
+			"error", redactSecrets(err.Error(), s.client.cfg.Token))
 	}
 }
 
