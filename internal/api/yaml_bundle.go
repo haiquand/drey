@@ -614,6 +614,9 @@ func (s *Server) applyDeclarativeYAML(ctx context.Context, in *applyYAMLInput) (
 	if err != nil {
 		return nil, err
 	}
+	if s.gitopsOnly && (len(bundle.Repositories) > 0 || len(bundle.Sources) > 0 || len(bundle.Backups) > 0 || len(bundle.Jobs) > 0) {
+		return nil, gitopsOnlyError("declarative resources")
+	}
 	if err := s.validateBundleForPlanApply(ctx, bundle); err != nil {
 		return nil, err
 	}

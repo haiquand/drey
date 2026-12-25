@@ -69,24 +69,17 @@ func TestM3WiringManualJobRunCompletes(t *testing.T) {
 		return resp
 	}
 
-	resp := postJSON("/api/v1/jobs", map[string]any{
-		"name": "server-wiring", "mode": "graph",
-		"definition": map[string]any{"steps": []any{
+	created, err := st.CreateJob(ctx, store.CreateJobParams{
+		Name: "server-wiring", Mode: store.JobModeGraph,
+		Definition: map[string]any{"steps": []any{
 			map[string]any{"id": "plan", "action": "plan"},
 		}},
 	})
-	if resp.StatusCode != http.StatusCreated {
-		body, _ := httputil.DumpResponse(resp, true)
-		resp.Body.Close()
-		t.Fatalf("create job status = %d: %s", resp.StatusCode, body)
+	if err != nil {
+		t.Fatalf("CreateJob() error = %v", err)
 	}
-	var created struct {
-		ID string `json:"id"`
-	}
-	_ = json.NewDecoder(resp.Body).Decode(&created)
-	resp.Body.Close()
 
-	resp = postJSON("/api/v1/jobs/"+created.ID+"/run", nil)
+	resp := postJSON("/api/v1/jobs/"+created.ID+"/run", nil)
 	if resp.StatusCode != http.StatusAccepted {
 		body, _ := httputil.DumpResponse(resp, true)
 		resp.Body.Close()

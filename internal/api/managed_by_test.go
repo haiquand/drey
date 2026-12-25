@@ -49,17 +49,6 @@ func TestUICreateRejectsGitManagedBySpoofing(t *testing.T) {
 				"config": map[string]any{"url": "https://example.com/hook"}, "managed_by": "git:prod",
 			},
 		},
-		{
-			name: "job",
-			path: "/api/v1/jobs",
-			payload: map[string]any{
-				"name": "spoof-job", "mode": "graph",
-				"definition": map[string]any{"steps": []any{
-					map[string]any{"id": "plan", "action": "plan"},
-				}},
-				"managed_by": "git:prod",
-			},
-		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -138,7 +127,6 @@ func TestUIUpdateRejectsGitManagedBySpoofing(t *testing.T) {
 		{"source", http.MethodPut, "/api/v1/sources/" + source.ID},
 		{"backup", http.MethodPatch, "/api/v1/backups/" + backup.ID},
 		{"hook", http.MethodPut, "/api/v1/hooks/" + hook.ID},
-		{"job", http.MethodPut, "/api/v1/jobs/" + proc.ID},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

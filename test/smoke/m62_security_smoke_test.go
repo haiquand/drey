@@ -223,7 +223,7 @@ steps:
     with:
       backup_name: env-resolved-backup
 `, i, rawSecret)
-		res := server.api(t, http.MethodPost, "/api/v1/jobs/import-yaml", map[string]any{"yaml": jobDoc})
+		res := server.api(t, http.MethodPost, "/api/v1/yaml/apply", map[string]any{"yaml": jobDoc})
 		if res.Status < 400 {
 			t.Fatalf("job YAML with %s status = %d, want rejection: %s", rawSecret, res.Status, truncateBody(res.Body))
 		}

@@ -1336,46 +1336,6 @@
         ],
         "type": "object"
       },
-      "CreateJobRequest": {
-        "additionalProperties": false,
-        "properties": {
-          "$schema": {
-            "description": "A URL to the JSON Schema for this object.",
-            "examples": [
-              "https://example.com/CreateJobRequest.json"
-            ],
-            "format": "uri",
-            "readOnly": true,
-            "type": "string"
-          },
-          "definition": {
-            "additionalProperties": {},
-            "type": "object"
-          },
-          "hooks": {
-            "additionalProperties": {},
-            "type": "object"
-          },
-          "managed_by": {
-            "type": "string"
-          },
-          "mode": {
-            "type": "string"
-          },
-          "name": {
-            "type": "string"
-          },
-          "schedule": {
-            "$ref": "#/components/schemas/ScheduleRequest"
-          }
-        },
-        "required": [
-          "name",
-          "mode",
-          "definition"
-        ],
-        "type": "object"
-      },
       "CreateOwnerAPITokenRequest": {
         "additionalProperties": false,
         "properties": {
@@ -1755,28 +1715,6 @@
           },
           "yaml": {
             "description": "Bundle, single-entity or legacy single-Job YAML document",
-            "type": "string"
-          }
-        },
-        "required": [
-          "yaml"
-        ],
-        "type": "object"
-      },
-      "FormatJobYAMLRequest": {
-        "additionalProperties": false,
-        "properties": {
-          "$schema": {
-            "description": "A URL to the JSON Schema for this object.",
-            "examples": [
-              "https://example.com/FormatJobYAMLRequest.json"
-            ],
-            "format": "uri",
-            "readOnly": true,
-            "type": "string"
-          },
-          "yaml": {
-            "description": "Job YAML document (schema version 1)",
             "type": "string"
           }
         },
@@ -2265,28 +2203,6 @@
         "required": [
           "status_code",
           "duration_ms"
-        ],
-        "type": "object"
-      },
-      "ImportJobYAMLRequest": {
-        "additionalProperties": false,
-        "properties": {
-          "$schema": {
-            "description": "A URL to the JSON Schema for this object.",
-            "examples": [
-              "https://example.com/ImportJobYAMLRequest.json"
-            ],
-            "format": "uri",
-            "readOnly": true,
-            "type": "string"
-          },
-          "yaml": {
-            "description": "Job YAML document (schema version 1)",
-            "type": "string"
-          }
-        },
-        "required": [
-          "yaml"
         ],
         "type": "object"
       },
@@ -3879,6 +3795,9 @@
           "default_timezone": {
             "type": "string"
           },
+          "gitops_only": {
+            "type": "boolean"
+          },
           "next_scheduled_run": {
             "$ref": "#/components/schemas/NextScheduledRunResponse",
             "description": "Earliest upcoming backup schedule; omitted while backups_paused is true"
@@ -3948,6 +3867,7 @@
         "required": [
           "version",
           "allow_init_nonempty_dir",
+          "gitops_only",
           "default_timezone",
           "online_agents",
           "pending_sync_count",
@@ -4507,63 +4427,6 @@
             "type": "string"
           }
         },
-        "type": "object"
-      },
-      "UpdateJobRequest": {
-        "additionalProperties": false,
-        "properties": {
-          "$schema": {
-            "description": "A URL to the JSON Schema for this object.",
-            "examples": [
-              "https://example.com/UpdateJobRequest.json"
-            ],
-            "format": "uri",
-            "readOnly": true,
-            "type": "string"
-          },
-          "definition": {
-            "additionalProperties": {},
-            "type": "object"
-          },
-          "hooks": {
-            "additionalProperties": {},
-            "type": "object"
-          },
-          "managed_by": {
-            "type": "string"
-          },
-          "mode": {
-            "type": "string"
-          },
-          "name": {
-            "type": "string"
-          },
-          "schedule": {
-            "$ref": "#/components/schemas/ScheduleRequest"
-          }
-        },
-        "type": "object"
-      },
-      "UpdateJobYAMLRequest": {
-        "additionalProperties": false,
-        "properties": {
-          "$schema": {
-            "description": "A URL to the JSON Schema for this object.",
-            "examples": [
-              "https://example.com/UpdateJobYAMLRequest.json"
-            ],
-            "format": "uri",
-            "readOnly": true,
-            "type": "string"
-          },
-          "yaml": {
-            "description": "Job YAML document (schema version 1)",
-            "type": "string"
-          }
-        },
-        "required": [
-          "yaml"
-        ],
         "type": "object"
       },
       "UpdateNotificationSettingsRequest": {
@@ -6353,57 +6216,6 @@
         "tags": [
           "backups"
         ]
-      },
-      "put": {
-        "operationId": "replaceBackup",
-        "parameters": [
-          {
-            "description": "Backup id",
-            "in": "path",
-            "name": "backupID",
-            "required": true,
-            "schema": {
-              "description": "Backup id",
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/UpdateBackupRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/BackupResponse"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "default": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorModel"
-                }
-              }
-            },
-            "description": "Error"
-          }
-        },
-        "summary": "Replace a backup",
-        "tags": [
-          "backups"
-        ]
       }
     },
     "/api/v1/backups/{backupID}/backup": {
@@ -7530,164 +7342,9 @@
         "tags": [
           "jobs"
         ]
-      },
-      "post": {
-        "operationId": "createJob",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/CreateJobRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "201": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/JobResponse"
-                }
-              }
-            },
-            "description": "Created"
-          },
-          "default": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorModel"
-                }
-              }
-            },
-            "description": "Error"
-          }
-        },
-        "summary": "Create a job",
-        "tags": [
-          "jobs"
-        ]
-      }
-    },
-    "/api/v1/jobs/format-yaml": {
-      "post": {
-        "operationId": "formatJobYAML",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/FormatJobYAMLRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/JobYAMLResponse"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "default": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorModel"
-                }
-              }
-            },
-            "description": "Error"
-          }
-        },
-        "summary": "Validate and format a Job YAML document offline",
-        "tags": [
-          "jobs"
-        ]
-      }
-    },
-    "/api/v1/jobs/import-yaml": {
-      "post": {
-        "operationId": "importJobYAML",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ImportJobYAMLRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "201": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/JobResponse"
-                }
-              }
-            },
-            "description": "Created"
-          },
-          "default": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorModel"
-                }
-              }
-            },
-            "description": "Error"
-          }
-        },
-        "summary": "Import a Job YAML document",
-        "tags": [
-          "jobs"
-        ]
       }
     },
     "/api/v1/jobs/{id}": {
-      "delete": {
-        "operationId": "deleteJob",
-        "parameters": [
-          {
-            "description": "Job id",
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "description": "Job id",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "204": {
-            "description": "No Content"
-          },
-          "default": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorModel"
-                }
-              }
-            },
-            "description": "Error"
-          }
-        },
-        "summary": "Delete a job",
-        "tags": [
-          "jobs"
-        ]
-      },
       "get": {
         "operationId": "getJob",
         "parameters": [
@@ -7725,57 +7382,6 @@
           }
         },
         "summary": "Get one job",
-        "tags": [
-          "jobs"
-        ]
-      },
-      "put": {
-        "operationId": "updateJob",
-        "parameters": [
-          {
-            "description": "Job id",
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "description": "Job id",
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/UpdateJobRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/JobResponse"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "default": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorModel"
-                }
-              }
-            },
-            "description": "Error"
-          }
-        },
-        "summary": "Update a job",
         "tags": [
           "jobs"
         ]
@@ -7862,57 +7468,6 @@
           }
         },
         "summary": "Render a stored job as canonical YAML",
-        "tags": [
-          "jobs"
-        ]
-      },
-      "put": {
-        "operationId": "updateJobYAML",
-        "parameters": [
-          {
-            "description": "Job id",
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "description": "Job id",
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/UpdateJobYAMLRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/JobResponse"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "default": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorModel"
-                }
-              }
-            },
-            "description": "Error"
-          }
-        },
-        "summary": "Update a stored job from a Job YAML document",
         "tags": [
           "jobs"
         ]

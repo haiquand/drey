@@ -279,7 +279,7 @@ func (e *Engine) runQueuedWebhookRefresh(syncID string) {
 		}
 
 		cfg, cfgErr := e.store.GetGitSyncByID(ctx, syncID)
-		if cfgErr == nil && cfg != nil && cfg.AutoApply {
+		if cfgErr == nil && cfg != nil && (cfg.AutoApply || e.gitopsOnly) {
 			for {
 				_, applyErr := e.Apply(ctx, ApplyRequest{
 					SyncID:             syncID,

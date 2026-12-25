@@ -416,3 +416,32 @@ func TestSyncPollerPollContextDetachedFromStop(t *testing.T) {
 		t.Fatal("Stop() did not return after in-flight poll finished")
 	}
 }
+
+func TestSyncPollerGitOpsOnlyAutoAppliesWhenSyncAutoApplyFalse(t *testing.T) {
+	t.Parallel()
+	st := &pollerFakeStore{}
+	engine := newPollerFakeEngine()
+	st.set(
+		store.GitSync{ID: "sync-strict", Name: "strict", Enabled: true, PollIntervalSec: 60, AutoApply: false},
+	)
+	poller, err := NewSyncPoller(st, engine,
+		WithSyncPollerIntervalUnit(2*time.Millisecond),
+		WithSyncPollerGitOpsOnly(true),
+	)
+	if err != nil {
+		t.Fatalf("NewSyncPoller() error = %v", err)
+	}
+	if err := poller.Start(context.Background()); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	defer func() { _ = poller.Stop(context.Background()) }()
+
+	waitForPoller(t, 3*time.Second, func() bool {
+		plans, applies := engine.snapshot()
+		return plans["sync-strict"] >= 1 && applies["sync-strict"] >= 1
+	})
+	_, applyReq := engine.requests("sync-strict")
+	if !applyReq.AutoApply || applyReq.Trigger != store.AuditTriggerPoll || applyReq.Actor != "scheduler" {
+		t.Fatalf("sync-strict apply request = %+v, want AutoApply=true poll scheduler", applyReq)
+	}
+}

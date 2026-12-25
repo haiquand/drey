@@ -193,13 +193,19 @@ steps:
     with:
       timeout: 1h
 `;
-		const { status: importStatus, data: job } = await apiRequest<{ id: string }>(
+		const { status: importStatus } = await apiRequest(server, 'POST', '/api/v1/yaml/apply', {
+			yaml: jobYaml
+		});
+		expect(importStatus).toBe(200);
+		const jobNameMatch = /^name:\s*(.+)$/m.exec(jobYaml);
+		const jobName = jobNameMatch?.[1]?.trim();
+		const { data: jobsRes } = await apiRequest<{ jobs: { id: string; name: string }[] }>(
 			server,
-			'POST',
-			'/api/v1/jobs/import-yaml',
-			{ yaml: jobYaml }
+			'GET',
+			'/api/v1/jobs'
 		);
-		expect(importStatus).toBe(201);
+		const job = (jobsRes.jobs ?? []).find((candidate) => candidate.name === jobName);
+		if (!job) throw new Error(`applied job ${jobName ?? '<unknown>'} missing`);
 		const { status: triggerStatus, data: trigger } = await apiRequest<{ job_run_id: string }>(
 			server,
 			'POST',
@@ -607,13 +613,19 @@ steps:
     with:
       timeout: 1h
 `;
-		const { status: importStatus, data: job } = await apiRequest<{ id: string }>(
+		const { status: importStatus } = await apiRequest(server, 'POST', '/api/v1/yaml/apply', {
+			yaml: jobYaml
+		});
+		expect(importStatus).toBe(200);
+		const jobNameMatch = /^name:\s*(.+)$/m.exec(jobYaml);
+		const jobName = jobNameMatch?.[1]?.trim();
+		const { data: jobsRes } = await apiRequest<{ jobs: { id: string; name: string }[] }>(
 			server,
-			'POST',
-			'/api/v1/jobs/import-yaml',
-			{ yaml: jobYaml }
+			'GET',
+			'/api/v1/jobs'
 		);
-		expect(importStatus).toBe(201);
+		const job = (jobsRes.jobs ?? []).find((candidate) => candidate.name === jobName);
+		if (!job) throw new Error(`applied job ${jobName ?? '<unknown>'} missing`);
 		const { status: triggerStatus, data: trigger } = await apiRequest<{ job_run_id: string }>(
 			server,
 			'POST',
