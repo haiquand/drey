@@ -70,6 +70,7 @@ type SourceSpec struct {
 	Name           string         `yaml:"name" json:"name"`
 	Paths          []string       `yaml:"paths" json:"paths"`
 	Excludes       []string       `yaml:"excludes,omitempty" json:"excludes,omitempty"`
+	AgentName      string         `yaml:"agent_name,omitempty" json:"agent_name,omitempty"`
 	SourceLocation SourceLocation `yaml:"-" json:"-"`
 }
 

@@ -10,6 +10,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/haiquand/drey/internal/agenthub"
+	"github.com/haiquand/drey/internal/core"
 	"github.com/haiquand/drey/internal/store"
 )
 
@@ -547,21 +548,64 @@ func (s *Server) browseAgentFilesystemTree(ctx context.Context, in *agentFSTreeI
 	}}, nil
 }
 
-func (s *Server) validateRemoteDispatch(ctx context.Context, agentID, repoID string) error {
+func (s *Server) validateRemoteDispatch(ctx context.Context, agentID, repoID, repoName string) (statusCode int, message string, err error) {
 	if s.agents == nil {
-		return nil
+		return 0, "", nil
 	}
-	err := s.agents.ValidateDispatch(ctx, agentID, repoID)
+	dispatchErr := s.agents.ValidateDispatch(ctx, agentID, repoID)
+	if dispatchErr == nil {
+		return 0, "", nil
+	}
+	agentLabel := agentID
+	if agent, getErr := s.store.GetAgentByID(ctx, agentID); getErr == nil && strings.TrimSpace(agent.Name) != "" {
+		agentLabel = strings.TrimSpace(agent.Name)
+	}
 	switch {
-	case err == nil:
-		return nil
-	case errors.Is(err, agenthub.ErrAgentRevoked):
-		return huma.Error409Conflict("agent is revoked or deleted")
-	case errors.Is(err, agenthub.ErrAgentOffline):
-		return huma.Error409Conflict("agent is offline")
-	case errors.Is(err, agenthub.ErrAgentNotGranted):
-		return huma.Error403Forbidden("agent is not authorized for this repository")
+	case errors.Is(dispatchErr, agenthub.ErrAgentRevoked):
+		return http.StatusConflict, "agent " + agentLabel + " is revoked or deleted", nil
+	case errors.Is(dispatchErr, agenthub.ErrAgentOffline):
+		return http.StatusConflict, "agent " + agentLabel + " is offline", nil
+	case errors.Is(dispatchErr, agenthub.ErrAgentNotGranted):
+		repoLabel := repoName
+		if strings.TrimSpace(repoLabel) == "" {
+			repoLabel = repoID
+		}
+		return http.StatusForbidden, "agent " + agentLabel + " is not authorized for repository " + repoLabel, nil
 	default:
-		return apiError(err)
+		return 0, "", apiError(dispatchErr)
 	}
+}
+
+func (s *Server) recordRemotePreflightFailure(ctx context.Context, backup *store.Backup, repository *store.Repository, agentID, sourceName string, statusCode int, message string) error {
+	clean := strings.TrimSpace(message)
+	persistCtx := context.WithoutCancel(ctx)
+	run, err := s.store.CreateRun(persistCtx, store.CreateRunParams{
+		BackupID:   &backup.ID,
+		RepoID:     backup.RepoID,
+		AgentID:    agentID,
+		SourceName: sourceName,
+		Operation:  string(core.OperationBackup),
+	})
+	if err != nil {
+		s.logger.Error("persist remote preflight failure run failed", "backup_id", backup.ID, "error", err)
+		payload := globalFailureNotification{
+			Event:  "backup.failed",
+			Status: "failed",
+			Backup: backup.Name,
+			Source: sourceName,
+			Error:  clean,
+		}
+		if repository != nil {
+			payload.Repository = repository.Name
+		}
+		s.deliverGlobalFailure(payload)
+		return huma.NewError(statusCode, clean)
+	}
+	if _, err := s.finishRun(persistCtx, run.ID, store.FinishRunParams{
+		Status:   store.RunStatusFailed,
+		ErrorMsg: clean,
+	}); err != nil {
+		s.logger.Error("finish remote preflight failure run failed", "run_id", run.ID, "backup_id", backup.ID, "error", err)
+	}
+	return huma.NewError(statusCode, clean)
 }

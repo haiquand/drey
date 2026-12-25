@@ -20,10 +20,11 @@ type applyRunner struct {
 	allowNonEmpty bool
 	redactor      *redactor
 
-	result          *ApplyResult
-	scheduleChanged bool
-	repoChanged     []repoChange
-	repoChangedSet  map[string]struct{}
+	result              *ApplyResult
+	scheduleChanged     bool
+	repoChanged         []repoChange
+	repoChangedSet      map[string]struct{}
+	clearedSourceAgents map[string]bool
 }
 
 type repoChange struct {
@@ -73,8 +74,9 @@ func (r *applyRunner) run(ctx context.Context) (*ApplyResult, error) {
 			return r.result, err
 		}
 	}
+	appliedBackups := make(map[string]bool)
 	for _, item := range r.plan.Items {
-		if item.EntityType != string(declarative.EntityBackups) || !isUpsertAction(item.Action) {
+		if item.EntityType != string(declarative.EntityBackups) || (item.Action != ActionCreate && item.Action != ActionUpdate) {
 			continue
 		}
 		spec, ok := r.findBackupSpec(item.Name)
@@ -83,6 +85,25 @@ func (r *applyRunner) run(ctx context.Context) (*ApplyResult, error) {
 		}
 		if err := r.applyBackup(ctx, spec); err != nil {
 			return r.result, err
+		}
+		appliedBackups[spec.Name] = true
+	}
+	if len(r.clearedSourceAgents) > 0 {
+		for _, spec := range r.computed.bundle.Backups {
+			if appliedBackups[spec.Name] || strings.TrimSpace(spec.AgentName) == "" {
+				continue
+			}
+			if !r.clearedSourceAgents[strings.TrimSpace(spec.SourceName)] {
+				continue
+			}
+			// Reconcile the legacy explicit backup agent_name after
+			// store.UpdateSource cleared backups.agent_id in the source stage.
+			// Do not count this compensation restore in ApplyResult/audit so
+			// counts remain identical to the computed SyncPlan.
+			if err := r.applyBackupWithOptions(ctx, spec, false); err != nil {
+				return r.result, err
+			}
+			appliedBackups[spec.Name] = true
 		}
 	}
 	for _, item := range r.plan.Items {
@@ -359,7 +380,13 @@ func (r *applyRunner) applySource(ctx context.Context, spec declarative.SourceSp
 	}
 	paths := normalizeStrings(spec.Paths)
 	excludes := normalizeStrings(spec.Excludes)
-	if existing == nil || strings.TrimSpace(existing.AgentID) == "" {
+	agentID := ""
+	if agent, err := r.engine.resolveActiveAgentByName(ctx, spec.AgentName, fmt.Sprintf("source %q", spec.Name)); err != nil {
+		return err
+	} else if agent != nil {
+		agentID = agent.ID
+	}
+	if agentID == "" {
 		if err := r.engine.validateBundleSourceContainment(ctx, r.computed.bundle, paths); err != nil {
 			return fmt.Errorf("source %q: %w", spec.Name, err)
 		}
@@ -369,17 +396,25 @@ func (r *applyRunner) applySource(ctx context.Context, spec declarative.SourceSp
 			Name:      spec.Name,
 			Paths:     paths,
 			Excludes:  excludes,
+			AgentID:   agentID,
 			ManagedBy: own,
 		}); err != nil {
 			return err
 		}
 		r.result.Created++
 	} else {
+		if strings.TrimSpace(existing.AgentID) != "" && agentID == "" {
+			if r.clearedSourceAgents == nil {
+				r.clearedSourceAgents = make(map[string]bool)
+			}
+			r.clearedSourceAgents[spec.Name] = true
+		}
 		name := spec.Name
 		if _, err := r.engine.store.UpdateSource(ctx, existing.ID, store.UpdateSourceParams{
 			Name:      &name,
 			Paths:     &paths,
 			Excludes:  &excludes,
+			AgentID:   &agentID,
 			ManagedBy: &own,
 		}); err != nil {
 			return err
@@ -452,6 +487,10 @@ func (r *applyRunner) applyHook(ctx context.Context, spec declarative.HookSpec) 
 }
 
 func (r *applyRunner) applyBackup(ctx context.Context, spec declarative.BackupSpec) error {
+	return r.applyBackupWithOptions(ctx, spec, true)
+}
+
+func (r *applyRunner) applyBackupWithOptions(ctx context.Context, spec declarative.BackupSpec, countInResult bool) error {
 	own := r.computed.own()
 	existing, err := r.engine.store.GetBackupByName(ctx, spec.Name)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
@@ -480,6 +519,9 @@ func (r *applyRunner) applyBackup(ctx context.Context, spec declarative.BackupSp
 		}
 		sourceID = source.ID
 		sourceAgentID = strings.TrimSpace(source.AgentID)
+		if _, err := r.engine.resolveActiveAgentByID(ctx, sourceAgentID, fmt.Sprintf("backup %q source %q", spec.Name, source.Name)); err != nil {
+			return err
+		}
 		sources = normalizeStrings(source.Paths)
 		excludes = normalizeStrings(source.Excludes)
 	} else {
@@ -487,11 +529,9 @@ func (r *applyRunner) applyBackup(ctx context.Context, spec declarative.BackupSp
 		excludes = normalizeStrings(spec.Excludes)
 	}
 	explicitAgentID := ""
-	if spec.AgentName != "" {
-		agent, err := r.engine.store.GetAgentByName(ctx, spec.AgentName)
-		if err != nil {
-			return fmt.Errorf("backup %q references agent %q: %w", spec.Name, spec.AgentName, err)
-		}
+	if agent, err := r.engine.resolveActiveAgentByName(ctx, spec.AgentName, fmt.Sprintf("backup %q", spec.Name)); err != nil {
+		return err
+	} else if agent != nil {
 		explicitAgentID = agent.ID
 	}
 	agentID, err := resolveBackupAgentID(spec.Name, spec.SourceName, sourceAgentID, explicitAgentID)
@@ -522,7 +562,9 @@ func (r *applyRunner) applyBackup(ctx context.Context, spec declarative.BackupSp
 		}); err != nil {
 			return err
 		}
-		r.result.Created++
+		if countInResult {
+			r.result.Created++
+		}
 	} else {
 		name := spec.Name
 		if _, err := r.engine.store.UpdateBackup(ctx, existing.ID, store.UpdateBackupParams{
@@ -539,10 +581,14 @@ func (r *applyRunner) applyBackup(ctx context.Context, spec declarative.BackupSp
 		}); err != nil {
 			return err
 		}
-		r.result.Updated++
+		if countInResult {
+			r.result.Updated++
+		}
 	}
 	r.scheduleChanged = true
-	r.result.Applied++
+	if countInResult {
+		r.result.Applied++
+	}
 	return nil
 }
 

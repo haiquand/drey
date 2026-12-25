@@ -238,6 +238,67 @@ func (s *Server) preflightCompileJobs(ctx context.Context, bundle *declarative.B
 	return nil
 }
 
+func (s *Server) resolveActiveAgentByName(ctx context.Context, name, owner string) (*store.Agent, error) {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return nil, nil
+	}
+	agent, err := s.store.GetAgentByName(ctx, trimmed)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, huma.Error400BadRequest(owner + " references unknown agent " + strconv.Quote(trimmed))
+		}
+		return nil, apiError(err)
+	}
+	if agent.Revoked() {
+		return nil, huma.Error400BadRequest(owner + " references revoked agent " + strconv.Quote(trimmed))
+	}
+	return agent, nil
+}
+
+func (s *Server) resolveActiveAgentByID(ctx context.Context, agentID, owner string) (*store.Agent, error) {
+	trimmed := strings.TrimSpace(agentID)
+	if trimmed == "" {
+		return nil, nil
+	}
+	agent, err := s.store.GetAgentByID(ctx, trimmed)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, huma.Error400BadRequest(owner + " references unknown agent " + strconv.Quote(trimmed))
+		}
+		return nil, apiError(err)
+	}
+	if agent.Revoked() {
+		return nil, huma.Error400BadRequest(owner + " references revoked agent " + strconv.Quote(agent.Name))
+	}
+	return agent, nil
+}
+
+func (s *Server) backupGrantWarning(ctx context.Context, backupName, repoName, agentID, repoID string) (*yamlPlanWarning, error) {
+	agentID = strings.TrimSpace(agentID)
+	if agentID == "" {
+		return nil, nil
+	}
+	if strings.TrimSpace(repoID) != "" {
+		if _, err := s.store.GetGrant(ctx, agentID, repoID); err == nil {
+			return nil, nil
+		} else if !errors.Is(err, store.ErrNotFound) {
+			return nil, apiError(err)
+		}
+	}
+	agentName := agentID
+	if agent, err := s.store.GetAgentByID(ctx, agentID); err == nil && strings.TrimSpace(agent.Name) != "" {
+		agentName = agent.Name
+	}
+	return &yamlPlanWarning{
+		Kind:                 "agent_repo_grant_missing",
+		Entity:               string(declarative.EntityBackups),
+		Name:                 backupName,
+		Message:              fmt.Sprintf("agent %q is not authorized for repository %q; grant append_only access before running", agentName, repoName),
+		RequiresConfirmation: false,
+	}, nil
+}
+
 func (s *Server) validateBundleForPlanApply(ctx context.Context, bundle *declarative.Bundle) error {
 	repoSpecs := make(map[string]declarative.RepositorySpec, len(bundle.Repositories))
 	for _, spec := range bundle.Repositories {
@@ -256,16 +317,20 @@ func (s *Server) validateBundleForPlanApply(ctx context.Context, bundle *declara
 		}
 	}
 	sourcePathsByName := make(map[string][]string, len(bundle.Sources))
+	sourceAgentByName := make(map[string]string, len(bundle.Sources))
 	for _, spec := range bundle.Sources {
 		paths, err := validateSourcePaths(spec.Paths)
 		if err != nil {
 			return huma.Error400BadRequest("source " + spec.Name + ": " + err.Error())
 		}
-		isRemote := false
-		if existing, getErr := s.store.GetSourceByName(ctx, spec.Name); getErr == nil && strings.TrimSpace(existing.AgentID) != "" {
-			isRemote = true
+		agent, err := s.resolveActiveAgentByName(ctx, spec.AgentName, "source "+strconv.Quote(spec.Name))
+		if err != nil {
+			return err
 		}
-		if !isRemote {
+		agentID := ""
+		if agent != nil {
+			agentID = agent.ID
+		} else {
 			if err := s.validateSourcePathsAgainstDreyState(ctx, paths); err != nil {
 				return huma.Error400BadRequest("source " + spec.Name + ": " + err.Error())
 			}
@@ -277,6 +342,7 @@ func (s *Server) validateBundleForPlanApply(ctx context.Context, bundle *declara
 			return huma.Error400BadRequest("source " + spec.Name + ": " + err.Error())
 		}
 		sourcePathsByName[spec.Name] = paths
+		sourceAgentByName[spec.Name] = agentID
 	}
 	for _, spec := range bundle.Hooks {
 		if _, err := hookConfigFromSpec(spec); err != nil {
@@ -285,43 +351,39 @@ func (s *Server) validateBundleForPlanApply(ctx context.Context, bundle *declara
 	}
 	for _, spec := range bundle.Backups {
 		explicitAgentID := ""
-		if name := strings.TrimSpace(spec.AgentName); name != "" {
-			agent, err := s.store.GetAgentByName(ctx, name)
-			if err != nil {
-				if errors.Is(err, store.ErrNotFound) {
-					return huma.Error400BadRequest("backup references unknown agent " + strconv.Quote(name))
-				}
-				return apiError(err)
-			}
+		if agent, err := s.resolveActiveAgentByName(ctx, spec.AgentName, "backup "+strconv.Quote(spec.Name)); err != nil {
+			return err
+		} else if agent != nil {
 			explicitAgentID = agent.ID
 		}
 		var (
-			sourceAgentID string
-			backupPaths   []string
+			sourceAgentID  string
+			backupPaths    []string
+			backupExcludes []string
 		)
 		if name := strings.TrimSpace(spec.SourceName); name != "" {
 			if paths, ok := sourcePathsByName[name]; ok {
 				backupPaths = paths
-				if existingSource, err := s.store.GetSourceByName(ctx, name); err == nil {
-					sourceAgentID = strings.TrimSpace(existingSource.AgentID)
-				} else if !errors.Is(err, store.ErrNotFound) {
-					return apiError(err)
-				}
+				sourceAgentID = sourceAgentByName[name]
 			} else if source, err := s.store.GetSourceByName(ctx, name); err == nil {
 				sourceAgentID = strings.TrimSpace(source.AgentID)
+				if _, err := s.resolveActiveAgentByID(ctx, sourceAgentID, "backup "+strconv.Quote(spec.Name)+" source "+strconv.Quote(source.Name)); err != nil {
+					return err
+				}
 				backupPaths = source.Paths
+				backupExcludes = source.Excludes
 			} else if !errors.Is(err, store.ErrNotFound) {
 				return apiError(err)
 			}
+		} else {
+			backupPaths = spec.Paths
+			backupExcludes = spec.Excludes
 		}
 		// Validate source-inherited vs explicit backup agent conflicts for BOTH
 		// plan and apply before any repository/source/hook mutations occur.
 		effectiveAgentID, err := resolveBackupAgentID(sourceAgentID, explicitAgentID)
 		if err != nil {
 			return err
-		}
-		if effectiveAgentID != "" {
-			continue
 		}
 		// Resolve the target repository from the bundle first, then stored rows.
 		var repoType store.RepoType
@@ -334,6 +396,17 @@ func (s *Server) validateBundleForPlanApply(ctx context.Context, bundle *declara
 			repoLocation = repository.Location
 		} else if !errors.Is(err, store.ErrNotFound) {
 			return apiError(err)
+		}
+		if effectiveAgentID != "" {
+			// Remote backups still validate path syntax and excludes before any
+			// Stage 1 writes; only server-local containment checks are skipped.
+			if _, err := validateBackupSourcesMode(backupPaths, true); err != nil {
+				return huma.Error400BadRequest("backup " + spec.Name + ": " + err.Error())
+			}
+			if _, err := validateBackupExcludes(backupExcludes); err != nil {
+				return huma.Error400BadRequest("backup " + spec.Name + ": " + err.Error())
+			}
+			continue
 		}
 		if strings.TrimSpace(spec.SourceName) == "" && len(spec.Paths) > 0 {
 			paths, err := validateBackupSourcesMode(spec.Paths, false)
@@ -405,6 +478,7 @@ func (s *Server) planDeclarativeYAML(ctx context.Context, in *planYAMLInput) (*y
 		}
 		addEntity(string(declarative.EntityRepositories), spec.Name, existing != nil)
 	}
+	bundleSourceAgentByName := make(map[string]string, len(bundle.Sources))
 	for _, spec := range bundle.Sources {
 		existing, err := s.store.GetSourceByName(ctx, spec.Name)
 		exists := err == nil
@@ -412,6 +486,13 @@ func (s *Server) planDeclarativeYAML(ctx context.Context, in *planYAMLInput) (*y
 			return nil, apiError(err)
 		}
 		_ = existing
+		agentID := ""
+		if agent, err := s.resolveActiveAgentByName(ctx, spec.AgentName, "source "+strconv.Quote(spec.Name)); err != nil {
+			return nil, err
+		} else if agent != nil {
+			agentID = agent.ID
+		}
+		bundleSourceAgentByName[spec.Name] = agentID
 		addEntity(string(declarative.EntitySources), spec.Name, exists)
 	}
 	for _, spec := range bundle.Hooks {
@@ -428,6 +509,42 @@ func (s *Server) planDeclarativeYAML(ctx context.Context, in *planYAMLInput) (*y
 		exists := err == nil
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			return nil, apiError(err)
+		}
+		explicitAgentID := ""
+		if agent, err := s.resolveActiveAgentByName(ctx, spec.AgentName, "backup "+strconv.Quote(spec.Name)); err != nil {
+			return nil, err
+		} else if agent != nil {
+			explicitAgentID = agent.ID
+		}
+		sourceAgentID := ""
+		if name := strings.TrimSpace(spec.SourceName); name != "" {
+			if plannedAgentID, ok := bundleSourceAgentByName[name]; ok {
+				sourceAgentID = plannedAgentID
+			} else if source, err := s.store.GetSourceByName(ctx, name); err == nil {
+				sourceAgentID = strings.TrimSpace(source.AgentID)
+				if _, err := s.resolveActiveAgentByID(ctx, sourceAgentID, "backup "+strconv.Quote(spec.Name)+" source "+strconv.Quote(source.Name)); err != nil {
+					return nil, err
+				}
+			} else if !errors.Is(err, store.ErrNotFound) {
+				return nil, apiError(err)
+			}
+		}
+		effectiveAgentID, err := resolveBackupAgentID(sourceAgentID, explicitAgentID)
+		if err != nil {
+			return nil, err
+		}
+		if effectiveAgentID != "" {
+			repoID := ""
+			if repo, err := s.store.GetRepositoryByName(ctx, spec.RepoName); err == nil {
+				repoID = repo.ID
+			} else if !errors.Is(err, store.ErrNotFound) {
+				return nil, apiError(err)
+			}
+			if warning, err := s.backupGrantWarning(ctx, spec.Name, spec.RepoName, effectiveAgentID, repoID); err != nil {
+				return nil, err
+			} else if warning != nil {
+				plan.Warnings = append(plan.Warnings, *warning)
+			}
 		}
 		addEntity(string(declarative.EntityBackups), spec.Name, exists)
 	}
@@ -570,27 +687,34 @@ func (s *Server) applyDeclarativeYAML(ctx context.Context, in *applyYAMLInput) (
 		if err != nil {
 			return nil, huma.Error400BadRequest("source " + spec.Name + ": " + err.Error())
 		}
+		agentID := ""
+		if agent, err := s.resolveActiveAgentByName(ctx, spec.AgentName, "source "+strconv.Quote(spec.Name)); err != nil {
+			return nil, err
+		} else if agent != nil {
+			agentID = agent.ID
+		}
 		existing, err := s.store.GetSourceByName(ctx, spec.Name)
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			return nil, apiError(err)
 		}
-		if errors.Is(err, store.ErrNotFound) {
+		if agentID == "" {
 			if err := s.validateSourcePathsAgainstDreyState(ctx, paths); err != nil {
 				return nil, huma.Error400BadRequest("source " + spec.Name + ": " + err.Error())
 			}
-			if _, err := s.store.CreateSource(ctx, store.CreateSourceParams{Name: spec.Name, Paths: paths, Excludes: excludes}); err != nil {
+		}
+		if errors.Is(err, store.ErrNotFound) {
+			if _, err := s.store.CreateSource(ctx, store.CreateSourceParams{
+				Name: spec.Name, Paths: paths, Excludes: excludes, AgentID: agentID,
+			}); err != nil {
 				return nil, apiError(err)
 			}
 			record(string(declarative.EntitySources), spec.Name, false)
 			continue
 		}
-		if strings.TrimSpace(existing.AgentID) == "" {
-			if err := s.validateSourcePathsAgainstDreyState(ctx, paths); err != nil {
-				return nil, huma.Error400BadRequest("source " + spec.Name + ": " + err.Error())
-			}
-		}
 		name := spec.Name
-		if _, err := s.store.UpdateSource(ctx, existing.ID, store.UpdateSourceParams{Name: &name, Paths: &paths, Excludes: &excludes}); err != nil {
+		if _, err := s.store.UpdateSource(ctx, existing.ID, store.UpdateSourceParams{
+			Name: &name, Paths: &paths, Excludes: &excludes, AgentID: &agentID,
+		}); err != nil {
 			return nil, apiError(err)
 		}
 		record(string(declarative.EntitySources), spec.Name, true)
@@ -663,6 +787,11 @@ func (s *Server) applyDeclarativeYAML(ctx context.Context, in *applyYAMLInput) (
 			}); err != nil {
 				return nil, apiError(err)
 			}
+			if warning, err := s.backupGrantWarning(ctx, spec.Name, spec.RepoName, params.agentID, params.repoID); err != nil {
+				return nil, err
+			} else if warning != nil {
+				result.Warnings = append(result.Warnings, *warning)
+			}
 			record(string(declarative.EntityBackups), spec.Name, false)
 			continue
 		}
@@ -678,6 +807,11 @@ func (s *Server) applyDeclarativeYAML(ctx context.Context, in *applyYAMLInput) (
 			Retention: &retention, Schedule: backupSchedule,
 		}); err != nil {
 			return nil, apiError(err)
+		}
+		if warning, err := s.backupGrantWarning(ctx, spec.Name, spec.RepoName, params.agentID, params.repoID); err != nil {
+			return nil, err
+		} else if warning != nil {
+			result.Warnings = append(result.Warnings, *warning)
 		}
 		record(string(declarative.EntityBackups), spec.Name, true)
 	}
