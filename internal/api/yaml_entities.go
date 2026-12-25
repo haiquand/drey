@@ -341,7 +341,15 @@ func (s *Server) getSourceYAML(ctx context.Context, in *entityYAMLIDOnlyInput) (
 	if err != nil {
 		return nil, apiError(err)
 	}
-	spec := declarative.SourceSpec{Name: source.Name, Paths: source.Paths, Excludes: source.Excludes}
+	agentName := ""
+	if strings.TrimSpace(source.AgentID) != "" {
+		agent, err := s.store.GetAgentByID(ctx, source.AgentID)
+		if err != nil {
+			return nil, huma.Error422UnprocessableEntity("source references an unknown agent")
+		}
+		agentName = agent.Name
+	}
+	spec := declarative.SourceSpec{Name: source.Name, Paths: source.Paths, Excludes: source.Excludes, AgentName: agentName}
 	rendered, err := declarative.FormatSourceYAML(&spec)
 	if err != nil {
 		return nil, huma.Error422UnprocessableEntity("source cannot be rendered as YAML: " + err.Error())
@@ -355,18 +363,28 @@ func (s *Server) importSourceYAML(ctx context.Context, in *entityYAMLBodyInput) 
 		return nil, err
 	}
 	spec := bundle.Sources[0]
+	agentID := ""
+	if agent, err := s.resolveActiveAgentByName(ctx, spec.AgentName, "source "+strconv.Quote(spec.Name)); err != nil {
+		return nil, err
+	} else if agent != nil {
+		agentID = agent.ID
+	}
 	paths, err := validateSourcePaths(spec.Paths)
 	if err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
 	}
-	if err := s.validateSourcePathsAgainstDreyState(ctx, paths); err != nil {
-		return nil, huma.Error400BadRequest(err.Error())
+	if agentID == "" {
+		if err := s.validateSourcePathsAgainstDreyState(ctx, paths); err != nil {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
 	}
 	excludes, err := validateBackupExcludes(spec.Excludes)
 	if err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
 	}
-	created, err := s.store.CreateSource(ctx, store.CreateSourceParams{Name: spec.Name, Paths: paths, Excludes: excludes})
+	created, err := s.store.CreateSource(ctx, store.CreateSourceParams{
+		Name: spec.Name, Paths: paths, Excludes: excludes, AgentID: agentID,
+	})
 	if err != nil {
 		return nil, apiError(err)
 	}
@@ -386,19 +404,27 @@ func (s *Server) updateSourceYAML(ctx context.Context, in *entityYAMLIDInput) (*
 		return nil, err
 	}
 	spec := bundle.Sources[0]
+	agentID := ""
+	if agent, err := s.resolveActiveAgentByName(ctx, spec.AgentName, "source "+strconv.Quote(spec.Name)); err != nil {
+		return nil, err
+	} else if agent != nil {
+		agentID = agent.ID
+	}
 	paths, err := validateSourcePaths(spec.Paths)
 	if err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
 	}
-	if err := s.validateSourcePathsAgainstDreyState(ctx, paths); err != nil {
-		return nil, huma.Error400BadRequest(err.Error())
+	if agentID == "" {
+		if err := s.validateSourcePathsAgainstDreyState(ctx, paths); err != nil {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
 	}
 	excludes, err := validateBackupExcludes(spec.Excludes)
 	if err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
 	}
 	updated, err := s.store.UpdateSource(ctx, in.ID, store.UpdateSourceParams{
-		Name: &spec.Name, Paths: &paths, Excludes: &excludes,
+		Name: &spec.Name, Paths: &paths, Excludes: &excludes, AgentID: &agentID,
 	})
 	if err != nil {
 		return nil, apiError(err)
@@ -574,22 +600,18 @@ func (s *Server) backupParamsFromSpec(ctx context.Context, spec declarative.Back
 	}
 	// Resolve the agent before validating source paths: a remote backup must be
 	// validated with the OS-agnostic remote path rules, regardless of Server OS.
-	agentID := ""
-	if name := strings.TrimSpace(spec.AgentName); name != "" {
-		agent, err := s.store.GetAgentByName(ctx, name)
-		if err != nil {
-			if errors.Is(err, store.ErrNotFound) {
-				return resolvedBackupParams{}, huma.Error400BadRequest("backup references unknown agent " + strconv.Quote(name))
-			}
-			return resolvedBackupParams{}, apiError(err)
-		}
-		agentID = agent.ID
+	explicitAgentID := ""
+	if agent, err := s.resolveActiveAgentByName(ctx, spec.AgentName, "backup "+strconv.Quote(spec.Name)); err != nil {
+		return resolvedBackupParams{}, err
+	} else if agent != nil {
+		explicitAgentID = agent.ID
 	}
 	var (
-		sourceID    string
-		rawSources  []string
-		rawExcludes []string
-		sourceBound bool
+		sourceID      string
+		sourceAgentID string
+		rawSources    []string
+		rawExcludes   []string
+		sourceBound   bool
 	)
 	if name := strings.TrimSpace(spec.SourceName); name != "" {
 		source, err := s.store.GetSourceByName(ctx, name)
@@ -600,6 +622,10 @@ func (s *Server) backupParamsFromSpec(ctx context.Context, spec declarative.Back
 			return resolvedBackupParams{}, apiError(err)
 		}
 		sourceID = source.ID
+		sourceAgentID = source.AgentID
+		if _, err := s.resolveActiveAgentByID(ctx, sourceAgentID, "backup "+strconv.Quote(spec.Name)+" source "+strconv.Quote(source.Name)); err != nil {
+			return resolvedBackupParams{}, err
+		}
 		rawSources = source.Paths
 		rawExcludes = source.Excludes
 		sourceBound = true
@@ -608,6 +634,10 @@ func (s *Server) backupParamsFromSpec(ctx context.Context, spec declarative.Back
 		rawExcludes = spec.Excludes
 	} else {
 		return resolvedBackupParams{}, huma.Error400BadRequest("backup must reference a source_name or declare paths")
+	}
+	agentID, err := resolveBackupAgentID(sourceAgentID, explicitAgentID)
+	if err != nil {
+		return resolvedBackupParams{}, err
 	}
 	sources, err := validateBackupSourcesForAgent(rawSources, agentID)
 	if err != nil {

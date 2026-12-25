@@ -251,4 +251,118 @@ describe('OpenAPI real adapters (#175)', () => {
 			message: 'Source lookup failed'
 		});
 	});
+
+	it('calls remote agent fs/tree, preserves error codes, reads default_source_dir and sends agent_id', async () => {
+		const calls: Array<{ method: string; url: string; body?: unknown }> = [];
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+				const request = input instanceof Request ? input : new Request(input, init);
+				const url = new URL(request.url);
+				const key = `${request.method.toUpperCase()} ${url.pathname}`;
+				const text =
+					request.method.toUpperCase() === 'GET' || request.method.toUpperCase() === 'HEAD'
+						? ''
+						: await request.text();
+				calls.push({
+					method: request.method.toUpperCase(),
+					url: `${url.pathname}${url.search}`,
+					...(text ? { body: JSON.parse(text) } : {})
+				});
+				if (key === 'GET /api/v1/state') {
+					return json({ default_source_dir: '/sources' });
+				}
+				if (key === 'GET /api/v1/agents/ag-online/fs/tree') {
+					return json({
+						path: '/data',
+						entries: [{ name: 'app', path: '/data/app', is_dir: true, has_children: true }],
+						truncated: false
+					});
+				}
+				if (key === 'GET /api/v1/agents/ag-offline/fs/tree') {
+					return problem('agent is offline', 'agent_offline', 503);
+				}
+				if (key === 'GET /api/v1/agents/ag-revoked/fs/tree') {
+					return problem('agent is revoked', 'agent_revoked', 409);
+				}
+				if (key === 'GET /api/v1/agents/ag-timeout/fs/tree') {
+					return problem('directory listing timed out', 'agent_timeout', 504);
+				}
+				if (key === 'POST /api/v1/sources') {
+					return json(
+						{
+							id: 's-remote',
+							name: 'remote-src',
+							paths: ['/data'],
+							excludes: [],
+							agent_id: 'ag-online',
+							managed_by: 'ui',
+							created_at: '2026-12-25T00:00:00Z',
+							updated_at: '2026-12-25T00:00:00Z'
+						},
+						201
+					);
+				}
+				if (key === 'PUT /api/v1/sources/s-remote') {
+					return json({
+						id: 's-remote',
+						name: 'remote-src',
+						paths: ['/data'],
+						excludes: [],
+						agent_id: '',
+						managed_by: 'ui',
+						created_at: '2026-12-25T00:00:00Z',
+						updated_at: '2026-12-25T00:00:00Z'
+					});
+				}
+				return problem(`Unexpected request: ${key}`, 'Not Found', 404);
+			})
+		);
+		const { createOpenApiSourcesApi } = await import('../src/lib/sources/real');
+		const api = createOpenApiSourcesApi();
+
+		expect(await api.getDefaultSourceDir()).toBe('/sources');
+		const tree = await api.browseAgentTree('ag-online', '/data', true);
+		expect(tree).toEqual({
+			path: '/data',
+			entries: [{ name: 'app', path: '/data/app', is_dir: true, has_children: true }],
+			truncated: false
+		});
+		expect(calls.some((call) => call.url === '/api/v1/agents/ag-online/fs/tree?path=%2Fdata&include_files=true')).toBe(
+			true
+		);
+
+		await expect(api.browseAgentTree('ag-offline', '/', true)).rejects.toMatchObject({
+			status: 503,
+			code: 'agent_offline'
+		});
+		await expect(api.browseAgentTree('ag-revoked', '/', true)).rejects.toMatchObject({
+			status: 409,
+			code: 'agent_revoked'
+		});
+		await expect(api.browseAgentTree('ag-timeout', '/', true)).rejects.toMatchObject({
+			status: 504,
+			code: 'agent_timeout'
+		});
+
+		const created = await api.createSource({
+			name: 'remote-src',
+			paths: ['/data'],
+			excludes: [],
+			agent_id: 'ag-online'
+		});
+		expect(created.agent_id).toBe('ag-online');
+		expect(calls.find((call) => call.method === 'POST')?.body).toMatchObject({
+			agent_id: 'ag-online'
+		});
+
+		const updated = await api.updateSource('s-remote', {
+			name: 'remote-src',
+			paths: ['/data'],
+			excludes: [],
+			agent_id: ''
+		});
+		expect(updated.agent_id).toBeUndefined();
+		expect(calls.find((call) => call.method === 'PUT')?.body).toMatchObject({ agent_id: '' });
+	});
 });

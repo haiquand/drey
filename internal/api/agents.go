@@ -10,6 +10,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/haiquand/drey/internal/agenthub"
+	"github.com/haiquand/drey/internal/core"
 	"github.com/haiquand/drey/internal/store"
 )
 
@@ -40,16 +41,14 @@ type agentListResponse struct {
 }
 
 // agentBoundSourceResponse / agentBoundBackupResponse power the detail page's
-// Bound Resources card. Sources are those referenced by the agent's backups.
+// Bound Resources card. Sources are bound directly via sources.agent_id.
 type agentBoundSourceResponse struct {
 	ID        string `json:"id"`
 	Name      string `json:"name"`
 	PathCount int    `json:"path_count"`
-	// MissingPaths is a best-effort hint computed with os.Stat on the server
-	// host (same check as GET /api/v1/sources/{id}). Remote Agent paths may be
-	// valid on the Agent host even when absent on the server, so consumers must
-	// treat this as advisory and never block operations on it.
-	MissingPaths []string `json:"missing_paths,omitempty" doc:"Best-effort local existence check (os.Stat) for source paths; remote Agent paths may legitimately not exist on the server host, so treat this as an advisory hint only."`
+	// MissingPaths is omitted for remote Agent sources because server-local
+	// os.Stat cannot validate paths on the Agent host.
+	MissingPaths []string `json:"missing_paths,omitempty" doc:"Always omitted for remote Agent sources because paths live on the Agent host rather than the server."`
 }
 
 type agentBoundBackupResponse struct {
@@ -192,6 +191,13 @@ func (s *Server) registerAgentsOperations(api huma.API) {
 		Tags:          []string{"agents"},
 		DefaultStatus: http.StatusNoContent,
 	}, s.deleteAgentGrant)
+	huma.Register(api, huma.Operation{
+		OperationID: "browseAgentFilesystemTree",
+		Method:      http.MethodGet,
+		Path:        apiPrefix + "/agents/{agentID}/fs/tree",
+		Summary:     "Browse remote agent directories (read-only, admin only)",
+		Tags:        []string{"agents", "filesystem"},
+	}, s.browseAgentFilesystemTree)
 }
 
 func (s *Server) toAgentResponse(agent *store.Agent) agentResponse {
@@ -282,10 +288,9 @@ func (s *Server) getAgent(ctx context.Context, in *agentIDInput) (*agentDetailOu
 	boundSources := make([]agentBoundSourceResponse, 0, len(sources))
 	for _, source := range sources {
 		boundSources = append(boundSources, agentBoundSourceResponse{
-			ID:           source.ID,
-			Name:         source.Name,
-			PathCount:    source.PathCount,
-			MissingPaths: missingSourcePaths(source.Paths),
+			ID:        source.ID,
+			Name:      source.Name,
+			PathCount: source.PathCount,
 		})
 	}
 	boundBackups := make([]agentBoundBackupResponse, 0, len(backups))
@@ -430,21 +435,177 @@ func (s *Server) handleAgentWS(w http.ResponseWriter, r *http.Request) {
 	s.agents.ServeWS(w, r)
 }
 
-func (s *Server) validateRemoteDispatch(ctx context.Context, agentID, repoID string) error {
+type agentFSTreeInput struct {
+	AgentID      string `path:"agentID" doc:"Agent id"`
+	Path         string `query:"path" doc:"Absolute directory path on the remote agent (defaults to /)"`
+	IncludeFiles bool   `query:"include_files" doc:"Include regular files in the listing"`
+}
+
+func (s *Server) browseAgentFilesystemTree(ctx context.Context, in *agentFSTreeInput) (*fsTreeOutput, error) {
+	agent, err := s.store.GetAgentByID(ctx, in.AgentID)
+	if err != nil {
+		return nil, apiError(err)
+	}
+	rawPath := strings.TrimSpace(in.Path)
+	if rawPath == "" {
+		rawPath = defaultBrowseRoot
+	}
+	if len(rawPath) > maxLocationLength {
+		return nil, huma.Error400BadRequest("path is too long")
+	}
+	if hasControlChars(rawPath) {
+		return nil, huma.Error400BadRequest("path must not contain control characters")
+	}
+	validatedPath, err := validateRemoteBackupSourcePath("path", rawPath)
+	if err != nil {
+		return nil, huma.Error400BadRequest(err.Error())
+	}
+	if agent.Revoked() {
+		return nil, &huma.ErrorModel{
+			Status: http.StatusConflict,
+			Title:  "agent_revoked",
+			Detail: "agent is revoked",
+		}
+	}
+	if s.agents == nil || !s.agents.IsOnline(agent.ID) {
+		return nil, &huma.ErrorModel{
+			Status: http.StatusServiceUnavailable,
+			Title:  "agent_offline",
+			Detail: "agent is offline",
+		}
+	}
+	resp, err := s.agents.ListDir(ctx, agent.ID, validatedPath, in.IncludeFiles)
+	if err != nil {
+		switch {
+		case errors.Is(err, agenthub.ErrAgentRevoked):
+			return nil, &huma.ErrorModel{
+				Status: http.StatusConflict,
+				Title:  "agent_revoked",
+				Detail: "agent is revoked",
+			}
+		case errors.Is(err, agenthub.ErrAgentOffline):
+			return nil, &huma.ErrorModel{
+				Status: http.StatusServiceUnavailable,
+				Title:  "agent_offline",
+				Detail: "agent is offline",
+			}
+		case errors.Is(err, agenthub.ErrListDirTimeout):
+			return nil, &huma.ErrorModel{
+				Status: http.StatusGatewayTimeout,
+				Title:  "agent_timeout",
+				Detail: "directory listing timed out",
+			}
+		default:
+			return nil, &huma.ErrorModel{
+				Status: http.StatusBadGateway,
+				Title:  "agent_error",
+				Detail: "agent failed to list directory",
+			}
+		}
+	}
+	if resp.ErrorCode != "" || resp.Error != "" {
+		switch resp.ErrorCode {
+		case "not_found":
+			return nil, huma.Error404NotFound("path does not exist")
+		case "permission_denied":
+			return nil, huma.Error403Forbidden("directory is not readable")
+		case "not_directory":
+			return nil, huma.Error400BadRequest("path is not a directory")
+		case "invalid_path":
+			return nil, huma.Error400BadRequest("invalid directory path")
+		case "timeout":
+			return nil, &huma.ErrorModel{
+				Status: http.StatusGatewayTimeout,
+				Title:  "agent_timeout",
+				Detail: "directory listing timed out",
+			}
+		default:
+			return nil, &huma.ErrorModel{
+				Status: http.StatusBadGateway,
+				Title:  "agent_error",
+				Detail: "agent failed to read directory",
+			}
+		}
+	}
+	entries := make([]fsTreeEntry, 0, len(resp.Entries))
+	for _, entry := range resp.Entries {
+		entries = append(entries, fsTreeEntry{
+			Name:        entry.Name,
+			Path:        entry.Path,
+			IsDir:       entry.IsDir,
+			HasChildren: entry.HasChildren,
+			Size:        entry.Size,
+		})
+	}
+	displayPath := resp.Path
+	if displayPath == "" {
+		displayPath = validatedPath
+	}
+	return &fsTreeOutput{Body: fsTreeResponse{
+		Path:      displayPath,
+		Entries:   entries,
+		Truncated: resp.Truncated,
+	}}, nil
+}
+
+func (s *Server) validateRemoteDispatch(ctx context.Context, agentID, repoID, repoName string) (statusCode int, message string, err error) {
 	if s.agents == nil {
-		return nil
+		return 0, "", nil
 	}
-	err := s.agents.ValidateDispatch(ctx, agentID, repoID)
+	dispatchErr := s.agents.ValidateDispatch(ctx, agentID, repoID)
+	if dispatchErr == nil {
+		return 0, "", nil
+	}
+	agentLabel := agentID
+	if agent, getErr := s.store.GetAgentByID(ctx, agentID); getErr == nil && strings.TrimSpace(agent.Name) != "" {
+		agentLabel = strings.TrimSpace(agent.Name)
+	}
 	switch {
-	case err == nil:
-		return nil
-	case errors.Is(err, agenthub.ErrAgentRevoked):
-		return huma.Error409Conflict("agent is revoked or deleted")
-	case errors.Is(err, agenthub.ErrAgentOffline):
-		return huma.Error409Conflict("agent is offline")
-	case errors.Is(err, agenthub.ErrAgentNotGranted):
-		return huma.Error403Forbidden("agent is not authorized for this repository")
+	case errors.Is(dispatchErr, agenthub.ErrAgentRevoked):
+		return http.StatusConflict, "agent " + agentLabel + " is revoked or deleted", nil
+	case errors.Is(dispatchErr, agenthub.ErrAgentOffline):
+		return http.StatusConflict, "agent " + agentLabel + " is offline", nil
+	case errors.Is(dispatchErr, agenthub.ErrAgentNotGranted):
+		repoLabel := repoName
+		if strings.TrimSpace(repoLabel) == "" {
+			repoLabel = repoID
+		}
+		return http.StatusForbidden, "agent " + agentLabel + " is not authorized for repository " + repoLabel, nil
 	default:
-		return apiError(err)
+		return 0, "", apiError(dispatchErr)
 	}
+}
+
+func (s *Server) recordRemotePreflightFailure(ctx context.Context, backup *store.Backup, repository *store.Repository, agentID, sourceName string, statusCode int, message string) error {
+	clean := strings.TrimSpace(message)
+	persistCtx := context.WithoutCancel(ctx)
+	run, err := s.store.CreateRun(persistCtx, store.CreateRunParams{
+		BackupID:   &backup.ID,
+		RepoID:     backup.RepoID,
+		AgentID:    agentID,
+		SourceName: sourceName,
+		Operation:  string(core.OperationBackup),
+	})
+	if err != nil {
+		s.logger.Error("persist remote preflight failure run failed", "backup_id", backup.ID, "error", err)
+		payload := globalFailureNotification{
+			Event:  "backup.failed",
+			Status: "failed",
+			Backup: backup.Name,
+			Source: sourceName,
+			Error:  clean,
+		}
+		if repository != nil {
+			payload.Repository = repository.Name
+		}
+		s.deliverGlobalFailure(payload)
+		return huma.NewError(statusCode, clean)
+	}
+	if _, err := s.finishRun(persistCtx, run.ID, store.FinishRunParams{
+		Status:   store.RunStatusFailed,
+		ErrorMsg: clean,
+	}); err != nil {
+		s.logger.Error("finish remote preflight failure run failed", "run_id", run.ID, "backup_id", backup.ID, "error", err)
+	}
+	return huma.NewError(statusCode, clean)
 }

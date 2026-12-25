@@ -10,6 +10,25 @@ import (
 	"github.com/haiquand/drey/internal/store"
 )
 
+func applyJobYAMLViaDeclarativeAPI(t *testing.T, env *testEnv, name, document string) jobResponse {
+	t.Helper()
+	rec := env.request(http.MethodPost, "/api/v1/yaml/apply", map[string]any{"yaml": document})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("yaml/apply status = %d: %s", rec.Code, rec.Body.String())
+	}
+	stored, err := env.store.GetJobByName(context.Background(), name)
+	if err != nil {
+		t.Fatalf("GetJobByName(%q) error = %v", name, err)
+	}
+	getRec := env.request(http.MethodGet, "/api/v1/jobs/"+stored.ID, nil)
+	if getRec.Code != http.StatusOK {
+		t.Fatalf("get job status = %d: %s", getRec.Code, getRec.Body.String())
+	}
+	var created jobResponse
+	decodeBody(t, getRec, &created)
+	return created
+}
+
 func TestJobYAMLImportAndRenderRoundTrip(t *testing.T) {
 	t.Parallel()
 	env := newTestEnv(t)
@@ -45,12 +64,7 @@ steps:
       interval: 30s
     continue_on: failure
 `
-	rec := env.request(http.MethodPost, "/api/v1/jobs/import-yaml", map[string]any{"yaml": document})
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("import status = %d: %s", rec.Code, rec.Body.String())
-	}
-	var created jobResponse
-	decodeBody(t, rec, &created)
+	created := applyJobYAMLViaDeclarativeAPI(t, env, "nightly-photos", document)
 	if created.Name != "nightly-photos" || created.Mode != "graph" || created.ID == "" {
 		t.Fatalf("created = %+v", created)
 	}
@@ -71,7 +85,7 @@ steps:
 		t.Fatalf("created step params = %v, want backup_id %s", params, backup.ID)
 	}
 
-	rec = env.request(http.MethodGet, "/api/v1/jobs/"+created.ID+"/yaml", nil)
+	rec := env.request(http.MethodGet, "/api/v1/jobs/"+created.ID+"/yaml", nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("get yaml status = %d: %s", rec.Code, rec.Body.String())
 	}
@@ -112,7 +126,6 @@ steps:
 func TestJobYAMLImportValidationErrors(t *testing.T) {
 	t.Parallel()
 	env := newTestEnv(t)
-	ctx := context.Background()
 	repo := env.createRepositoryViaStore("repo", "/data/repo", "secret")
 	env.createBackupViaStore("photos-daily", repo, "/data/photos")
 
@@ -120,7 +133,7 @@ func TestJobYAMLImportValidationErrors(t *testing.T) {
 		body map[string]any
 		want int
 	}{
-		"missing yaml":      {map[string]any{}, http.StatusUnprocessableEntity},
+		"missing yaml":      {map[string]any{}, http.StatusBadRequest},
 		"unknown action":    {map[string]any{"yaml": "version: 1\nname: bad\nsteps:\n  - id: a\n    uses: sh\n    with:\n      cmd: echo hi\n"}, http.StatusBadRequest},
 		"unknown field":     {map[string]any{"yaml": "version: 1\nname: bad\nmode: graph\nsteps:\n  - id: a\n    uses: backup\n    with:\n      backup_name: photos-daily\n"}, http.StatusBadRequest},
 		"invalid cron":      {map[string]any{"yaml": "version: 1\nname: bad\non:\n  cron: nope\nsteps:\n  - id: a\n    uses: backup\n    with:\n      backup_name: photos-daily\n"}, http.StatusBadRequest},
@@ -134,25 +147,21 @@ func TestJobYAMLImportValidationErrors(t *testing.T) {
 	}
 	for name, test := range cases {
 		t.Run(name, func(t *testing.T) {
-			rec := env.request(http.MethodPost, "/api/v1/jobs/import-yaml", test.body)
+			rec := env.request(http.MethodPost, "/api/v1/yaml/apply", test.body)
 			if rec.Code != test.want {
 				t.Fatalf("status = %d, want %d: %s", rec.Code, test.want, rec.Body.String())
 			}
 		})
 	}
 
-	// Duplicate job name surfaces as 409 conflict through the store.
+	// Retired /api/v1/jobs/import-yaml returns 405.
 	valid := map[string]any{"yaml": "version: 1\nname: duplicate-job\nsteps:\n  - id: a\n    uses: backup\n    with:\n      backup_name: photos-daily\n"}
-	if rec := env.request(http.MethodPost, "/api/v1/jobs/import-yaml", valid); rec.Code != http.StatusCreated {
-		t.Fatalf("first import status = %d: %s", rec.Code, rec.Body.String())
-	}
-	if rec := env.request(http.MethodPost, "/api/v1/jobs/import-yaml", valid); rec.Code != http.StatusConflict {
-		t.Fatalf("duplicate import status = %d, want 409: %s", rec.Code, rec.Body.String())
+	if rec := env.request(http.MethodPost, "/api/v1/jobs/import-yaml", valid); rec.Code != http.StatusMethodNotAllowed && rec.Code != http.StatusNotFound {
+		t.Fatalf("POST /api/v1/jobs/import-yaml status = %d, want 404/405: %s", rec.Code, rec.Body.String())
 	}
 	if rec := env.request(http.MethodGet, "/api/v1/jobs/missing/yaml", nil); rec.Code != http.StatusNotFound {
 		t.Fatalf("missing job yaml status = %d, want 404", rec.Code)
 	}
-	_ = ctx
 }
 
 func TestJobYAMLImportResolvesExplicitBackupID(t *testing.T) {
@@ -161,13 +170,8 @@ func TestJobYAMLImportResolvesExplicitBackupID(t *testing.T) {
 	repo := env.createRepositoryViaStore("repo", "/data/repo", "secret")
 	backup := env.createBackupViaStore("by-id", repo, "/data/photos")
 	document := "version: 1\nname: id-fallback\nsteps:\n  - id: a\n    uses: backup\n    with:\n      backup_id: " + backup.ID + "\n"
-	rec := env.request(http.MethodPost, "/api/v1/jobs/import-yaml", map[string]any{"yaml": document})
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("import status = %d: %s", rec.Code, rec.Body.String())
-	}
-	var created jobResponse
-	decodeBody(t, rec, &created)
-	rec = env.request(http.MethodGet, "/api/v1/jobs/"+created.ID+"/yaml", nil)
+	created := applyJobYAMLViaDeclarativeAPI(t, env, "id-fallback", document)
+	rec := env.request(http.MethodGet, "/api/v1/jobs/"+created.ID+"/yaml", nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("get yaml status = %d: %s", rec.Code, rec.Body.String())
 	}
@@ -203,13 +207,8 @@ steps:
     with:
       backup_name: docs-daily
 `
-	rec := env.request(http.MethodPost, "/api/v1/jobs/import-yaml", map[string]any{"yaml": document})
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("import status = %d: %s", rec.Code, rec.Body.String())
-	}
-	var created jobResponse
-	decodeBody(t, rec, &created)
-	rec = env.request(http.MethodGet, "/api/v1/jobs/"+created.ID+"/yaml", nil)
+	created := applyJobYAMLViaDeclarativeAPI(t, env, "explicit-dag", document)
+	rec := env.request(http.MethodGet, "/api/v1/jobs/"+created.ID+"/yaml", nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("get yaml status = %d: %s", rec.Code, rec.Body.String())
 	}
@@ -226,10 +225,12 @@ func TestJobYAMLImportCanonicalizesOnDefaults(t *testing.T) {
 	repo := env.createRepositoryViaStore("repo", "/data/repo", "secret")
 	env.createBackupViaStore("photos-daily", repo, "/data/photos")
 	tests := map[string]struct {
+		jobName   string
 		document  string
 		canonical string
 	}{
 		"only cron": {
+			jobName: "cron-only-api",
 			document: `version: 1
 name: cron-only-api
 on:
@@ -254,6 +255,7 @@ steps:
 `,
 		},
 		"cron and timezone": {
+			jobName: "timezone-only-api",
 			document: `version: 1
 name: timezone-only-api
 on:
@@ -281,13 +283,8 @@ steps:
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			rec := env.request(http.MethodPost, "/api/v1/jobs/import-yaml", map[string]any{"yaml": test.document})
-			if rec.Code != http.StatusCreated {
-				t.Fatalf("import status = %d: %s", rec.Code, rec.Body.String())
-			}
-			var created jobResponse
-			decodeBody(t, rec, &created)
-			rec = env.request(http.MethodGet, "/api/v1/jobs/"+created.ID+"/yaml", nil)
+			created := applyJobYAMLViaDeclarativeAPI(t, env, test.jobName, test.document)
+			rec := env.request(http.MethodGet, "/api/v1/jobs/"+created.ID+"/yaml", nil)
 			if rec.Code != http.StatusOK {
 				t.Fatalf("get yaml status = %d: %s", rec.Code, rec.Body.String())
 			}
@@ -315,25 +312,6 @@ func TestJobYAMLUpdateAndFormatAllActionsRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateHook() error = %v", err)
 	}
-
-	const initial = `version: 1
-name: initial-job
-on:
-  cron: "0 3 * * *"
-  timezone: UTC
-  overlap: skip
-steps:
-  - id: run_photos
-    uses: backup
-    with:
-      backup_name: photos-daily
-`
-	rec := env.request(http.MethodPost, "/api/v1/jobs/import-yaml", map[string]any{"yaml": initial})
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("import status = %d: %s", rec.Code, rec.Body.String())
-	}
-	var created jobResponse
-	decodeBody(t, rec, &created)
 
 	const updatedDocument = `version: 1
 name: all-actions-api
@@ -368,13 +346,8 @@ steps:
       keep_weekly: 4
       prune: true
 `
-	rec = env.request(http.MethodPut, "/api/v1/jobs/"+created.ID+"/yaml", map[string]any{"yaml": updatedDocument})
-	if rec.Code != http.StatusOK {
-		t.Fatalf("update yaml status = %d: %s", rec.Code, rec.Body.String())
-	}
-	var updated jobResponse
-	decodeBody(t, rec, &updated)
-	if updated.ID != created.ID || updated.Name != "all-actions-api" || updated.Mode != "graph" {
+	updated := applyJobYAMLViaDeclarativeAPI(t, env, "all-actions-api", updatedDocument)
+	if updated.Name != "all-actions-api" || updated.Mode != "graph" {
 		t.Fatalf("updated job = %+v", updated)
 	}
 	if updated.Schedule == nil || updated.Schedule.CronExpr != "30 2 * * *" ||
@@ -413,7 +386,7 @@ steps:
 		t.Fatal("backup id missing")
 	}
 
-	rec = env.request(http.MethodGet, "/api/v1/jobs/"+created.ID+"/yaml", nil)
+	rec := env.request(http.MethodGet, "/api/v1/jobs/"+updated.ID+"/yaml", nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("get yaml status = %d: %s", rec.Code, rec.Body.String())
 	}
@@ -423,8 +396,9 @@ steps:
 		t.Fatalf("GET yaml mismatch:\n--- got ---\n%s\n--- want ---\n%s", preview.YAML, updatedDocument)
 	}
 
-	// Format endpoint validates and canonicalizes offline without DB lookups.
-	rec = env.request(http.MethodPost, "/api/v1/jobs/format-yaml", map[string]any{"yaml": updatedDocument})
+	// Unified /api/v1/yaml/format validates and canonicalizes legacy Job YAML
+	// offline without DB lookups.
+	rec = env.request(http.MethodPost, "/api/v1/yaml/format", map[string]any{"yaml": updatedDocument})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("format yaml status = %d: %s", rec.Code, rec.Body.String())
 	}
@@ -433,13 +407,13 @@ steps:
 	if formatted.YAML != updatedDocument {
 		t.Fatalf("format yaml mismatch:\n--- got ---\n%s\n--- want ---\n%s", formatted.YAML, updatedDocument)
 	}
-	rec = env.request(http.MethodPost, "/api/v1/jobs/format-yaml", map[string]any{
+	rec = env.request(http.MethodPost, "/api/v1/yaml/format", map[string]any{
 		"yaml": "version: 1\nname: bad\nsteps:\n  - id: a\n    uses: approval\n    with:\n      timeout: 500ms\n",
 	})
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("format invalid status = %d, want 400: %s", rec.Code, rec.Body.String())
 	}
-	rec = env.request(http.MethodPost, "/api/v1/jobs/format-yaml", map[string]any{"yaml": "  "})
+	rec = env.request(http.MethodPost, "/api/v1/yaml/format", map[string]any{"yaml": "  "})
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("format blank status = %d, want 400: %s", rec.Code, rec.Body.String())
 	}
@@ -449,7 +423,7 @@ steps:
 	if _, err := env.store.UpdateRepository(ctx, repo.ID, store.UpdateRepositoryParams{Name: &newRepoName}); err != nil {
 		t.Fatalf("UpdateRepository() error = %v", err)
 	}
-	rec = env.request(http.MethodGet, "/api/v1/jobs/"+created.ID+"/yaml", nil)
+	rec = env.request(http.MethodGet, "/api/v1/jobs/"+updated.ID+"/yaml", nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("get yaml after rename status = %d: %s", rec.Code, rec.Body.String())
 	}
@@ -458,7 +432,7 @@ steps:
 		t.Fatalf("GET yaml did not resolve renamed repository live:\n%s", preview.YAML)
 	}
 
-	// Removing the on section clears the embedded schedule.
+	// Removing the on section clears the embedded schedule on re-apply.
 	const noSchedule = `version: 1
 name: all-actions-api
 steps:
@@ -467,42 +441,16 @@ steps:
     with:
       backup_name: photos-daily
 `
-	rec = env.request(http.MethodPut, "/api/v1/jobs/"+created.ID+"/yaml", map[string]any{"yaml": noSchedule})
-	if rec.Code != http.StatusOK {
-		t.Fatalf("update without schedule status = %d: %s", rec.Code, rec.Body.String())
-	}
-	var cleared jobResponse
-	decodeBody(t, rec, &cleared)
+	cleared := applyJobYAMLViaDeclarativeAPI(t, env, "all-actions-api", noSchedule)
 	if cleared.Schedule != nil {
 		t.Fatalf("cleared schedule = %+v, want nil", cleared.Schedule)
 	}
 
-	// Invalid updates, unknown references, missing jobs and name conflicts.
-	cases := map[string]struct {
-		id   string
-		body map[string]any
-		want int
-	}{
-		"invalid yaml":       {created.ID, map[string]any{"yaml": "version: 2\nname: bad\n"}, http.StatusBadRequest},
-		"blank yaml":         {created.ID, map[string]any{"yaml": "  "}, http.StatusBadRequest},
-		"unknown repository": {created.ID, map[string]any{"yaml": "version: 1\nname: bad\nsteps:\n  - id: a\n    uses: check\n    with:\n      repo_name: missing\n"}, http.StatusBadRequest},
-		"missing job":        {"missing", map[string]any{"yaml": noSchedule}, http.StatusNotFound},
+	// Retired PUT /jobs/{id}/yaml and POST /jobs/format-yaml return 405.
+	if rec := env.request(http.MethodPut, "/api/v1/jobs/"+updated.ID+"/yaml", map[string]any{"yaml": noSchedule}); rec.Code != http.StatusMethodNotAllowed && rec.Code != http.StatusNotFound {
+		t.Fatalf("PUT /jobs/{id}/yaml status = %d, want 404/405", rec.Code)
 	}
-	for name, test := range cases {
-		t.Run(name, func(t *testing.T) {
-			rec := env.request(http.MethodPut, "/api/v1/jobs/"+test.id+"/yaml", test.body)
-			if rec.Code != test.want {
-				t.Fatalf("status = %d, want %d: %s", rec.Code, test.want, rec.Body.String())
-			}
-		})
-	}
-
-	conflict := "version: 1\nname: taken-name\nsteps:\n  - id: a\n    uses: backup\n    with:\n      backup_name: photos-daily\n"
-	if rec := env.request(http.MethodPost, "/api/v1/jobs/import-yaml", map[string]any{"yaml": conflict}); rec.Code != http.StatusCreated {
-		t.Fatalf("import conflict fixture status = %d: %s", rec.Code, rec.Body.String())
-	}
-	rec = env.request(http.MethodPut, "/api/v1/jobs/"+created.ID+"/yaml", map[string]any{"yaml": conflict})
-	if rec.Code != http.StatusConflict {
-		t.Fatalf("duplicate name update status = %d, want 409: %s", rec.Code, rec.Body.String())
+	if rec := env.request(http.MethodPost, "/api/v1/jobs/format-yaml", map[string]any{"yaml": noSchedule}); rec.Code != http.StatusMethodNotAllowed && rec.Code != http.StatusNotFound {
+		t.Fatalf("POST /jobs/format-yaml status = %d, want 404/405", rec.Code)
 	}
 }

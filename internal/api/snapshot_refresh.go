@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/haiquand/drey/internal/redact"
 	"github.com/haiquand/drey/internal/store"
 )
 
@@ -51,7 +52,7 @@ func (s *Server) refreshCachedRepository(ctx context.Context, repoID string) {
 	entry, eligible, err := s.loadSnapshotsFromRestic(ctx, repository)
 	if err != nil {
 		if s.logger != nil {
-			s.logger.Warn("silent snapshot refresh failed", "repo_id", repoID, "error", err.Error())
+			s.logger.Warn("silent snapshot refresh failed", "repo_id", repoID, "error", redact.Patterns(err.Error()))
 		}
 		return
 	}

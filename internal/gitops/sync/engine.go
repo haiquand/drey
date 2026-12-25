@@ -47,6 +47,7 @@ type Engine struct {
 	puller               Puller
 	dataDir              string
 	allowInitNonEmptyDir bool
+	gitopsOnly           bool
 	sopsOptions          sops.Options
 	logger               *slog.Logger
 	repoInitializer      RepoInitFunc
@@ -84,6 +85,15 @@ func WithDataDir(dataDir string) Option {
 // directories may be initialized after exact repository-name confirmation.
 func WithAllowInitNonEmptyDir(allow bool) Option {
 	return func(e *Engine) { e.allowInitNonEmptyDir = allow }
+}
+
+// WithGitOpsOnly enables strict GitOps-only mode on the sync engine so pull
+// and webhook triggers automatically apply conflict-free plans even when a
+// sync's stored auto_apply flag is false. All safety guardrails (conflicts,
+// non-empty directory warnings, delete confirmation / auto_apply_deletes, and
+// managedBy protection) remain enforced.
+func WithGitOpsOnly(enabled bool) Option {
+	return func(e *Engine) { e.gitopsOnly = enabled }
 }
 
 // WithSopsOptions configures sops execution and environment lookup.

@@ -148,6 +148,23 @@ func TestGetStateIncludesDefaultRepoDir(t *testing.T) {
 	if body.DefaultRepoDir != repoDir {
 		t.Fatalf("default_repo_dir = %q, want %q", body.DefaultRepoDir, repoDir)
 	}
+	if body.DefaultSourceDir != "/" {
+		t.Fatalf("default_source_dir = %q, want /", body.DefaultSourceDir)
+	}
+}
+
+func TestGetStateIncludesDefaultSourceDir(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t, func(cfg *Config) { cfg.DefaultSourceDir = "/sources" })
+	rec := env.request(http.MethodGet, "/api/v1/state", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var body stateResponse
+	decodeBody(t, rec, &body)
+	if body.DefaultSourceDir != "/sources" {
+		t.Fatalf("default_source_dir = %q, want /sources", body.DefaultSourceDir)
+	}
 }
 
 func TestGetStateRequiresOwnerAuth(t *testing.T) {

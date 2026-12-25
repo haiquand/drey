@@ -589,7 +589,7 @@ func (p *docParser) parseRepository(item *yaml.Node, context string) (Repository
 }
 
 func (p *docParser) parseSource(item *yaml.Node, context string) (SourceSpec, error) {
-	fields, _, err := p.mapping(item, context, "name", "paths", "excludes")
+	fields, _, err := p.mapping(item, context, "name", "paths", "excludes", "agent_name")
 	if err != nil {
 		return SourceSpec{}, err
 	}
@@ -624,6 +624,19 @@ func (p *docParser) parseSource(item *yaml.Node, context string) (SourceSpec, er
 			return spec, err
 		}
 		spec.Excludes = excludes
+	}
+	if node, ok := fields["agent_name"]; ok {
+		text, err := p.nodeString(node, context+".agent_name")
+		if err != nil {
+			return spec, err
+		}
+		if strings.TrimSpace(text) == "" {
+			return spec, p.invalid(node, "%s.agent_name must not be empty", context)
+		}
+		if hasControlChars(text) || strings.TrimSpace(text) != text {
+			return spec, p.invalid(node, "%s.agent_name must not contain control characters or surrounding whitespace", context)
+		}
+		spec.AgentName = text
 	}
 	return spec, nil
 }

@@ -10,7 +10,6 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/robfig/cron/v3"
 
-	"github.com/haiquand/drey/internal/core/job"
 	"github.com/haiquand/drey/internal/hooks"
 	"github.com/haiquand/drey/internal/redact"
 	"github.com/haiquand/drey/internal/scheduler"
@@ -57,24 +56,6 @@ type jobResponse struct {
 
 type jobListResponse struct {
 	Jobs []jobResponse `json:"jobs"`
-}
-
-type createJobRequest struct {
-	Name       string           `json:"name"`
-	Mode       string           `json:"mode"`
-	Definition map[string]any   `json:"definition"`
-	Hooks      map[string]any   `json:"hooks,omitempty"`
-	Schedule   *scheduleRequest `json:"schedule,omitempty"`
-	ManagedBy  string           `json:"managed_by,omitempty"`
-}
-
-type updateJobRequest struct {
-	Name       *string          `json:"name,omitempty"`
-	Mode       *string          `json:"mode,omitempty"`
-	Definition *map[string]any  `json:"definition,omitempty"`
-	Hooks      *map[string]any  `json:"hooks,omitempty"`
-	Schedule   *scheduleRequest `json:"schedule,omitempty"`
-	ManagedBy  *string          `json:"managed_by,omitempty"`
 }
 
 func sanitizeInlineHTTPURL(raw string) string {
@@ -397,20 +378,6 @@ func validateScheduleTimes(cronExpr, timezone string) (string, string, error) {
 		return "", "", fmt.Errorf("timezone %q is not a valid IANA timezone", timezone)
 	}
 	return cronExpr, loc.String(), nil
-}
-
-func validateJobDefinition(mode store.JobMode, definition map[string]any) error {
-	if !modeValid(mode) {
-		return fmt.Errorf("mode must be graph or stages")
-	}
-	if _, err := job.Compile(job.Mode(mode), definition); err != nil {
-		return fmt.Errorf("invalid job definition: %w", err)
-	}
-	return nil
-}
-
-func modeValid(mode store.JobMode) bool {
-	return mode == store.JobModeGraph || mode == store.JobModeStages
 }
 
 func mapStringIDs(value any) []string {

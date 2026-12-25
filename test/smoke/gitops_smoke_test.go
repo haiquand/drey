@@ -695,8 +695,7 @@ hooks:
 			{"repository", repoID, http.MethodPatch, "/api/v1/repos/"},
 			{"source", sourceID, http.MethodPut, "/api/v1/sources/"},
 			{"hook", hookID, http.MethodPut, "/api/v1/hooks/"},
-			{"backup", backupID, http.MethodPut, "/api/v1/backups/"},
-			{"job", jobID, http.MethodPut, "/api/v1/jobs/"},
+			{"backup", backupID, http.MethodPatch, "/api/v1/backups/"},
 		}
 		for _, tc := range protected {
 			upd := server.api(t, tc.updateVerb, tc.basePath+tc.id, map[string]any{})
@@ -708,6 +707,9 @@ hooks:
 				_ = repoID
 			}
 		}
+		// Job write routes are retired entirely (405 Method Not Allowed).
+		gitopsSmokeRequireStatus(t, server.api(t, http.MethodPut, "/api/v1/jobs/"+jobID, map[string]any{}), http.StatusMethodNotAllowed)
+		gitopsSmokeRequireStatus(t, server.api(t, http.MethodDelete, "/api/v1/jobs/"+jobID, nil), http.StatusMethodNotAllowed)
 
 		// A UI-managed entity with the same name as a new Git entity must be
 		// protected by a conflict item and never overwritten.

@@ -26,11 +26,17 @@ interface JobRunList {
 const TERMINAL = ['completed', 'completed_with_warnings', 'failed', 'canceled', 'interrupted'];
 
 async function createJob(server: DreyServer, yaml: string): Promise<JobRecord> {
-	const { status, data } = await apiRequest<JobRecord>(server, 'POST', '/api/v1/jobs/import-yaml', {
+	const nameMatch = /^name:\s*(.+)$/m.exec(yaml);
+	const jobName = nameMatch?.[1]?.trim();
+	const { status } = await apiRequest(server, 'POST', '/api/v1/yaml/apply', {
 		yaml
 	});
-	expect(status).toBe(201);
-	return data;
+	expect(status).toBe(200);
+	const list = await apiRequest<{ jobs: JobRecord[] }>(server, 'GET', '/api/v1/jobs');
+	expect(list.status).toBe(200);
+	const found = (list.data.jobs ?? []).find((item) => item.name === jobName);
+	if (!found) throw new Error(`applied job ${jobName ?? '<unknown>'} missing from GET /api/v1/jobs`);
+	return found;
 }
 
 async function triggerJob(server: DreyServer, jobId: string): Promise<string> {

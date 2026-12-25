@@ -50,6 +50,7 @@ import (
 	"github.com/haiquand/drey/internal/agenthub"
 	"github.com/haiquand/drey/internal/core"
 	"github.com/haiquand/drey/internal/hooks"
+	"github.com/haiquand/drey/internal/logging"
 	"github.com/haiquand/drey/internal/redact"
 	"github.com/haiquand/drey/internal/store"
 )
@@ -138,9 +139,23 @@ type Config struct {
 	// repository, provided the caller confirms the repository name. It is
 	// loaded from DREY_ALLOW_INIT_NONEMPTY_DIR / --allow-init-nonempty-dir.
 	AllowInitNonemptyDir bool
+	// GitOpsOnly enables strict GitOps-only mode (DREY_GITOPS_ONLY=true):
+	// direct mutating API/UI writes to repositories, sources, and backups
+	// return 403 gitops_only_mode, and GitOps syncs auto-apply when
+	// conflict-free.
+	GitOpsOnly bool
 	// BrowseRoots optionally restricts GET /api/v1/fs/tree to these absolute
 	// directories (DREY_BROWSE_ROOTS). Empty defaults to "/".
 	BrowseRoots []string
+	// DefaultSourceDir is the default starting directory for GET /api/v1/fs/tree
+	// when no path query parameter is given (DREY_DEFAULT_SOURCE_DIR). Empty
+	// defaults to "/".
+	DefaultSourceDir string
+	// RestoreUID and RestoreGID optionally set the numeric UID/GID applied
+	// recursively after a successful restore (DREY_RESTORE_UID / DREY_RESTORE_GID).
+	// Both must be set to positive integers to enable ownership updates.
+	RestoreUID *int
+	RestoreGID *int
 	// Version is reported by GET /api/v1/version.
 	Version string
 	// SpecVersion is the OpenAPI info.version. Defaults to "1.0.0" so the
@@ -191,8 +206,16 @@ type Server struct {
 	dataDir              string
 	dumpSem              chan struct{}
 	allowInitNonemptyDir bool
+	gitopsOnly           bool
 	browseRoots          []string
 	browseRootsReal      []string
+	browseRootsExplicit  bool
+	defaultSourceDir     string
+	restoreUID           *int
+	restoreGID           *int
+	// chownFn is injected only in tests before serving requests and is immutable
+	// at runtime.
+	chownFn              restoreChownFunc
 	version              string
 	specVersion          string
 	setupTokenHash       [32]byte
@@ -246,7 +269,15 @@ func New(cfg Config) (*Server, error) {
 	if cfg.SnapshotCache == nil {
 		cfg.SnapshotCache = core.NewSnapshotCache(core.DefaultSnapshotCacheTTL, time.Now)
 	}
-	browseRoots, browseRootsReal, err := normalizeBrowseRoots(cfg.BrowseRoots)
+	browseRoots, browseRootsReal, browseRootsExplicit, err := normalizeBrowseRoots(cfg.BrowseRoots)
+	if err != nil {
+		return nil, fmt.Errorf("api: %w", err)
+	}
+	defaultSourceDir, err := NormalizeDefaultSourceDir(cfg.DefaultSourceDir)
+	if err != nil {
+		return nil, fmt.Errorf("api: %w", err)
+	}
+	restoreUID, restoreGID, err := validateRestoreOwnerConfig(cfg.RestoreUID, cfg.RestoreGID)
 	if err != nil {
 		return nil, fmt.Errorf("api: %w", err)
 	}
@@ -322,8 +353,14 @@ func New(cfg Config) (*Server, error) {
 		dataDir:              cfg.DataDir,
 		dumpSem:              make(chan struct{}, MaxConcurrentSnapshotDumps),
 		allowInitNonemptyDir: cfg.AllowInitNonemptyDir,
+		gitopsOnly:           cfg.GitOpsOnly,
 		browseRoots:          browseRoots,
 		browseRootsReal:      browseRootsReal,
+		browseRootsExplicit:  browseRootsExplicit,
+		defaultSourceDir:     defaultSourceDir,
+		restoreUID:           restoreUID,
+		restoreGID:           restoreGID,
+		chownFn:              defaultRestoreChown,
 		version:              cfg.Version,
 		specVersion:          cfg.SpecVersion,
 		setupTokenHash:       setupHash,
@@ -374,6 +411,7 @@ func (s *Server) buildRouter() http.Handler {
 	// Go's stdlib CrossOriginProtection; /hooks/* and /api/v1/agents/ws bypass it.
 	r.Use(s.requireAdmin)
 	r.Use(s.cookieCrossOriginProtection)
+	r.Use(s.requireWritableDeclarativeMode)
 
 	r.Get("/healthz", s.handleHealthz)
 	// SSE is a streaming endpoint, not a JSON request/response operation, so it
@@ -643,25 +681,48 @@ func (r *statusRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	return hijacker.Hijack()
 }
 
-// accessLog logs method, path, status and duration. It deliberately never logs
-// headers, query strings or bodies, so passwords and tokens cannot leak.
+// NewAccessLogMiddleware returns an HTTP middleware that logs requests using
+// Drey's 5-level policy:
+//   - ERROR: 5xx responses
+//   - WARN:  401, 403, 429 responses
+//   - TRACE: /healthz and static/SPA resource requests
+//   - DEBUG: API (/api/*), webhook (/hooks/*), REST (/rest/*), and doc routes
+//
+// It deliberately never logs headers, query strings or bodies, and runs the
+// request path through redact.Patterns before logging.
+func NewAccessLogMiddleware(logger *slog.Logger) func(http.Handler) http.Handler {
+	if logger == nil {
+		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
+	}
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			start := time.Now()
+			recorder := &statusRecorder{ResponseWriter: w}
+			next.ServeHTTP(recorder, r)
+			status := recorder.status
+			if status == 0 {
+				status = http.StatusOK
+			}
+			level := logging.HTTPRequestLevel(r.URL.Path, status)
+			if !logger.Enabled(r.Context(), level) {
+				return
+			}
+			logger.Log(r.Context(), level, "http request",
+				"method", r.Method,
+				"path", redact.Patterns(r.URL.Path),
+				"status", status,
+				"bytes", recorder.bytes,
+				"duration_ms", time.Since(start).Milliseconds(),
+			)
+		})
+	}
+}
+
+// accessLog logs method, path, status and duration using Drey's 5-level policy.
+// It deliberately never logs headers, query strings or bodies, so passwords and
+// tokens cannot leak.
 func (s *Server) accessLog(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		start := time.Now()
-		recorder := &statusRecorder{ResponseWriter: w}
-		next.ServeHTTP(recorder, r)
-		status := recorder.status
-		if status == 0 {
-			status = http.StatusOK
-		}
-		s.logger.Info("http request",
-			"method", r.Method,
-			"path", r.URL.Path,
-			"status", status,
-			"bytes", recorder.bytes,
-			"duration_ms", time.Since(start).Milliseconds(),
-		)
-	})
+	return NewAccessLogMiddleware(s.logger)(next)
 }
 
 // recoverPanics turns a handler panic into a generic 500 response.

@@ -299,8 +299,9 @@ func TestAPIManualRemoteBackupDispatchCancelAndGrantGuard(t *testing.T) {
 		t.Fatalf("ephemeral tokens after cancel = %d, want 0", env.ephemeral.Len())
 	}
 
-	// A backup bound to an agent without a grant is rejected cleanly and no
-	// running run row is left behind.
+	// A backup bound to an agent without a grant fails preflight immediately:
+	// returns 403, leaves no running row, and persists a failed run with a
+	// clear error message for run history / recent issues visibility.
 	otherRepo := env.createRepositoryViaStore("ungranted-api-repo", "/srv/restic/ungranted-api", "pw")
 	ungrantedBackup := env.createBackupViaStore("ungranted-backup", otherRepo, "/remote/data")
 	if _, err := env.store.UpdateBackup(t.Context(), ungrantedBackup.ID, store.UpdateBackupParams{
@@ -314,8 +315,14 @@ func TestAPIManualRemoteBackupDispatchCancelAndGrantGuard(t *testing.T) {
 		t.Fatalf("ungranted dispatch status = %d, want 403: %s", rejected.Code, rejected.Body.String())
 	}
 	after, _ := env.store.ListRunsByBackup(t.Context(), ungrantedBackup.ID)
-	if len(after) != len(before) {
-		t.Fatalf("ungranted dispatch left %d new run rows", len(after)-len(before))
+	if len(after) != len(before)+1 {
+		t.Fatalf("ungranted dispatch created %d run rows, want 1 failed preflight run", len(after)-len(before))
+	}
+	if after[0].Status != store.RunStatusFailed || !strings.Contains(after[0].ErrorMsg, "not authorized") {
+		t.Fatalf("preflight run = %+v, want failed with 'not authorized'", after[0])
+	}
+	if strings.Contains(after[0].ErrorMsg, token) {
+		t.Fatalf("preflight run error leaked agent token: %s", after[0].ErrorMsg)
 	}
 }
 

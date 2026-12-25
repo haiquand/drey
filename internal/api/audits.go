@@ -219,7 +219,17 @@ func (s *Server) recordAudit(ctx context.Context, params store.RecordAuditParams
 			"resource_type", params.ResourceType,
 			"resource_id", params.ResourceID,
 			"error", err)
+		return
 	}
+	s.logger.Info("audit event",
+		"action", params.Action,
+		"resource_type", params.ResourceType,
+		"resource_id", params.ResourceID,
+		"resource_name", params.ResourceName,
+		"actor", params.Actor,
+		"trigger", params.Trigger,
+		"status", string(params.Status),
+	)
 }
 
 func (s *Server) recordAdminAudit(ctx context.Context, action, resourceType, resourceID, resourceName string, detail map[string]any) {

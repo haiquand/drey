@@ -10,6 +10,7 @@ import (
 
 	"github.com/robfig/cron/v3"
 
+	"github.com/haiquand/drey/internal/redact"
 	"github.com/haiquand/drey/internal/scheduler"
 	"github.com/haiquand/drey/internal/store"
 )
@@ -72,7 +73,9 @@ type nextScheduledRunResponse struct {
 type stateResponse struct {
 	Version              versionResponse             `json:"version"`
 	DefaultRepoDir       string                      `json:"default_repo_dir,omitempty"`
+	DefaultSourceDir     string                      `json:"default_source_dir,omitempty"`
 	AllowInitNonemptyDir bool                        `json:"allow_init_nonempty_dir"`
+	GitOpsOnly           bool                        `json:"gitops_only"`
 	DefaultTimezone      string                      `json:"default_timezone"`
 	OnlineAgents         int                         `json:"online_agents"`
 	PendingSyncCount     int                         `json:"pending_sync_count"`
@@ -180,7 +183,7 @@ func (s *Server) getState(ctx context.Context, _ *struct{}) (*stateOutput, error
 				RepoID: repository.ID, Available: false,
 			})
 			s.logger.Warn("state: snapshot summary unavailable",
-				"repo_id", repository.ID, "error", err.Error())
+				"repo_id", repository.ID, "error", redact.Patterns(err.Error()))
 			continue
 		}
 		snapshotCounts[repository.ID] = entry.Count
@@ -212,7 +215,9 @@ func (s *Server) getState(ctx context.Context, _ *struct{}) (*stateOutput, error
 			GoVersion: runtime.Version(),
 		},
 		DefaultRepoDir:       s.repoDir,
+		DefaultSourceDir:     s.defaultSourceDir,
 		AllowInitNonemptyDir: s.allowInitNonemptyDir,
+		GitOpsOnly:           s.gitopsOnly,
 		DefaultTimezone:      resolveDefaultTimezone(),
 		OnlineAgents:         onlineAgents,
 		PendingSyncCount:     pendingSyncCount,

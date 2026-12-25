@@ -22,6 +22,7 @@
 	import BackupStatusBadge from '$lib/components/backups/BackupStatusBadge.svelte';
 	import { i18n } from '$lib/i18n/index.svelte';
 	import { preferences } from '$lib/preferences.svelte';
+	import { runtimeState } from '$lib/runtime-state.svelte';
 	import { createAgentsApi } from '$lib/agents/client';
 	import {
 		agentDeleteBlockInfo,
@@ -35,6 +36,7 @@
 		grantableRepositories,
 		hasMissingSourcePaths,
 		isAgentDeleteBlocked,
+		isAgentUpdateAvailable,
 		loadAgentDetail,
 		revokeAgent,
 		saveGrant,
@@ -94,6 +96,7 @@
 	});
 
 	onMount(() => {
+		void runtimeState.ensureLoaded();
 		if (!loadedKey) {
 			loadedKey = agentId;
 			void load();
@@ -399,9 +402,21 @@
 						<div class="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
 							{i18n.t('agents.node.version')}
 						</div>
-						<div class="mt-1.5 font-mono text-[13px] font-medium">
+						<div class="mt-1.5 flex flex-wrap items-center gap-2 font-mono text-[13px] font-medium">
 							{#if detail.version}
-								{detail.version}
+								<span>{detail.version}</span>
+								{#if isAgentUpdateAvailable(detail.version, runtimeState.serverVersion)}
+									<span
+										data-testid="agent-update-pill"
+										title={i18n.t('agents.version.mismatchTooltip', {
+											agentVersion: detail.version.trim(),
+											serverVersion: runtimeState.serverVersion
+										})}
+										class="inline-flex items-center whitespace-nowrap rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 font-sans text-[10px] font-medium text-amber-700 dark:border-amber-800/60 dark:bg-amber-950/50 dark:text-amber-300"
+									>
+										{i18n.t('agents.version.updateAvailable')}
+									</span>
+								{/if}
 							{:else}
 								<span class="text-muted-foreground">—</span>
 							{/if}

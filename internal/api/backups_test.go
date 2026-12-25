@@ -255,23 +255,21 @@ func TestBackupUpdateCrossFieldInvariants(t *testing.T) {
 	}
 
 	for _, tc := range cases {
-		for _, method := range []string{http.MethodPatch, http.MethodPut} {
-			t.Run(tc.name+"/"+method, func(t *testing.T) {
-				env := newTestEnv(t)
-				fx := newFixture(t, env)
-				rec := env.request(method, "/api/v1/backups/"+fx.backup.ID, tc.payload(fx))
-				if rec.Code != tc.wantStatus {
-					t.Fatalf("%s backup status = %d, want %d: %s", method, rec.Code, tc.wantStatus, rec.Body.String())
-				}
-				gotRec := env.request(http.MethodGet, "/api/v1/backups/"+fx.backup.ID, nil)
-				if gotRec.Code != http.StatusOK {
-					t.Fatalf("get backup status = %d: %s", gotRec.Code, gotRec.Body.String())
-				}
-				var got backupResponse
-				decodeBody(t, gotRec, &got)
-				tc.verify(t, got, fx)
-			})
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			env := newTestEnv(t)
+			fx := newFixture(t, env)
+			rec := env.request(http.MethodPatch, "/api/v1/backups/"+fx.backup.ID, tc.payload(fx))
+			if rec.Code != tc.wantStatus {
+				t.Fatalf("PATCH backup status = %d, want %d: %s", rec.Code, tc.wantStatus, rec.Body.String())
+			}
+			gotRec := env.request(http.MethodGet, "/api/v1/backups/"+fx.backup.ID, nil)
+			if gotRec.Code != http.StatusOK {
+				t.Fatalf("get backup status = %d: %s", gotRec.Code, gotRec.Body.String())
+			}
+			var got backupResponse
+			decodeBody(t, gotRec, &got)
+			tc.verify(t, got, fx)
+		})
 	}
 }
 

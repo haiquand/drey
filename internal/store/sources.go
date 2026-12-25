@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-const sourceColumns = `id, name, paths_json, excludes_json, managed_by, created_at, updated_at`
+const sourceColumns = `id, name, paths_json, excludes_json, agent_id, managed_by, created_at, updated_at`
 
 // CreateSource inserts a reusable source definition. Paths must be a non-empty
 // string list; excludes default to an empty list.
@@ -29,6 +29,7 @@ func (s *Store) CreateSource(ctx context.Context, params CreateSourceParams) (*S
 	if err != nil {
 		return nil, err
 	}
+	agentID := strings.TrimSpace(params.AgentID)
 	managedBy := strings.TrimSpace(params.ManagedBy)
 	if managedBy == "" {
 		managedBy = DefaultManagedBy
@@ -46,13 +47,31 @@ func (s *Store) CreateSource(ctx context.Context, params CreateSourceParams) (*S
 		return nil, err
 	}
 	now := formatSourceTime(s.now())
-	if _, err := s.db.ExecContext(ctx, `INSERT INTO sources (`+sourceColumns+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		id, name, pathsJSON, excludesJSON, managedBy, now, now,
-	); err != nil {
-		return nil, fmt.Errorf("store: create source %q: %w", name, classifyError(err))
+	var created *Source
+	err = s.inTx(ctx, func(tx *sql.Tx) error {
+		if agentID != "" {
+			if err := ensureAgentExistsTx(ctx, tx, agentID); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO sources (`+sourceColumns+`)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			id, name, pathsJSON, excludesJSON, agentID, managedBy, now, now,
+		); err != nil {
+			return fmt.Errorf("store: create source %q: %w", name, classifyError(err))
+		}
+		stored, err := scanSource(tx.QueryRowContext(ctx,
+			`SELECT `+sourceColumns+` FROM sources WHERE id = ?`, id), id)
+		if err != nil {
+			return err
+		}
+		created = stored
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
-	return s.GetSource(ctx, id)
+	return created, nil
 }
 
 // GetSource loads a source by id.
@@ -119,6 +138,17 @@ func (s *Store) UpdateSource(ctx context.Context, id string, params UpdateSource
 				return err
 			}
 		}
+		agentChanged := false
+		if params.AgentID != nil {
+			nextAgentID := strings.TrimSpace(*params.AgentID)
+			if nextAgentID != "" {
+				if err := ensureAgentExistsTx(ctx, tx, nextAgentID); err != nil {
+					return err
+				}
+			}
+			agentChanged = source.AgentID != nextAgentID
+			source.AgentID = nextAgentID
+		}
 		if params.ManagedBy != nil {
 			managedBy := strings.TrimSpace(*params.ManagedBy)
 			if managedBy == "" {
@@ -136,9 +166,9 @@ func (s *Store) UpdateSource(ctx context.Context, id string, params UpdateSource
 		}
 		source.UpdatedAt = s.now().UTC()
 		if _, err := tx.ExecContext(ctx, `UPDATE sources
-			SET name = ?, paths_json = ?, excludes_json = ?, managed_by = ?, updated_at = ?
+			SET name = ?, paths_json = ?, excludes_json = ?, agent_id = ?, managed_by = ?, updated_at = ?
 			WHERE id = ?`,
-			source.Name, pathsJSON, excludesJSON, source.ManagedBy,
+			source.Name, pathsJSON, excludesJSON, source.AgentID, source.ManagedBy,
 			formatSourceTime(source.UpdatedAt), id,
 		); err != nil {
 			return fmt.Errorf("store: update source %q: %w", id, classifyError(err))
@@ -151,6 +181,17 @@ func (s *Store) UpdateSource(ctx context.Context, id string, params UpdateSource
 			pathsJSON, excludesJSON, id,
 		); err != nil {
 			return fmt.Errorf("store: sync backups for source %q: %w", id, classifyError(err))
+		}
+		// Keep bound backups' inherited agent_id consistent in the same
+		// transaction when the source's execution host changes.
+		if agentChanged {
+			if _, err := tx.ExecContext(ctx, `UPDATE backups
+				SET agent_id = ?
+				WHERE source_id = ?`,
+				nullableStringID(source.AgentID), id,
+			); err != nil {
+				return fmt.Errorf("store: sync backup agents for source %q: %w", id, classifyError(err))
+			}
 		}
 		stored, err := scanSource(tx.QueryRowContext(ctx,
 			`SELECT `+sourceColumns+` FROM sources WHERE id = ?`, id), id)
@@ -201,6 +242,17 @@ func (s *Store) DeleteSource(ctx context.Context, id string) error {
 	})
 }
 
+func ensureAgentExistsTx(ctx context.Context, tx *sql.Tx, agentID string) error {
+	var id string
+	if err := tx.QueryRowContext(ctx, `SELECT id FROM agents WHERE id = ?`, agentID).Scan(&id); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("store: agent %q: %w", agentID, ErrNotFound)
+		}
+		return fmt.Errorf("store: load agent %q: %w", agentID, classifyError(err))
+	}
+	return nil
+}
+
 func scanSource(row scanner, id string) (*Source, error) {
 	var (
 		source                  Source
@@ -208,7 +260,7 @@ func scanSource(row scanner, id string) (*Source, error) {
 		createdAt, updatedAt    string
 	)
 	if err := row.Scan(&source.ID, &source.Name, &pathsJSON, &excludesJSON,
-		&source.ManagedBy, &createdAt, &updatedAt); err != nil {
+		&source.AgentID, &source.ManagedBy, &createdAt, &updatedAt); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			if id == "" {
 				return nil, ErrNotFound

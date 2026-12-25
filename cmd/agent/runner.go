@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/haiquand/drey/internal/agentproto"
 	"github.com/haiquand/drey/internal/core"
+	"github.com/haiquand/drey/internal/logging"
 )
 
 type activeRunHandle struct {
@@ -206,6 +208,7 @@ func (s *session) readLoop() error {
 			if err != nil {
 				return errors.New("invalid ping frame")
 			}
+			logging.Trace(s.ctx, s.client.logger, "agent ws ping received", "nonce", payload.Nonce)
 			pong, err := agentproto.NewFrame(agentproto.FramePong, agentproto.PongPayload{Nonce: payload.Nonce})
 			if err != nil {
 				return errors.New("failed to encode pong frame")
@@ -216,10 +219,13 @@ func (s *session) readLoop() error {
 				}
 				return err
 			}
+			logging.Trace(s.ctx, s.client.logger, "agent ws pong sent", "nonce", payload.Nonce)
 		case agentproto.FramePong:
-			if _, err := agentproto.DecodePayload[agentproto.PongPayload](frame); err != nil {
+			payload, err := agentproto.DecodePayload[agentproto.PongPayload](frame)
+			if err != nil {
 				return errors.New("invalid pong frame")
 			}
+			logging.Trace(s.ctx, s.client.logger, "agent ws pong received", "nonce", payload.Nonce)
 			s.clearPendingPong()
 		case agentproto.FrameRunDispatch:
 			dispatch, err := agentproto.DecodePayload[agentproto.RunDispatchPayload](frame)
@@ -237,11 +243,43 @@ func (s *session) readLoop() error {
 				continue
 			}
 			s.cancelRun(payload.RunID, payload.Reason)
+		case agentproto.FrameListDirRequest:
+			payload, err := agentproto.DecodePayload[agentproto.ListDirRequestPayload](frame)
+			if err != nil {
+				s.client.logger.Warn("ignoring invalid fs.list_dir frame",
+					"error", redactSecrets(err.Error(), s.client.cfg.Token))
+				continue
+			}
+			go s.handleListDir(payload)
 		default:
 			// Ignore duplicate or unexpected server frames without tearing down
 			// an otherwise healthy control connection.
 		}
 	}
+}
+
+func (s *session) handleListDir(req agentproto.ListDirRequestPayload) {
+	ctx, cancel := context.WithTimeout(s.ctx, defaultListDirTimeout)
+	defer cancel()
+	resp := listDir(ctx, req)
+	if s.ctx.Err() != nil {
+		return
+	}
+	frame, err := agentproto.NewFrame(agentproto.FrameListDirResponse, resp)
+	if err != nil {
+		s.client.logger.Warn("failed to encode fs.list_dir.result frame", "req_id", req.ReqID)
+		return
+	}
+	if err := s.writeFrame(frame); err != nil && s.ctx.Err() == nil {
+		s.client.logger.Warn("failed to send fs.list_dir.result frame", "req_id", req.ReqID,
+			"error", redactSecrets(err.Error(), s.client.cfg.Token))
+		return
+	}
+	s.client.logger.Debug("handled fs.list_dir request",
+		"req_id", req.ReqID,
+		"path", redactSecrets(req.Path, s.client.cfg.Token),
+		"entries", len(resp.Entries),
+	)
 }
 
 func (s *session) pingLoop() {
@@ -281,6 +319,7 @@ func (s *session) pingLoop() {
 				s.cancel()
 				return
 			}
+			logging.Trace(s.ctx, s.client.logger, "agent ws ping sent", "nonce", nonce)
 		}
 	}
 }
@@ -440,7 +479,14 @@ func (c *agentClient) executeRun(runCtx context.Context, s *session, dispatch ag
 	)
 
 	logFinished := func(status string, exitCode int, snapshotID string) {
-		c.logger.Info("agent run finished",
+		level := slog.LevelInfo
+		switch status {
+		case "completed_with_warnings", "canceled":
+			level = slog.LevelWarn
+		case "failed", "interrupted":
+			level = slog.LevelError
+		}
+		c.logger.Log(context.Background(), level, "agent run finished",
 			"run_id", dispatch.RunID,
 			"backup_id", dispatch.BackupID,
 			"backup_name", dispatch.BackupName,

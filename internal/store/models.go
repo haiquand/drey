@@ -257,11 +257,13 @@ type UpsertGrantParams struct {
 
 // Source describes a reusable set of backup source paths and excludes. It is
 // bound to backups via backups.source_id and survives independent of them.
+// AgentID identifies the remote execution host (empty means Local Server).
 type Source struct {
 	ID        string
 	Name      string
 	Paths     []string
 	Excludes  []string
+	AgentID   string
 	ManagedBy string
 	CreatedAt time.Time
 	UpdatedAt time.Time
@@ -272,6 +274,7 @@ type CreateSourceParams struct {
 	Name      string
 	Paths     []string
 	Excludes  []string
+	AgentID   string
 	ManagedBy string
 }
 
@@ -280,6 +283,7 @@ type UpdateSourceParams struct {
 	Name      *string
 	Paths     *[]string
 	Excludes  *[]string
+	AgentID   *string
 	ManagedBy *string
 }
 

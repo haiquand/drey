@@ -296,3 +296,100 @@ func (p RunResultPayload) Validate() error {
 	}
 	return nil
 }
+
+const maxListDirPathLength = 4096
+
+// DirEntry describes one entry returned by a read-only ListDir call.
+type DirEntry struct {
+	Name        string `json:"name"`
+	Path        string `json:"path"`
+	IsDir       bool   `json:"is_dir"`
+	HasChildren bool   `json:"has_children,omitempty"`
+	Size        *int64 `json:"size,omitempty"`
+}
+
+// ListDirRequestPayload asks an Agent for a read-only listing of a single
+// absolute directory path.
+type ListDirRequestPayload struct {
+	ReqID        string `json:"req_id"`
+	Path         string `json:"path"`
+	IncludeFiles bool   `json:"include_files,omitempty"`
+}
+
+// ListDirRequest is a convenience alias for ListDirRequestPayload.
+type ListDirRequest = ListDirRequestPayload
+
+// Validate checks req_id and path shape without echoing the path value.
+func (p ListDirRequestPayload) Validate() error {
+	if strings.TrimSpace(p.ReqID) == "" {
+		return errors.New("agentproto: fs.list_dir requires req_id")
+	}
+	return validateListDirPath(p.Path)
+}
+
+// ListDirResponsePayload reports the result of a ListDirRequestPayload.
+type ListDirResponsePayload struct {
+	ReqID     string     `json:"req_id"`
+	Path      string     `json:"path,omitempty"`
+	Entries   []DirEntry `json:"entries,omitempty"`
+	Truncated bool       `json:"truncated,omitempty"`
+	ErrorCode string     `json:"error_code,omitempty"`
+	Error     string     `json:"error,omitempty"`
+}
+
+// ListDirResponse is a convenience alias for ListDirResponsePayload.
+type ListDirResponse = ListDirResponsePayload
+
+// Validate checks req_id and entry invariants without echoing paths or error
+// details.
+func (p ListDirResponsePayload) Validate() error {
+	if strings.TrimSpace(p.ReqID) == "" {
+		return errors.New("agentproto: fs.list_dir.result requires req_id")
+	}
+	for _, entry := range p.Entries {
+		if strings.TrimSpace(entry.Name) == "" {
+			return errors.New("agentproto: fs.list_dir.result entry requires name")
+		}
+		if strings.TrimSpace(entry.Path) == "" {
+			return errors.New("agentproto: fs.list_dir.result entry requires path")
+		}
+		if entry.Size != nil && *entry.Size < 0 {
+			return errors.New("agentproto: fs.list_dir.result entry size must not be negative")
+		}
+	}
+	return nil
+}
+
+func validateListDirPath(raw string) error {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return errors.New("agentproto: fs.list_dir requires path")
+	}
+	if len(trimmed) > maxListDirPathLength {
+		return errors.New("agentproto: fs.list_dir path exceeds maximum length")
+	}
+	for i := 0; i < len(trimmed); i++ {
+		if b := trimmed[i]; b < 0x20 || b == 0x7f {
+			return errors.New("agentproto: fs.list_dir path must not contain control characters")
+		}
+	}
+	if !strings.HasPrefix(trimmed, "/") && !isWindowsAbsPath(trimmed) {
+		return errors.New("agentproto: fs.list_dir path must be absolute")
+	}
+	normalized := strings.ReplaceAll(trimmed, "\\", "/")
+	for _, seg := range strings.Split(normalized, "/") {
+		if seg == ".." {
+			return errors.New("agentproto: fs.list_dir path must not contain parent traversal")
+		}
+	}
+	return nil
+}
+
+func isWindowsAbsPath(value string) bool {
+	if len(value) < 3 {
+		return false
+	}
+	c := value[0]
+	return ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) &&
+		value[1] == ':' && (value[2] == '\\' || value[2] == '/')
+}

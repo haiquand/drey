@@ -14,6 +14,10 @@ import (
 )
 
 const (
+	// EnvDefaultSourceDir optionally sets the default starting directory for
+	// GET /api/v1/fs/tree when no path query parameter is given (and is exposed
+	// by GET /api/v1/state). Empty defaults to "/".
+	EnvDefaultSourceDir = "DREY_DEFAULT_SOURCE_DIR"
 	// maxFSTreeEntries caps one directory listing response.
 	maxFSTreeEntries = 500
 	// defaultBrowseRoot is the fallback when DREY_BROWSE_ROOTS is unset.
@@ -21,7 +25,7 @@ const (
 )
 
 type fsTreeInput struct {
-	Path         string `query:"path" doc:"Directory to browse (defaults to / or the first allowed root)"`
+	Path         string `query:"path" doc:"Directory to browse (defaults to default_source_dir when allowed and available, otherwise / or the first allowed root)"`
 	IncludeFiles bool   `query:"include_files" doc:"Include regular files in the listing"`
 }
 
@@ -44,25 +48,32 @@ type fsTreeOutput struct{ Body fsTreeResponse }
 // errPathsRequired is a local sentinel used by source validation.
 var errPathsRequired = fmt.Errorf("paths must contain at least one path")
 
-func normalizeBrowseRoots(roots []string) ([]string, []string, error) {
+// NormalizeDefaultSourceDir validates and cleans DREY_DEFAULT_SOURCE_DIR. An
+// empty value defaults to "/".
+func NormalizeDefaultSourceDir(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return defaultBrowseRoot, nil
+	}
+	return validateLocalPath(EnvDefaultSourceDir, trimmed)
+}
+
+func normalizeBrowseRoots(roots []string) ([]string, []string, bool, error) {
 	cleaned := make([]string, 0, len(roots))
 	real := make([]string, 0, len(roots))
-	if len(roots) == 0 {
-		roots = []string{defaultBrowseRoot}
-	}
 	for _, root := range roots {
 		trimmed := strings.TrimSpace(root)
 		if trimmed == "" {
 			continue
 		}
 		if hasControlChars(trimmed) {
-			return nil, nil, fmt.Errorf("browse root must not contain control characters")
+			return nil, nil, false, fmt.Errorf("browse root must not contain control characters")
 		}
 		if !filepath.IsAbs(trimmed) {
-			return nil, nil, fmt.Errorf("browse root %q must be an absolute path", trimmed)
+			return nil, nil, false, fmt.Errorf("browse root %q must be an absolute path", trimmed)
 		}
 		if hasParentSegment(trimmed) {
-			return nil, nil, fmt.Errorf("browse root %q must not contain \"..\" segments", trimmed)
+			return nil, nil, false, fmt.Errorf("browse root %q must not contain \"..\" segments", trimmed)
 		}
 		rootClean := filepath.Clean(trimmed)
 		rootReal := rootClean
@@ -73,10 +84,9 @@ func normalizeBrowseRoots(roots []string) ([]string, []string, error) {
 		real = append(real, filepath.Clean(rootReal))
 	}
 	if len(cleaned) == 0 {
-		cleaned = []string{defaultBrowseRoot}
-		real = []string{defaultBrowseRoot}
+		return []string{defaultBrowseRoot}, []string{defaultBrowseRoot}, false, nil
 	}
-	return cleaned, real, nil
+	return cleaned, real, true, nil
 }
 
 func (s *Server) registerFSOperations(api huma.API) {
@@ -169,14 +179,53 @@ func (s *Server) browseFilesystemTree(_ context.Context, in *fsTreeInput) (*fsTr
 	}}, nil
 }
 
+// isUsableBrowseDir reports whether candidate exists, resolves to a readable
+// directory, and (when checkWhitelist is true) stays within browseRoots and
+// browseRootsReal.
+func (s *Server) isUsableBrowseDir(candidate string, checkWhitelist bool) (string, string, bool) {
+	clean := filepath.Clean(candidate)
+	if checkWhitelist && !pathWithinAny(s.browseRoots, clean) {
+		return "", "", false
+	}
+	realPath, err := filepath.EvalSymlinks(clean)
+	if err != nil {
+		return "", "", false
+	}
+	realPath = filepath.Clean(realPath)
+	if checkWhitelist && !pathWithinAny(s.browseRootsReal, realPath) {
+		return "", "", false
+	}
+	info, err := os.Stat(realPath)
+	if err != nil || !info.IsDir() {
+		return "", "", false
+	}
+	handle, err := os.Open(realPath)
+	if err != nil {
+		return "", "", false
+	}
+	_ = handle.Close()
+	return clean, realPath, true
+}
+
 // resolveBrowsePath validates a requested directory against the configured
 // allowlist, resolving symlinks before reading anything.
 func (s *Server) resolveBrowsePath(raw string) (string, string, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
-		trimmed = defaultBrowseRoot
-		if len(s.browseRoots) > 0 {
+		if s.browseRootsExplicit {
+			if s.defaultSourceDir != "" {
+				if clean, realPath, ok := s.isUsableBrowseDir(s.defaultSourceDir, true); ok {
+					return clean, realPath, nil
+				}
+			}
 			trimmed = s.browseRoots[0]
+		} else {
+			if s.defaultSourceDir != "" && s.defaultSourceDir != defaultBrowseRoot {
+				if clean, realPath, ok := s.isUsableBrowseDir(s.defaultSourceDir, false); ok {
+					return clean, realPath, nil
+				}
+			}
+			trimmed = defaultBrowseRoot
 		}
 	}
 	if hasControlChars(trimmed) {

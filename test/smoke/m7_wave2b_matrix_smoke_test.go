@@ -327,7 +327,7 @@ steps:
     with:
       repo_name: %s
 `, repo.Name)
-		jobRes := server.api(t, http.MethodPost, "/api/v1/jobs/import-yaml", map[string]any{"yaml": jobDoc})
+		jobRes := server.api(t, http.MethodPost, "/api/v1/yaml/apply", map[string]any{"yaml": jobDoc})
 		requireStatus(t, jobRes, http.StatusBadRequest)
 		requireBodyContains(t, jobRes, "cron")
 	})

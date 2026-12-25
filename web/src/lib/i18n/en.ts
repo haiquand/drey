@@ -239,6 +239,26 @@ export const en = {
 	'backups.config.select.repository': 'Select a repository',
 	'backups.config.noSources': 'No sources available.',
 	'backups.config.noRepositories': 'No repositories available.',
+	'backups.config.remote.executedBy': 'Executed by Agent {name}',
+	'backups.config.remote.executedByReadOnly': 'Inherited from Source',
+	'backups.config.remote.offlineHint':
+		'Agent "{name}" is currently offline. You can still save this backup; runs will fail preflight until it reconnects.',
+	'backups.config.remote.waitingHint':
+		'Agent "{name}" has not connected yet. You can still save this backup; runs will fail preflight until it comes online.',
+	'backups.config.remote.revokedTitle': 'Agent "{name}" has been revoked',
+	'backups.config.remote.revokedHint':
+		'You can still save or edit this backup, but runs will fail preflight until the Source is switched to an active host.',
+	'backups.config.remote.agentsUnavailable':
+		'Could not load Agent status or repository authorizations right now.',
+	'backups.config.remote.grantAuthorized': 'Authorized (append_only)',
+	'backups.config.remote.grantChecking': 'Checking repository authorization…',
+	'backups.config.remote.grantError':
+		'Could not verify repository authorization for Agent "{name}".',
+	'backups.config.remote.grantMissingTitle': 'Repository not authorized for this Agent',
+	'backups.config.remote.grantMissingHint':
+		'Agent "{agent}" does not have append_only access to repository "{repo}". You can still save now, but runs will fail until authorized.',
+	'backups.config.remote.grantAction': 'Authorize on Agent page',
+	'backups.config.remote.retry': 'Retry',
 	'backups.config.schedule.title': 'Schedule & Overlap',
 	'backups.config.schedule.enable': 'Enable schedule',
 	'backups.config.schedule.manualHint':
@@ -613,6 +633,7 @@ export const en = {
 	'snapshots.restore.targetLabel': 'Target path (server absolute path)',
 	'snapshots.restore.title': 'Restore snapshot #{id}',
 	'snapshots.restore.titleGeneric': 'Restore snapshot',
+	'sources.badge.localHost': 'Local Server',
 	'sources.badge.yaml': 'YAML',
 	'sources.config.action.create': 'Create source',
 	'sources.config.action.discard': 'Discard changes',
@@ -633,9 +654,21 @@ export const en = {
 	'sources.config.errorTitle': 'Source not saved',
 	'sources.config.excludes.meta': '{n} lines · scrolls after ~15 lines',
 	'sources.config.excludes.title': 'Exclude Rules',
+	'sources.config.field.host': 'Execution Host',
+	'sources.config.field.hostLocal': 'Local Server',
 	'sources.config.field.name': 'Source Name',
 	'sources.config.field.namePlaceholder': 'e.g. Core',
 	'sources.config.gitopsBanner': 'Managed by external YAML file (GitOps). Editing and deletion are disabled in the Web UI.',
+	'sources.config.host.agentsLoadError': 'Could not load remote Agents; only Local Server is currently listed.',
+	'sources.config.host.agentsLoadErrorBanner': 'Failed to load the remote Agent list. Directory browsing and YAML copy are paused until Agents can be resolved.',
+	'sources.config.host.hint': 'Choose whether this source is read from this server or a remote Agent.',
+	'sources.config.host.offlineBanner': 'Agent "{name}" is currently offline. Directory browsing is paused; enter absolute paths manually and save as needed.',
+	'sources.config.host.revokedBanner': 'Agent "{name}" has been revoked. Directory browsing is unavailable; switch to another host or update paths manually.',
+	'sources.config.host.statusOffline': 'Offline',
+	'sources.config.host.statusOnline': 'Online',
+	'sources.config.host.statusWaiting': 'Waiting',
+	'sources.config.host.switchedKeepPaths': 'Execution host changed. Existing paths ({n}) and exclude rules were kept — verify they match the selected host.',
+	'sources.config.host.unknownBanner': 'The previously bound Agent is unavailable. Directory browsing is paused; switch hosts or enter absolute paths manually.',
 	'sources.config.manual.add': 'Add',
 	'sources.config.manual.label': 'Absolute path',
 	'sources.config.manual.duplicate': 'That path is already selected',
@@ -645,11 +678,22 @@ export const en = {
 	'sources.config.selected.remove': 'Remove {path}',
 	'sources.config.selected.title': 'Selected Paths ({n})',
 	'sources.config.title': 'Configure {name}',
+	'sources.config.tree.browseRootBoundary': 'Navigation stopped at the allowed browse root boundary (HTTP 403).',
 	'sources.config.tree.collapse': 'Collapse',
 	'sources.config.tree.collapseAll': 'Collapse all',
+	'sources.config.tree.currentPath': 'Current directory',
 	'sources.config.tree.empty': 'No directories were returned for the browse root.',
+	'sources.config.tree.errorAgentGeneric': 'The remote Agent could not list this directory.',
+	'sources.config.tree.errorAgentOffline': 'Agent is offline. Enter absolute paths manually or wait for it to reconnect.',
+	'sources.config.tree.errorAgentRevoked': 'Agent has been revoked and cannot be browsed.',
+	'sources.config.tree.errorAgentTimeout': 'Timed out waiting for the remote Agent to list this directory.',
+	'sources.config.tree.errorNotFound': 'This directory does not exist on the selected host.',
+	'sources.config.tree.errorPermissionDenied': 'Permission denied when reading this directory on the remote Agent.',
 	'sources.config.tree.errorTitle': 'Directory tree unavailable',
 	'sources.config.tree.expand': 'Expand',
+	'sources.config.tree.parentDir': 'Parent directory',
+	'sources.config.tree.retry': 'Retry',
+	'sources.config.tree.rootDir': 'Root directory',
 	'sources.config.tree.select': 'Select {name}',
 	'sources.config.tree.title': 'Select Files & Folders',
 	'sources.config.tree.truncated': 'Some listings were truncated by the server. Use manual path entry for deeper folders.',
@@ -660,6 +704,8 @@ export const en = {
 	'sources.config.validation.nameAvailable': 'Name is available',
 	'sources.config.validation.nameDuplicate': 'Name "{name}" is already in use',
 	'sources.config.validation.nameRequired': 'Source name is required',
+	'sources.config.yaml.blockedAgentsError': 'Copy disabled: failed to load Agents, so agent_name cannot be resolved safely.',
+	'sources.config.yaml.blockedUnknownAgent': 'Copy disabled: the bound Agent cannot be resolved, so copying could drop agent_name.',
 	'sources.config.yaml.copy': 'Copy YAML',
 	'sources.config.yaml.title': 'Live YAML Preview',
 	'sources.delete.confirm': 'I understand, delete',
@@ -1448,12 +1494,12 @@ export const en = {
 
 	'jobs.title': 'Jobs',
 	'jobs.subtitle':
-		'Read-only workflow definitions. Manage jobs through GitOps or the API; inspect runs, DAG steps, logs, and hook status here.',
+		'Read-only workflow definitions. Manage jobs through GitOps; inspect runs, DAG steps, logs, and hook status here.',
 	'jobs.refresh': 'Refresh',
 	'jobs.loading': 'Loading jobs…',
 	'jobs.emptyTitle': 'No jobs yet',
 	'jobs.emptyDescription':
-		'Create jobs through GitOps or the API to orchestrate backup, check, forget, and approval steps.',
+		'Create jobs through GitOps to orchestrate backup, check, forget, and approval steps.',
 	'jobs.error.title': 'Jobs unavailable',
 	'jobs.error.action': 'Job action failed',
 	'jobs.filter.all': 'All',
@@ -1729,6 +1775,24 @@ export const en = {
 	'agents.validation.nameInvalid':
 		'Agent name may only contain lowercase letters, digits, hyphens and underscores.',
 	'agents.validation.nameDuplicate': 'Agent name "{name}" is already in use.',
+	'agents.version.updateAvailable': 'Update available',
+	'agents.version.mismatchTooltip': 'Agent {agentVersion} · Server {serverVersion}',
+
+	'gitopsOnly.badge': 'GitOps Only',
+	'gitopsOnly.bannerTitle': 'Strict GitOps-only mode enabled (DREY_GITOPS_ONLY)',
+	'gitopsOnly.bannerDescription':
+		'Repositories, sources, and backups can only be managed through GitOps. Direct creation, editing, and deletion in the Web UI are disabled, while monitoring, manual runs, job approvals, snapshot restores, GitOps sync, Settings, and Agents remain available.',
+	'gitopsOnly.emptyHint': 'Manage this resource through GitOps.',
+	'gitopsOnly.lockedPageTitle': 'Read-only in GitOps-only mode',
+	'gitopsOnly.lockedPageDescription':
+		'Direct creation, editing, and deletion of declarative resources (repositories, sources, and backups) are disabled while DREY_GITOPS_ONLY is enabled.',
+	'gitopsOnly.goToGitops': 'Open GitOps Sync',
+	'gitopsOnly.backToList': 'Back to list',
+	'gitopsOnly.backToDetail': 'Back to detail',
+	'gitopsOnly.switchLockedTip':
+		'Locked in DREY_GITOPS_ONLY mode — manage schedules through GitOps.',
+	'gitopsOnly.overviewEmptyHint':
+		'Strict GitOps-only mode is enabled — create repositories, sources, and backups through GitOps.'
 } as const;
 
 export type MessageKey = keyof typeof en;

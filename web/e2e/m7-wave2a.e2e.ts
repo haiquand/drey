@@ -245,17 +245,19 @@ steps:
     with:
       backup_name: ${backup.data.name}
 `;
-		const imported = await apiRequest<{ id: string; name: string }>(
+		const imported = await apiRequest(server, 'POST', '/api/v1/yaml/apply', { yaml: jobYaml });
+		expect(imported.status).toBe(200);
+		const jobList = await apiRequest<{ jobs: { id: string; name: string }[] }>(
 			server,
-			'POST',
-			'/api/v1/jobs/import-yaml',
-			{ yaml: jobYaml }
+			'GET',
+			'/api/v1/jobs'
 		);
-		expect(imported.status).toBe(201);
+		const importedJob = (jobList.data.jobs ?? []).find((item) => item.name === jobName);
+		if (!importedJob) throw new Error(`${jobName} missing after yaml/apply`);
 		const triggered = await apiRequest<{ job_run_id: string }>(
 			server,
 			'POST',
-			`/api/v1/jobs/${imported.data.id}/run`
+			`/api/v1/jobs/${importedJob.id}/run`
 		);
 		expect(triggered.status).toBe(202);
 		const jobRun = await waitForJobRun(server, triggered.data.job_run_id);
@@ -290,11 +292,11 @@ steps:
 		await expect(viaJob).toBeVisible();
 		await expect(viaJob).toHaveAttribute(
 			'href',
-			`/jobs/${imported.data.id}?run=${encodeURIComponent(jobRun.id)}`
+			`/jobs/${importedJob.id}?run=${encodeURIComponent(jobRun.id)}`
 		);
 		await viaJob.click();
 		await expect(page).toHaveURL(
-			new RegExp(`/jobs/${imported.data.id}\\?run=${encodeURIComponent(jobRun.id)}$`)
+			new RegExp(`/jobs/${importedJob.id}\\?run=${encodeURIComponent(jobRun.id)}$`)
 		);
 		await expect(page.getByRole('heading', { name: jobName, level: 1 })).toBeVisible();
 		await expect(page.locator('[data-job-status="completed"]').first()).toBeVisible();

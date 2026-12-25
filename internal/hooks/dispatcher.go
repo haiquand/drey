@@ -574,7 +574,7 @@ func (d *Dispatcher) record(event Event) {
 		event.Time = d.now()
 	}
 	if event.Err != nil {
-		d.logger.LogAttrs(context.Background(), slog.LevelWarn, "hook delivery failed", event.attrs()...)
+		d.logger.LogAttrs(context.Background(), slog.LevelError, "hook delivery failed", event.attrs()...)
 	} else {
 		d.logger.LogAttrs(context.Background(), slog.LevelDebug, "hook delivered", event.attrs()...)
 	}

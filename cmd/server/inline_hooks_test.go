@@ -255,9 +255,9 @@ func TestJobInlineHTTPStepExecutesThroughRealRuntimeAndPersistsHTTPAction(t *tes
 		}
 		return resp
 	}
-	createResp := postJSON("/api/v1/jobs", map[string]any{
-		"name": "runtime-inline-http-job", "mode": "graph",
-		"definition": map[string]any{"steps": []any{
+	created, err := st.CreateJob(context.Background(), store.CreateJobParams{
+		Name: "runtime-inline-http-job", Mode: store.JobModeGraph,
+		Definition: map[string]any{"steps": []any{
 			map[string]any{
 				"id": "notify", "action": "http",
 				"params": map[string]any{"http": map[string]any{
@@ -270,18 +270,9 @@ func TestJobInlineHTTPStepExecutesThroughRealRuntimeAndPersistsHTTPAction(t *tes
 			},
 		}},
 	})
-	if createResp.StatusCode != http.StatusCreated {
-		body, _ := io.ReadAll(createResp.Body)
-		createResp.Body.Close()
-		t.Fatalf("create job status = %d: %s", createResp.StatusCode, body)
+	if err != nil {
+		t.Fatalf("CreateJob() error = %v", err)
 	}
-	var created struct {
-		ID string `json:"id"`
-	}
-	if err := json.NewDecoder(createResp.Body).Decode(&created); err != nil {
-		t.Fatal(err)
-	}
-	createResp.Body.Close()
 
 	runResp := postJSON("/api/v1/jobs/"+created.ID+"/run", nil)
 	if runResp.StatusCode != http.StatusAccepted {

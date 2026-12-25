@@ -83,10 +83,10 @@ func newM3DependenciesWithGitOpsSecurity(st *store.Store, runner *core.Runner, b
 }
 
 func newM3DependenciesWithGitOpsSecurityAndProxies(st *store.Store, runner *core.Runner, bus *core.EventBus, restHandler interface{ InvalidateRepository(string) }, setupToken, repoDir string, allowInitNonemptyDir bool, logger *slog.Logger, hub *agenthub.Hub, snapshotCache *core.SnapshotCache, dataDir, publicURL string, hookAllowedHosts hooks.AllowedHosts, trustedProxies []netip.Prefix, browseRoots ...string) (*m3Dependencies, error) {
-	return newM3DependenciesWithRuntimeConfig(st, runner, bus, restHandler, setupToken, repoDir, allowInitNonemptyDir, logger, hub, snapshotCache, dataDir, publicURL, hookAllowedHosts, trustedProxies, "", nil, 0, browseRoots...)
+	return newM3DependenciesWithRuntimeConfig(st, runner, bus, restHandler, setupToken, repoDir, allowInitNonemptyDir, false, "", nil, nil, logger, hub, snapshotCache, dataDir, publicURL, hookAllowedHosts, trustedProxies, "", nil, 0, browseRoots...)
 }
 
-func newM3DependenciesWithRuntimeConfig(st *store.Store, runner *core.Runner, bus *core.EventBus, restHandler interface{ InvalidateRepository(string) }, setupToken, repoDir string, allowInitNonemptyDir bool, logger *slog.Logger, hub *agenthub.Hub, snapshotCache *core.SnapshotCache, dataDir, publicURL string, hookAllowedHosts hooks.AllowedHosts, trustedProxies []netip.Prefix, resticVersion string, maxConcurrentEnv *int, schedulerTestTick time.Duration, browseRoots ...string) (*m3Dependencies, error) {
+func newM3DependenciesWithRuntimeConfig(st *store.Store, runner *core.Runner, bus *core.EventBus, restHandler interface{ InvalidateRepository(string) }, setupToken, repoDir string, allowInitNonemptyDir, gitopsOnly bool, defaultSourceDir string, restoreUID, restoreGID *int, logger *slog.Logger, hub *agenthub.Hub, snapshotCache *core.SnapshotCache, dataDir, publicURL string, hookAllowedHosts hooks.AllowedHosts, trustedProxies []netip.Prefix, resticVersion string, maxConcurrentEnv *int, schedulerTestTick time.Duration, browseRoots ...string) (*m3Dependencies, error) {
 	if snapshotCache == nil {
 		snapshotCache = core.NewSnapshotCache(core.DefaultSnapshotCacheTTL, time.Now)
 	}
@@ -116,6 +116,7 @@ func newM3DependenciesWithRuntimeConfig(st *store.Store, runner *core.Runner, bu
 		Hooks:     &jobHookAdapter{st: st, dispatcher: dispatcher, logger: logger, failureSink: hookFailureSink},
 	})
 	runtime := newJobRuntime(st, engine, approvals)
+	runtime.logger = logger
 	schedOpts := []scheduler.Option{scheduler.WithLogger(logger)}
 	if schedulerTestTick > 0 {
 		schedOpts = append(schedOpts, scheduler.WithTestTickInterval(schedulerTestTick))
@@ -127,6 +128,7 @@ func newM3DependenciesWithRuntimeConfig(st *store.Store, runner *core.Runner, bu
 	}
 	engineOpts := []gitopssync.Option{
 		gitopssync.WithAllowInitNonEmptyDir(allowInitNonemptyDir),
+		gitopssync.WithGitOpsOnly(gitopsOnly),
 		gitopssync.WithRepoInitializer(func(ctx context.Context, repo core.Repository) error {
 			_, err := runner.Init(ctx, repo, core.InitOptions{})
 			return err
@@ -153,7 +155,10 @@ func newM3DependenciesWithRuntimeConfig(st *store.Store, runner *core.Runner, bu
 		_ = dispatcher.Close()
 		return nil, err
 	}
-	syncPoller, err := scheduler.NewSyncPoller(st, syncEngine, scheduler.WithSyncPollerLogger(logger))
+	syncPoller, err := scheduler.NewSyncPoller(st, syncEngine,
+		scheduler.WithSyncPollerLogger(logger),
+		scheduler.WithSyncPollerGitOpsOnly(gitopsOnly),
+	)
 	if err != nil {
 		_ = dispatcher.Close()
 		return nil, err
@@ -179,7 +184,11 @@ func newM3DependenciesWithRuntimeConfig(st *store.Store, runner *core.Runner, bu
 		RepoDir:                 repoDir,
 		DataDir:                 dataDir,
 		AllowInitNonemptyDir:    allowInitNonemptyDir,
+		GitOpsOnly:              gitopsOnly,
 		BrowseRoots:             browseRoots,
+		DefaultSourceDir:        defaultSourceDir,
+		RestoreUID:              restoreUID,
+		RestoreGID:              restoreGID,
 		Version:                 versionString(),
 		SetupToken:              setupToken,
 		TrustedProxies:          trustedProxies,
@@ -235,6 +244,15 @@ func (r *backupAgentResolver) BackupAgentID(ctx context.Context, backupID string
 	if err != nil {
 		return "", err
 	}
+	if strings.TrimSpace(backup.SourceID) != "" {
+		source, err := r.st.GetSource(ctx, backup.SourceID)
+		if err != nil {
+			return "", err
+		}
+		if strings.TrimSpace(source.AgentID) != "" {
+			return strings.TrimSpace(source.AgentID), nil
+		}
+	}
 	return backup.AgentID, nil
 }
 
@@ -270,13 +288,10 @@ func (r *remoteJobStepRunner) RunStep(ctx context.Context, invocation job.StepIn
 	if err != nil {
 		return job.StepResult{Status: job.StepFailed, Error: err.Error(), Err: err}, err
 	}
-	if strings.TrimSpace(backup.AgentID) == "" {
-		err := errors.New("job: backup is not bound to a remote agent")
-		return job.StepResult{Status: job.StepFailed, Error: err.Error(), Err: err}, err
-	}
 	sources := backup.Sources
 	excludes := backup.Excludes
 	sourceName := ""
+	agentID := strings.TrimSpace(backup.AgentID)
 	if backup.SourceID != "" {
 		source, err := r.st.GetSource(ctx, backup.SourceID)
 		if err != nil {
@@ -285,6 +300,13 @@ func (r *remoteJobStepRunner) RunStep(ctx context.Context, invocation job.StepIn
 		sourceName = source.Name
 		sources = source.Paths
 		excludes = source.Excludes
+		if strings.TrimSpace(source.AgentID) != "" {
+			agentID = strings.TrimSpace(source.AgentID)
+		}
+	}
+	if agentID == "" {
+		err := errors.New("job: backup is not bound to a remote agent")
+		return job.StepResult{Status: job.StepFailed, Error: err.Error(), Err: err}, err
 	}
 	if len(sources) == 0 {
 		err := errors.New("job: backup has no sources to back up")
@@ -298,7 +320,7 @@ func (r *remoteJobStepRunner) RunStep(ctx context.Context, invocation job.StepIn
 	legacyRun, err := r.st.CreateRun(ctx, store.CreateRunParams{
 		BackupID:   &backup.ID,
 		RepoID:     backup.RepoID,
-		AgentID:    backup.AgentID,
+		AgentID:    agentID,
 		SourceName: sourceName,
 		Operation:  string(core.OperationBackup),
 	})
@@ -310,7 +332,7 @@ func (r *remoteJobStepRunner) RunStep(ctx context.Context, invocation job.StepIn
 		RunID:      legacyRun.ID,
 		BackupID:   backup.ID,
 		BackupName: backup.Name,
-		AgentID:    backup.AgentID,
+		AgentID:    agentID,
 		RepoID:     backup.RepoID,
 		Operation:  string(core.OperationBackup),
 		Sources:    sources,
@@ -414,6 +436,7 @@ type jobRuntime struct {
 	approvals         *job.ApprovalManager
 	backupStarter     backupRunStarter
 	onJobRunFinalized func(*store.JobRun)
+	logger            *slog.Logger
 
 	baseCtx context.Context
 	cancel  context.CancelFunc
@@ -454,6 +477,9 @@ func (r *jobRuntime) StartJobRun(ctx context.Context, run *store.JobRun, proc *s
 	go func() {
 		defer r.wg.Done()
 		defer r.unregister(run.ID)
+		if r.logger != nil {
+			r.logger.Info("job run started", "job_run_id", run.ID, "job_id", proc.ID, "job_name", proc.Name, "trigger", string(run.Trigger))
+		}
 		_, err := r.engine.Run(runCtx, job.RunRequest{
 			RunID: run.ID, JobName: proc.Name,
 			Mode: job.Mode(proc.Mode), Definition: proc.Definition,
@@ -471,10 +497,25 @@ func (r *jobRuntime) StartJobRun(ctx context.Context, run *store.JobRun, proc *s
 				Status: status, ErrorMsg: message,
 			})
 		}
-		if r.onJobRunFinalized != nil {
-			if stored, getErr := r.st.GetJobRun(context.Background(), run.ID); getErr == nil {
-				r.onJobRunFinalized(stored)
+		stored, getErr := r.st.GetJobRun(context.Background(), run.ID)
+		if r.logger != nil {
+			status := ""
+			if getErr == nil && stored != nil {
+				status = string(stored.Status)
+			} else if err != nil {
+				status = string(store.JobRunFailed)
 			}
+			level := slog.LevelInfo
+			switch status {
+			case string(store.JobRunCompletedWithWarnings), string(store.JobRunCanceled):
+				level = slog.LevelWarn
+			case string(store.JobRunFailed), string(store.JobRunInterrupted):
+				level = slog.LevelError
+			}
+			r.logger.Log(context.Background(), level, "job run finished", "job_run_id", run.ID, "job_id", proc.ID, "job_name", proc.Name, "status", status)
+		}
+		if r.onJobRunFinalized != nil && getErr == nil {
+			r.onJobRunFinalized(stored)
 		}
 	}()
 	return nil
@@ -996,7 +1037,7 @@ func (r *jobStepRunner) cleanupRunLogsAfterForget(ctx context.Context, repo *sto
 		return
 	}
 	if deleted > 0 {
-		r.log().Info("cleaned up stale run logs", "repo_id", repo.ID, "deleted", deleted)
+		r.log().Debug("cleaned up stale run logs", "repo_id", repo.ID, "deleted", deleted)
 	}
 }
 

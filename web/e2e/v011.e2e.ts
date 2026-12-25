@@ -248,21 +248,26 @@ test.describe.serial('v0.1.1 bugfixes and UX polish', () => {
 		const server = serverV011;
 		await login(page, server);
 
-		const jobRes = await apiRequest<{ id: string; name: string }>(server, 'POST', '/api/v1/jobs', {
-			name: 'v011-approval-job',
-			mode: 'graph',
-			definition: {
-				steps: [
-					{
-						id: 'gate',
-						action: 'approval',
-						params: { message: 'approve?', timeout: '5m' }
-					}
-				]
-			}
+		const jobName = 'v011-approval-job';
+		const jobRes = await apiRequest(server, 'POST', '/api/v1/yaml/apply', {
+			yaml: `version: 1
+name: ${jobName}
+steps:
+  - id: gate
+    uses: approval
+    with:
+      timeout: 5m
+      message: approve?
+`
 		});
-		expect(jobRes.status).toBe(201);
-		const job = jobRes.data;
+		expect(jobRes.status).toBe(200);
+		const jobList = await apiRequest<{ jobs: { id: string; name: string }[] }>(
+			server,
+			'GET',
+			'/api/v1/jobs'
+		);
+		const job = (jobList.data.jobs ?? []).find((item) => item.name === jobName);
+		if (!job) throw new Error(`${jobName} missing after yaml/apply`);
 
 		// #13: JobYamlBlock uses inline spans with single newline separators (no double blank lines, preserves textContent).
 		await page.goto(`${server.baseURL}/jobs/${encodeURIComponent(job.id)}/yaml`);

@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -16,6 +17,7 @@ type sourceResponse struct {
 	Name         string    `json:"name"`
 	Paths        []string  `json:"paths"`
 	Excludes     []string  `json:"excludes"`
+	AgentID      string    `json:"agent_id,omitempty"`
 	MissingPaths []string  `json:"missing_paths,omitempty"`
 	ManagedBy    string    `json:"managed_by"`
 	CreatedAt    time.Time `json:"created_at"`
@@ -30,6 +32,7 @@ type createSourceRequest struct {
 	Name      string   `json:"name,omitempty"`
 	Paths     []string `json:"paths,omitempty"`
 	Excludes  []string `json:"excludes,omitempty"`
+	AgentID   string   `json:"agent_id,omitempty"`
 	ManagedBy string   `json:"managed_by,omitempty"`
 }
 
@@ -37,6 +40,7 @@ type updateSourceRequest struct {
 	Name      *string   `json:"name,omitempty"`
 	Paths     *[]string `json:"paths,omitempty"`
 	Excludes  *[]string `json:"excludes,omitempty"`
+	AgentID   *string   `json:"agent_id,omitempty"`
 	ManagedBy *string   `json:"managed_by,omitempty"`
 }
 
@@ -66,6 +70,7 @@ func toSourceResponse(source *store.Source) sourceResponse {
 		Name:      source.Name,
 		Paths:     paths,
 		Excludes:  excludes,
+		AgentID:   source.AgentID,
 		ManagedBy: source.ManagedBy,
 		CreatedAt: source.CreatedAt,
 		UpdatedAt: source.UpdatedAt,
@@ -157,7 +162,11 @@ func (s *Server) getSource(ctx context.Context, in *sourceIDInput) (*sourceOutpu
 		return nil, apiError(err)
 	}
 	response := toSourceResponse(source)
-	response.MissingPaths = missingSourcePaths(source.Paths)
+	// Remote sources live on an Agent host, so never stat them against the
+	// Server's local filesystem.
+	if strings.TrimSpace(source.AgentID) == "" {
+		response.MissingPaths = missingSourcePaths(source.Paths)
+	}
 	return &sourceOutput{Body: response}, nil
 }
 
@@ -170,19 +179,29 @@ func (s *Server) createSource(ctx context.Context, in *createSourceInput) (*sour
 	if err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
 	}
+	agentID := strings.TrimSpace(in.Body.AgentID)
+	if agentID != "" {
+		if _, err := s.store.GetAgentByID(ctx, agentID); err != nil {
+			return nil, apiError(err)
+		}
+	}
 	paths, err := validateSourcePaths(in.Body.Paths)
 	if err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
 	}
-	if err := s.validateSourcePathsAgainstDreyState(ctx, paths); err != nil {
-		return nil, huma.Error400BadRequest(err.Error())
+	// Only local sources are checked against DREY_DATA_DIR and local
+	// repositories; remote sources may legitimately back up /data on their host.
+	if agentID == "" {
+		if err := s.validateSourcePathsAgainstDreyState(ctx, paths); err != nil {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
 	}
 	excludes, err := validateBackupExcludes(in.Body.Excludes)
 	if err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
 	}
 	created, err := s.store.CreateSource(ctx, store.CreateSourceParams{
-		Name: name, Paths: paths, Excludes: excludes, ManagedBy: managedBy,
+		Name: name, Paths: paths, Excludes: excludes, AgentID: agentID, ManagedBy: managedBy,
 	})
 	if err != nil {
 		return nil, apiError(err)
@@ -199,6 +218,17 @@ func (s *Server) updateSource(ctx context.Context, in *updateSourceInput) (*sour
 		return nil, err
 	}
 	params := store.UpdateSourceParams{}
+	effectiveAgentID := strings.TrimSpace(current.AgentID)
+	if in.Body.AgentID != nil {
+		agentID := strings.TrimSpace(*in.Body.AgentID)
+		if agentID != "" {
+			if _, err := s.store.GetAgentByID(ctx, agentID); err != nil {
+				return nil, apiError(err)
+			}
+		}
+		effectiveAgentID = agentID
+		params.AgentID = &agentID
+	}
 	if in.Body.Name != nil {
 		name, err := requiredText("name", *in.Body.Name)
 		if err != nil {
@@ -206,15 +236,21 @@ func (s *Server) updateSource(ctx context.Context, in *updateSourceInput) (*sour
 		}
 		params.Name = &name
 	}
+	effectivePaths := current.Paths
 	if in.Body.Paths != nil {
 		paths, err := validateSourcePaths(*in.Body.Paths)
 		if err != nil {
 			return nil, huma.Error400BadRequest(err.Error())
 		}
-		if err := s.validateSourcePathsAgainstDreyState(ctx, paths); err != nil {
+		effectivePaths = paths
+		params.Paths = &paths
+	}
+	// Re-check local containment whenever the resulting source is local and
+	// either its paths changed or it moved from a remote Agent to Local Server.
+	if effectiveAgentID == "" && (in.Body.Paths != nil || in.Body.AgentID != nil) {
+		if err := s.validateSourcePathsAgainstDreyState(ctx, effectivePaths); err != nil {
 			return nil, huma.Error400BadRequest(err.Error())
 		}
-		params.Paths = &paths
 	}
 	if in.Body.Excludes != nil {
 		excludes, err := validateBackupExcludes(*in.Body.Excludes)

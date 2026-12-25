@@ -14,12 +14,10 @@ import {
 	buildJobPayload,
 	cancelJobRun,
 	canCancelRun,
-	createJob,
 	createJobRunPoller,
 	createJobRunState,
 	createJobYamlState,
 	createJobsState,
-	deleteJob,
 	emptyHookSelection,
 	emptyJobForm,
 	extractJobSteps,
@@ -27,12 +25,10 @@ import {
 	fetchJobYaml,
 	filterJobsByStatus,
 	filterLogLines,
-	formatJobYaml,
 	formatRunNumber,
 	hasActiveJobRuns,
 	highlightLogParts,
 	hooksFromJob,
-	importJobYaml,
 	inlineHookLabel,
 	isHistoryRun,
 	isActiveJobStatus,
@@ -67,8 +63,6 @@ import {
 	sortJobRunsNewestFirst,
 	stepStatusMeta,
 	UNRESOLVED_HOOK_LABEL,
-	updateJob,
-	updateJobYaml,
 	visibleStepLog,
 	type Job,
 	type JobApi,
@@ -136,66 +130,12 @@ function run(overrides: Partial<JobRun> = {}): JobRun {
 }
 
 function createFakeApi(initial: Job[] = [job()]): JobApi {
-	let counter = initial.length;
 	const jobs = initial.map((item) => ({ ...item }));
 	const runs: JobRun[] = [run()];
 	return {
 		listJobs: vi.fn(async () => jobs.map((item) => ({ ...item }))),
 		getJob: vi.fn(async (id: string) => jobs.find((item) => item.id === id) ?? job({ id })),
-		createJob: vi.fn(async (input) => {
-			const created = job({
-				id: `created-${++counter}`,
-				name: input.name,
-				mode: input.mode,
-				definition: input.definition,
-				hooks: input.hooks ?? {}
-			});
-			jobs.push(created);
-			return created;
-		}),
-		updateJob: vi.fn(async (id, input) => {
-			const updated = job({
-				id,
-				name: input.name ?? 'nightly',
-				mode: input.mode ?? 'graph',
-				definition: input.definition ?? { steps: [] },
-				hooks: input.hooks ?? {}
-			});
-			const index = jobs.findIndex((item) => item.id === id);
-			if (index >= 0) jobs[index] = updated;
-			return updated;
-		}),
-		deleteJob: vi.fn(async (id) => {
-			const index = jobs.findIndex((item) => item.id === id);
-			if (index >= 0) jobs.splice(index, 1);
-		}),
 		runJob: vi.fn(async () => ({ job_run_id: 'run-2' })),
-		importJobYaml: vi.fn(async (yaml: string) => {
-			const created = job({
-				id: `imported-${++counter}`,
-				name: 'imported',
-				mode: 'graph',
-				definition: {
-					steps: [{ id: 'run_photos', action: 'backup', params: { backup_id: `bkp-${yaml.length}` } }]
-				},
-				hooks: {}
-			});
-			jobs.push(created);
-			return created;
-		}),
-		updateJobYaml: vi.fn(async (id: string, yaml: string) => {
-			const existing = jobs.find((item) => item.id === id) ?? job({ id });
-			const nameMatch = /^name:\s*(.+)$/m.exec(yaml);
-			const updated = job({
-				...existing,
-				name: nameMatch?.[1]?.trim() || existing.name
-			});
-			const index = jobs.findIndex((item) => item.id === id);
-			if (index >= 0) jobs[index] = updated;
-			else jobs.push(updated);
-			return updated;
-		}),
-		formatJobYaml: vi.fn(async (yaml: string) => `${yaml.trim()}\n`),
 		getJobYaml: vi.fn(async (id: string) => `version: 1\nname: ${id}\n`),
 		listRuns: vi.fn(async (query) => {
 			const filtered = query?.jobId
@@ -460,57 +400,6 @@ describe('job list actions', () => {
 		expect(state.jobs.map((item) => item.name)).toEqual(['alpha', 'zeta']);
 	});
 
-	it('creates, updates and deletes jobs while unwinding flags', async () => {
-		const state = createJobsState();
-		const api = createFakeApi([]);
-		const created = await createJob(state, api, {
-			name: 'new',
-			mode: 'graph',
-			definition: jobTemplate('graph'),
-			hooks: emptyHookSelection(),
-			schedule: emptyScheduleForm()
-		});
-		expect(created).not.toBeNull();
-		expect(state.mutating).toBe(false);
-		expect(state.notice).toContain('created');
-
-		const updated = await updateJob(state, api, created?.id ?? '', {
-			name: 'renamed',
-			mode: 'graph',
-			definition: jobTemplate('graph'),
-			hooks: emptyHookSelection(),
-			schedule: emptyScheduleForm()
-		});
-		expect(updated?.name).toBe('renamed');
-		expect(state.mutating).toBe(false);
-
-		expect(await deleteJob(state, api, updated?.id ?? '')).toBe(true);
-		expect(state.jobs).toHaveLength(0);
-	});
-
-	it('keeps mutating false and reports validation/API errors', async () => {
-		const state = createJobsState();
-		const api = createFakeApi([]);
-		expect(await createJob(state, api, { ...emptyJobForm(), name: '' })).toBeNull();
-		expect(state.mutating).toBe(false);
-		expect(state.error).toContain('name');
-
-		api.createJob = vi.fn(async () => {
-			throw new Error('API down');
-		});
-		expect(
-			await createJob(state, api, {
-				name: 'x',
-				mode: 'graph',
-				definition: jobTemplate('graph'),
-				hooks: emptyHookSelection(),
-				schedule: emptyScheduleForm()
-			})
-		).toBeNull();
-		expect(state.error).toBe('API down');
-		expect(state.mutating).toBe(false);
-	});
-
 	it('triggers a manual run and clears runningId in finally', async () => {
 		const state = createJobsState();
 		const api = createFakeApi();
@@ -608,35 +497,7 @@ describe('job run detail and approvals', () => {
 });
 
 
-describe('job YAML import and preview', () => {
-	it('imports YAML and merges the created job into state', async () => {
-		const state = createJobsState();
-		const api = createFakeApi([]);
-		const document = 'version: 1\nname: imported\n';
-		const created = await importJobYaml(state, api, document);
-		expect(created).not.toBeNull();
-		expect(api.importJobYaml).toHaveBeenCalledWith(document);
-		expect(state.mutating).toBe(false);
-		expect(state.error).toBeNull();
-		expect(state.jobs.some((item) => item.id === created?.id)).toBe(true);
-		expect(state.notice).toContain('imported');
-	});
-
-	it('rejects blank YAML and unwinds mutating on API failure', async () => {
-		const state = createJobsState();
-		const api = createFakeApi([]);
-		expect(await importJobYaml(state, api, '   ')).toBeNull();
-		expect(state.error).toContain('Paste');
-		expect(api.importJobYaml).not.toHaveBeenCalled();
-
-		api.importJobYaml = vi.fn(async () => {
-			throw new Error('invalid job YAML: unknown field');
-		});
-		expect(await importJobYaml(state, api, 'version: 1\nname: bad\n')).toBeNull();
-		expect(state.error).toBe('invalid job YAML: unknown field');
-		expect(state.mutating).toBe(false);
-	});
-
+describe('job YAML preview', () => {
 	it('loads and renders job YAML preview state', async () => {
 		const state = createJobYamlState();
 		const api = createFakeApi();
@@ -742,7 +603,7 @@ describe('job YAML preview state isolation', () => {
 	});
 });
 
-describe('unified job YAML editor flow', () => {
+describe('job YAML template', () => {
 	it('provides a helpful valid version 1 YAML template with all built-in actions', () => {
 		const template = jobYamlTemplate();
 		expect(template).toContain('version: 1');
@@ -751,58 +612,6 @@ describe('unified job YAML editor flow', () => {
 		expect(template).toContain('repo_name');
 		expect(template.endsWith('\n')).toBe(true);
 	});
-
-	it('updates an existing job from YAML and merges the result into state', async () => {
-		const state = createJobsState();
-		const api = createFakeApi();
-		await loadJobs(state, api);
-		const updated = await updateJobYaml(
-			state,
-			api,
-			'proc-1',
-			'version: 1\nname: renamed-via-yaml\nsteps:\n  - id: a\n    uses: approval\n'
-		);
-		expect(updated).not.toBeNull();
-		expect(api.updateJobYaml).toHaveBeenCalledWith(
-			'proc-1',
-			'version: 1\nname: renamed-via-yaml\nsteps:\n  - id: a\n    uses: approval\n'
-		);
-		expect(state.mutating).toBe(false);
-		expect(state.notice).toContain('renamed-via-yaml');
-		expect(state.jobs.find((item) => item.id === 'proc-1')?.name).toBe('renamed-via-yaml');
-		expect(state.jobs).toHaveLength(1);
-	});
-
-	it('rejects blank YAML and unwinds mutating state on API failure', async () => {
-		const state = createJobsState();
-		const api = createFakeApi();
-		expect(await updateJobYaml(state, api, 'proc-1', '   ')).toBeNull();
-		expect(state.error).toContain('Paste');
-		expect(api.updateJobYaml).not.toHaveBeenCalled();
-		expect(state.mutating).toBe(false);
-
-		api.updateJobYaml = vi.fn(async () => {
-			throw new Error('invalid job YAML: missing repo_name');
-		});
-		expect(await updateJobYaml(state, api, 'proc-1', 'version: 1\nname: bad\n')).toBeNull();
-		expect(state.error).toBe('invalid job YAML: missing repo_name');
-		expect(state.mutating).toBe(false);
-	});
-
-	it('formats and validates YAML offline before saving', async () => {
-		const api = createFakeApi();
-		await expect(formatJobYaml(api, 'version: 1\nname: x\n')).resolves.toBe(
-			'version: 1\nname: x\n'
-		);
-		expect(api.formatJobYaml).toHaveBeenCalledWith('version: 1\nname: x\n');
-		await expect(formatJobYaml(api, '  ')).rejects.toThrow('Paste');
-
-		api.formatJobYaml = vi.fn(async () => {
-			throw new Error('invalid job YAML: unknown action');
-		});
-		await expect(formatJobYaml(api, 'uses: sh')).rejects.toThrow('unknown action');
-	});
-
 });
 
 describe('job run auto-refresh polling', () => {

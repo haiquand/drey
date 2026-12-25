@@ -51,6 +51,9 @@
 	import { gitManagedTitle, isGitManaged } from '$lib/syncs/flow';
 	import { tokenizeYamlLine, yamlTokenClass } from '$lib/backups/v3/yaml';
 	import { i18n } from '$lib/i18n/index.svelte';
+	import { runtimeState } from '$lib/runtime-state.svelte';
+	import GitOpsOnlyBadge from '$lib/components/GitOpsOnlyBadge.svelte';
+	import GitOpsOnlyBanner from '$lib/components/GitOpsOnlyBanner.svelte';
 	import { createLatestRequestGuard } from '$lib/async/latest-request';
 	import DeleteRepositoryDialog from './DeleteRepositoryDialog.svelte';
 	import { cn } from '$lib/utils';
@@ -100,9 +103,10 @@
 	let leaveDialogOpen = $state(false);
 	let pendingUrl = $state<string | null>(null);
 
+	const gitopsOnly = $derived(runtimeState.gitopsOnly);
 	const gitops = $derived(mode === 'config' && repository ? isGitManaged(repository.managed_by) : false);
-	const editable = $derived(!gitops);
-	const dirty = $derived(isRepositoryDraftDirty(draft, initial));
+	const editable = $derived(!gitops && !gitopsOnly);
+	const dirty = $derived(!gitopsOnly && isRepositoryDraftDirty(draft, initial));
 	const validation = $derived(
 		validateRepositoryDraft(draft, {
 			mode,
@@ -173,6 +177,9 @@
 		notFound = false;
 		const { token } = loadGuard.next();
 		try {
+			await runtimeState.ensureLoaded();
+			if (!loadGuard.isLatest(token)) return;
+			if (runtimeState.gitopsOnly) return;
 			const [repoList, repoDir] = await Promise.all([
 				api.listRepositories(),
 				api.getDefaultRepoDir()
@@ -486,6 +493,58 @@
 			<Alert.Description>{i18n.t('repositories.detail.notFoundDescription')}</Alert.Description>
 		</Alert.Root>
 		<Button variant="outline" href="/repositories">{i18n.t('repositories.detail.backToList')}</Button>
+	</div>
+{:else if gitopsOnly}
+	<div class="space-y-6">
+		<Breadcrumb.Root>
+			<Breadcrumb.List>
+				<Breadcrumb.Item>
+					<Breadcrumb.Link href="/repositories" class="text-xs">
+						{i18n.t('repositories.detail.breadcrumb')}
+					</Breadcrumb.Link>
+				</Breadcrumb.Item>
+				<Breadcrumb.Separator />
+				{#if mode === 'new'}
+					<Breadcrumb.Item>
+						<Breadcrumb.Page class="text-xs font-medium">
+							{i18n.t('repositories.new.breadcrumb')}
+						</Breadcrumb.Page>
+					</Breadcrumb.Item>
+				{:else}
+					<Breadcrumb.Item>
+						<Breadcrumb.Link
+							href={`/repositories/${encodeURIComponent(repositoryId)}`}
+							class="text-xs"
+						>
+							{repositoryId}
+						</Breadcrumb.Link>
+					</Breadcrumb.Item>
+					<Breadcrumb.Separator />
+					<Breadcrumb.Item>
+						<Breadcrumb.Page class="text-xs font-medium">
+							{i18n.t('repositories.detail.config')}
+						</Breadcrumb.Page>
+					</Breadcrumb.Item>
+				{/if}
+			</Breadcrumb.List>
+		</Breadcrumb.Root>
+
+		<div class="flex flex-wrap items-center gap-2.5">
+			<h1 class="text-2xl font-semibold tracking-tight">
+				{mode === 'new' ? i18n.t('repositories.new.title') : i18n.t('repositories.detail.config')}
+			</h1>
+			<GitOpsOnlyBadge />
+		</div>
+
+		<GitOpsOnlyBanner
+			variant="page"
+			backHref={mode === 'config'
+				? `/repositories/${encodeURIComponent(repositoryId)}`
+				: '/repositories'}
+			backLabel={mode === 'config'
+				? i18n.t('gitopsOnly.backToDetail')
+				: i18n.t('gitopsOnly.backToList')}
+		/>
 	</div>
 {:else if loadError}
 	<Alert.Root variant="destructive">

@@ -85,8 +85,11 @@ RUN set -eu; \
 
 COPY --from=go-builder /out/drey-server /usr/local/bin/drey-server
 
+RUN mkdir -p /sources
+
 ENV DREY_LISTEN_ADDR=:8000 \
     DREY_DATA_DIR=/data \
+    DREY_DEFAULT_SOURCE_DIR=/sources \
     DREY_LOG_LEVEL=info
 
 WORKDIR /data

@@ -94,7 +94,7 @@ func (s *Server) cleanupRunLogsForSnapshots(ctx context.Context, repoID string, 
 		return
 	}
 	if deleted > 0 {
-		s.logger.Info("cleaned up stale run logs", "repo_id", repoID, "deleted", deleted)
+		s.logger.Debug("cleaned up stale run logs", "repo_id", repoID, "deleted", deleted)
 	}
 }
 

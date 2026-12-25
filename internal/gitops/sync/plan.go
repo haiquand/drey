@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 
 	"github.com/haiquand/drey/internal/core"
@@ -77,6 +78,15 @@ func (e *Engine) PlanWithRequest(ctx context.Context, req PlanRequest) (*SyncPla
 		})
 		auditErr := e.recordAudit(ctx, cfg, "sync.plan", trigger, req.Actor, store.AuditStatusFailed,
 			map[string]any{"status": "failed"}, message, duration)
+		if e.logger != nil {
+			e.logger.Error("gitops plan failed",
+				"sync_id", cfg.ID,
+				"sync_name", cfg.Name,
+				"trigger", string(trigger),
+				"duration_ms", duration,
+				"error", message,
+			)
+		}
 		return nil, combineErrors(planErr, persistErr, auditErr)
 	}
 
@@ -99,6 +109,21 @@ func (e *Engine) PlanWithRequest(ctx context.Context, req PlanRequest) (*SyncPla
 	}
 	if err := e.recordAudit(ctx, cfg, "sync.plan", trigger, req.Actor, auditStatus, planAuditDetail(computed.plan, nil), "", duration); err != nil {
 		return nil, err
+	}
+	if e.logger != nil {
+		level := slog.LevelDebug
+		if trigger == store.AuditTriggerManual || computed.plan.HasWork() {
+			level = slog.LevelInfo
+		}
+		e.logger.Log(ctx, level, "gitops plan completed",
+			"sync_id", cfg.ID,
+			"sync_name", cfg.Name,
+			"trigger", string(trigger),
+			"commit", computed.commitSHA,
+			"status", status,
+			"has_changes", computed.plan.HasChanges(),
+			"duration_ms", duration,
+		)
 	}
 	return computed.plan, nil
 }
@@ -146,11 +171,20 @@ func (e *Engine) Apply(ctx context.Context, req ApplyRequest) (*ApplyResult, err
 		})
 		auditErr := e.recordAudit(ctx, cfg, "sync.apply", trigger, req.Actor, store.AuditStatusFailed,
 			map[string]any{"status": "failed"}, message, duration)
+		if e.logger != nil {
+			e.logger.Error("gitops apply failed",
+				"sync_id", cfg.ID,
+				"sync_name", cfg.Name,
+				"trigger", string(trigger),
+				"duration_ms", duration,
+				"error", message,
+			)
+		}
 		return nil, combineErrors(planErr, persistErr, auditErr)
 	}
 
 	plan := computed.plan
-	effectiveAutoApply := cfg.AutoApply && req.AutoApply
+	effectiveAutoApply := (cfg.AutoApply || e.gitopsOnly) && req.AutoApply
 	if expected := strings.TrimSpace(req.ExpectedCommitSHA); expected != "" && expected != plan.CommitSHA {
 		message := fmt.Sprintf("expected commit %s does not match current commit %s", expected, plan.CommitSHA)
 		auditErr := e.recordAudit(ctx, cfg, "sync.apply", trigger, req.Actor, store.AuditStatusFailed,
@@ -212,6 +246,16 @@ func (e *Engine) Apply(ctx context.Context, req ApplyRequest) (*ApplyResult, err
 			persistErr = e.persistSyncState(ctx, cfg, params)
 		}
 		auditErr := e.recordAudit(ctx, cfg, "sync.apply", trigger, req.Actor, auditStatus, detail, clean, e.timestamp().Sub(start).Milliseconds())
+		if e.logger != nil {
+			e.logger.Error("gitops apply failed",
+				"sync_id", cfg.ID,
+				"sync_name", cfg.Name,
+				"trigger", string(trigger),
+				"commit", plan.CommitSHA,
+				"status", syncStatus,
+				"error", clean,
+			)
+		}
 		causeErr := wrapRedactedError(cause, clean)
 		return nil, combineErrors(causeErr, persistErr, auditErr)
 	}
@@ -224,6 +268,17 @@ func (e *Engine) Apply(ctx context.Context, req ApplyRequest) (*ApplyResult, err
 		detail := planAuditDetail(plan, map[string]any{"downgraded": true, "reason": "auto_apply_high_risk"})
 		if err := e.recordAudit(ctx, cfg, "sync.apply", trigger, req.Actor, store.AuditStatusPendingApproval, detail, "", e.timestamp().Sub(start).Milliseconds()); err != nil {
 			return nil, err
+		}
+		if e.logger != nil {
+			e.logger.Warn("gitops apply requires approval",
+				"sync_id", cfg.ID,
+				"sync_name", cfg.Name,
+				"trigger", string(trigger),
+				"commit", plan.CommitSHA,
+				"has_conflicts", plan.HasConflicts,
+				"has_deletes", plan.HasDeletes,
+				"has_repo_warnings", plan.HasRepoWarnings,
+			)
 		}
 		return &ApplyResult{
 			Plan:       plan,
@@ -267,6 +322,18 @@ func (e *Engine) Apply(ctx context.Context, req ApplyRequest) (*ApplyResult, err
 		if err := e.recordAudit(ctx, cfg, "sync.apply", trigger, req.Actor, store.AuditStatusNoop, detail, "", e.timestamp().Sub(start).Milliseconds()); err != nil {
 			return nil, err
 		}
+		if e.logger != nil {
+			level := slog.LevelDebug
+			if trigger == store.AuditTriggerManual {
+				level = slog.LevelInfo
+			}
+			e.logger.Log(ctx, level, "gitops apply noop",
+				"sync_id", cfg.ID,
+				"sync_name", cfg.Name,
+				"trigger", string(trigger),
+				"commit", plan.CommitSHA,
+			)
+		}
 		return &ApplyResult{
 			Plan:      plan,
 			Status:    store.GitSyncStatusNoop,
@@ -306,6 +373,19 @@ func (e *Engine) Apply(ctx context.Context, req ApplyRequest) (*ApplyResult, err
 	})
 	if err := e.recordAudit(ctx, cfg, "sync.apply", trigger, req.Actor, store.AuditStatusSucceeded, detail, "", e.timestamp().Sub(start).Milliseconds()); err != nil {
 		return result, err
+	}
+	if e.logger != nil {
+		e.logger.Info("gitops apply succeeded",
+			"sync_id", cfg.ID,
+			"sync_name", cfg.Name,
+			"trigger", string(trigger),
+			"commit", plan.CommitSHA,
+			"applied", result.Applied,
+			"created", result.Created,
+			"updated", result.Updated,
+			"deleted", result.Deleted,
+			"duration_ms", e.timestamp().Sub(start).Milliseconds(),
+		)
 	}
 	result.Status = store.GitSyncStatusSucceeded
 	result.CommitSHA = plan.CommitSHA
@@ -511,14 +591,16 @@ type planBuilder struct {
 	redactor     *redactor
 	sopsFiles    map[string]bool
 
-	reposByName   map[string]*store.Repository
-	repoNameByID  map[string]string
-	sourcesByName map[string]*store.Source
-	sourceNameID  map[string]string
-	backsByName   map[string]*store.Backup
-	hooksByName   map[string]*store.Hook
-	jobsByName    map[string]*store.Job
-	agentNameByID map[string]string
+	reposByName        map[string]*store.Repository
+	repoNameByID       map[string]string
+	sourcesByName      map[string]*store.Source
+	bundleSourceByName map[string]*declarative.SourceSpec
+	sourceNameID       map[string]string
+	backsByName        map[string]*store.Backup
+	hooksByName        map[string]*store.Hook
+	jobsByName         map[string]*store.Job
+	agentNameByID      map[string]string
+	agentIDByName      map[string]string
 
 	repoList   []store.Repository
 	sourceList []store.Source
@@ -552,14 +634,16 @@ func (e *Engine) buildPlan(ctx context.Context, cfg *store.GitSync, pulled git.P
 		secretSource:  secretSource,
 		redactor:      red,
 		sopsFiles:     sopsFiles,
-		reposByName:   map[string]*store.Repository{},
-		repoNameByID:  map[string]string{},
-		sourcesByName: map[string]*store.Source{},
-		sourceNameID:  map[string]string{},
-		backsByName:   map[string]*store.Backup{},
-		hooksByName:   map[string]*store.Hook{},
-		jobsByName:    map[string]*store.Job{},
-		agentNameByID: map[string]string{},
+		reposByName:        map[string]*store.Repository{},
+		repoNameByID:       map[string]string{},
+		sourcesByName:      map[string]*store.Source{},
+		bundleSourceByName: map[string]*declarative.SourceSpec{},
+		sourceNameID:       map[string]string{},
+		backsByName:        map[string]*store.Backup{},
+		hooksByName:        map[string]*store.Hook{},
+		jobsByName:         map[string]*store.Job{},
+		agentNameByID:      map[string]string{},
+		agentIDByName:      map[string]string{},
 	}
 	repos, err := e.store.ListRepositories(ctx)
 	if err != nil {
@@ -614,6 +698,11 @@ func (e *Engine) buildPlan(ctx context.Context, cfg *store.GitSync, pulled git.P
 	}
 	for _, agent := range agents {
 		builder.agentNameByID[agent.ID] = agent.Name
+		builder.agentIDByName[agent.Name] = agent.ID
+	}
+	for i := range bundle.Sources {
+		spec := &bundle.Sources[i]
+		builder.bundleSourceByName[spec.Name] = spec
 	}
 
 	for _, spec := range bundle.Repositories {
@@ -921,13 +1010,16 @@ func (b *planBuilder) diffSource(spec declarative.SourceSpec) error {
 	existing := b.sourcesByName[spec.Name]
 	if existing != nil && existing.ManagedBy != b.own {
 		b.conflictItemAt(string(declarative.EntitySources), spec.Name, existing.ID, existing.ManagedBy, spec.SourceLocation,
-			append([]FieldDiff{managedByFieldDiff(existing.ManagedBy, b.own)}, sourceUpdateFields(spec, existing)...))
+			append([]FieldDiff{managedByFieldDiff(existing.ManagedBy, b.own)}, b.sourceUpdateFields(spec, existing)...))
 		return nil
 	}
 	if existing == nil {
 		fields := []FieldDiff{{Field: "paths", Old: nil, New: normalizeStrings(spec.Paths)}}
 		if len(spec.Excludes) > 0 {
 			fields = append(fields, FieldDiff{Field: "excludes", Old: nil, New: normalizeStrings(spec.Excludes)})
+		}
+		if agentName := strings.TrimSpace(spec.AgentName); agentName != "" {
+			fields = append(fields, FieldDiff{Field: "agent_name", Old: nil, New: agentName})
 		}
 		fields = b.finalizeFields(spec.SourceLocation, fields)
 		b.addItem(PlanItem{
@@ -939,7 +1031,7 @@ func (b *planBuilder) diffSource(spec declarative.SourceSpec) error {
 		})
 		return nil
 	}
-	fields := b.finalizeFields(spec.SourceLocation, sourceUpdateFields(spec, existing))
+	fields := b.finalizeFields(spec.SourceLocation, b.sourceUpdateFields(spec, existing))
 	if len(fields) == 0 {
 		b.addUnchanged()
 		return nil
@@ -955,13 +1047,21 @@ func (b *planBuilder) diffSource(spec declarative.SourceSpec) error {
 	return nil
 }
 
-func sourceUpdateFields(spec declarative.SourceSpec, existing *store.Source) []FieldDiff {
+func (b *planBuilder) sourceUpdateFields(spec declarative.SourceSpec, existing *store.Source) []FieldDiff {
 	fields := []FieldDiff{}
 	if !stringSlicesEqual(existing.Paths, spec.Paths) {
 		fields = append(fields, FieldDiff{Field: "paths", Old: normalizeStrings(existing.Paths), New: normalizeStrings(spec.Paths)})
 	}
 	if !stringSlicesEqual(existing.Excludes, spec.Excludes) {
 		fields = append(fields, FieldDiff{Field: "excludes", Old: normalizeStrings(existing.Excludes), New: normalizeStrings(spec.Excludes)})
+	}
+	existingAgentName := ""
+	if existing.AgentID != "" {
+		existingAgentName = b.agentNameByID[existing.AgentID]
+	}
+	desiredAgentName := strings.TrimSpace(spec.AgentName)
+	if existingAgentName != desiredAgentName {
+		fields = append(fields, FieldDiff{Field: "agent_name", Old: existingAgentName, New: desiredAgentName})
 	}
 	return fields
 }
@@ -1198,8 +1298,9 @@ func (b *planBuilder) diffBackup(spec declarative.BackupSpec) error {
 				fields = append(fields, FieldDiff{Field: "excludes", Old: nil, New: normalizeStrings(spec.Excludes)})
 			}
 		}
-		if spec.AgentName != "" {
-			fields = append(fields, FieldDiff{Field: "agent_name", Old: nil, New: spec.AgentName})
+		desiredAgentName := b.desiredBackupAgentName(spec)
+		if desiredAgentName != "" {
+			fields = append(fields, FieldDiff{Field: "agent_name", Old: nil, New: desiredAgentName})
 		}
 		if len(spec.Tags) > 0 {
 			fields = append(fields, FieldDiff{Field: "tags", Old: nil, New: normalizeStrings(spec.Tags)})
@@ -1218,12 +1319,22 @@ func (b *planBuilder) diffBackup(spec declarative.BackupSpec) error {
 			Reason:     "new backup",
 			Fields:     fields,
 		})
+		if warning, err := b.backupGrantWarning(spec, nil); err != nil {
+			return err
+		} else if warning != nil {
+			b.addItem(*warning)
+		}
 		return nil
 	}
 
 	fields := b.finalizeFields(spec.SourceLocation, b.backupUpdateFields(spec, existing, desiredRetention))
 	if len(fields) == 0 {
 		b.addUnchanged()
+		if warning, err := b.backupGrantWarning(spec, existing); err != nil {
+			return err
+		} else if warning != nil {
+			b.addItem(*warning)
+		}
 		return nil
 	}
 	b.addItem(PlanItem{
@@ -1234,6 +1345,11 @@ func (b *planBuilder) diffBackup(spec declarative.BackupSpec) error {
 		Reason:     "backup fields changed",
 		Fields:     fields,
 	})
+	if warning, err := b.backupGrantWarning(spec, existing); err != nil {
+		return err
+	} else if warning != nil {
+		b.addItem(*warning)
+	}
 	return nil
 }
 
@@ -1266,8 +1382,9 @@ func (b *planBuilder) backupUpdateFields(spec declarative.BackupSpec, existing *
 			fields = append(fields, FieldDiff{Field: "excludes", Old: normalizeStrings(existing.Excludes), New: normalizeStrings(spec.Excludes)})
 		}
 	}
-	if existingAgentName != spec.AgentName {
-		fields = append(fields, FieldDiff{Field: "agent_name", Old: existingAgentName, New: spec.AgentName})
+	desiredAgentName := b.desiredBackupAgentName(spec)
+	if existingAgentName != desiredAgentName {
+		fields = append(fields, FieldDiff{Field: "agent_name", Old: existingAgentName, New: desiredAgentName})
 	}
 	if !stringSlicesEqual(existing.Tags, spec.Tags) {
 		fields = append(fields, FieldDiff{Field: "tags", Old: normalizeStrings(existing.Tags), New: normalizeStrings(spec.Tags)})
@@ -1279,6 +1396,63 @@ func (b *planBuilder) backupUpdateFields(spec declarative.BackupSpec, existing *
 		fields = append(fields, FieldDiff{Field: "on", Old: scheduleConfig(existing.Schedule), New: desiredScheduleConfig(spec.On)})
 	}
 	return fields
+}
+
+func (b *planBuilder) desiredBackupAgentName(spec declarative.BackupSpec) string {
+	if name := strings.TrimSpace(spec.AgentName); name != "" {
+		return name
+	}
+	if sourceName := strings.TrimSpace(spec.SourceName); sourceName != "" {
+		if source := b.bundleSourceByName[sourceName]; source != nil {
+			return strings.TrimSpace(source.AgentName)
+		}
+		if source := b.sourcesByName[sourceName]; source != nil && strings.TrimSpace(source.AgentID) != "" {
+			return b.agentNameByID[strings.TrimSpace(source.AgentID)]
+		}
+	}
+	return ""
+}
+
+func (b *planBuilder) backupGrantWarning(spec declarative.BackupSpec, existing *store.Backup) (*PlanItem, error) {
+	agentName := b.desiredBackupAgentName(spec)
+	if agentName == "" {
+		return nil, nil
+	}
+	agentID := b.agentIDByName[agentName]
+	if agentID == "" {
+		return nil, nil
+	}
+	repo := b.reposByName[spec.RepoName]
+	granted := false
+	if repo != nil {
+		if _, err := b.engine.store.GetGrant(b.ctx, agentID, repo.ID); err == nil {
+			granted = true
+		} else if !errors.Is(err, store.ErrNotFound) {
+			return nil, err
+		}
+	}
+	if granted {
+		return nil, nil
+	}
+	resourceID := ""
+	if existing != nil {
+		resourceID = existing.ID
+	}
+	item := PlanItem{
+		EntityType:          string(declarative.EntityBackups),
+		Name:                spec.Name,
+		ResourceID:          resourceID,
+		Action:              ActionWarning,
+		Reason:              fmt.Sprintf("agent %q is not authorized for repository %q; grant append_only access before running", agentName, spec.RepoName),
+		Fields:              []FieldDiff{},
+		RequiresRepoConfirm: false,
+	}
+	if !spec.SourceLocation.IsZero() {
+		item.File = spec.SourceLocation.File
+		item.Line = spec.SourceLocation.Line
+		item.Location = spec.SourceLocation.String()
+	}
+	return &item, nil
 }
 
 func (b *planBuilder) addBackupDeletes() {

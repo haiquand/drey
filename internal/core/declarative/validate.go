@@ -323,6 +323,14 @@ func validateSource(spec SourceSpec) error {
 			return invalidAt(spec.SourceLocation, "source %q excludes[%d] must not contain control characters", spec.Name, i)
 		}
 	}
+	if spec.AgentName != "" {
+		if strings.TrimSpace(spec.AgentName) == "" {
+			return invalidAt(spec.SourceLocation, "source %q agent_name must not be empty", spec.Name)
+		}
+		if strings.TrimSpace(spec.AgentName) != spec.AgentName || hasControlChars(spec.AgentName) {
+			return invalidAt(spec.SourceLocation, "source %q agent_name must not contain control characters or surrounding whitespace", spec.Name)
+		}
+	}
 	return nil
 }
 
@@ -535,8 +543,10 @@ func validateReferences(bundle *Bundle, lookup ReferenceLookupFunc) error {
 		repoSet[spec.Name] = struct{}{}
 	}
 	sourceSet := make(map[string]struct{}, len(bundle.Sources))
+	sourceAgentByName := make(map[string]string, len(bundle.Sources))
 	for _, spec := range bundle.Sources {
 		sourceSet[spec.Name] = struct{}{}
+		sourceAgentByName[spec.Name] = strings.TrimSpace(spec.AgentName)
 	}
 	backupSet := make(map[string]struct{}, len(bundle.Backups))
 	for _, spec := range bundle.Backups {
@@ -558,9 +568,17 @@ func validateReferences(bundle *Bundle, lookup ReferenceLookupFunc) error {
 			return fmt.Errorf("%s: %w: backup %q references unknown repository %q",
 				backup.SourceLocation.String(), ErrMissingReference, backup.Name, backup.RepoName)
 		}
-		if backup.SourceName != "" && !exists(EntitySources, sourceSet, backup.SourceName) {
-			return fmt.Errorf("%s: %w: backup %q references unknown source %q",
-				backup.SourceLocation.String(), ErrMissingReference, backup.Name, backup.SourceName)
+		if backup.SourceName != "" {
+			if !exists(EntitySources, sourceSet, backup.SourceName) {
+				return fmt.Errorf("%s: %w: backup %q references unknown source %q",
+					backup.SourceLocation.String(), ErrMissingReference, backup.Name, backup.SourceName)
+			}
+			if sourceAgent, ok := sourceAgentByName[backup.SourceName]; ok && sourceAgent != "" {
+				if backupAgent := strings.TrimSpace(backup.AgentName); backupAgent != "" && backupAgent != sourceAgent {
+					return invalidAt(backup.SourceLocation, "backup %q agent_name %q conflicts with source %q agent_name %q",
+						backup.Name, backupAgent, backup.SourceName, sourceAgent)
+				}
+			}
 		}
 	}
 

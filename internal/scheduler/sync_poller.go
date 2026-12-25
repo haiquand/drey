@@ -42,9 +42,10 @@ const (
 // SyncPoller watches enabled GitOps syncs and triggers a Plan (and Apply when
 // auto_apply is enabled) on their configured poll_interval_sec cadence.
 type SyncPoller struct {
-	store  GitSyncStore
-	engine GitSyncEngine
-	logger *slog.Logger
+	store      GitSyncStore
+	engine     GitSyncEngine
+	logger     *slog.Logger
+	gitopsOnly bool
 	// unit is the duration represented by one poll_interval_sec second. It is
 	// time.Second in production and can be shortened in deterministic tests.
 	unit time.Duration
@@ -83,6 +84,16 @@ func WithSyncPollerIntervalUnit(unit time.Duration) SyncPollerOption {
 		if unit > 0 {
 			p.unit = unit
 		}
+	}
+}
+
+// WithSyncPollerGitOpsOnly enables strict GitOps-only mode so every polled
+// sync attempts an auto-apply after planning even when its stored auto_apply
+// flag is false. The engine continues enforcing all conflict, delete and
+// non-empty directory guardrails.
+func WithSyncPollerGitOpsOnly(enabled bool) SyncPollerOption {
+	return func(p *SyncPoller) {
+		p.gitopsOnly = enabled
 	}
 }
 
@@ -194,7 +205,7 @@ func (p *SyncPoller) Reload(ctx context.Context) error {
 		entry.cancel()
 		delete(p.entries, id)
 	}
-	p.logger.Info("sync poller: reloaded", "syncs", len(desired))
+	p.logger.Debug("sync poller: reloaded", "syncs", len(desired))
 	return nil
 }
 
@@ -328,11 +339,11 @@ func (p *SyncPoller) pollOnce(loopCtx context.Context, syncID string) {
 		if ctx.Err() != nil {
 			return
 		}
-		p.logger.Warn("sync poller: plan failed",
+		p.logger.Error("sync poller: plan failed",
 			"sync_id", cfg.ID, "sync_name", cfg.Name, "error", err)
 		return
 	}
-	if !cfg.AutoApply {
+	if !cfg.AutoApply && !p.gitopsOnly {
 		return
 	}
 	if _, err := p.engine.Apply(ctx, gitopssync.ApplyRequest{
@@ -344,7 +355,7 @@ func (p *SyncPoller) pollOnce(loopCtx context.Context, syncID string) {
 		if ctx.Err() != nil {
 			return
 		}
-		p.logger.Warn("sync poller: apply failed",
+		p.logger.Error("sync poller: apply failed",
 			"sync_id", cfg.ID, "sync_name", cfg.Name, "error", err)
 	}
 }

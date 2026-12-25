@@ -344,6 +344,13 @@ function mapBackup(backup: RealBackup, ctx: MappingContext): BackupRecord {
 	};
 }
 
+function mapSourceOption(source: RealSource): SourceOption {
+	const agentId = typeof source.agent_id === 'string' ? source.agent_id.trim() : '';
+	return agentId
+		? { id: source.id, name: source.name, agent_id: agentId }
+		: { id: source.id, name: source.name };
+}
+
 async function loadSources(): Promise<RealSource[]> {
 	try {
 		const result = await api.GET('/api/v1/sources');
@@ -433,7 +440,7 @@ async function loadBackupRecord(id: string): Promise<BackupRecord> {
 	const ctx: MappingContext = {
 		defaultTimezone: state?.default_timezone || 'UTC',
 		sources: new Map(
-			sources.map((source) => [source.id, { id: source.id, name: source.name }])
+			sources.map((source) => [source.id, mapSourceOption(source)])
 		),
 		repositories: new Map(
 			repositories.map((repo: RealRepository) => [repo.id, { id: repo.id, name: repo.name }])
@@ -459,7 +466,7 @@ async function buildState(): Promise<BackupStateResponse> {
 	]);
 
 	const sourcesMap = new Map<string, SourceOption>(
-		sources.map((source) => [source.id, { id: source.id, name: source.name }])
+		sources.map((source) => [source.id, mapSourceOption(source)])
 	);
 	const repositoriesMap = new Map<string, RepositoryOption>(
 		repos.map((repo: RealRepository) => [repo.id, { id: repo.id, name: repo.name }])
@@ -481,6 +488,7 @@ async function buildState(): Promise<BackupStateResponse> {
 
 	return {
 		backups_paused: Boolean(state.backups_paused),
+		gitops_only: Boolean(state.gitops_only),
 		default_timezone: state.default_timezone || 'UTC',
 		version: {
 			component: state.version?.component ?? 'drey-server',

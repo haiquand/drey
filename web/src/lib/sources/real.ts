@@ -42,11 +42,20 @@ function problemMessage(error: unknown, status: number): string {
 	return `Request failed with HTTP ${status}.`;
 }
 
+function problemCode(error: unknown): string {
+	const problem = error as SchemaError | undefined;
+	if (problem && typeof problem === 'object' && typeof problem.title === 'string') {
+		return problem.title.trim();
+	}
+	return '';
+}
+
 function unwrap<T>(result: ApiResult<T>): T {
 	if (result.error || !result.response.ok || result.data === undefined) {
 		throw new SourceApiError(
 			problemMessage(result.error, result.response.status),
-			result.response.status
+			result.response.status,
+			problemCode(result.error)
 		);
 	}
 	return result.data;
@@ -56,7 +65,8 @@ function ensureOk(result: { error?: unknown; response: Response }): void {
 	if (result.error || !result.response.ok) {
 		throw new SourceApiError(
 			problemMessage(result.error, result.response.status),
-			result.response.status
+			result.response.status,
+			problemCode(result.error)
 		);
 	}
 }
@@ -71,6 +81,10 @@ function mapSource(raw: SchemaSource): Source {
 		created_at: raw.created_at,
 		updated_at: raw.updated_at
 	};
+	const agentId = typeof raw.agent_id === 'string' ? raw.agent_id.trim() : '';
+	if (agentId) {
+		source.agent_id = agentId;
+	}
 	if (Array.isArray(raw.missing_paths) && raw.missing_paths.length > 0) {
 		source.missing_paths = [...raw.missing_paths];
 	}
@@ -116,10 +130,12 @@ export function createOpenApiSourcesApi(): SourcesApi {
 		},
 
 		async createSource(input: CreateSourceRequest): Promise<Source> {
+			const agentId = input.agent_id?.trim() ?? '';
 			const body: CreateSourceRequest = {
 				name: input.name ?? '',
 				paths: [...(input.paths ?? [])],
 				excludes: [...(input.excludes ?? [])],
+				...(agentId ? { agent_id: agentId } : {}),
 				...(input.managed_by ? { managed_by: input.managed_by } : {})
 			};
 			const data = unwrap(await api.POST('/api/v1/sources', { body }));
@@ -131,6 +147,7 @@ export function createOpenApiSourcesApi(): SourcesApi {
 				...(input.name !== undefined ? { name: input.name } : {}),
 				...(input.paths !== undefined ? { paths: [...input.paths] } : {}),
 				...(input.excludes !== undefined ? { excludes: [...input.excludes] } : {}),
+				...(input.agent_id !== undefined ? { agent_id: input.agent_id.trim() } : {}),
 				...(input.managed_by !== undefined ? { managed_by: input.managed_by } : {})
 			};
 			const data = unwrap(
@@ -165,6 +182,34 @@ export function createOpenApiSourcesApi(): SourcesApi {
 				entries: (data.entries ?? []).map(mapEntry),
 				truncated: Boolean(data.truncated)
 			};
+		},
+
+		async browseAgentTree(
+			agentId: string,
+			path?: string,
+			includeFiles = false
+		): Promise<FsTreeResponse> {
+			const trimmed = path?.trim();
+			const result = await api.GET('/api/v1/agents/{agentID}/fs/tree', {
+				params: {
+					path: { agentID: agentId },
+					query: {
+						...(trimmed ? { path: trimmed } : {}),
+						include_files: Boolean(includeFiles)
+					}
+				}
+			});
+			const data = unwrap<SchemaFsTree>(result);
+			return {
+				path: data.path || trimmed || '/',
+				entries: (data.entries ?? []).map(mapEntry),
+				truncated: Boolean(data.truncated)
+			};
+		},
+
+		async getDefaultSourceDir(): Promise<string> {
+			const data = unwrap(await api.GET('/api/v1/state'));
+			return data.default_source_dir?.trim() || '/';
 		},
 
 		async listBackups(): Promise<SourceBackupRef[]> {

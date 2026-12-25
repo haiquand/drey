@@ -9,6 +9,7 @@ package smoke
 import (
 	"archive/zip"
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -58,6 +59,7 @@ type stateIssue struct {
 type stateResponse struct {
 	Version            versionInfo    `json:"version"`
 	DefaultRepoDir     string         `json:"default_repo_dir"`
+	DefaultSourceDir   string         `json:"default_source_dir"`
 	DefaultTimezone    string         `json:"default_timezone"`
 	BackupsPaused      bool           `json:"backups_paused"`
 	Repositories       []repository   `json:"repositories"`
@@ -306,6 +308,9 @@ func TestDreySmoke(t *testing.T) {
 		}
 		if want := filepath.Join(server.dataDir, "restic-repos"); state.DefaultRepoDir != want {
 			t.Fatalf("default_repo_dir = %q, want %q", state.DefaultRepoDir, want)
+		}
+		if state.DefaultSourceDir != "/" {
+			t.Fatalf("default_source_dir = %q, want /", state.DefaultSourceDir)
 		}
 		if state.DefaultTimezone == "" {
 			t.Fatal("state default_timezone is empty")
@@ -1121,12 +1126,7 @@ steps:
     timeout: 1h
 `, oldBackupName)
 
-		imported := server.api(t, http.MethodPost, "/api/v1/jobs/import-yaml", map[string]any{
-			"yaml": document,
-		})
-		requireStatus(t, imported, http.StatusCreated)
-		var importedJob job
-		imported.decode(t, &importedJob)
+		importedJob := applyJobYAML(t, server, "smoke-yaml-job", document)
 		requireID(t, "imported job", importedJob.ID)
 		if importedJob.Name != "smoke-yaml-job" || importedJob.Mode != "graph" {
 			t.Fatalf("imported job = %+v", importedJob)
@@ -1239,12 +1239,7 @@ steps:
       prune: true
 `, allActionsBackupName, repo.Name, repo.Name)
 
-		imported := server.api(t, http.MethodPost, "/api/v1/jobs/import-yaml", map[string]any{
-			"yaml": document,
-		})
-		requireStatus(t, imported, http.StatusCreated)
-		var importedJob job
-		imported.decode(t, &importedJob)
+		importedJob := applyJobYAML(t, server, "smoke-all-actions-job", document)
 		requireID(t, "all-actions imported job", importedJob.ID)
 		if importedJob.Name != "smoke-all-actions-job" || importedJob.Mode != "graph" {
 			t.Fatalf("all-actions imported job = %+v", importedJob)
@@ -1312,17 +1307,17 @@ steps:
   overlap: skip
   timezone: Europe/Berlin
   cron: '15 4 * * *'`, 1)
-		formatted := server.api(t, http.MethodPost, "/api/v1/jobs/format-yaml", map[string]any{
+		formatted := server.api(t, http.MethodPost, "/api/v1/yaml/format", map[string]any{
 			"yaml": unformatted,
 		})
 		requireStatus(t, formatted, http.StatusOK)
 		var formattedBody jobYAMLResponse
 		formatted.decode(t, &formattedBody)
 		if formattedBody.YAML != document {
-			t.Fatalf("POST format-yaml mismatch:\n--- got ---\n%s\n--- want ---\n%s",
+			t.Fatalf("POST yaml/format mismatch:\n--- got ---\n%s\n--- want ---\n%s",
 				formattedBody.YAML, document)
 		}
-		invalidFormat := server.api(t, http.MethodPost, "/api/v1/jobs/format-yaml", map[string]any{
+		invalidFormat := server.api(t, http.MethodPost, "/api/v1/yaml/format", map[string]any{
 			"yaml": "version: 1\nname: bad\nsteps:\n  - id: bad\n    uses: shell\n",
 		})
 		requireStatus(t, invalidFormat, http.StatusBadRequest)
@@ -1361,12 +1356,7 @@ steps:
       prune: false
 `, allActionsBackupName, repo.Name, repo.Name)
 
-		updated := server.api(t, http.MethodPut, "/api/v1/jobs/"+url.PathEscape(importedJob.ID)+"/yaml", map[string]any{
-			"yaml": updatedDocument,
-		})
-		requireStatus(t, updated, http.StatusOK)
-		var updatedJob job
-		updated.decode(t, &updatedJob)
+		updatedJob := applyJobYAML(t, server, "smoke-all-actions-job", updatedDocument)
 		if updatedJob.ID != importedJob.ID || updatedJob.Name != "smoke-all-actions-job" ||
 			updatedJob.Mode != "graph" {
 			t.Fatalf("updated job = %+v", updatedJob)
@@ -1695,10 +1685,68 @@ func requireHookPayload(t *testing.T, call webhookCall, trigger, status, jobName
 	}
 }
 
+func applyJobYAML(t *testing.T, server *serverProcess, jobName, document string) job {
+	t.Helper()
+	res := server.api(t, http.MethodPost, "/api/v1/yaml/apply", map[string]any{
+		"yaml": document,
+	})
+	requireStatus(t, res, http.StatusOK)
+	listRes := server.api(t, http.MethodGet, "/api/v1/jobs", nil)
+	requireStatus(t, listRes, http.StatusOK)
+	var list struct {
+		Jobs []job `json:"jobs"`
+	}
+	listRes.decode(t, &list)
+	for _, candidate := range list.Jobs {
+		if candidate.Name == jobName {
+			return candidate
+		}
+	}
+	t.Fatalf("applied job %q not found in GET /api/v1/jobs", jobName)
+	return job{}
+}
+
 func createJob(t *testing.T, server *serverProcess, payload map[string]any) job {
 	t.Helper()
-	res := server.api(t, http.MethodPost, "/api/v1/jobs", payload)
-	requireStatus(t, res, http.StatusCreated)
+	// Job CRUD API routes are retired in v0.1.2; seed raw fixture rows
+	// directly in SQLite so hook/runtime smoke tests keep covering failure
+	// paths like missing-repository-id without weakening assertions.
+	name, _ := payload["name"].(string)
+	mode, _ := payload["mode"].(string)
+	if mode == "" {
+		mode = "graph"
+	}
+	definition := payload["definition"]
+	if definition == nil {
+		definition = map[string]any{}
+	}
+	hooks := payload["hooks"]
+	if hooks == nil {
+		hooks = map[string]any{}
+	}
+	defJSON, err := json.Marshal(definition)
+	if err != nil {
+		t.Fatalf("marshal job definition: %v", err)
+	}
+	hooksJSON, err := json.Marshal(hooks)
+	if err != nil {
+		t.Fatalf("marshal job hooks: %v", err)
+	}
+	id := fmt.Sprintf("smoke-job-%d", time.Now().UnixNano())
+	now := time.Now().UTC().UnixMilli()
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(server.dataDir, "data", "drey.db")+"?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)")
+	if err != nil {
+		t.Fatalf("open smoke database: %v", err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`INSERT INTO jobs (id, name, mode, definition_json, hooks_json, schedule_json, managed_by, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, 'ui', ?, ?)`,
+		id, name, mode, string(defJSON), string(hooksJSON), `{"enabled":false}`, now, now,
+	); err != nil {
+		t.Fatalf("seed smoke job %q: %v", name, err)
+	}
+	res := server.api(t, http.MethodGet, "/api/v1/jobs/"+url.PathEscape(id), nil)
+	requireStatus(t, res, http.StatusOK)
 	var created job
 	res.decode(t, &created)
 	requireID(t, "job", created.ID)

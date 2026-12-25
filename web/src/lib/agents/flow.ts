@@ -266,6 +266,21 @@ export function hasAgentHostInfo(
 	);
 }
 
+/**
+ * Reports whether an Agent version differs from the Server version.
+ * Returns false whenever either version is missing/blank so unknown versions
+ * never trigger a noisy update pill.
+ */
+export function isAgentUpdateAvailable(
+	agentVersion: string | null | undefined,
+	serverVersion: string | null | undefined
+): boolean {
+	const agent = (agentVersion ?? '').trim();
+	const server = (serverVersion ?? '').trim();
+	if (!agent || !server) return false;
+	return agent !== server;
+}
+
 /** Normalizes the server's advisory `missing_paths` hint from a bound source. */
 export function sourceMissingPaths(
 	source: Pick<AgentBoundSource, 'missing_paths'> | null | undefined

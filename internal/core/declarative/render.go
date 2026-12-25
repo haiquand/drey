@@ -240,6 +240,9 @@ func formatSingleEntity(kind string, entity any) ([]byte, error) {
 		if len(prepared.Sources[0].Excludes) > 0 {
 			addMapKey(root, "excludes", blockStringListNode(prepared.Sources[0].Excludes))
 		}
+		if prepared.Sources[0].AgentName != "" {
+			addMapKey(root, "agent_name", stringNode(prepared.Sources[0].AgentName))
+		}
 	case EntityBackups:
 		appendBackupFields(root, prepared.Backups[0])
 	case EntityHooks:
@@ -350,6 +353,9 @@ func encodeBundle(bundle *Bundle) ([]byte, error) {
 			addMapKey(node, "paths", blockStringListNode(spec.Paths))
 			if len(spec.Excludes) > 0 {
 				addMapKey(node, "excludes", blockStringListNode(spec.Excludes))
+			}
+			if spec.AgentName != "" {
+				addMapKey(node, "agent_name", stringNode(spec.AgentName))
 			}
 			seq.Content = append(seq.Content, node)
 		}

@@ -86,6 +86,7 @@ func (s *Server) checkRepository(ctx context.Context, in *checkRepositoryInput) 
 		return nil, apiError(err)
 	}
 
+	s.logger.Info("check started", "run_id", run.ID, "repo_id", repository.ID, "repo_name", repository.Name, "subset", subset)
 	result, runErr := s.executeCheck(ctx, run.ID, target, subset, password, restSecret)
 	logContent := ""
 	if result != nil {
@@ -129,6 +130,13 @@ func (s *Server) checkRepository(ctx context.Context, in *checkRepositoryInput) 
 		}
 	}
 	s.invalidateSnapshots(repository.ID)
+	s.logger.Log(context.Background(), runOutcomeLevel(finished.Status), "check finished",
+		"run_id", run.ID,
+		"repo_id", repository.ID,
+		"repo_name", repository.Name,
+		"subset", subset,
+		"status", string(finished.Status),
+	)
 	s.recordAdminAudit(ctx, "repo.check", "repository", repository.ID, repository.Name, map[string]any{
 		"subset": subset,
 		"status": string(finished.Status),

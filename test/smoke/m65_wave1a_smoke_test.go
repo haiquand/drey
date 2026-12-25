@@ -73,7 +73,7 @@ func TestM65Wave1ASmoke(t *testing.T) {
 	agent, _ := createSmokeAgent(t, server, "m65-wave1a-agent")
 
 	sourceRes := server.api(t, http.MethodPost, "/api/v1/sources", map[string]any{
-		"name": "m65-wave1a-source", "paths": []string{"/remote/a", "/remote/b", "/remote/c"},
+		"name": "m65-wave1a-source", "paths": []string{"/remote/a", "/remote/b", "/remote/c"}, "agent_id": agent.ID,
 	})
 	requireStatus(t, sourceRes, http.StatusCreated)
 	var source source
@@ -110,9 +110,8 @@ func TestM65Wave1ASmoke(t *testing.T) {
 		detail.BoundSources[0].Name != "m65-wave1a-source" || detail.BoundSources[0].PathCount != 3 {
 		t.Fatalf("agent bound_sources = %+v", detail.BoundSources)
 	}
-	if len(detail.BoundSources[0].MissingPaths) != 3 ||
-		detail.BoundSources[0].MissingPaths[0] != "/remote/a" {
-		t.Fatalf("agent bound_sources missing_paths = %+v, want all 3 remote paths", detail.BoundSources[0].MissingPaths)
+	if len(detail.BoundSources[0].MissingPaths) != 0 {
+		t.Fatalf("agent bound_sources missing_paths = %+v, want empty for remote source", detail.BoundSources[0].MissingPaths)
 	}
 	if len(detail.BoundBackups) != 1 || detail.BoundBackups[0].ID != backupRecord.ID ||
 		detail.BoundBackups[0].Name != "m65-wave1a-backup" || detail.BoundBackups[0].LastStatus == "" {
@@ -226,22 +225,15 @@ func TestM65Wave1ASmoke(t *testing.T) {
 
 	// #14: job.approve and job.reject record "<job_name> #<run_number>" as
 	// resource_name and preserve detail.decision.
-	approvalJobRes := server.api(t, http.MethodPost, "/api/v1/jobs", map[string]any{
-		"name": "smoke-approval-audit",
-		"mode": "graph",
-		"definition": map[string]any{
-			"steps": []any{
-				map[string]any{
-					"id":     "gate",
-					"action": "approval",
-					"params": map[string]any{"message": "confirm", "timeout": "5m"},
-				},
-			},
-		},
-	})
-	requireStatus(t, approvalJobRes, http.StatusCreated)
-	var approvalJob job
-	approvalJobRes.decode(t, &approvalJob)
+	approvalJob := applyJobYAML(t, server, "smoke-approval-audit", `version: 1
+name: smoke-approval-audit
+steps:
+  - id: gate
+    uses: approval
+    with:
+      timeout: 5m
+      message: confirm
+`)
 	runApprovalCase := func(decisionPath, actorKey, actor, expectedAction, expectedDecision string) {
 		t.Helper()
 		triggerRes := server.api(t, http.MethodPost, "/api/v1/jobs/"+url.PathEscape(approvalJob.ID)+"/run", map[string]any{})

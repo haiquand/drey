@@ -104,6 +104,40 @@ func validFrames(t *testing.T) []struct {
 				Output:     "sanitized restic output",
 			},
 		},
+		{
+			name: "fs.list_dir",
+			typ:  FrameListDirRequest,
+			payload: ListDirRequestPayload{
+				ReqID:        "req-1",
+				Path:         "/data",
+				IncludeFiles: true,
+			},
+		},
+		{
+			name: "fs.list_dir.result",
+			typ:  FrameListDirResponse,
+			payload: func() ListDirResponsePayload {
+				size := int64(42)
+				return ListDirResponsePayload{
+					ReqID: "req-1",
+					Path:  "/data",
+					Entries: []DirEntry{
+						{Name: "sub", Path: "/data/sub", IsDir: true, HasChildren: true},
+						{Name: "file.txt", Path: "/data/file.txt", IsDir: false, Size: &size},
+					},
+					Truncated: false,
+				}
+			}(),
+		},
+		{
+			name: "fs.list_dir.result-error",
+			typ:  FrameListDirResponse,
+			payload: ListDirResponsePayload{
+				ReqID:     "req-2",
+				ErrorCode: "permission_denied",
+				Error:     "directory is not readable",
+			},
+		},
 	}
 }
 
@@ -259,6 +293,26 @@ func TestDecodePayloadAllTypes(t *testing.T) {
 				}
 				if got.Output != "sanitized restic output" {
 					t.Fatalf("decoded result output = %q", got.Output)
+				}
+			case FrameListDirRequest:
+				got, err := DecodePayload[ListDirRequestPayload](frame)
+				if err != nil {
+					t.Fatalf("DecodePayload() error = %v", err)
+				}
+				if got.ReqID != "req-1" || got.Path != "/data" || !got.IncludeFiles {
+					t.Fatalf("decoded list_dir request = %+v", got)
+				}
+			case FrameListDirResponse:
+				got, err := DecodePayload[ListDirResponsePayload](frame)
+				if err != nil {
+					t.Fatalf("DecodePayload() error = %v", err)
+				}
+				if tc.name == "fs.list_dir.result-error" {
+					if got.ReqID != "req-2" || got.ErrorCode != "permission_denied" || got.Error == "" {
+						t.Fatalf("decoded list_dir error response = %+v", got)
+					}
+				} else if got.ReqID != "req-1" || len(got.Entries) != 2 || got.Entries[1].Size == nil || *got.Entries[1].Size != 42 {
+					t.Fatalf("decoded list_dir response = %+v", got)
 				}
 			}
 		})
@@ -440,6 +494,7 @@ func TestFrameTypeValid(t *testing.T) {
 	valid := []FrameType{
 		FrameHello, FrameHelloAck, FramePing, FramePong,
 		FrameRunDispatch, FrameRunCancel, FrameRunEvent, FrameRunResult,
+		FrameListDirRequest, FrameListDirResponse,
 	}
 	for _, typ := range valid {
 		if !typ.Valid() {
@@ -526,5 +581,45 @@ func TestRunDispatchPayloadRedactsExternalRESTAuth(t *testing.T) {
 	partial.RestPassword = ""
 	if err := partial.Validate(); err == nil {
 		t.Fatal("Validate() accepted partial external REST auth")
+	}
+}
+
+func TestListDirValidationAndNoPathEcho(t *testing.T) {
+	badPaths := []struct {
+		name string
+		path string
+	}{
+		{name: "empty", path: ""},
+		{name: "relative", path: "secret/relative"},
+		{name: "traversal", path: "/var/secret/../etc"},
+		{name: "control char", path: "/var/secret\x01dir"},
+	}
+	for _, tc := range badPaths {
+		t.Run(tc.name, func(t *testing.T) {
+			req := ListDirRequest{ReqID: "req-1", Path: tc.path}
+			err := req.Validate()
+			if err == nil {
+				t.Fatalf("Validate(%q) error = nil, want error", tc.path)
+			}
+			if tc.path != "" && strings.Contains(err.Error(), tc.path) {
+				t.Fatalf("validation error leaked raw path: %v", err)
+			}
+			if strings.Contains(err.Error(), "secret") {
+				t.Fatalf("validation error leaked path segment: %v", err)
+			}
+		})
+	}
+	if err := (ListDirRequest{ReqID: "", Path: "/data"}).Validate(); err == nil {
+		t.Fatal("expected error for missing req_id on ListDirRequest")
+	}
+	if err := (ListDirRequest{ReqID: "r", Path: `C:\Users\Alice`}).Validate(); err != nil {
+		t.Fatalf("expected Windows absolute path to validate: %v", err)
+	}
+	neg := int64(-1)
+	if err := (ListDirResponse{ReqID: "r", Entries: []DirEntry{{Name: "a", Path: "/a", Size: &neg}}}).Validate(); err == nil {
+		t.Fatal("expected error for negative file size")
+	}
+	if err := (ListDirResponse{ReqID: "", Entries: nil}).Validate(); err == nil {
+		t.Fatal("expected error for missing req_id on ListDirResponse")
 	}
 }
