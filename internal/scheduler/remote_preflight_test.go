@@ -1,10 +1,8 @@
 package scheduler
 
 import (
-	"bytes"
 	"context"
 	"errors"
-	"log/slog"
 	"strings"
 	"sync"
 	"testing"
@@ -34,8 +32,7 @@ func (p *preflightTrigger) TriggerBackup(_ context.Context, _ store.Backup) erro
 func (p *preflightTrigger) TriggerJob(context.Context, store.Job) error { return nil }
 
 func TestSchedulerRemoteBackupPreflightFailureLogsAndRetriesNextTick(t *testing.T) {
-	var buf bytes.Buffer
-	logger := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	logger, buf := testLogger()
 	fake := newFakeStore()
 	fake.setBackups(store.Backup{
 		ID: "remote-bk-1", Name: "remote-daily", AgentID: "agent-1",
