@@ -511,6 +511,8 @@ func defaultRestoreChown(root *os.Root, _ string, relName string, uid, gid int) 
 
 func (s *Server) applyRestoreOwnership(ctx context.Context, runID, target string, secrets ...[]byte) restoreChownResult {
 	uid, gid := *s.restoreUID, *s.restoreGID
+	// s.chownFn is only overridden by tests prior to starting requests and is
+	// never mutated concurrently during server operation.
 	chownFn := s.chownFn
 	if chownFn == nil {
 		chownFn = defaultRestoreChown
@@ -696,7 +698,7 @@ func walkRestoreRoot(ctx context.Context, root *os.Root, absDir string, uid, gid
 }
 
 func applyRestoreChownToFinishParams(params *store.FinishRunParams, chownResult *restoreChownResult, secrets ...[]byte) {
-	if params == nil || chownResult == nil {
+	if params == nil || chownResult == nil || params.Status == store.RunStatusCanceled {
 		return
 	}
 	doc := map[string]any{}
@@ -757,19 +759,17 @@ func (s *Server) runRestore(ctx context.Context, cancel context.CancelFunc, runI
 	if logContent == "" && runErr != nil {
 		logContent = runErr.Error()
 	}
-	if chownResult != nil {
+	params := restoreFinishParams(ctx, result, runErr, password, restSecret)
+	if chownResult != nil && params.Status != store.RunStatusCanceled {
 		if line := chownResult.logLine(); line != "" {
 			if logContent != "" && !strings.HasSuffix(logContent, "\n") {
 				logContent += "\n"
 			}
 			logContent += line
 		}
-	}
-	s.persistRunLog(runID, "", logContent, password, restSecret)
-	params := restoreFinishParams(ctx, result, runErr, password, restSecret)
-	if chownResult != nil {
 		applyRestoreChownToFinishParams(&params, chownResult, password, restSecret)
 	}
+	s.persistRunLog(runID, "", logContent, password, restSecret)
 	if _, err := s.finishRun(context.Background(), runID, params); err != nil {
 		s.logger.Error("persist run result", "run_id", runID, "error", err)
 	}

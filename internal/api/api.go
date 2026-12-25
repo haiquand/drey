@@ -213,6 +213,8 @@ type Server struct {
 	defaultSourceDir     string
 	restoreUID           *int
 	restoreGID           *int
+	// chownFn is injected only in tests before serving requests and is immutable
+	// at runtime.
 	chownFn              restoreChownFunc
 	version              string
 	specVersion          string

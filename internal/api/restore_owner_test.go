@@ -369,15 +369,47 @@ func TestApplyRestoreOwnershipSanitizesLogs(t *testing.T) {
 	}
 }
 
+func waitForLogSubstring(t *testing.T, buf *syncBuffer, want string, timeout time.Duration) string {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for {
+		got := buf.String()
+		if strings.Contains(got, want) {
+			return got
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %q in logs: %q", want, got)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestApplyRestoreChownToFinishParamsSkipsCanceled(t *testing.T) {
+	t.Parallel()
+	params := store.FinishRunParams{
+		Status:   store.RunStatusCanceled,
+		ErrorMsg: "run canceled",
+	}
+	applyRestoreChownToFinishParams(&params, &restoreChownResult{
+		UID: 1000, GID: 1000, Failed: 1, FirstError: "permission denied",
+	})
+	if params.Status != store.RunStatusCanceled {
+		t.Fatalf("status = %q, want canceled", params.Status)
+	}
+	if len(params.Summary) != 0 {
+		t.Fatalf("canceled summary was modified: %s", params.Summary)
+	}
+}
+
 func TestRestoreChownLifecycle(t *testing.T) {
 	t.Parallel()
 	const snapshotID = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
 	t.Run("disabled by default does not chown", func(t *testing.T) {
 		env := newTestEnv(t)
-		called := 0
+		var called atomic.Int64
 		env.server.chownFn = func(*os.Root, string, string, int, int) error {
-			called++
+			called.Add(1)
 			return nil
 		}
 		repo := env.createRepositoryViaStore("chown-off", "/srv/restic/co", "pw")
@@ -391,8 +423,8 @@ func TestRestoreChownLifecycle(t *testing.T) {
 		var accepted runResponse
 		decodeBody(t, rec, &accepted)
 		run := env.waitForRunStatus(accepted.ID, store.RunStatusCompleted, 5*time.Second)
-		if called != 0 {
-			t.Fatalf("chownFn called %d times when disabled, want 0", called)
+		if got := called.Load(); got != 0 {
+			t.Fatalf("chownFn called %d times when disabled, want 0", got)
 		}
 		if strings.Contains(string(run.Summary), "ownership") {
 			t.Fatalf("unexpected ownership field in summary: %s", run.Summary)
@@ -470,9 +502,9 @@ func TestRestoreChownLifecycle(t *testing.T) {
 			cfg.RestoreUID = intPtr(1000)
 			cfg.RestoreGID = intPtr(1000)
 		})
-		called := 0
+		var called atomic.Int64
 		env.server.chownFn = func(*os.Root, string, string, int, int) error {
-			called++
+			called.Add(1)
 			return nil
 		}
 		env.restic.restoreFn = func(_ context.Context, _ core.Repository, opts core.RestoreOptions) (*core.RestoreResult, error) {
@@ -491,13 +523,13 @@ func TestRestoreChownLifecycle(t *testing.T) {
 		var accepted runResponse
 		decodeBody(t, rec, &accepted)
 		_ = env.waitForRunStatus(accepted.ID, store.RunStatusFailed, 5*time.Second)
-		if called != 0 {
-			t.Fatalf("chownFn called %d times on failed restore, want 0", called)
+		if got := called.Load(); got != 0 {
+			t.Fatalf("chownFn called %d times on failed restore, want 0", got)
 		}
 	})
 
 	t.Run("partial chown failure promotes run to completed_with_warnings and logs warning", func(t *testing.T) {
-		var logBuf bytes.Buffer
+		var logBuf syncBuffer
 		logger := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn}))
 		env := newTestEnv(t, func(cfg *Config) {
 			cfg.RestoreUID = intPtr(1000)
@@ -536,8 +568,9 @@ func TestRestoreChownLifecycle(t *testing.T) {
 		if !strings.Contains(logEntry.Content, "warning: restore ownership update failed") {
 			t.Fatalf("run log = %q, want ownership warning", logEntry.Content)
 		}
-		if !strings.Contains(logBuf.String(), "restore ownership update incomplete") {
-			t.Fatalf("server logs = %q, want incomplete warning", logBuf.String())
+		logs := waitForLogSubstring(t, &logBuf, "restore finished", 5*time.Second)
+		if !strings.Contains(logs, "restore ownership update incomplete") {
+			t.Fatalf("server logs = %q, want incomplete warning", logs)
 		}
 	})
 
@@ -547,12 +580,9 @@ func TestRestoreChownLifecycle(t *testing.T) {
 			cfg.RestoreGID = intPtr(1000)
 		})
 		target := t.TempDir()
-		var mu sync.Mutex
-		called := 0
+		var called atomic.Int64
 		env.server.chownFn = func(*os.Root, string, string, int, int) error {
-			mu.Lock()
-			called++
-			mu.Unlock()
+			called.Add(1)
 			return nil
 		}
 		env.restic.restoreFn = func(_ context.Context, _ core.Repository, opts core.RestoreOptions) (*core.RestoreResult, error) {
@@ -574,11 +604,8 @@ func TestRestoreChownLifecycle(t *testing.T) {
 		if run.ExitCode == nil || *run.ExitCode != 3 {
 			t.Fatalf("exit code = %v, want 3", run.ExitCode)
 		}
-		mu.Lock()
-		gotCalled := called
-		mu.Unlock()
-		if gotCalled != 1 {
-			t.Fatalf("chownFn called %d times on exit 3 restore, want 1", gotCalled)
+		if got := called.Load(); got != 1 {
+			t.Fatalf("chownFn called %d times on exit 3 restore, want 1", got)
 		}
 	})
 
@@ -587,12 +614,9 @@ func TestRestoreChownLifecycle(t *testing.T) {
 			cfg.RestoreUID = intPtr(1000)
 			cfg.RestoreGID = intPtr(1000)
 		})
-		var mu sync.Mutex
-		called := 0
+		var called atomic.Int64
 		env.server.chownFn = func(*os.Root, string, string, int, int) error {
-			mu.Lock()
-			called++
-			mu.Unlock()
+			called.Add(1)
 			return nil
 		}
 		started := make(chan struct{})
@@ -618,11 +642,8 @@ func TestRestoreChownLifecycle(t *testing.T) {
 			t.Fatalf("cancel status = %d, want 202", got)
 		}
 		_ = env.waitForRunStatus(accepted.ID, store.RunStatusCanceled, 5*time.Second)
-		mu.Lock()
-		gotCalled := called
-		mu.Unlock()
-		if gotCalled != 0 {
-			t.Fatalf("chownFn called %d times on canceled restore, want 0", gotCalled)
+		if got := called.Load(); got != 0 {
+			t.Fatalf("chownFn called %d times on canceled restore, want 0", got)
 		}
 	})
 }
