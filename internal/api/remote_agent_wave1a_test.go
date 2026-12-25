@@ -115,10 +115,13 @@ func TestBackupAutoInheritsSourceAgentAndRejectsConflict(t *testing.T) {
 	t.Parallel()
 	env := newAPIHubEnv(t)
 	repo := env.createRepositoryViaStore("inherit-repo", "/srv/restic/inherit", "pw")
-	agentA, tokenA := env.createAgentViaAPI("inherit-agent-a")
-	agentB, _ := env.createAgentViaAPI("inherit-agent-b")
+	agentA, _ := env.createAgentViaAPI("inherit-agent-a")
+	agentB, tokenB := env.createAgentViaAPI("inherit-agent-b")
 	if rec := env.request(http.MethodPut, "/api/v1/agents/"+agentA.ID+"/grants/"+repo.ID, map[string]any{}); rec.Code != http.StatusOK {
-		t.Fatalf("grant status = %d: %s", rec.Code, rec.Body.String())
+		t.Fatalf("grant agentA status = %d: %s", rec.Code, rec.Body.String())
+	}
+	if rec := env.request(http.MethodPut, "/api/v1/agents/"+agentB.ID+"/grants/"+repo.ID, map[string]any{}); rec.Code != http.StatusOK {
+		t.Fatalf("grant agentB status = %d: %s", rec.Code, rec.Body.String())
 	}
 
 	srcRec := env.request(http.MethodPost, "/api/v1/sources", map[string]any{
@@ -194,26 +197,70 @@ func TestBackupAutoInheritsSourceAgentAndRejectsConflict(t *testing.T) {
 		t.Fatalf("rebound local backup agent_id = %q, want empty", rebound.AgentID)
 	}
 
-	// Updating source.agent_id keeps bound backup synced and StartBackup uses agentA.
-	conn := env.dialAgent(tokenA)
-	defer conn.CloseNow()
+	// Updating source.agent_id via PUT syncs bound backup and routes StartBackup to the new agent.
+	switchSrc := env.request(http.MethodPut, "/api/v1/sources/"+src.ID, map[string]any{
+		"agent_id": agentB.ID,
+	})
+	if switchSrc.Code != http.StatusOK {
+		t.Fatalf("PUT source switch agent_id status = %d: %s", switchSrc.Code, switchSrc.Body.String())
+	}
+	var gotBk backupResponse
+	decodeBody(t, env.request(http.MethodGet, "/api/v1/backups/"+yamlBk.ID, nil), &gotBk)
+	if gotBk.AgentID != agentB.ID {
+		t.Fatalf("bound backup agent_id after source switch = %q, want %q", gotBk.AgentID, agentB.ID)
+	}
+	var detailA, detailB agentDetailResponse
+	decodeBody(t, env.request(http.MethodGet, "/api/v1/agents/"+agentA.ID, nil), &detailA)
+	decodeBody(t, env.request(http.MethodGet, "/api/v1/agents/"+agentB.ID, nil), &detailB)
+	if len(detailA.BoundBackups) != 0 || len(detailB.BoundBackups) != 1 || detailB.BoundBackups[0].ID != yamlBk.ID {
+		t.Fatalf("bound_backups after switch: agentA=%+v agentB=%+v", detailA.BoundBackups, detailB.BoundBackups)
+	}
+
+	connB := env.dialAgent(tokenB)
+	defer connB.CloseNow()
 	runRec := env.request(http.MethodPost, "/api/v1/backups/"+yamlBk.ID+"/backup", nil)
 	if runRec.Code != http.StatusAccepted {
 		t.Fatalf("start inherited remote backup status = %d: %s", runRec.Code, runRec.Body.String())
 	}
 	var accepted runResponse
 	decodeBody(t, runRec, &accepted)
-	if accepted.AgentID != agentA.ID {
-		t.Fatalf("run agent_id = %q, want %q", accepted.AgentID, agentA.ID)
+	if accepted.AgentID != agentB.ID {
+		t.Fatalf("run agent_id = %q, want %q", accepted.AgentID, agentB.ID)
 	}
-	frame := env.readAgentFrame(conn)
+	frame := env.readAgentFrame(connB)
 	if frame.Type != agentproto.FrameRunDispatch {
-		t.Fatalf("expected run.dispatch, got %s", frame.Type)
+		t.Fatalf("expected run.dispatch on agentB, got %s", frame.Type)
 	}
-	env.writeAgentFrame(conn, agentproto.FrameRunResult, agentproto.RunResultPayload{
+	env.writeAgentFrame(connB, agentproto.FrameRunResult, agentproto.RunResultPayload{
 		RunID: accepted.ID, Status: "completed", ExitCode: 0, SnapshotID: "snap-inherit",
 	})
 	env.waitForRunStatus(accepted.ID, store.RunStatusCompleted, 5*time.Second)
+
+	// Bundle plan AND apply must both reject source/backup agent conflicts with 400
+	// BEFORE any Stage 1 writes (zero partial repo/source/hook mutations).
+	conflictBundle := "version: 1\n" +
+		"repositories:\n  - name: atomic-conflict-repo\n    type: local\n    location: " + filepath.Join(t.TempDir(), "atomic-repo") + "\n    password: secret-pw\n" +
+		"sources:\n  - name: atomic-conflict-source\n    paths: [/tmp/atomic-safe]\n" +
+		"hooks:\n  - name: atomic-conflict-hook\n    enabled: true\n    http:\n      url: https://hooks.example.com/atomic\n" +
+		"backups:\n  - name: atomic-conflict-backup\n    repo_name: " + repo.Name + "\n    source_name: inherit-source\n    agent_name: inherit-agent-a\n"
+	if planRec := env.request(http.MethodPost, "/api/v1/yaml/plan", map[string]any{"yaml": conflictBundle}); planRec.Code != http.StatusBadRequest || !strings.Contains(planRec.Body.String(), "conflicts") {
+		t.Fatalf("yaml/plan conflict = %d %s, want 400 conflict", planRec.Code, planRec.Body.String())
+	}
+	if applyRec := env.request(http.MethodPost, "/api/v1/yaml/apply", map[string]any{"yaml": conflictBundle}); applyRec.Code != http.StatusBadRequest || !strings.Contains(applyRec.Body.String(), "conflicts") {
+		t.Fatalf("yaml/apply conflict = %d %s, want 400 conflict", applyRec.Code, applyRec.Body.String())
+	}
+	if _, err := env.store.GetRepositoryByName(t.Context(), "atomic-conflict-repo"); err == nil {
+		t.Fatal("yaml/apply conflict left partial repository")
+	}
+	if _, err := env.store.GetSourceByName(t.Context(), "atomic-conflict-source"); err == nil {
+		t.Fatal("yaml/apply conflict left partial source")
+	}
+	if _, err := env.store.GetHookByName(t.Context(), "atomic-conflict-hook"); err == nil {
+		t.Fatal("yaml/apply conflict left partial hook")
+	}
+	if _, err := env.store.GetBackupByName(t.Context(), "atomic-conflict-backup"); err == nil {
+		t.Fatal("yaml/apply conflict created conflicting backup")
+	}
 }
 
 func TestAgentFSTreeEndpoint(t *testing.T) {
@@ -230,6 +277,16 @@ func TestAgentFSTreeEndpoint(t *testing.T) {
 	offline := env.request(http.MethodGet, "/api/v1/agents/"+agent.ID+"/fs/tree?path=/data", nil)
 	if offline.Code != http.StatusServiceUnavailable || !strings.Contains(offline.Body.String(), "agent_offline") {
 		t.Fatalf("offline agent fs/tree = %d %s, want 503 agent_offline", offline.Code, offline.Body.String())
+	}
+
+	// Revoked agent -> 409 with agent_revoked code.
+	revokedAgent, _ := env.createAgentViaAPI("fs-tree-revoked-agent")
+	if rec := env.request(http.MethodPost, "/api/v1/agents/"+revokedAgent.ID+"/revoke", nil); rec.Code != http.StatusOK {
+		t.Fatalf("revoke agent status = %d: %s", rec.Code, rec.Body.String())
+	}
+	revoked := env.request(http.MethodGet, "/api/v1/agents/"+revokedAgent.ID+"/fs/tree?path=/data", nil)
+	if revoked.Code != http.StatusConflict || !strings.Contains(revoked.Body.String(), "agent_revoked") {
+		t.Fatalf("revoked agent fs/tree = %d %s, want 409 agent_revoked", revoked.Code, revoked.Body.String())
 	}
 
 	// Invalid paths -> 400.

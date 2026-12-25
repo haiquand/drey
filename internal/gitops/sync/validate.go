@@ -491,8 +491,16 @@ func (e *Engine) validateBundle(ctx context.Context, cfg *store.GitSync, bundle 
 		if err != nil {
 			return fmt.Errorf("source %q: %w", spec.Name, err)
 		}
-		if err := e.validateBundleSourceContainment(ctx, bundle, paths); err != nil {
-			return fmt.Errorf("source %q: %w", spec.Name, err)
+		isRemote := false
+		if existing, getErr := e.store.GetSourceByName(ctx, spec.Name); getErr == nil && strings.TrimSpace(existing.AgentID) != "" {
+			isRemote = true
+		} else if getErr != nil && !errors.Is(getErr, store.ErrNotFound) {
+			return getErr
+		}
+		if !isRemote {
+			if err := e.validateBundleSourceContainment(ctx, bundle, paths); err != nil {
+				return fmt.Errorf("source %q: %w", spec.Name, err)
+			}
 		}
 		excludes, err := validateExcludes(spec.Excludes)
 		if err != nil {
@@ -511,29 +519,41 @@ func (e *Engine) validateBundle(ctx context.Context, cfg *store.GitSync, bundle 
 
 	for i := range bundle.Backups {
 		spec := &bundle.Backups[i]
-		remote := false
+		explicitAgentID := ""
 		if name := strings.TrimSpace(spec.AgentName); name != "" {
-			if _, err := e.store.GetAgentByName(ctx, name); err != nil {
+			agent, err := e.store.GetAgentByName(ctx, name)
+			if err != nil {
 				if errors.Is(err, store.ErrNotFound) {
 					return fmt.Errorf("%w: backup %q references unknown agent %q", ErrValidation, spec.Name, name)
 				}
 				return err
 			}
-			remote = true
+			explicitAgentID = agent.ID
 		}
 		if spec.SourceName != "" {
 			// Source paths were validated when declared in this bundle; for an
 			// externally stored source still verify the paths are usable.
-			if source, err := e.lookupSourceSpec(ctx, bundle, spec.SourceName); err != nil {
+			source, sourceAgentID, err := e.lookupSourceSpecWithAgent(ctx, bundle, spec.SourceName)
+			if err != nil {
 				return fmt.Errorf("backup %q: %w", spec.Name, err)
-			} else if paths, err := validateBackupPaths(source.Paths, remote); err != nil {
+			}
+			agentID, err := resolveBackupAgentID(spec.Name, spec.SourceName, sourceAgentID, explicitAgentID)
+			if err != nil {
+				return err
+			}
+			remote := agentID != ""
+			paths, err := validateBackupPaths(source.Paths, remote)
+			if err != nil {
 				return fmt.Errorf("backup %q source %q: %w", spec.Name, spec.SourceName, err)
-			} else if err := e.validateBackupContainment(ctx, bundle, *spec, paths, remote); err != nil {
+			}
+			if err := e.validateBackupContainment(ctx, bundle, *spec, paths, remote); err != nil {
 				return fmt.Errorf("backup %q source %q: %w", spec.Name, spec.SourceName, err)
-			} else if _, err := validateExcludes(source.Excludes); err != nil {
+			}
+			if _, err := validateExcludes(source.Excludes); err != nil {
 				return fmt.Errorf("backup %q source %q: %w", spec.Name, spec.SourceName, err)
 			}
 		} else {
+			remote := explicitAgentID != ""
 			paths, err := validateBackupPaths(spec.Paths, remote)
 			if err != nil {
 				return fmt.Errorf("backup %q: %w", spec.Name, err)
@@ -584,20 +604,46 @@ func existingRepository(ctx context.Context, st *store.Store, name string) (*sto
 	return repo, nil
 }
 
+// resolveBackupAgentID merges the execution agent inherited from a bound source
+// with an explicit backup agent_name. When both are non-empty and disagree it
+// returns an explicit ErrValidation error.
+func resolveBackupAgentID(backupName, sourceName, sourceAgentID, explicitAgentID string) (string, error) {
+	src := strings.TrimSpace(sourceAgentID)
+	exp := strings.TrimSpace(explicitAgentID)
+	if src != "" && exp != "" && src != exp {
+		return "", fmt.Errorf("%w: backup %q agent_name conflicts with bound source %q agent", ErrValidation, backupName, sourceName)
+	}
+	if src != "" {
+		return src, nil
+	}
+	return exp, nil
+}
+
 func (e *Engine) lookupSourceSpec(ctx context.Context, bundle *declarative.Bundle, name string) (*declarative.SourceSpec, error) {
+	spec, _, err := e.lookupSourceSpecWithAgent(ctx, bundle, name)
+	return spec, err
+}
+
+func (e *Engine) lookupSourceSpecWithAgent(ctx context.Context, bundle *declarative.Bundle, name string) (*declarative.SourceSpec, string, error) {
 	for i := range bundle.Sources {
 		if bundle.Sources[i].Name == name {
-			return &bundle.Sources[i], nil
+			agentID := ""
+			if existing, err := e.store.GetSourceByName(ctx, name); err == nil {
+				agentID = strings.TrimSpace(existing.AgentID)
+			} else if !errors.Is(err, store.ErrNotFound) {
+				return nil, "", err
+			}
+			return &bundle.Sources[i], agentID, nil
 		}
 	}
 	source, err := e.store.GetSourceByName(ctx, name)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			return nil, fmt.Errorf("%w: unknown source %q", ErrValidation, name)
+			return nil, "", fmt.Errorf("%w: unknown source %q", ErrValidation, name)
 		}
-		return nil, err
+		return nil, "", err
 	}
-	return &declarative.SourceSpec{Name: source.Name, Paths: source.Paths, Excludes: source.Excludes}, nil
+	return &declarative.SourceSpec{Name: source.Name, Paths: source.Paths, Excludes: source.Excludes}, strings.TrimSpace(source.AgentID), nil
 }
 
 func (e *Engine) desiredReferenceLookup(ctx context.Context, own string) declarative.ReferenceLookupFunc {

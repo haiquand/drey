@@ -74,13 +74,38 @@ func (s *Store) CreateBackup(ctx context.Context, params CreateBackupParams) (*B
 		return nil, err
 	}
 	now := s.nowMillis()
-	if _, err := s.db.ExecContext(ctx, `INSERT INTO backups (`+backupColumns+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, '', 0, NULL, ?, ?)`,
-		id, backup.Name, backup.RepoID, nullableStringID(backup.SourceID), nullableStringID(backup.AgentID), backup.ManagedBy, sources, excludes, tags, retention, scheduleJSON, BackupLastRunNever, now, now,
-	); err != nil {
-		return nil, fmt.Errorf("store: create backup %q: %w", backup.Name, classifyError(err))
+	var created *Backup
+	err = s.inTx(ctx, func(tx *sql.Tx) error {
+		if backup.SourceID != "" {
+			sourceAgentID, found, err := lookupSourceAgentIDTx(ctx, tx, backup.SourceID)
+			if err != nil {
+				return err
+			}
+			if found && sourceAgentID != "" {
+				if backup.AgentID != "" && backup.AgentID != sourceAgentID {
+					return fmt.Errorf("%w: backup agent_id conflicts with bound source agent_id", ErrInvalid)
+				}
+				backup.AgentID = sourceAgentID
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO backups (`+backupColumns+`)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, '', 0, NULL, ?, ?)`,
+			id, backup.Name, backup.RepoID, nullableStringID(backup.SourceID), nullableStringID(backup.AgentID), backup.ManagedBy, sources, excludes, tags, retention, scheduleJSON, BackupLastRunNever, now, now,
+		); err != nil {
+			return fmt.Errorf("store: create backup %q: %w", backup.Name, classifyError(err))
+		}
+		stored, err := scanBackup(tx.QueryRowContext(ctx,
+			`SELECT `+backupColumns+` FROM backups WHERE id = ?`, id), id)
+		if err != nil {
+			return err
+		}
+		created = stored
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
-	return s.GetBackup(ctx, id)
+	return created, nil
 }
 
 // GetBackup loads a backup by id.
@@ -128,8 +153,22 @@ func (s *Store) UpdateBackup(ctx context.Context, id string, params UpdateBackup
 		if params.SourceID != nil {
 			backup.SourceID = strings.TrimSpace(*params.SourceID)
 		}
+		explicitAgentID := ""
 		if params.AgentID != nil {
-			backup.AgentID = strings.TrimSpace(*params.AgentID)
+			explicitAgentID = strings.TrimSpace(*params.AgentID)
+			backup.AgentID = explicitAgentID
+		}
+		if backup.SourceID != "" {
+			sourceAgentID, found, err := lookupSourceAgentIDTx(ctx, tx, backup.SourceID)
+			if err != nil {
+				return err
+			}
+			if found && sourceAgentID != "" {
+				if params.AgentID != nil && explicitAgentID != "" && explicitAgentID != sourceAgentID {
+					return fmt.Errorf("%w: backup agent_id conflicts with bound source agent_id", ErrInvalid)
+				}
+				backup.AgentID = sourceAgentID
+			}
 		}
 		if params.ManagedBy != nil {
 			if backup.ManagedBy, err = validateText("backup managed_by", *params.ManagedBy); err != nil {
@@ -343,4 +382,16 @@ func nullableStringID(id string) any {
 		return nil
 	}
 	return strings.TrimSpace(id)
+}
+
+func lookupSourceAgentIDTx(ctx context.Context, tx *sql.Tx, sourceID string) (string, bool, error) {
+	var agentID string
+	err := tx.QueryRowContext(ctx, `SELECT agent_id FROM sources WHERE id = ?`, strings.TrimSpace(sourceID)).Scan(&agentID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("store: load source %q agent: %w", sourceID, classifyError(err))
+	}
+	return strings.TrimSpace(agentID), true, nil
 }

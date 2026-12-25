@@ -459,7 +459,14 @@ func (s *Server) browseAgentFilesystemTree(ctx context.Context, in *agentFSTreeI
 	if err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
 	}
-	if s.agents == nil || agent.Revoked() || !s.agents.IsOnline(agent.ID) {
+	if agent.Revoked() {
+		return nil, &huma.ErrorModel{
+			Status: http.StatusConflict,
+			Title:  "agent_revoked",
+			Detail: "agent is revoked",
+		}
+	}
+	if s.agents == nil || !s.agents.IsOnline(agent.ID) {
 		return nil, &huma.ErrorModel{
 			Status: http.StatusServiceUnavailable,
 			Title:  "agent_offline",
@@ -469,6 +476,12 @@ func (s *Server) browseAgentFilesystemTree(ctx context.Context, in *agentFSTreeI
 	resp, err := s.agents.ListDir(ctx, agent.ID, validatedPath, in.IncludeFiles)
 	if err != nil {
 		switch {
+		case errors.Is(err, agenthub.ErrAgentRevoked):
+			return nil, &huma.ErrorModel{
+				Status: http.StatusConflict,
+				Title:  "agent_revoked",
+				Detail: "agent is revoked",
+			}
 		case errors.Is(err, agenthub.ErrAgentOffline):
 			return nil, &huma.ErrorModel{
 				Status: http.StatusServiceUnavailable,

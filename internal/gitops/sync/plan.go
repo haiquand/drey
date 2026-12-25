@@ -1198,8 +1198,9 @@ func (b *planBuilder) diffBackup(spec declarative.BackupSpec) error {
 				fields = append(fields, FieldDiff{Field: "excludes", Old: nil, New: normalizeStrings(spec.Excludes)})
 			}
 		}
-		if spec.AgentName != "" {
-			fields = append(fields, FieldDiff{Field: "agent_name", Old: nil, New: spec.AgentName})
+		desiredAgentName := b.desiredBackupAgentName(spec)
+		if desiredAgentName != "" {
+			fields = append(fields, FieldDiff{Field: "agent_name", Old: nil, New: desiredAgentName})
 		}
 		if len(spec.Tags) > 0 {
 			fields = append(fields, FieldDiff{Field: "tags", Old: nil, New: normalizeStrings(spec.Tags)})
@@ -1266,8 +1267,9 @@ func (b *planBuilder) backupUpdateFields(spec declarative.BackupSpec, existing *
 			fields = append(fields, FieldDiff{Field: "excludes", Old: normalizeStrings(existing.Excludes), New: normalizeStrings(spec.Excludes)})
 		}
 	}
-	if existingAgentName != spec.AgentName {
-		fields = append(fields, FieldDiff{Field: "agent_name", Old: existingAgentName, New: spec.AgentName})
+	desiredAgentName := b.desiredBackupAgentName(spec)
+	if existingAgentName != desiredAgentName {
+		fields = append(fields, FieldDiff{Field: "agent_name", Old: existingAgentName, New: desiredAgentName})
 	}
 	if !stringSlicesEqual(existing.Tags, spec.Tags) {
 		fields = append(fields, FieldDiff{Field: "tags", Old: normalizeStrings(existing.Tags), New: normalizeStrings(spec.Tags)})
@@ -1279,6 +1281,18 @@ func (b *planBuilder) backupUpdateFields(spec declarative.BackupSpec, existing *
 		fields = append(fields, FieldDiff{Field: "on", Old: scheduleConfig(existing.Schedule), New: desiredScheduleConfig(spec.On)})
 	}
 	return fields
+}
+
+func (b *planBuilder) desiredBackupAgentName(spec declarative.BackupSpec) string {
+	if name := strings.TrimSpace(spec.AgentName); name != "" {
+		return name
+	}
+	if sourceName := strings.TrimSpace(spec.SourceName); sourceName != "" {
+		if source := b.sourcesByName[sourceName]; source != nil && strings.TrimSpace(source.AgentID) != "" {
+			return b.agentNameByID[strings.TrimSpace(source.AgentID)]
+		}
+	}
+	return ""
 }
 
 func (b *planBuilder) addBackupDeletes() {

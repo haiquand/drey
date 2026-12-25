@@ -306,4 +306,33 @@ func TestSourceAgentIDValidationSyncAndDeleteProtection(t *testing.T) {
 	if err := s.DeleteAgent(ctx, agentB.ID); err != nil {
 		t.Fatalf("DeleteAgent(unbound agentB) error = %v", err)
 	}
+
+	// Store-level CreateBackup / UpdateBackup enforce inheritance and conflict.
+	inheritedBk, err := s.CreateBackup(ctx, CreateBackupParams{
+		Name: "store-inherit-bk", RepoID: repo.ID, SourceID: src.ID, Sources: src.Paths,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UpdateSource(ctx, src.ID, UpdateSourceParams{AgentID: &agentA.ID}); err != nil {
+		t.Fatal(err)
+	}
+	agentD, _, err := s.CreateAgent(ctx, CreateAgentParams{Name: "agent-d"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateBackup(ctx, CreateBackupParams{
+		Name: "store-conflict-bk", RepoID: repo.ID, SourceID: src.ID, AgentID: agentD.ID, Sources: src.Paths,
+	}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("CreateBackup(conflicting agent_id) error = %v, want ErrInvalid", err)
+	}
+	autoBk, err := s.CreateBackup(ctx, CreateBackupParams{
+		Name: "store-auto-bk", RepoID: repo.ID, SourceID: src.ID, Sources: src.Paths,
+	})
+	if err != nil || autoBk.AgentID != agentA.ID {
+		t.Fatalf("CreateBackup(auto-inherit) = %+v (%v), want agent %q", autoBk, err, agentA.ID)
+	}
+	if _, err := s.UpdateBackup(ctx, inheritedBk.ID, UpdateBackupParams{AgentID: &agentD.ID}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("UpdateBackup(conflicting agent_id) error = %v, want ErrInvalid", err)
+	}
 }
