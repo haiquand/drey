@@ -8,19 +8,12 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"os"
 	"os/exec"
-	"regexp"
 	"strings"
 	"time"
-)
 
-var (
-	urlUserInfoPattern = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.\-]*://)[^\s/@'"` + "`" + `]+@`)
-	tokenPattern       = regexp.MustCompile(`(?i)(drey_(?:ag|ep|rp|join)_[A-Za-z0-9._~+/=%\-]+|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|glpat-[A-Za-z0-9_\-]{16,}|AGE-SECRET-KEY-[A-Z0-9]+)`)
-	authHeaderPattern  = regexp.MustCompile(`(?i)(authorization\s*:\s*)(?:bearer\s+|basic\s+)?[^\s"',;]+`)
-	gitConfigPattern   = regexp.MustCompile(`(?i)(git_config_value_0=)[^\s"',;]+`)
-	secretEnvPattern   = regexp.MustCompile(`(?i)([A-Z0-9_]*(?:PASSWORD|TOKEN|SECRET|AGE_KEY)[A-Z0-9_]*=)[^\s"',;]+`)
-	sopsRefPattern     = regexp.MustCompile(`(?i)sops://[^\s"']+`)
+	"github.com/haiquand/drey/internal/redact"
 )
 
 var sensitiveFlagMarkers = []string{
@@ -38,20 +31,10 @@ var sensitiveFlagMarkers = []string{
 	"age-key",
 }
 
-// SanitizeText removes credentials that may appear in a single log string:
-// URL userinfo, Agent/ephemeral tokens, GitHub/GitLab PATs, SOPS age private
-// keys, Authorization headers, git config values and sops:// secret references.
+// SanitizeText removes credentials that may appear in a single log string via
+// the unified internal/redact package.
 func SanitizeText(value string) string {
-	if value == "" {
-		return value
-	}
-	out := urlUserInfoPattern.ReplaceAllString(value, "${1}***@")
-	out = tokenPattern.ReplaceAllString(out, "***")
-	out = authHeaderPattern.ReplaceAllString(out, "${1}***")
-	out = gitConfigPattern.ReplaceAllString(out, "${1}***")
-	out = secretEnvPattern.ReplaceAllString(out, "${1}***")
-	out = sopsRefPattern.ReplaceAllString(out, "***")
-	return out
+	return redact.Patterns(value)
 }
 
 // SanitizeArgs returns a copy of args with URL credentials, token-shaped
@@ -137,7 +120,12 @@ func Begin(ctx context.Context, logger *slog.Logger, bin string, args []string, 
 		"bin", trace.bin,
 		"args", SanitizeArgs(args),
 	}
-	if dir = strings.TrimSpace(dir); dir != "" {
+	if dir = strings.TrimSpace(dir); dir == "" {
+		if cwd, err := os.Getwd(); err == nil {
+			dir = strings.TrimSpace(cwd)
+		}
+	}
+	if dir != "" {
 		attrs = append(attrs, "dir", SanitizeText(dir))
 	}
 	logger.Log(ctx, slog.LevelDebug, "exec.start", attrs...)

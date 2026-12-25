@@ -1,5 +1,6 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended"],
   "baseBranches": ["dev"],
   "timezone": "Asia/Shanghai",
   "schedule": ["before 6am on monday"],
@@ -32,10 +33,14 @@
       "groupName": "docker dependencies"
     },
     {
-      "description": "Group pinned restic/sops/age CLI minor and patch updates",
+      "description": "Group pinned restic/sops/age CLI minor and patch updates (SHA-256 pins require manual sync)",
       "matchManagers": ["custom.regex"],
-      "matchUpdateTypes": ["minor", "patch"],
-      "groupName": "external tool dependencies"
+      "matchUpdateTypes": ["minor", "patch", "major"],
+      "groupName": "external tool dependencies",
+      "automerge": false,
+      "prBodyNotes": [
+        "External tool version bumps require updating the matching `*_SHA256_AMD64` / `*_SHA256_ARM64` pins in `Dockerfile.server` and `Dockerfile.agent`, plus `mise.toml` for `restic`. Run `./scripts/check-version-sync.sh` and `make docker-smoke` before merging."
+      ]
     }
   ],
   "customManagers": [

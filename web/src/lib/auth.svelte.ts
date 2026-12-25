@@ -1,17 +1,12 @@
 import { api, setUnauthorizedHandler } from './api/client';
 import { preferences } from './preferences.svelte';
+import { removeStorageItem } from './safeStorage';
 import type { components } from './api/schema';
 
 const LEGACY_TOKEN_KEY = 'drey.admin.token';
 
 function clearLegacyStoredToken(): void {
-	try {
-		const storage = globalThis.localStorage;
-		if (!storage) return;
-		storage.removeItem(LEGACY_TOKEN_KEY);
-	} catch {
-		// Storage can be denied in restricted browsers; nothing to clean up.
-	}
+	removeStorageItem(LEGACY_TOKEN_KEY);
 }
 
 type ErrorModel = components['schemas']['ErrorModel'];

@@ -3,13 +3,17 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/haiquand/drey/internal/version"
 )
 
 func TestDefaultListenAndEnvPrecedence(t *testing.T) {
@@ -225,5 +229,50 @@ func TestHealthcheckFailureNon200TimeoutAndNoSecretLeak(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), secretToken) {
 		t.Fatalf("healthcheck invalid address error leaked env: %v", err)
+	}
+}
+
+func TestHealthcheckDoesNotFollowRedirects(t *testing.T) {
+	t.Parallel()
+	var targetHits atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer target.Close()
+
+	for _, status := range []int{http.StatusMovedPermanently, http.StatusFound, http.StatusTemporaryRedirect} {
+		redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, target.URL+"/healthz", status)
+		}))
+		err := runHealthcheck(context.Background(), redirect.URL+"/healthz", time.Second)
+		redirect.Close()
+		want := fmt.Sprintf("unexpected HTTP status %d", status)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("status %d redirect error = %v, want %q", status, err, want)
+		}
+	}
+	if hits := targetHits.Load(); hits != 0 {
+		t.Fatalf("redirect target received %d request(s), want 0", hits)
+	}
+}
+
+func TestServerVersionFlag(t *testing.T) {
+	t.Parallel()
+	want := version.Info("drey-server") + "\n"
+	for _, flagArg := range []string{"--version", "-version"} {
+		var out bytes.Buffer
+		err := runWithIO(context.Background(), []string{flagArg}, envMap(map[string]string{
+			"DREY_PUBLIC_URL": "not-a-valid-url",
+		}), strings.NewReader(""), &out)
+		if err != nil {
+			t.Fatalf("runWithIO(%q) error = %v", flagArg, err)
+		}
+		if out.String() != want {
+			t.Fatalf("runWithIO(%q) = %q, want %q", flagArg, out.String(), want)
+		}
+	}
+	if err := runWithIO(context.Background(), []string{"--version", "extra"}, envMap(nil), strings.NewReader(""), io.Discard); err == nil {
+		t.Fatal("runWithIO(--version extra) error = nil, want usage error")
 	}
 }

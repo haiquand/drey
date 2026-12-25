@@ -1,3 +1,4 @@
+import { getStorageItem, removeStorageItem, setStorageItem } from '../safeStorage';
 import { en, type MessageKey } from './en';
 import { zhCN } from './zh-CN';
 
@@ -24,22 +25,14 @@ function detectBrowserLocale(): Locale {
 }
 
 function readStoredLocale(): Locale | null {
-	try {
-		if (typeof window === 'undefined' || typeof localStorage === 'undefined') return null;
-		const stored = localStorage.getItem(LOCALE_KEY);
-		return stored === 'zh-CN' || stored === 'en' ? stored : null;
-	} catch {
-		return null;
-	}
+	if (typeof window === 'undefined') return null;
+	const stored = getStorageItem(LOCALE_KEY);
+	return stored === 'zh-CN' || stored === 'en' ? stored : null;
 }
 
 function persistLocale(locale: Locale): void {
-	try {
-		if (typeof window === 'undefined' || typeof localStorage === 'undefined') return;
-		localStorage.setItem(LOCALE_KEY, locale);
-	} catch {
-		// Storage is best-effort and can be denied in privacy-restricted browsers.
-	}
+	if (typeof window === 'undefined') return;
+	setStorageItem(LOCALE_KEY, locale);
 }
 
 export function interpolate(template: string, params?: Record<string, string | number>): string {
@@ -77,12 +70,8 @@ class I18nStore {
 	}
 
 	clearStoredLocale(): void {
-		try {
-			if (typeof window === 'undefined' || typeof localStorage === 'undefined') return;
-			localStorage.removeItem(LOCALE_KEY);
-		} catch {
-			// Storage is best-effort and can be denied in privacy-restricted browsers.
-		}
+		if (typeof window === 'undefined') return;
+		removeStorageItem(LOCALE_KEY);
 	}
 
 	toggle(): void {

@@ -2,12 +2,11 @@ package sync
 
 import (
 	"context"
-	"regexp"
-	"sort"
 	"strings"
 	stdsync "sync"
 
 	"github.com/haiquand/drey/internal/core/declarative"
+	"github.com/haiquand/drey/internal/redact"
 )
 
 // redactor collects transient plaintext secrets resolved during a plan/apply
@@ -38,9 +37,7 @@ func (r *redactor) scrub(message string) string {
 
 // scrubWith scrubs the redactor's registered secrets plus extra values
 // (for example every scalar parsed from a SOPS document on the parse-error
-// path) in one longest-first pass. Combining both lists before sorting prevents
-// a shorter value from corrupting a longer overlapping secret before it can be
-// matched.
+// path) in one longest-first pass via internal/redact.
 func (r *redactor) scrubWith(message string, extras []string) string {
 	if message == "" {
 		return message
@@ -52,51 +49,14 @@ func (r *redactor) scrubWith(message string, extras []string) string {
 		r.mu.Unlock()
 	}
 	secrets = append(secrets, extras...)
-	sanitized := scrubSecretValues(message, secrets)
-	// Also remove generic Authorization header values that could appear in
-	// subprocess diagnostics.
-	sanitized = gitHeaderSanitizer.ReplaceAllString(sanitized, `${1}***`)
-	return sanitized
+	return redact.Secrets(message, secrets...)
 }
 
-// scrubSecretValues replaces every registered value with "***" after
-// de-duplicating and sorting by descending length so overlapping secrets are
-// always matched as a whole, longest value first.
+// scrubSecretValues replaces every registered value (longest-first) and known
+// credential shapes via the unified internal/redact package.
 func scrubSecretValues(message string, values []string) string {
-	if message == "" || len(values) == 0 {
-		return message
-	}
-	seen := make(map[string]struct{}, len(values))
-	ordered := make([]string, 0, len(values))
-	for _, value := range values {
-		if value == "" {
-			continue
-		}
-		if _, duplicate := seen[value]; duplicate {
-			continue
-		}
-		seen[value] = struct{}{}
-		ordered = append(ordered, value)
-	}
-	sort.SliceStable(ordered, func(i, j int) bool { return len(ordered[i]) > len(ordered[j]) })
-	sanitized := message
-	for _, value := range ordered {
-		sanitized = strings.ReplaceAll(sanitized, value, "***")
-	}
-	return sanitized
+	return redact.Secrets(message, values...)
 }
-
-var gitHeaderSanitizer = regexp.MustCompile(`(?i)(authorization\s*:\s*)([^\r\n]+)`)
-
-// redactedError carries a sanitized message while preserving errors.Is/As
-// traversal to the original error via Unwrap.
-type redactedError struct {
-	msg   string
-	cause error
-}
-
-func (e *redactedError) Error() string { return e.msg }
-func (e *redactedError) Unwrap() error { return e.cause }
 
 func wrapRedactedError(err error, clean string) error {
 	if err == nil || clean == err.Error() {
@@ -105,13 +65,19 @@ func wrapRedactedError(err error, clean string) error {
 	return &redactedError{msg: clean, cause: err}
 }
 
+type redactedError struct {
+	msg   string
+	cause error
+}
+
+func (e *redactedError) Error() string { return e.msg }
+func (e *redactedError) Unwrap() error { return e.cause }
+
 func (r *redactor) err(err error) error {
 	if err == nil {
 		return nil
 	}
-	message := err.Error()
-	clean := r.scrub(message)
-	return wrapRedactedError(err, clean)
+	return wrapRedactedError(err, r.scrub(err.Error()))
 }
 
 // recordingResolver wraps declarative.SecretValueResolver so every resolved

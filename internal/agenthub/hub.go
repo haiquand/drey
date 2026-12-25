@@ -25,6 +25,7 @@ import (
 
 	"github.com/haiquand/drey/internal/agentproto"
 	"github.com/haiquand/drey/internal/core"
+	"github.com/haiquand/drey/internal/redact"
 	"github.com/haiquand/drey/internal/restserver"
 	"github.com/haiquand/drey/internal/store"
 )
@@ -1532,27 +1533,7 @@ func runPersistFailureMessage(err error, secrets ...string) string {
 }
 
 func sanitizeSecrets(text string, secrets ...string) string {
-	if text == "" {
-		return text
-	}
-	unique := make([]string, 0, len(secrets))
-	seen := make(map[string]struct{}, len(secrets))
-	for _, secret := range secrets {
-		if secret == "" {
-			continue
-		}
-		if _, ok := seen[secret]; ok {
-			continue
-		}
-		seen[secret] = struct{}{}
-		unique = append(unique, secret)
-	}
-	sort.SliceStable(unique, func(i, j int) bool { return len(unique[i]) > len(unique[j]) })
-	out := text
-	for _, secret := range unique {
-		out = strings.ReplaceAll(out, secret, "***")
-	}
-	return out
+	return redact.Secrets(text, secrets...)
 }
 
 func parseBearerToken(header string) (string, bool) {

@@ -38,7 +38,6 @@ import (
 	"net/netip"
 	"os"
 	"runtime"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -51,6 +50,7 @@ import (
 	"github.com/haiquand/drey/internal/agenthub"
 	"github.com/haiquand/drey/internal/core"
 	"github.com/haiquand/drey/internal/hooks"
+	"github.com/haiquand/drey/internal/redact"
 	"github.com/haiquand/drey/internal/store"
 )
 
@@ -573,6 +573,8 @@ func writeStoreError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusConflict, "conflict", err.Error())
 	case errors.Is(err, store.ErrInvalid):
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+	case errors.Is(err, store.ErrBusy):
+		writeError(w, http.StatusServiceUnavailable, "database_busy", "database is busy, retry later")
 	case errors.Is(err, store.ErrNoSecretKey):
 		writeError(w, http.StatusInternalServerError, "internal_error", "secret key is not configured")
 	default:
@@ -580,33 +582,10 @@ func writeStoreError(w http.ResponseWriter, err error) {
 	}
 }
 
-// sanitizeSecret replaces every occurrence of the given secrets with the mask.
-// Core sanitizes its own errors, but the API also sanitizes anything it renders
-// or persists (restic stderr, run error messages, summary JSON) as defence in
-// depth: a plaintext password must never leave this package.
+// sanitizeSecret replaces every occurrence of the given secrets and known
+// credential shapes via the unified internal/redact package.
 func sanitizeSecret(text string, secrets ...[]byte) string {
-	// Replace longest secrets first after de-duplication so a shorter secret
-	// that is a prefix/substring of a longer one cannot leave fragments of the
-	// longer value behind in logs, errors or persisted summaries.
-	unique := make([]string, 0, len(secrets))
-	seen := make(map[string]struct{}, len(secrets))
-	for _, value := range secrets {
-		if len(value) == 0 {
-			continue
-		}
-		secret := string(value)
-		if _, ok := seen[secret]; ok {
-			continue
-		}
-		seen[secret] = struct{}{}
-		unique = append(unique, secret)
-	}
-	sort.SliceStable(unique, func(i, j int) bool { return len(unique[i]) > len(unique[j]) })
-	out := text
-	for _, secret := range unique {
-		out = strings.ReplaceAll(out, secret, maskedPassword)
-	}
-	return out
+	return redact.SecretsBytes(text, secrets...)
 }
 
 func (s *Server) invalidateRepo(name string) {

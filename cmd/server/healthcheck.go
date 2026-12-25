@@ -62,7 +62,14 @@ func runHealthcheck(ctx context.Context, rawAddr string, timeout time.Duration) 
 		// Do not echo the target or raw address: they may originate from env.
 		return errors.New("healthcheck: could not create request")
 	}
-	client := &http.Client{Timeout: timeout}
+	client := &http.Client{
+		Timeout: timeout,
+		// Treat redirects as non-200 failures rather than following them to an
+		// arbitrary target that might return 200.
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(reqCtx.Err(), context.DeadlineExceeded) {

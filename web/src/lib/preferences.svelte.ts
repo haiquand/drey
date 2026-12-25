@@ -1,5 +1,6 @@
 import type { components } from '$lib/api/schema';
 import { i18n, type Locale } from '$lib/i18n/index.svelte';
+import { getStorageItem, removeStorageItem, setStorageItem } from '$lib/safeStorage';
 import { theme } from '$lib/theme.svelte';
 import { isValidTimezone } from '$lib/schedule';
 import { formatRelativeTime } from '$lib/backups/v3/format';
@@ -118,34 +119,26 @@ export function resolveEffectiveTimezone(
 
 export function readStoredPreferences(): PreferencesDocument | null {
 	try {
-		if (typeof window === 'undefined' || typeof localStorage === 'undefined') return null;
-		const raw = localStorage.getItem(PREFERENCES_STORAGE_KEY);
+		if (typeof window === 'undefined') return null;
+		const raw = getStorageItem(PREFERENCES_STORAGE_KEY);
 		if (!raw) return null;
 		const parsed: unknown = JSON.parse(raw);
 		if (!parsed || typeof parsed !== 'object') return null;
 		return normalizePreferences(parsed);
 	} catch {
-		// Storage/JSON access is best-effort and can be denied or corrupted.
+		// JSON parsing is best-effort and can fail on corrupted values.
 		return null;
 	}
 }
 
 export function persistPreferences(prefs: PreferencesDocument): void {
-	try {
-		if (typeof window === 'undefined' || typeof localStorage === 'undefined') return;
-		localStorage.setItem(PREFERENCES_STORAGE_KEY, JSON.stringify(normalizePreferences(prefs)));
-	} catch {
-		// Persisting the mirror is best-effort; never break the UI for it.
-	}
+	if (typeof window === 'undefined') return;
+	setStorageItem(PREFERENCES_STORAGE_KEY, JSON.stringify(normalizePreferences(prefs)));
 }
 
 export function clearStoredPreferences(): void {
-	try {
-		if (typeof window === 'undefined' || typeof localStorage === 'undefined') return;
-		localStorage.removeItem(PREFERENCES_STORAGE_KEY);
-	} catch {
-		// Clearing the mirror is best-effort; never break auth transitions for it.
-	}
+	if (typeof window === 'undefined') return;
+	removeStorageItem(PREFERENCES_STORAGE_KEY);
 }
 
 export interface FormatPreferenceOptions {

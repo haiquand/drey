@@ -1,29 +1,39 @@
-.PHONY: test smoke-test e2e-test dev-server build-server build-agent build-desktop build-all web-test web-check web-build docker-smoke check-arch check-contracts clean
+.PHONY: test smoke-test e2e-test dev-server build-server build-agent build-desktop build-all web-test web-check web-build docker-smoke check-arch check-contracts check-version-sync verify-changed verify clean
 
 BIN_DIR ?= bin
+SKIP_BUILD ?= 0
 
 test:
 	CGO_ENABLED=1 go test -race -timeout 15m ./...
 
 # Black-box smoke suite (issue #60). It drives the compiled bin/drey-server over
 # HTTP and cross-checks the resulting restic repository with the real CLI, so the
-# web assets and the server binary must be rebuilt before the test runs. The
-# build steps are recursive make invocations to keep their order deterministic
-# even under `make -j`.
+# web assets and the server binary must be rebuilt before the test runs. Pass
+# SKIP_BUILD=1 when the caller has already built web assets, server, and agent
+# (for example in CI or verify scripts running smoke and e2e back to back).
 smoke-test:
+ifeq ($(SKIP_BUILD),1)
+	@echo "smoke-test: SKIP_BUILD=1 (reusing existing web assets and binaries)"
+else
 	$(MAKE) web-build
 	$(MAKE) build-server
 	$(MAKE) build-agent
+endif
 	# Run through `mise exec` so the real mise-installed restic binary (not the
 	# shim) is on PATH; the smoke harness isolates HOME, which would otherwise
 	# make the shim re-install restic and pollute its JSON output.
 	CGO_ENABLED=1 mise exec -- go test -v -tags=smoke ./test/smoke/...
 
 # Playwright golden-path suite (issue #61). The browser tests drive the real
-# compiled server and web assets against temporary data directories.
+# compiled server and web assets against temporary data directories. Pass
+# SKIP_BUILD=1 when web assets and bin/drey-server are already up to date.
 e2e-test:
+ifeq ($(SKIP_BUILD),1)
+	@echo "e2e-test: SKIP_BUILD=1 (reusing existing web assets and server binary)"
+else
 	$(MAKE) web-build
 	$(MAKE) build-server
+endif
 	mise exec -- pnpm --dir web e2e
 
 build-server:
@@ -58,6 +68,15 @@ web-build:
 # containers and verifies HEALTHCHECK, pinned tool versions and agent minimalism.
 docker-smoke:
 	./scripts/docker-smoke.sh
+
+check-version-sync:
+	./scripts/check-version-sync.sh
+
+verify-changed:
+	./scripts/verify-changed.sh
+
+verify:
+	./scripts/verify-changed.sh --full
 
 # --- Architecture guards (issue #3) ----------------------------------------
 # A forbidden import can hide behind a build tag (`//go:build windows`), only

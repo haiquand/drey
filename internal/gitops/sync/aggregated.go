@@ -1,11 +1,11 @@
 package sync
 
 import (
-	"net/url"
 	"strings"
 
 	"github.com/haiquand/drey/internal/core/declarative"
 	"github.com/haiquand/drey/internal/core/job"
+	"github.com/haiquand/drey/internal/redact"
 )
 
 const maskedSecretPlaceholder = "***"
@@ -76,15 +76,7 @@ func maskBundleSecrets(bundle *declarative.Bundle) *declarative.Bundle {
 }
 
 func sanitizeAggregatedURL(raw string) string {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return ""
-	}
-	parsed, err := url.Parse(trimmed)
-	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
-		return ""
-	}
-	return parsed.Scheme + "://" + parsed.Host
+	return redact.URLOrigin(raw)
 }
 
 func maskHookHTTPSpec(http declarative.HookHTTPSpec) declarative.HookHTTPSpec {

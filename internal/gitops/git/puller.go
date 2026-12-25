@@ -17,11 +17,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"sync"
 
 	"github.com/haiquand/drey/internal/execobs"
+	"github.com/haiquand/drey/internal/redact"
 )
 
 // DefaultGitBinary is the git executable looked up on PATH.
@@ -59,9 +59,6 @@ var (
 	// .git/config (it should be impossible because we only use env config).
 	ErrTokenLeak = errors.New("gitops git: credential persisted in git config")
 )
-
-var authHeaderPattern = regexp.MustCompile(`(?i)(authorization\s*:\s*)([^\r\n]+)`)
-var gitConfigValuePattern = regexp.MustCompile(`(?i)(git_config_value_0=)([^\r\n]+)`)
 
 // PullRequest describes one shallow pull of a sync repository.
 type PullRequest struct {
@@ -521,12 +518,7 @@ func gitSubcommand(args []string) string {
 }
 
 func sanitizeOutput(output, pat string) string {
-	if pat != "" {
-		output = strings.ReplaceAll(output, pat, "***")
-	}
-	output = authHeaderPattern.ReplaceAllString(output, `${1}***`)
-	output = gitConfigValuePattern.ReplaceAllString(output, `${1}***`)
-	output = strings.TrimSpace(output)
+	output = strings.TrimSpace(redact.Secrets(output, pat))
 	if len(output) > 1024 {
 		output = output[:1024] + "…"
 	}

@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"net/netip"
 	"net/url"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -21,6 +20,7 @@ import (
 	"github.com/haiquand/drey/internal/gitops/git"
 	gitopssync "github.com/haiquand/drey/internal/gitops/sync"
 	"github.com/haiquand/drey/internal/hooks"
+	"github.com/haiquand/drey/internal/redact"
 	"github.com/haiquand/drey/internal/scheduler"
 	"github.com/haiquand/drey/internal/store"
 	"github.com/haiquand/drey/internal/version"
@@ -853,31 +853,14 @@ func inlineHookDisplayName(name string, http job.HookHTTP) string {
 }
 
 func sanitizeInlineHookURL(raw string) string {
-	parsed, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
-		return ""
-	}
-	return parsed.Scheme + "://" + parsed.Host
+	return redact.URLOrigin(raw)
 }
 
 func sanitizeInlineHookError(err error, rawURL string) error {
 	if err == nil {
 		return nil
 	}
-	message := err.Error()
-	if rawURL != "" {
-		safeURL := sanitizeInlineHookURL(rawURL)
-		message = strings.ReplaceAll(message, rawURL, safeURL)
-		if parsed, parseErr := url.Parse(rawURL); parseErr == nil {
-			if parsed.Path != "" && parsed.Path != "/" {
-				message = strings.ReplaceAll(message, parsed.Path, "***")
-			}
-			if parsed.RawQuery != "" {
-				message = strings.ReplaceAll(message, parsed.RawQuery, "***")
-			}
-		}
-	}
-	return errors.New(message)
+	return errors.New(redact.SanitizeURLError(err.Error(), rawURL))
 }
 
 func acquireBackupSlot(ctx context.Context, limiter *core.BackupLimiter) (func(), error) {
@@ -940,28 +923,8 @@ func sanitizeJobSecrets(text string, secrets ...[]byte) string {
 	return replaceSecretsLongestFirst(text, secrets...)
 }
 
-// replaceSecretsLongestFirst de-duplicates and replaces the longest secrets
-// first so a shorter secret that is a substring of a longer one cannot leave
-// fragments of the longer value behind.
 func replaceSecretsLongestFirst(text string, secrets ...[]byte) string {
-	unique := make([]string, 0, len(secrets))
-	seen := make(map[string]struct{}, len(secrets))
-	for _, secret := range secrets {
-		if len(secret) == 0 {
-			continue
-		}
-		value := string(secret)
-		if _, ok := seen[value]; ok {
-			continue
-		}
-		seen[value] = struct{}{}
-		unique = append(unique, value)
-	}
-	sort.SliceStable(unique, func(i, j int) bool { return len(unique[i]) > len(unique[j]) })
-	for _, secret := range unique {
-		text = strings.ReplaceAll(text, secret, "***")
-	}
-	return text
+	return redact.SecretsBytes(text, secrets...)
 }
 
 func (r *jobStepRunner) persistRunLog(runID, backupID, content string, secrets ...string) {

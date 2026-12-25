@@ -1,3 +1,5 @@
+import { getStorageItem, removeStorageItem, setStorageItem } from './safeStorage';
+
 export type ThemeMode = 'light' | 'dark' | 'system';
 
 const THEME_KEY = 'drey.theme';
@@ -13,22 +15,11 @@ function prefersDark(): boolean {
 }
 
 function readStoredTheme(): string | null {
-	try {
-		if (typeof localStorage === 'undefined') return null;
-		return localStorage.getItem(THEME_KEY);
-	} catch {
-		// Storage access can throw (blocked cookies, third-party iframes, ...).
-		return null;
-	}
+	return getStorageItem(THEME_KEY);
 }
 
 function persistTheme(dark: boolean): void {
-	try {
-		if (typeof localStorage === 'undefined') return;
-		localStorage.setItem(THEME_KEY, dark ? 'dark' : 'light');
-	} catch {
-		// Persisting the preference is best-effort; never break boot for it.
-	}
+	setStorageItem(THEME_KEY, dark ? 'dark' : 'light');
 }
 
 function applyClass(dark: boolean): void {
@@ -65,12 +56,7 @@ class ThemeStore {
 	}
 
 	clearStoredTheme(): void {
-		try {
-			if (typeof localStorage === 'undefined') return;
-			localStorage.removeItem(THEME_KEY);
-		} catch {
-			// Storage access can throw in restricted browsers; clearing is best-effort.
-		}
+		removeStorageItem(THEME_KEY);
 	}
 
 	toggle(): void {

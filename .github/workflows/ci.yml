@@ -6,8 +6,18 @@ on:
   pull_request:
     branches: [main, dev]
 
-# External tool versions locked for the Docker runtime images. Keep in sync
-# with Dockerfile.server / Dockerfile.agent (and their SHA-256 pins).
+# Cancel superseded PR runs automatically when rework commits are pushed.
+# Never cancel push runs on dev/main mid-flight.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+# External tool versions locked for the Docker runtime images. Enforced against
+# mise.toml, Dockerfile.server and Dockerfile.agent by scripts/check-version-sync.sh.
+# Keep SHA-256 pins in the Dockerfiles updated whenever these change.
 env:
   # renovate: datasource=github-releases depName=restic/restic
   RESTIC_VERSION: "0.18.1"
@@ -17,7 +27,201 @@ env:
   AGE_VERSION: "1.4.0"
 
 jobs:
+  # Domain-aware path filter & safe deduplication (issue #226).
+  # - Pure docs changes skip Go/Web/Smoke/E2E/Docker jobs.
+  # - Unknown / Makefile / workflow changes fail closed (run all relevant domains).
+  # - Direct pushes to dev always run their changed domains; squash-merged PRs
+  #   whose exact git tree already passed go/web checks skip redundant go/web on
+  #   push dev (while still running the medium smoke gate).
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+      checks: read
+    outputs:
+      go: ${{ steps.filter.outputs.go }}
+      web: ${{ steps.filter.outputs.web }}
+      contracts: ${{ steps.filter.outputs.contracts }}
+      docker: ${{ steps.filter.outputs.docker }}
+      docker_smoke: ${{ steps.filter.outputs.docker_smoke }}
+      smoke: ${{ steps.filter.outputs.smoke }}
+      e2e: ${{ steps.filter.outputs.e2e }}
+      scripts: ${{ steps.filter.outputs.scripts }}
+      has_code_changes: ${{ steps.filter.outputs.has_code_changes }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Classify changed domains and check exact-tree CI reuse
+        id: filter
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          REF_NAME: ${{ github.ref_name }}
+          BEFORE_SHA: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          go=false
+          web=false
+          contracts=false
+          docker=false
+          docker_smoke=false
+          smoke=false
+          e2e=false
+          scripts=false
+          run_all=false
+
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            git fetch --no-tags --depth=0 origin "$BASE_REF" || true
+            if git rev-parse --verify --quiet "origin/${BASE_REF}" >/dev/null; then
+              changed="$(git diff --name-only "origin/${BASE_REF}...HEAD")"
+            else
+              run_all=true
+              changed=""
+            fi
+          else
+            if [ -n "$BEFORE_SHA" ] && [ "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ] && \
+               git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
+              changed="$(git diff --name-only "$BEFORE_SHA" "$HEAD_SHA")"
+            else
+              run_all=true
+              changed=""
+            fi
+          fi
+
+          if [ "$run_all" = "false" ] && [ -n "$changed" ]; then
+            while IFS= read -r f; do
+              [ -z "$f" ] && continue
+              case "$f" in
+                *.md|docs/*|LICENSE|LICENSE.*|.gitignore|.github/ISSUE_TEMPLATE/*|.github/pull_request_template.md)
+                  ;;
+                go.mod|go.sum|cmd/*|internal/*)
+                  go=true
+                  case "$f" in
+                    internal/api/*|internal/store/*) contracts=true ;;
+                  esac
+                  case "$f" in
+                    cmd/server/*|cmd/agent/*|internal/restserver/*|internal/agenthub/*|internal/api/*|internal/store/*|internal/core/*|internal/gitops/*|internal/scheduler/*|internal/hooks/*|internal/redact/*) smoke=true ;;
+                  esac
+                  ;;
+                test/smoke/*)
+                  go=true
+                  smoke=true
+                  ;;
+                web/e2e/*|web/playwright.config.ts)
+                  web=true
+                  e2e=true
+                  ;;
+                web/src/lib/api/*)
+                  web=true
+                  contracts=true
+                  ;;
+                web/*)
+                  web=true
+                  ;;
+                Dockerfile.server|Dockerfile.agent|docker-compose.yml|.dockerignore|scripts/docker-smoke.sh)
+                  docker=true
+                  docker_smoke=true
+                  ;;
+                renovate.json|scripts/check-version-sync.sh)
+                  docker=true
+                  ;;
+                scripts/report-slow-tests*|scripts/verify-changed*)
+                  scripts=true
+                  ;;
+                .github/workflows/*|mise.toml|Makefile|*)
+                  run_all=true
+                  ;;
+              esac
+            done <<< "$changed"
+          fi
+
+          if [ "$run_all" = "true" ]; then
+            go=true
+            web=true
+            contracts=true
+            docker=true
+            smoke=true
+            e2e=true
+            scripts=true
+          fi
+
+          # Preserve pre-dedup code-change signal so main's e2e job still runs
+          # even when redundant go/web jobs are skipped for an already-green SHA.
+          has_code_changes=false
+          if [ "$go" = "true" ] || [ "$web" = "true" ] || [ "$smoke" = "true" ] || [ "$e2e" = "true" ] || [ "$docker_smoke" = "true" ] || [ "$run_all" = "true" ]; then
+            has_code_changes=true
+          fi
+
+          # On dev pushes resulting from a squash-merged PR, skip redundant
+          # go/web only when the PR head tree SHA matches this commit's tree SHA
+          # and the exact check-runs already passed. Direct pushes fail closed
+          # and always run their changed domains.
+          if [ "$EVENT_NAME" = "push" ] && [ "$REF_NAME" = "dev" ] && { [ "$go" = "true" ] || [ "$web" = "true" ]; }; then
+            my_tree="$(git rev-parse "${HEAD_SHA}^{tree}")"
+            pr_head="$(gh api "repos/${REPO}/commits/${HEAD_SHA}/pulls" --jq '[.[] | select(.merged_at != null and .base.ref == "dev")][0].head.sha // empty' 2>/dev/null || true)"
+            if [ -n "$pr_head" ]; then
+              pr_tree="$(gh api "repos/${REPO}/commits/${pr_head}" --jq '.commit.tree.sha // empty' 2>/dev/null || true)"
+              if [ "$pr_tree" = "$my_tree" ]; then
+                go_ok="$(gh api "repos/${REPO}/commits/${pr_head}/check-runs?per_page=100" --jq '[.check_runs[] | select(.name == "go" and .conclusion == "success")] | length' 2>/dev/null || echo 0)"
+                web_ok="$(gh api "repos/${REPO}/commits/${pr_head}/check-runs?per_page=100" --jq '[.check_runs[] | select(.name == "web" and .conclusion == "success")] | length' 2>/dev/null || echo 0)"
+                if [ "$go" = "true" ] && [ "${go_ok:-0}" -ge 1 ]; then
+                  echo "Skipping redundant go job on push dev (identical tree $my_tree already passed on PR head $pr_head)"
+                  go=false
+                fi
+                if [ "$web" = "true" ] && [ "${web_ok:-0}" -ge 1 ] && [ "$contracts" = "false" ]; then
+                  echo "Skipping redundant web job on push dev (identical tree $my_tree already passed on PR head $pr_head)"
+                  web=false
+                fi
+              fi
+            fi
+          fi
+
+          # On PRs targeting main (e.g. dev -> main), skip redundant go/web ONLY
+          # when the checked-out merge commit tree SHA matches the PR head tree
+          # SHA and that head SHA already has green go/web check-runs.
+          if [ "$EVENT_NAME" = "pull_request" ] && [ "$BASE_REF" = "main" ] && { [ "$go" = "true" ] || [ "$web" = "true" ]; }; then
+            if [ -n "${PR_HEAD_SHA:-}" ]; then
+              my_tree="$(git rev-parse 'HEAD^{tree}')"
+              pr_tree="$(gh api "repos/${REPO}/commits/${PR_HEAD_SHA}" --jq '.commit.tree.sha // empty' 2>/dev/null || true)"
+              if [ -n "$pr_tree" ] && [ "$pr_tree" = "$my_tree" ]; then
+                go_ok="$(gh api "repos/${REPO}/commits/${PR_HEAD_SHA}/check-runs?per_page=100" --jq '[.check_runs[] | select(.name == "go" and .conclusion == "success")] | length' 2>/dev/null || echo 0)"
+                web_ok="$(gh api "repos/${REPO}/commits/${PR_HEAD_SHA}/check-runs?per_page=100" --jq '[.check_runs[] | select(.name == "web" and .conclusion == "success")] | length' 2>/dev/null || echo 0)"
+                if [ "$go" = "true" ] && [ "${go_ok:-0}" -ge 1 ]; then
+                  echo "Skipping redundant go job on PR -> main (tree $my_tree matches green SHA $PR_HEAD_SHA)"
+                  go=false
+                fi
+                if [ "$web" = "true" ] && [ "${web_ok:-0}" -ge 1 ]; then
+                  echo "Skipping redundant web job on PR -> main (tree $my_tree matches green SHA $PR_HEAD_SHA)"
+                  web=false
+                fi
+              else
+                echo "PR -> main merge tree ($my_tree) differs from PR head tree (${pr_tree:-unknown}); running full domain checks."
+              fi
+            fi
+          fi
+
+          {
+            echo "go=$go"
+            echo "web=$web"
+            echo "contracts=$contracts"
+            echo "docker=$docker"
+            echo "docker_smoke=$docker_smoke"
+            echo "smoke=$smoke"
+            echo "e2e=$e2e"
+            echo "scripts=$scripts"
+            echo "has_code_changes=$has_code_changes"
+          } | tee -a "$GITHUB_OUTPUT"
+
   go:
+    needs: changes
+    if: needs.changes.outputs.go == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -25,20 +229,36 @@ jobs:
       - uses: jdx/mise-action@v5
         with:
           install: true
+      - name: Check external tool version sync
+        run: ./scripts/check-version-sync.sh
       - name: Verify C compiler is available (required by -race)
         run: gcc --version
       - name: Run Go tests
         # The race detector requires cgo; make the requirement explicit instead
-        # of relying on the runner's default toolchain detection.
+        # of relying on the runner's default toolchain detection. Emit JSON so
+        # the follow-up step can report the slowest tests even on failure while
+        # preserving the test exit code via pipefail.
         env:
           CGO_ENABLED: "1"
-        run: go test -race -timeout 15m ./...
+        run: |
+          set -o pipefail
+          go test -race -timeout 15m -json ./... | tee /tmp/go-test.jsonl
+      - name: Report slowest Go tests
+        if: always()
+        run: |
+          if [ -s /tmp/go-test.jsonl ]; then
+            node scripts/report-slow-tests.mjs /tmp/go-test.jsonl
+          else
+            echo "No /tmp/go-test.jsonl produced."
+          fi
       - name: Check architecture boundaries
         run: make check-arch
       - name: Build entrypoints
         run: make build-all
 
   web:
+    needs: changes
+    if: needs.changes.outputs.web == 'true' || needs.changes.outputs.contracts == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -46,6 +266,16 @@ jobs:
       - uses: jdx/mise-action@v5
         with:
           install: true
+      - name: Resolve pnpm store path
+        id: pnpm-cache
+        run: echo "store=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+      - name: Cache pnpm store
+        uses: actions/cache@v6
+        with:
+          path: ${{ steps.pnpm-cache.outputs.store }}
+          key: ${{ runner.os }}-pnpm-${{ hashFiles('web/pnpm-lock.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-pnpm-
       - name: Install frontend dependencies
         run: pnpm --dir web install --frozen-lockfile
       - name: Check API contract consistency
@@ -57,10 +287,40 @@ jobs:
       - name: Build frontend
         run: pnpm --dir web build
 
-  # L1a: black-box smoke suite. This is the medium-speed gate for dev pushes and
-  # pull requests explicitly labelled run-smoke.
+  # Lightweight config & script self-tests when Docker/CI/Renovate/scripts change.
+  # Runs full container smoke when Dockerfile/compose/docker-smoke.sh changed.
+  docker-and-scripts:
+    needs: changes
+    if: needs.changes.outputs.docker == 'true' || needs.changes.outputs.scripts == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+        with:
+          install: true
+      - name: Validate version sync and config files
+        if: needs.changes.outputs.docker == 'true'
+        run: |
+          ./scripts/check-version-sync.sh
+          bash -n scripts/docker-smoke.sh
+          python3 -m json.tool renovate.json >/dev/null
+          DREY_MASTER_KEY=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef \
+            docker compose config >/dev/null
+      - name: Run script self-tests
+        if: needs.changes.outputs.scripts == 'true'
+        run: |
+          mise exec -- node --test scripts/report-slow-tests.test.mjs
+          ./scripts/verify-changed.test.sh
+      - name: Run Docker smoke
+        if: needs.changes.outputs.docker_smoke == 'true'
+        run: make docker-smoke
+
+  # L1a: black-box smoke suite. This is the medium-speed gate for dev pushes
+  # touching server/agent/smoke paths and pull requests explicitly labelled run-smoke.
   smoke:
-    if: (github.event_name == 'push' && github.ref == 'refs/heads/dev') || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'run-smoke'))
+    needs: changes
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/dev' && needs.changes.outputs.smoke == 'true') || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'run-smoke'))
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -70,14 +330,26 @@ jobs:
           install: true
       - name: Verify restic is available via mise
         run: mise exec -- restic version
+      - name: Resolve pnpm store path
+        id: pnpm-cache
+        run: echo "store=$(mise exec -- pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+      - name: Cache pnpm store
+        uses: actions/cache@v6
+        with:
+          path: ${{ steps.pnpm-cache.outputs.store }}
+          key: ${{ runner.os }}-pnpm-${{ hashFiles('web/pnpm-lock.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-pnpm-
       - name: Install frontend dependencies
         run: mise exec -- pnpm --dir web install --frozen-lockfile
       - name: Run smoke suite
         run: make smoke-test
 
   # L1b: full Playwright golden-path E2E on main pushes and PRs targeting main.
+  # Builds web assets, server and agent once, then reuses them with SKIP_BUILD=1.
   e2e:
-    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.base_ref == 'main')
+    needs: changes
+    if: ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.base_ref == 'main')) && needs.changes.outputs.has_code_changes == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -87,17 +359,40 @@ jobs:
           install: true
       - name: Verify restic is available via mise
         run: mise exec -- restic version
+      - name: Resolve pnpm store path
+        id: pnpm-cache
+        run: echo "store=$(mise exec -- pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+      - name: Cache pnpm store
+        uses: actions/cache@v6
+        with:
+          path: ${{ steps.pnpm-cache.outputs.store }}
+          key: ${{ runner.os }}-pnpm-${{ hashFiles('web/pnpm-lock.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-pnpm-
       - name: Install frontend dependencies
         run: mise exec -- pnpm --dir web install --frozen-lockfile
+      - name: Cache Playwright Chromium
+        id: pw-cache
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-${{ hashFiles('web/pnpm-lock.yaml') }}
       - name: Install Playwright Chromium
-        run: mise exec -- pnpm --dir web exec playwright install --with-deps chromium
+        run: |
+          if [ "${{ steps.pw-cache.outputs.cache-hit }}" = "true" ]; then
+            mise exec -- pnpm --dir web exec playwright install-deps chromium
+          else
+            mise exec -- pnpm --dir web exec playwright install --with-deps chromium
+          fi
+      - name: Build web assets and binaries once
+        run: make web-build build-server build-agent
       - name: Run smoke suite
-        run: make smoke-test
+        run: make SKIP_BUILD=1 smoke-test
       - name: Run Playwright golden paths
-        run: make e2e-test
+        run: make SKIP_BUILD=1 e2e-test
       - name: Upload Playwright failure artifacts
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: playwright-artifacts
           path: |
