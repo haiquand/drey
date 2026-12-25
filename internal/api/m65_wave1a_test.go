@@ -388,7 +388,7 @@ func TestAgentDetailBoundResourcesAndDeleteConflict(t *testing.T) {
 	existingPath := t.TempDir()
 	missingPath := filepath.Join(t.TempDir(), "gone")
 	sourceRec := env.request(http.MethodPost, "/api/v1/sources", map[string]any{
-		"name": "detail-source", "paths": []string{existingPath, missingPath},
+		"name": "detail-source", "paths": []string{existingPath, missingPath}, "agent_id": agent.ID,
 	})
 	if sourceRec.Code != http.StatusCreated {
 		t.Fatalf("source status = %d: %s", sourceRec.Code, sourceRec.Body.String())
@@ -415,9 +415,8 @@ func TestAgentDetailBoundResourcesAndDeleteConflict(t *testing.T) {
 	}
 	if len(detail.BoundSources) != 1 || detail.BoundSources[0].ID != source.ID ||
 		detail.BoundSources[0].Name != "detail-source" || detail.BoundSources[0].PathCount != 2 ||
-		len(detail.BoundSources[0].MissingPaths) != 1 ||
-		detail.BoundSources[0].MissingPaths[0] != missingPath {
-		t.Fatalf("bound_sources = %+v, want missing_paths [%s]", detail.BoundSources, missingPath)
+		len(detail.BoundSources[0].MissingPaths) != 0 {
+		t.Fatalf("bound_sources = %+v, want remote source without server missing_paths", detail.BoundSources)
 	}
 	if len(detail.BoundBackups) != 1 || detail.BoundBackups[0] != (agentBoundBackupResponse{
 		ID: backup.ID, Name: "detail-backup", LastStatus: store.BackupLastRunNever,
@@ -447,7 +446,7 @@ func TestAgentDetailBoundSourcesMissingPathsOmittedWhenAllExist(t *testing.T) {
 	decodeBody(t, agentRec, &agent)
 	existingPath := t.TempDir()
 	sourceRec := env.request(http.MethodPost, "/api/v1/sources", map[string]any{
-		"name": "existing-source", "paths": []string{existingPath},
+		"name": "existing-source", "paths": []string{existingPath}, "agent_id": agent.ID,
 	})
 	if sourceRec.Code != http.StatusCreated {
 		t.Fatalf("source status = %d: %s", sourceRec.Code, sourceRec.Body.String())

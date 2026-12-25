@@ -107,6 +107,7 @@ func TestOpenAPISpec(t *testing.T) {
 		"/api/v1/agents/{agentID}/revoke":                {"post"},
 		"/api/v1/agents/{agentID}/grants":                {"get"},
 		"/api/v1/agents/{agentID}/grants/{repoID}":       {"put", "delete"},
+		"/api/v1/agents/{agentID}/fs/tree":               {"get"},
 		"/api/v1/fs/tree":                                {"get"},
 		"/api/v1/syncs":                                  {"get", "post"},
 		"/api/v1/syncs/{id}":                             {"get", "patch", "delete"},

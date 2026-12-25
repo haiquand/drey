@@ -359,8 +359,10 @@ func (r *applyRunner) applySource(ctx context.Context, spec declarative.SourceSp
 	}
 	paths := normalizeStrings(spec.Paths)
 	excludes := normalizeStrings(spec.Excludes)
-	if err := r.engine.validateBundleSourceContainment(ctx, r.computed.bundle, paths); err != nil {
-		return fmt.Errorf("source %q: %w", spec.Name, err)
+	if existing == nil || strings.TrimSpace(existing.AgentID) == "" {
+		if err := r.engine.validateBundleSourceContainment(ctx, r.computed.bundle, paths); err != nil {
+			return fmt.Errorf("source %q: %w", spec.Name, err)
+		}
 	}
 	if existing == nil {
 		if _, err := r.engine.store.CreateSource(ctx, store.CreateSourceParams{
@@ -466,9 +468,10 @@ func (r *applyRunner) applyBackup(ctx context.Context, spec declarative.BackupSp
 		return fmt.Errorf("backup %q references repository %q: %w", spec.Name, spec.RepoName, err)
 	}
 	var (
-		sourceID string
-		sources  []string
-		excludes []string
+		sourceID      string
+		sourceAgentID string
+		sources       []string
+		excludes      []string
 	)
 	if spec.SourceName != "" {
 		source, err := r.engine.store.GetSourceByName(ctx, spec.SourceName)
@@ -476,19 +479,24 @@ func (r *applyRunner) applyBackup(ctx context.Context, spec declarative.BackupSp
 			return fmt.Errorf("backup %q references source %q: %w", spec.Name, spec.SourceName, err)
 		}
 		sourceID = source.ID
+		sourceAgentID = strings.TrimSpace(source.AgentID)
 		sources = normalizeStrings(source.Paths)
 		excludes = normalizeStrings(source.Excludes)
 	} else {
 		sources = normalizeStrings(spec.Paths)
 		excludes = normalizeStrings(spec.Excludes)
 	}
-	agentID := ""
+	explicitAgentID := ""
 	if spec.AgentName != "" {
 		agent, err := r.engine.store.GetAgentByName(ctx, spec.AgentName)
 		if err != nil {
 			return fmt.Errorf("backup %q references agent %q: %w", spec.Name, spec.AgentName, err)
 		}
-		agentID = agent.ID
+		explicitAgentID = agent.ID
+	}
+	agentID, err := resolveBackupAgentID(spec.Name, spec.SourceName, sourceAgentID, explicitAgentID)
+	if err != nil {
+		return err
 	}
 	if err := r.engine.validateAppliedBackupContainment(repository, sources, agentID != ""); err != nil {
 		return fmt.Errorf("backup %q: %w", spec.Name, err)

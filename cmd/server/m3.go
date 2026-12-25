@@ -235,6 +235,15 @@ func (r *backupAgentResolver) BackupAgentID(ctx context.Context, backupID string
 	if err != nil {
 		return "", err
 	}
+	if strings.TrimSpace(backup.SourceID) != "" {
+		source, err := r.st.GetSource(ctx, backup.SourceID)
+		if err != nil {
+			return "", err
+		}
+		if strings.TrimSpace(source.AgentID) != "" {
+			return strings.TrimSpace(source.AgentID), nil
+		}
+	}
 	return backup.AgentID, nil
 }
 
@@ -270,13 +279,10 @@ func (r *remoteJobStepRunner) RunStep(ctx context.Context, invocation job.StepIn
 	if err != nil {
 		return job.StepResult{Status: job.StepFailed, Error: err.Error(), Err: err}, err
 	}
-	if strings.TrimSpace(backup.AgentID) == "" {
-		err := errors.New("job: backup is not bound to a remote agent")
-		return job.StepResult{Status: job.StepFailed, Error: err.Error(), Err: err}, err
-	}
 	sources := backup.Sources
 	excludes := backup.Excludes
 	sourceName := ""
+	agentID := strings.TrimSpace(backup.AgentID)
 	if backup.SourceID != "" {
 		source, err := r.st.GetSource(ctx, backup.SourceID)
 		if err != nil {
@@ -285,6 +291,13 @@ func (r *remoteJobStepRunner) RunStep(ctx context.Context, invocation job.StepIn
 		sourceName = source.Name
 		sources = source.Paths
 		excludes = source.Excludes
+		if strings.TrimSpace(source.AgentID) != "" {
+			agentID = strings.TrimSpace(source.AgentID)
+		}
+	}
+	if agentID == "" {
+		err := errors.New("job: backup is not bound to a remote agent")
+		return job.StepResult{Status: job.StepFailed, Error: err.Error(), Err: err}, err
 	}
 	if len(sources) == 0 {
 		err := errors.New("job: backup has no sources to back up")
@@ -298,7 +311,7 @@ func (r *remoteJobStepRunner) RunStep(ctx context.Context, invocation job.StepIn
 	legacyRun, err := r.st.CreateRun(ctx, store.CreateRunParams{
 		BackupID:   &backup.ID,
 		RepoID:     backup.RepoID,
-		AgentID:    backup.AgentID,
+		AgentID:    agentID,
 		SourceName: sourceName,
 		Operation:  string(core.OperationBackup),
 	})
@@ -310,7 +323,7 @@ func (r *remoteJobStepRunner) RunStep(ctx context.Context, invocation job.StepIn
 		RunID:      legacyRun.ID,
 		BackupID:   backup.ID,
 		BackupName: backup.Name,
-		AgentID:    backup.AgentID,
+		AgentID:    agentID,
 		RepoID:     backup.RepoID,
 		Operation:  string(core.OperationBackup),
 		Sources:    sources,

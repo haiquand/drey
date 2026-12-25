@@ -390,8 +390,10 @@ func (s *Server) updateSourceYAML(ctx context.Context, in *entityYAMLIDInput) (*
 	if err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
 	}
-	if err := s.validateSourcePathsAgainstDreyState(ctx, paths); err != nil {
-		return nil, huma.Error400BadRequest(err.Error())
+	if strings.TrimSpace(current.AgentID) == "" {
+		if err := s.validateSourcePathsAgainstDreyState(ctx, paths); err != nil {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
 	}
 	excludes, err := validateBackupExcludes(spec.Excludes)
 	if err != nil {
@@ -574,7 +576,7 @@ func (s *Server) backupParamsFromSpec(ctx context.Context, spec declarative.Back
 	}
 	// Resolve the agent before validating source paths: a remote backup must be
 	// validated with the OS-agnostic remote path rules, regardless of Server OS.
-	agentID := ""
+	explicitAgentID := ""
 	if name := strings.TrimSpace(spec.AgentName); name != "" {
 		agent, err := s.store.GetAgentByName(ctx, name)
 		if err != nil {
@@ -583,13 +585,14 @@ func (s *Server) backupParamsFromSpec(ctx context.Context, spec declarative.Back
 			}
 			return resolvedBackupParams{}, apiError(err)
 		}
-		agentID = agent.ID
+		explicitAgentID = agent.ID
 	}
 	var (
-		sourceID    string
-		rawSources  []string
-		rawExcludes []string
-		sourceBound bool
+		sourceID      string
+		sourceAgentID string
+		rawSources    []string
+		rawExcludes   []string
+		sourceBound   bool
 	)
 	if name := strings.TrimSpace(spec.SourceName); name != "" {
 		source, err := s.store.GetSourceByName(ctx, name)
@@ -600,6 +603,7 @@ func (s *Server) backupParamsFromSpec(ctx context.Context, spec declarative.Back
 			return resolvedBackupParams{}, apiError(err)
 		}
 		sourceID = source.ID
+		sourceAgentID = source.AgentID
 		rawSources = source.Paths
 		rawExcludes = source.Excludes
 		sourceBound = true
@@ -608,6 +612,10 @@ func (s *Server) backupParamsFromSpec(ctx context.Context, spec declarative.Back
 		rawExcludes = spec.Excludes
 	} else {
 		return resolvedBackupParams{}, huma.Error400BadRequest("backup must reference a source_name or declare paths")
+	}
+	agentID, err := resolveBackupAgentID(sourceAgentID, explicitAgentID)
+	if err != nil {
+		return resolvedBackupParams{}, err
 	}
 	sources, err := validateBackupSourcesForAgent(rawSources, agentID)
 	if err != nil {

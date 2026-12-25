@@ -41,19 +41,25 @@ const (
 	FrameRunEvent FrameType = "run.event"
 	// FrameRunResult reports the terminal outcome of a run.
 	FrameRunResult FrameType = "run.result"
+	// FrameListDirRequest asks an Agent for a read-only directory listing.
+	FrameListDirRequest FrameType = "fs.list_dir"
+	// FrameListDirResponse returns the result of a FrameListDirRequest.
+	FrameListDirResponse FrameType = "fs.list_dir.result"
 )
 
 // Convenience aliases with an explicit FrameType prefix for callers that
 // prefer the longer naming style.
 const (
-	FrameTypeHello       = FrameHello
-	FrameTypeHelloAck    = FrameHelloAck
-	FrameTypePing        = FramePing
-	FrameTypePong        = FramePong
-	FrameTypeRunDispatch = FrameRunDispatch
-	FrameTypeRunCancel   = FrameRunCancel
-	FrameTypeRunEvent    = FrameRunEvent
-	FrameTypeRunResult   = FrameRunResult
+	FrameTypeHello           = FrameHello
+	FrameTypeHelloAck        = FrameHelloAck
+	FrameTypePing            = FramePing
+	FrameTypePong            = FramePong
+	FrameTypeRunDispatch     = FrameRunDispatch
+	FrameTypeRunCancel       = FrameRunCancel
+	FrameTypeRunEvent        = FrameRunEvent
+	FrameTypeRunResult       = FrameRunResult
+	FrameTypeListDirRequest  = FrameListDirRequest
+	FrameTypeListDirResponse = FrameListDirResponse
 )
 
 // Frame is the versioned JSON envelope exchanged over the control plane:
@@ -172,11 +178,12 @@ func (f *Frame) Validate() error {
 	return nil
 }
 
-// Valid reports whether t is one of the eight defined frame types.
+// Valid reports whether t is one of the defined frame types.
 func (t FrameType) Valid() bool {
 	switch t {
 	case FrameHello, FrameHelloAck, FramePing, FramePong,
-		FrameRunDispatch, FrameRunCancel, FrameRunEvent, FrameRunResult:
+		FrameRunDispatch, FrameRunCancel, FrameRunEvent, FrameRunResult,
+		FrameListDirRequest, FrameListDirResponse:
 		return true
 	}
 	return false
@@ -228,6 +235,12 @@ func validateFramePayload(frame *Frame) error {
 	case FrameRunResult:
 		_, err := decodePayloadStrict[RunResultPayload](frame.Payload)
 		return err
+	case FrameListDirRequest:
+		_, err := decodePayloadStrict[ListDirRequestPayload](frame.Payload)
+		return err
+	case FrameListDirResponse:
+		_, err := decodePayloadStrict[ListDirResponsePayload](frame.Payload)
+		return err
 	default:
 		return fmt.Errorf("agentproto: unknown frame type %q", frame.Type)
 	}
@@ -251,6 +264,10 @@ func frameTypeForPayload(payload any) (FrameType, bool) {
 		return FrameRunEvent, true
 	case RunResultPayload:
 		return FrameRunResult, true
+	case ListDirRequestPayload:
+		return FrameListDirRequest, true
+	case ListDirResponsePayload:
+		return FrameListDirResponse, true
 	}
 	return "", false
 }

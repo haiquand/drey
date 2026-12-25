@@ -38,6 +38,7 @@ const (
 	DefaultWriteTimeout       = 10 * time.Second
 	DefaultEphemeralTTL       = time.Hour
 	DefaultCancelGraceTimeout = 5 * time.Second
+	DefaultListDirTimeout     = 10 * time.Second
 	defaultPersistTimeout     = 10 * time.Second
 	maxFrameBytes             = 16 << 20
 )
@@ -60,6 +61,8 @@ var (
 	ErrHeartbeatTimeout = errors.New("agenthub: heartbeat timeout")
 	// ErrHubClosed reports a connection attempt after Close.
 	ErrHubClosed = errors.New("agenthub: hub is closed")
+	// ErrListDirTimeout reports a remote ListDir call that exceeded its timeout.
+	ErrListDirTimeout = errors.New("agenthub: list dir request timed out")
 )
 
 // AgentMetadata is the host metadata reported by an Agent in its hello frame.
@@ -91,6 +94,8 @@ type Config struct {
 	// run.result after sending run.cancel before forcing a canceled outcome
 	// and revoking the run-scoped token / releasing the repository lock.
 	CancelGraceTimeout time.Duration
+	// ListDirTimeout bounds a single remote ListDir request over WebSocket.
+	ListDirTimeout time.Duration
 
 	// SnapshotInvalidator drops cached snapshot listings for a repository after
 	// a remote backup completes successfully.
@@ -131,6 +136,9 @@ func (cfg *Config) applyDefaults() {
 	}
 	if cfg.CancelGraceTimeout <= 0 {
 		cfg.CancelGraceTimeout = DefaultCancelGraceTimeout
+	}
+	if cfg.ListDirTimeout <= 0 {
+		cfg.ListDirTimeout = DefaultListDirTimeout
 	}
 }
 
@@ -200,18 +208,24 @@ type connection struct {
 	reason   string
 }
 
+type pendingListDir struct {
+	conn *connection
+	ch   chan agentproto.ListDirResponsePayload
+}
+
 // Hub owns active Agent connections and in-flight remote runs.
 type Hub struct {
 	cfg Config
 
-	mu            sync.Mutex
-	conns         map[string]*connection
-	runs          map[string]*activeRun
-	starting      map[string]string
-	metadata      map[string]AgentMetadata
-	disconnecting map[string]struct{}
-	closed        bool
-	nextID        uint64
+	mu             sync.Mutex
+	conns          map[string]*connection
+	runs           map[string]*activeRun
+	starting       map[string]string
+	listDirPending map[string]*pendingListDir
+	metadata       map[string]AgentMetadata
+	disconnecting  map[string]struct{}
+	closed         bool
+	nextID         uint64
 }
 
 // New creates a Hub. Store is required.
@@ -221,12 +235,13 @@ func New(cfg Config) (*Hub, error) {
 	}
 	cfg.applyDefaults()
 	return &Hub{
-		cfg:           cfg,
-		conns:         make(map[string]*connection),
-		runs:          make(map[string]*activeRun),
-		starting:      make(map[string]string),
-		metadata:      make(map[string]AgentMetadata),
-		disconnecting: make(map[string]struct{}),
+		cfg:            cfg,
+		conns:          make(map[string]*connection),
+		runs:           make(map[string]*activeRun),
+		starting:       make(map[string]string),
+		listDirPending: make(map[string]*pendingListDir),
+		metadata:       make(map[string]AgentMetadata),
+		disconnecting:  make(map[string]struct{}),
 	}, nil
 }
 
@@ -421,6 +436,12 @@ func (h *Hub) readLoop(conn *connection) error {
 				return err
 			}
 			h.handleRunResult(conn, payload)
+		case agentproto.FrameListDirResponse:
+			payload, err := agentproto.DecodePayload[agentproto.ListDirResponsePayload](frame)
+			if err != nil {
+				return err
+			}
+			h.handleListDirResponse(conn, payload)
 		default:
 			// Ignore frames that are not valid agent-to-server frames instead
 			// of tearing down an otherwise healthy connection.
@@ -572,7 +593,18 @@ func (h *Hub) cleanupConnection(conn *connection, reason string) {
 			owned = append(owned, run)
 		}
 	}
+	pendingDirs := make([]*pendingListDir, 0)
+	for reqID, pending := range h.listDirPending {
+		if pending.conn == conn {
+			delete(h.listDirPending, reqID)
+			pendingDirs = append(pendingDirs, pending)
+		}
+	}
 	h.mu.Unlock()
+
+	for _, pending := range pendingDirs {
+		close(pending.ch)
+	}
 
 	message := "run interrupted: agent disconnected"
 	if strings.TrimSpace(reason) != "" {

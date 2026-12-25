@@ -209,3 +209,130 @@ func TestBackupRejectsUnknownSource(t *testing.T) {
 		t.Fatalf("CreateBackup(unknown source) error = %v, want ErrConflict", err)
 	}
 }
+
+func TestSourceAgentIDValidationSyncAndDeleteProtection(t *testing.T) {
+	t.Parallel()
+	s := openTestStore(t)
+	ctx := context.Background()
+	repo := createTestRepo(t, s, "source-agent-sync-repo")
+	agentA, _, err := s.CreateAgent(ctx, CreateAgentParams{Name: "agent-a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	agentB, _, err := s.CreateAgent(ctx, CreateAgentParams{Name: "agent-b"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := s.CreateSource(ctx, CreateSourceParams{
+		Name: "bad-agent-src", Paths: []string{"/data"}, AgentID: "missing-agent",
+	}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("CreateSource(unknown agent) error = %v, want ErrNotFound", err)
+	}
+
+	src, err := s.CreateSource(ctx, CreateSourceParams{
+		Name: "local-src", Paths: []string{"/data"},
+	})
+	if err != nil {
+		t.Fatalf("CreateSource() error = %v", err)
+	}
+	if src.AgentID != "" {
+		t.Fatalf("new local source AgentID = %q, want empty", src.AgentID)
+	}
+	bound, err := s.CreateBackup(ctx, CreateBackupParams{
+		Name: "bound-bk", RepoID: repo.ID, SourceID: src.ID, Sources: src.Paths,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := s.CreateBackup(ctx, CreateBackupParams{
+		Name: "other-bk", RepoID: repo.ID, Sources: []string{"/other"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Updating with unknown agent fails without mutating source or backups.
+	missing := "missing-agent"
+	if _, err := s.UpdateSource(ctx, src.ID, UpdateSourceParams{AgentID: &missing}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("UpdateSource(unknown agent) error = %v, want ErrNotFound", err)
+	}
+
+	// Local -> Agent A propagates to bound backups in the same transaction.
+	if _, err := s.UpdateSource(ctx, src.ID, UpdateSourceParams{AgentID: &agentA.ID}); err != nil {
+		t.Fatalf("UpdateSource(agentA) error = %v", err)
+	}
+	if got, err := s.GetBackup(ctx, bound.ID); err != nil || got.AgentID != agentA.ID {
+		t.Fatalf("bound backup AgentID = %q (%v), want %q", got.AgentID, err, agentA.ID)
+	}
+	if got, err := s.GetBackup(ctx, other.ID); err != nil || got.AgentID != "" {
+		t.Fatalf("unrelated backup AgentID = %q (%v), want empty", got.AgentID, err)
+	}
+
+	// Agent A -> Agent B propagates to bound backups.
+	if _, err := s.UpdateSource(ctx, src.ID, UpdateSourceParams{AgentID: &agentB.ID}); err != nil {
+		t.Fatalf("UpdateSource(agentB) error = %v", err)
+	}
+	if got, err := s.GetBackup(ctx, bound.ID); err != nil || got.AgentID != agentB.ID {
+		t.Fatalf("bound backup AgentID = %q (%v), want %q", got.AgentID, err, agentB.ID)
+	}
+
+	// DeleteAgent blocks a source-only binding (no backup referencing agentC).
+	agentC, _, err := s.CreateAgent(ctx, CreateAgentParams{Name: "agent-c"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateSource(ctx, CreateSourceParams{
+		Name: "source-only", Paths: []string{"/only"}, AgentID: agentC.ID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteAgent(ctx, agentC.ID); !errors.Is(err, ErrConflict) {
+		t.Fatalf("DeleteAgent(source-only) error = %v, want ErrConflict", err)
+	}
+	boundSources, boundBackups, err := s.GetAgentBoundResources(ctx, agentC.ID)
+	if err != nil || len(boundSources) != 1 || boundSources[0].Name != "source-only" || len(boundBackups) != 0 {
+		t.Fatalf("GetAgentBoundResources(agentC) = sources:%+v backups:%+v err:%v", boundSources, boundBackups, err)
+	}
+
+	// Agent B -> Local clears bound backups' inherited agent_id.
+	clear := ""
+	if _, err := s.UpdateSource(ctx, src.ID, UpdateSourceParams{AgentID: &clear}); err != nil {
+		t.Fatalf("UpdateSource(clear) error = %v", err)
+	}
+	if got, err := s.GetBackup(ctx, bound.ID); err != nil || got.AgentID != "" {
+		t.Fatalf("bound backup AgentID after clear = %q (%v), want empty", got.AgentID, err)
+	}
+	if err := s.DeleteAgent(ctx, agentB.ID); err != nil {
+		t.Fatalf("DeleteAgent(unbound agentB) error = %v", err)
+	}
+
+	// Store-level CreateBackup / UpdateBackup enforce inheritance and conflict.
+	inheritedBk, err := s.CreateBackup(ctx, CreateBackupParams{
+		Name: "store-inherit-bk", RepoID: repo.ID, SourceID: src.ID, Sources: src.Paths,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UpdateSource(ctx, src.ID, UpdateSourceParams{AgentID: &agentA.ID}); err != nil {
+		t.Fatal(err)
+	}
+	agentD, _, err := s.CreateAgent(ctx, CreateAgentParams{Name: "agent-d"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateBackup(ctx, CreateBackupParams{
+		Name: "store-conflict-bk", RepoID: repo.ID, SourceID: src.ID, AgentID: agentD.ID, Sources: src.Paths,
+	}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("CreateBackup(conflicting agent_id) error = %v, want ErrInvalid", err)
+	}
+	autoBk, err := s.CreateBackup(ctx, CreateBackupParams{
+		Name: "store-auto-bk", RepoID: repo.ID, SourceID: src.ID, Sources: src.Paths,
+	})
+	if err != nil || autoBk.AgentID != agentA.ID {
+		t.Fatalf("CreateBackup(auto-inherit) = %+v (%v), want agent %q", autoBk, err, agentA.ID)
+	}
+	if _, err := s.UpdateBackup(ctx, inheritedBk.ID, UpdateBackupParams{AgentID: &agentD.ID}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("UpdateBackup(conflicting agent_id) error = %v, want ErrInvalid", err)
+	}
+}

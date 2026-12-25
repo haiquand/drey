@@ -141,9 +141,9 @@ func (s *Store) RevokeAgent(ctx context.Context, id string) error {
 	})
 }
 
-// AgentBoundSource is one source referenced by a source-bound backup that is
-// bound to an agent. PathCount is len(Source.Paths); Paths carries the raw
-// source paths so the API can perform a best-effort missing-path check.
+// AgentBoundSource is one source directly bound to an agent via
+// sources.agent_id. PathCount is len(Source.Paths); Paths carries the raw
+// source paths.
 type AgentBoundSource struct {
 	ID        string
 	Name      string
@@ -159,8 +159,8 @@ type AgentBoundBackup struct {
 }
 
 // GetAgentBoundResources returns the sources and backups bound to an agent,
-// ordered by name. Sources are those referenced by the agent's backups via
-// backups.source_id; both lists are empty when nothing is bound.
+// ordered by name. Sources are selected directly from sources.agent_id; both
+// lists are empty when nothing is bound.
 func (s *Store) GetAgentBoundResources(ctx context.Context, agentID string) ([]AgentBoundSource, []AgentBoundBackup, error) {
 	agentID = strings.TrimSpace(agentID)
 	backupRows, err := s.db.QueryContext(ctx, `SELECT id, name, last_run_status
@@ -185,11 +185,10 @@ func (s *Store) GetAgentBoundResources(ctx context.Context, agentID string) ([]A
 		return nil, nil, fmt.Errorf("store: close agent bound backups: %w", err)
 	}
 
-	sourceRows, err := s.db.QueryContext(ctx, `SELECT DISTINCT s.id, s.name, s.paths_json
-		FROM sources s
-		JOIN backups b ON b.source_id = s.id
-		WHERE b.agent_id = ?
-		ORDER BY s.name, s.id`, agentID)
+	sourceRows, err := s.db.QueryContext(ctx, `SELECT id, name, paths_json
+		FROM sources
+		WHERE agent_id = ?
+		ORDER BY name, id`, agentID)
 	if err != nil {
 		return nil, nil, fmt.Errorf("store: list agent bound sources: %w", classifyError(err))
 	}
@@ -243,9 +242,7 @@ func (s *Store) DeleteAgent(ctx context.Context, id string) error {
 			return fmt.Errorf("store: check agent backup references %q: %w", id, err)
 		}
 		sourceNames, err := referencingBackupNames(ctx, tx,
-			`SELECT DISTINCT s.name FROM sources s
-			 JOIN backups b ON b.source_id = s.id
-			 WHERE b.agent_id = ? ORDER BY s.name`, id)
+			`SELECT name FROM sources WHERE agent_id = ? ORDER BY name, id`, id)
 		if err != nil {
 			return fmt.Errorf("store: check agent source references %q: %w", id, err)
 		}

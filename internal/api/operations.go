@@ -677,6 +677,18 @@ func (s *Server) applyDefaultOverlapPolicyOnUpdate(ctx context.Context, schedule
 	return s.applyDefaultOverlapPolicy(ctx, schedule, "")
 }
 
+func resolveBackupAgentID(sourceAgentID, explicitAgentID string) (string, error) {
+	src := strings.TrimSpace(sourceAgentID)
+	exp := strings.TrimSpace(explicitAgentID)
+	if src != "" && exp != "" && src != exp {
+		return "", huma.Error400BadRequest("backup agent_id conflicts with bound source agent_id")
+	}
+	if src != "" {
+		return src, nil
+	}
+	return exp, nil
+}
+
 func (s *Server) createBackup(ctx context.Context, in *createBackupInput) (*backupOutput, error) {
 	managedBy, err := validateUICreateManagedBy(in.Body.ManagedBy)
 	if err != nil {
@@ -697,16 +709,21 @@ func (s *Server) createBackup(ctx context.Context, in *createBackupInput) (*back
 	requestedSources := in.Body.Sources
 	requestedExcludes := in.Body.Excludes
 	sourceID := strings.TrimSpace(in.Body.SourceID)
+	sourceAgentID := ""
 	if sourceID != "" {
 		source, err := s.store.GetSource(ctx, sourceID)
 		if err != nil {
 			return nil, apiError(err)
 		}
-		// A bound source is authoritative for paths and excludes.
+		// A bound source is authoritative for paths, excludes and remote host.
 		requestedSources = source.Paths
 		requestedExcludes = source.Excludes
+		sourceAgentID = source.AgentID
 	}
-	agentID := strings.TrimSpace(in.Body.AgentID)
+	agentID, err := resolveBackupAgentID(sourceAgentID, in.Body.AgentID)
+	if err != nil {
+		return nil, err
+	}
 	sources, err := validateBackupSourcesForAgent(requestedSources, agentID)
 	if err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
@@ -775,9 +792,52 @@ func (s *Server) updateBackup(ctx context.Context, in *updateBackupInput) (*back
 		}
 		params.ManagedBy = &managedBy
 	}
+	effectiveSourceID := current.SourceID
+	var effectiveSource *store.Source
+	if in.Body.SourceID != nil {
+		effectiveSourceID = strings.TrimSpace(*in.Body.SourceID)
+		params.SourceID = &effectiveSourceID
+	}
+	if effectiveSourceID != "" {
+		source, err := s.store.GetSource(ctx, effectiveSourceID)
+		if err != nil {
+			return nil, apiError(err)
+		}
+		effectiveSource = source
+	}
+	sourceAgentID := ""
+	if effectiveSource != nil {
+		sourceAgentID = strings.TrimSpace(effectiveSource.AgentID)
+	}
 	effectiveAgentID := current.AgentID
 	if in.Body.AgentID != nil {
-		effectiveAgentID = strings.TrimSpace(*in.Body.AgentID)
+		resolved, err := resolveBackupAgentID(sourceAgentID, *in.Body.AgentID)
+		if err != nil {
+			return nil, err
+		}
+		effectiveAgentID = resolved
+	} else if in.Body.SourceID != nil {
+		if sourceAgentID != "" {
+			effectiveAgentID = sourceAgentID
+		} else if current.SourceID != "" {
+			// If moving away from a remote source to a local source (or inline
+			// mode), clear the previously inherited remote agent_id.
+			prevSource, prevErr := s.store.GetSource(ctx, current.SourceID)
+			if prevErr == nil && strings.TrimSpace(prevSource.AgentID) != "" {
+				effectiveAgentID = ""
+			}
+		}
+	} else if sourceAgentID != "" {
+		effectiveAgentID = sourceAgentID
+	}
+	if in.Body.AgentID != nil && effectiveAgentID != "" {
+		if _, err := s.store.GetAgentByID(ctx, effectiveAgentID); err != nil {
+			return nil, apiError(err)
+		}
+	}
+	if in.Body.AgentID != nil || effectiveAgentID != current.AgentID {
+		agentCopy := effectiveAgentID
+		params.AgentID = &agentCopy
 	}
 	if in.Body.Sources != nil {
 		sources, err := validateBackupSourcesForAgent(*in.Body.Sources, effectiveAgentID)
@@ -793,34 +853,17 @@ func (s *Server) updateBackup(ctx context.Context, in *updateBackupInput) (*back
 		}
 		params.Excludes = &excludes
 	}
-	if in.Body.SourceID != nil {
-		sourceID := strings.TrimSpace(*in.Body.SourceID)
-		params.SourceID = &sourceID
-		if sourceID != "" {
-			source, err := s.store.GetSource(ctx, sourceID)
-			if err != nil {
-				return nil, apiError(err)
-			}
-			sources, err := validateBackupSourcesForAgent(source.Paths, effectiveAgentID)
-			if err != nil {
-				return nil, huma.Error400BadRequest("stored source has invalid paths: " + err.Error())
-			}
-			excludes, err := validateBackupExcludes(source.Excludes)
-			if err != nil {
-				return nil, huma.Error400BadRequest("stored source has invalid excludes: " + err.Error())
-			}
-			params.Sources = &sources
-			params.Excludes = &excludes
+	if in.Body.SourceID != nil && effectiveSource != nil {
+		sources, err := validateBackupSourcesForAgent(effectiveSource.Paths, effectiveAgentID)
+		if err != nil {
+			return nil, huma.Error400BadRequest("stored source has invalid paths: " + err.Error())
 		}
-	}
-	if in.Body.AgentID != nil {
-		agentID := strings.TrimSpace(*in.Body.AgentID)
-		if agentID != "" {
-			if _, err := s.store.GetAgentByID(ctx, agentID); err != nil {
-				return nil, apiError(err)
-			}
+		excludes, err := validateBackupExcludes(effectiveSource.Excludes)
+		if err != nil {
+			return nil, huma.Error400BadRequest("stored source has invalid excludes: " + err.Error())
 		}
-		params.AgentID = &agentID
+		params.Sources = &sources
+		params.Excludes = &excludes
 	}
 	if in.Body.Schedule != nil {
 		schedule, err := scheduleFromRequest("backup", mergeScheduleRequest(current.Schedule, in.Body.Schedule))
@@ -837,16 +880,8 @@ func (s *Server) updateBackup(ctx context.Context, in *updateBackupInput) (*back
 		effectiveRepoID = strings.TrimSpace(*params.RepoID)
 	}
 	effectiveSources := current.Sources
-	effectiveSourceID := current.SourceID
-	if params.SourceID != nil {
-		effectiveSourceID = strings.TrimSpace(*params.SourceID)
-	}
-	if effectiveSourceID != "" {
-		source, err := s.store.GetSource(ctx, effectiveSourceID)
-		if err != nil {
-			return nil, apiError(err)
-		}
-		effectiveSources = source.Paths
+	if effectiveSource != nil {
+		effectiveSources = effectiveSource.Paths
 	} else if params.Sources != nil {
 		effectiveSources = *params.Sources
 	}
@@ -900,6 +935,7 @@ func (s *Server) StartBackup(ctx context.Context, backupID string) (*store.Run, 
 	rawSources := backup.Sources
 	rawExcludes := backup.Excludes
 	sourceName := ""
+	agentID := strings.TrimSpace(backup.AgentID)
 	if backup.SourceID != "" {
 		source, err := s.store.GetSource(ctx, backup.SourceID)
 		if err != nil {
@@ -908,11 +944,13 @@ func (s *Server) StartBackup(ctx context.Context, backupID string) (*store.Run, 
 		sourceName = source.Name
 		rawSources = source.Paths
 		rawExcludes = source.Excludes
+		if strings.TrimSpace(source.AgentID) != "" {
+			agentID = strings.TrimSpace(source.AgentID)
+		}
 	}
 	if len(rawSources) == 0 {
 		return nil, huma.Error400BadRequest("backup has no sources to back up")
 	}
-	agentID := strings.TrimSpace(backup.AgentID)
 	// Backups can pre-date the validation rules or be inserted directly through the
 	// store, so the stored paths are re-checked before restic runs them.
 	sources, err := validateBackupSourcesForAgent(rawSources, agentID)
@@ -962,7 +1000,7 @@ func (s *Server) StartBackup(ctx context.Context, backupID string) (*store.Run, 
 	run, err := s.store.CreateRun(ctx, store.CreateRunParams{
 		BackupID:   &backup.ID,
 		RepoID:     backup.RepoID,
-		AgentID:    backup.AgentID,
+		AgentID:    agentID,
 		SourceName: sourceName,
 		Operation:  string(core.OperationBackup),
 	})
@@ -988,6 +1026,7 @@ func (s *Server) StartBackup(ctx context.Context, backupID string) (*store.Run, 
 			return nil, huma.Error503ServiceUnavailable("server is shutting down")
 		}
 		validatedBackup := *backup
+		validatedBackup.AgentID = agentID
 		validatedBackup.Sources = sources
 		validatedBackup.Excludes = excludes
 		go s.runRemoteBackup(runCtx, ctxCancel, run.ID, &validatedBackup)
