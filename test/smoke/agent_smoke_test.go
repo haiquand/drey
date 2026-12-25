@@ -376,8 +376,9 @@ func TestDreyAgentSmoke(t *testing.T) {
 			t.Fatalf("remote backup response = id %q agent_id %q", remoteBackup.ID, remoteBackup.AgentID)
 		}
 
-		// Unauthorized: no repository grant exists yet. Dispatch must be rejected
-		// cleanly with no run row and no snapshot written.
+		// Unauthorized: no repository grant exists yet. Dispatch must fail fast
+		// with 403, persist a terminal failed run with a clear error message,
+		// and write no snapshot.
 		rejected := server.api(t, http.MethodPost, "/api/v1/backups/"+url.PathEscape(remoteBackup.ID)+"/backup", nil)
 		requireStatus(t, rejected, http.StatusForbidden)
 		requireBodyContains(t, rejected, "not authorized")
@@ -388,8 +389,11 @@ func TestDreyAgentSmoke(t *testing.T) {
 		requireStatus(t, runsRes, http.StatusOK)
 		var rejectedRuns smokeRunList
 		runsRes.decode(t, &rejectedRuns)
-		if len(rejectedRuns.Runs) != 0 {
-			t.Fatalf("unauthorized remote backup created %d run(s), want 0", len(rejectedRuns.Runs))
+		if len(rejectedRuns.Runs) != 1 || rejectedRuns.Runs[0].Status != "failed" || !strings.Contains(rejectedRuns.Runs[0].Error, "not authorized") {
+			t.Fatalf("unauthorized remote backup runs = %+v, want 1 failed preflight run mentioning 'not authorized'", rejectedRuns.Runs)
+		}
+		if strings.Contains(rejectedRuns.Runs[0].Error, agentToken) {
+			t.Fatalf("unauthorized preflight run leaked agent token")
 		}
 
 		// Grant append_only (default permission when the body omits permission).

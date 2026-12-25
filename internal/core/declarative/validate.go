@@ -323,6 +323,14 @@ func validateSource(spec SourceSpec) error {
 			return invalidAt(spec.SourceLocation, "source %q excludes[%d] must not contain control characters", spec.Name, i)
 		}
 	}
+	if spec.AgentName != "" {
+		if strings.TrimSpace(spec.AgentName) == "" {
+			return invalidAt(spec.SourceLocation, "source %q agent_name must not be empty", spec.Name)
+		}
+		if strings.TrimSpace(spec.AgentName) != spec.AgentName || hasControlChars(spec.AgentName) {
+			return invalidAt(spec.SourceLocation, "source %q agent_name must not contain control characters or surrounding whitespace", spec.Name)
+		}
+	}
 	return nil
 }
 

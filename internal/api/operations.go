@@ -976,8 +976,12 @@ func (s *Server) StartBackup(ctx context.Context, backupID string) (*store.Run, 
 		if s.agents == nil {
 			return nil, huma.Error503ServiceUnavailable("remote agent execution is not configured")
 		}
-		if err := s.validateRemoteDispatch(ctx, agentID, backup.RepoID); err != nil {
+		statusCode, preflightMsg, err := s.validateRemoteDispatch(ctx, agentID, backup.RepoID, repository.Name)
+		if err != nil {
 			return nil, err
+		}
+		if statusCode != 0 {
+			return nil, s.recordRemotePreflightFailure(ctx, backup, repository, agentID, sourceName, statusCode, preflightMsg)
 		}
 	} else {
 		password, err = s.store.DecryptRepositoryPassword(repository)
