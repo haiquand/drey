@@ -11,6 +11,9 @@
 	import { createAgentsApi } from '$lib/agents/client';
 	import type { Agent } from '$lib/agents/flow';
 	import { i18n } from '$lib/i18n/index.svelte';
+	import { runtimeState } from '$lib/runtime-state.svelte';
+	import GitOpsOnlyBadge from '$lib/components/GitOpsOnlyBadge.svelte';
+	import GitOpsOnlyBanner from '$lib/components/GitOpsOnlyBanner.svelte';
 	import { createSourcesApi } from '$lib/sources/client';
 	import {
 		describeError,
@@ -29,6 +32,7 @@
 	let sources = $state<Source[]>([]);
 	let backups = $state<SourceBackupRef[]>([]);
 	let agents = $state<Agent[]>([]);
+	const gitopsOnly = $derived(runtimeState.gitopsOnly);
 
 	const usedByMap = $derived.by(() => {
 		const map = new Map<string, SourceBackupRef[]>();
@@ -41,6 +45,7 @@
 	});
 
 	onMount(() => {
+		void runtimeState.ensureLoaded();
 		void load();
 	});
 
@@ -76,18 +81,29 @@
 <div class="space-y-5">
 	<div class="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
 		<div>
-			<h1 class="text-2xl font-semibold tracking-tight">{i18n.t('sources.list.title')}</h1>
+			<div class="flex flex-wrap items-center gap-2.5">
+				<h1 class="text-2xl font-semibold tracking-tight">{i18n.t('sources.list.title')}</h1>
+				{#if gitopsOnly}
+					<GitOpsOnlyBadge />
+				{/if}
+			</div>
 			<p class="mt-1 max-w-2xl text-sm text-muted-foreground">
 				{i18n.t('sources.list.subtitle')}
 			</p>
 		</div>
-		<div class="flex flex-wrap gap-2">
-			<Button onclick={openCreate}>
-				<PlusIcon class="size-3.5" aria-hidden="true" />
-				{i18n.t('sources.list.newSource')}
-			</Button>
-		</div>
+		{#if !gitopsOnly}
+			<div class="flex flex-wrap gap-2">
+				<Button onclick={openCreate}>
+					<PlusIcon class="size-3.5" aria-hidden="true" />
+					{i18n.t('sources.list.newSource')}
+				</Button>
+			</div>
+		{/if}
 	</div>
+
+	{#if gitopsOnly}
+		<GitOpsOnlyBanner />
+	{/if}
 
 	{#if error}
 		<Alert.Root variant="destructive">
@@ -122,11 +138,15 @@
 							<Table.Cell colspan={4} class="py-12 text-center">
 								<p class="text-sm font-medium">{i18n.t('sources.list.emptyTitle')}</p>
 								<p class="mt-1 text-sm text-muted-foreground">
-									{i18n.t('sources.list.emptyDescription')}
+									{gitopsOnly
+										? i18n.t('gitopsOnly.emptyHint')
+										: i18n.t('sources.list.emptyDescription')}
 								</p>
-								<Button size="sm" class="mt-4" onclick={openCreate}>
-									{i18n.t('sources.list.newSource')}
-								</Button>
+								{#if !gitopsOnly}
+									<Button size="sm" class="mt-4" onclick={openCreate}>
+										{i18n.t('sources.list.newSource')}
+									</Button>
+								{/if}
 							</Table.Cell>
 						</Table.Row>
 					{:else}

@@ -8,7 +8,12 @@
 	import AlertCircleIcon from '@lucide/svelte/icons/alert-circle';
 	import CalendarClockIcon from '@lucide/svelte/icons/calendar-clock';
 	import CopyIcon from '@lucide/svelte/icons/copy';
+	import ExternalLinkIcon from '@lucide/svelte/icons/external-link';
+	import RotateCwIcon from '@lucide/svelte/icons/rotate-cw';
+	import ServerIcon from '@lucide/svelte/icons/server';
+	import ShieldAlertIcon from '@lucide/svelte/icons/shield-alert';
 	import Trash2Icon from '@lucide/svelte/icons/trash-2';
+	import TriangleAlertIcon from '@lucide/svelte/icons/triangle-alert';
 	import XIcon from '@lucide/svelte/icons/x';
 	import * as Breadcrumb from '$lib/components/ui/breadcrumb';
 	import * as Card from '$lib/components/ui/card';
@@ -23,6 +28,9 @@
 	import { Switch } from '$lib/components/ui/switch';
 	import { Badge } from '$lib/components/ui/badge';
 	import { i18n } from '$lib/i18n/index.svelte';
+	import { createAgentsApi } from '$lib/agents/client';
+	import type { Agent, AgentGrant } from '$lib/agents/flow';
+	import { createLatestRequestGuard } from '$lib/async/latest-request';
 	import { backupsV3Api as api } from '$lib/backups/v3/client';
 	import {
 		isGitOpsManaged,
@@ -30,6 +38,10 @@
 		type RepositoryOption,
 		type SourceOption
 	} from '$lib/backups/v3/model';
+	import {
+		resolveBackupRemoteAgent,
+		resolveGrantCheckState
+	} from '$lib/backups/v3/remote';
 	import {
 		cloneDraft,
 		defaultOverlapFromSettings,
@@ -53,12 +65,15 @@
 	} from '$lib/backups/v3/cron';
 	import { resolveDefaultTimezone } from '$lib/schedule';
 	import { preferences } from '$lib/preferences.svelte';
+	import { runtimeState } from '$lib/runtime-state.svelte';
 	import { createSettingsApi } from '$lib/settings/client';
 	import {
 		tokenizeYamlLine,
 		yamlTokenClass
 	} from '$lib/backups/v3/yaml';
 	import GitOpsBadge from './GitOpsBadge.svelte';
+	import GitOpsOnlyBadge from '$lib/components/GitOpsOnlyBadge.svelte';
+	import GitOpsOnlyBanner from '$lib/components/GitOpsOnlyBanner.svelte';
 	import DeleteBackupConfirm from './DeleteBackupConfirm.svelte';
 	import { cn } from '$lib/utils';
 
@@ -69,9 +84,13 @@
 
 	let { mode, backupId = '' }: Props = $props();
 
+	const agentsApi = createAgentsApi();
+	const grantsGuard = createLatestRequestGuard();
+
 	let loading = $state(true);
 	let loadError = $state<string | null>(null);
 	let notFound = $state(false);
+	let gitopsOnly = $state(false);
 	let submitting = $state(false);
 	let deleting = $state(false);
 	let deleteOpen = $state(false);
@@ -80,6 +99,12 @@
 	let sources = $state<SourceOption[]>([]);
 	let repositories = $state<RepositoryOption[]>([]);
 	let backups = $state<BackupRecord[]>([]);
+	let agents = $state<Agent[]>([]);
+	let agentsLoadError = $state(false);
+	let agentsRetrying = $state(false);
+	let grantsByAgent = $state<Record<string, AgentGrant[]>>({});
+	let grantsLoadingAgentId = $state<string | null>(null);
+	let grantsErrorByAgent = $state<Record<string, boolean>>({});
 	let defaultTimezone = $state('UTC');
 	let loadedBackup = $state<BackupRecord | null>(null);
 
@@ -100,12 +125,24 @@
 	const gitops = $derived(
 		mode === 'config' && loadedBackup ? isGitOpsManaged(loadedBackup.managed_by) : false
 	);
-	const editable = $derived(!gitops);
-	const dirty = $derived(isDraftDirty(draft, initial));
+	const editable = $derived(!gitops && !gitopsOnly);
+	const dirty = $derived(!gitopsOnly && isDraftDirty(draft, initial));
 
 	const selectedSource = $derived(sources.find((item) => item.id === draft.source_id) ?? null);
 	const selectedRepository = $derived(
 		repositories.find((item) => item.id === draft.repo_id) ?? null
+	);
+	const remoteAgent = $derived(resolveBackupRemoteAgent(selectedSource, agents));
+	const grantCheck = $derived(
+		resolveGrantCheckState({
+			agentId: remoteAgent.agentId,
+			repoId: draft.repo_id,
+			status: remoteAgent.status,
+			grants: remoteAgent.agentId ? grantsByAgent[remoteAgent.agentId] : undefined,
+			loading: Boolean(remoteAgent.agentId) && grantsLoadingAgentId === remoteAgent.agentId,
+			error: Boolean(remoteAgent.agentId && grantsErrorByAgent[remoteAgent.agentId]),
+			agentsUnavailable: agentsLoadError && !remoteAgent.agent
+		})
 	);
 
 	const validation = $derived(
@@ -171,21 +208,86 @@
 		void load();
 	});
 
+	$effect(() => {
+		const agentId = remoteAgent.agentId;
+		const status = remoteAgent.status;
+		if (loading || gitopsOnly || !agentId || status === 'revoked') return;
+		if (agentsLoadError && !remoteAgent.agent) return;
+		if (Object.prototype.hasOwnProperty.call(grantsByAgent, agentId)) return;
+		if (grantsLoadingAgentId === agentId) return;
+		if (grantsErrorByAgent[agentId]) return;
+		void loadGrantsForAgent(agentId);
+	});
+
+	async function loadGrantsForAgent(agentId: string): Promise<void> {
+		const target = agentId.trim();
+		if (!target) return;
+		const { token } = grantsGuard.next();
+		grantsLoadingAgentId = target;
+		if (grantsErrorByAgent[target]) {
+			const { [target]: _cleared, ...rest } = grantsErrorByAgent;
+			grantsErrorByAgent = rest;
+		}
+		try {
+			const list = await agentsApi.listGrants(target);
+			if (!grantsGuard.isLatest(token)) return;
+			grantsByAgent = { ...grantsByAgent, [target]: list };
+		} catch {
+			if (!grantsGuard.isLatest(token)) return;
+			grantsErrorByAgent = { ...grantsErrorByAgent, [target]: true };
+		} finally {
+			if (grantsGuard.isLatest(token) && grantsLoadingAgentId === target) {
+				grantsLoadingAgentId = null;
+			}
+		}
+	}
+
+	async function retryLoadAgents(): Promise<void> {
+		if (agentsRetrying) return;
+		agentsRetrying = true;
+		try {
+			agents = await agentsApi.listAgents();
+			agentsLoadError = false;
+			if (remoteAgent.agentId && remoteAgent.status !== 'revoked') {
+				await loadGrantsForAgent(remoteAgent.agentId);
+			}
+		} catch {
+			agentsLoadError = true;
+		} finally {
+			agentsRetrying = false;
+		}
+	}
+
 	async function load(): Promise<void> {
 		loading = true;
 		loadError = null;
 		notFound = false;
 		try {
 			const state = await api.getState();
+			runtimeState.syncFromState(state);
+			gitopsOnly = Boolean(state.gitops_only);
+			if (gitopsOnly) {
+				return;
+			}
 			sources = state.sources;
 			repositories = state.repositories;
 			backups = state.backups;
 			defaultTimezone = state.default_timezone;
 
+			const agentsPromise = agentsApi
+				.listAgents()
+				.then((list) => ({ list, failed: false }))
+				.catch(() => ({ list: [] as Agent[], failed: true }));
+
 			if (mode === 'config') {
 				try {
-					const record = await api.getBackup(backupId);
+					const [record, agentsResult] = await Promise.all([
+						api.getBackup(backupId),
+						agentsPromise
+					]);
 					loadedBackup = record;
+					agents = agentsResult.list;
+					agentsLoadError = agentsResult.failed;
 					draft = draftFromBackup(record, state.default_timezone);
 					initial = cloneDraft(draft);
 				} catch {
@@ -194,13 +296,15 @@
 				}
 			} else {
 				let overlapPolicy = defaultOverlapFromSettings(null);
-				try {
-					overlapPolicy = defaultOverlapFromSettings(
-						await createSettingsApi().getSystemSettings()
-					);
-				} catch {
-					// Settings are best-effort here; fall back to skip so a new backup can still be created.
-				}
+				const [settingsResult, agentsResult] = await Promise.all([
+					createSettingsApi()
+						.getSystemSettings()
+						.catch(() => null),
+					agentsPromise
+				]);
+				overlapPolicy = defaultOverlapFromSettings(settingsResult);
+				agents = agentsResult.list;
+				agentsLoadError = agentsResult.failed;
 				draft = emptyDraft({
 					sourceId: state.sources[0]?.id ?? '',
 					repoId: state.repositories[0]?.id ?? '',
@@ -410,6 +514,54 @@
 		<Button href="/backups" variant="outline" class="rounded-full">
 			{i18n.t('backups.detail.backToList')}
 		</Button>
+	</div>
+{:else if gitopsOnly}
+	<div class="space-y-6">
+		<Breadcrumb.Root>
+			<Breadcrumb.List>
+				<Breadcrumb.Item>
+					<Breadcrumb.Link href="/backups" class="text-xs">
+						{i18n.t('backups.detail.breadcrumbBack')}
+					</Breadcrumb.Link>
+				</Breadcrumb.Item>
+				<Breadcrumb.Separator />
+				{#if mode === 'new'}
+					<Breadcrumb.Item>
+						<Breadcrumb.Page class="text-xs font-medium text-foreground">
+							{i18n.t('backups.config.breadcrumbNew')}
+						</Breadcrumb.Page>
+					</Breadcrumb.Item>
+				{:else}
+					<Breadcrumb.Item>
+						<Breadcrumb.Link
+							href={`/backups/${encodeURIComponent(backupId)}`}
+							class="text-xs"
+						>
+							{backupId}
+						</Breadcrumb.Link>
+					</Breadcrumb.Item>
+					<Breadcrumb.Separator />
+					<Breadcrumb.Item>
+						<Breadcrumb.Page class="text-xs font-medium text-foreground">
+							{i18n.t('backups.config.breadcrumbConfig')}
+						</Breadcrumb.Page>
+					</Breadcrumb.Item>
+				{/if}
+			</Breadcrumb.List>
+		</Breadcrumb.Root>
+
+		<div class="flex flex-wrap items-center gap-2.5">
+			<h1 class="text-2xl font-semibold tracking-tight">{pageTitle}</h1>
+			<GitOpsOnlyBadge />
+		</div>
+
+		<GitOpsOnlyBanner
+			variant="page"
+			backHref={mode === 'config' ? `/backups/${encodeURIComponent(backupId)}` : '/backups'}
+			backLabel={mode === 'config'
+				? i18n.t('gitopsOnly.backToDetail')
+				: i18n.t('gitopsOnly.backToList')}
+		/>
 	</div>
 {:else if loadError}
 	<Alert.Root
@@ -624,6 +776,171 @@
 								{/if}
 							</div>
 						</div>
+
+						{#if remoteAgent.agentId}
+							<div class="space-y-2.5" data-testid="backup-remote-host-section">
+								<div
+									data-testid="backup-execution-host-hint"
+									class={cn(
+										'flex flex-col gap-2 rounded-2xl border px-4 py-3 text-xs sm:flex-row sm:items-center sm:justify-between',
+										remoteAgent.status === 'revoked'
+											? 'border-rose-300 bg-rose-50/90 text-rose-900 dark:border-rose-900/60 dark:bg-rose-950/35 dark:text-rose-200'
+											: 'border-border bg-muted/50 text-foreground'
+									)}
+								>
+									<div class="flex min-w-0 items-center gap-2">
+										<ServerIcon class="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+										<span
+											class={cn(
+												'size-2 shrink-0 rounded-full',
+												remoteAgent.status === 'online'
+													? 'bg-emerald-500'
+													: remoteAgent.status === 'revoked'
+														? 'bg-rose-500'
+														: 'bg-amber-500'
+											)}
+											aria-hidden="true"
+										></span>
+										<span class="truncate font-medium">
+											{i18n.t('backups.config.remote.executedBy', {
+												name: remoteAgent.agentName
+											})}
+										</span>
+										<span
+											class="shrink-0 rounded-full border border-border bg-card px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
+										>
+											{i18n.t('backups.config.remote.executedByReadOnly')}
+										</span>
+									</div>
+									<div class="flex shrink-0 items-center gap-2 text-[11px]">
+										{#if grantCheck === 'authorized'}
+											<span class="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400">
+												<CheckCircle2Icon class="size-3.5" aria-hidden="true" />
+												{i18n.t('backups.config.remote.grantAuthorized')}
+											</span>
+										{:else if grantCheck === 'loading'}
+											<span class="text-muted-foreground">
+												{i18n.t('backups.config.remote.grantChecking')}
+											</span>
+										{/if}
+									</div>
+								</div>
+
+								{#if remoteAgent.status === 'revoked'}
+									<div
+										role="alert"
+										data-testid="backup-agent-revoked-warning"
+										class="flex items-start gap-2.5 rounded-2xl border border-l-[3px] border-rose-300 border-l-rose-500 bg-rose-50/90 px-4 py-3 text-xs text-rose-900 dark:border-rose-900/60 dark:border-l-rose-500 dark:bg-rose-950/35 dark:text-rose-200"
+									>
+										<TriangleAlertIcon
+											class="mt-0.5 size-4 shrink-0 text-rose-600 dark:text-rose-400"
+											aria-hidden="true"
+										/>
+										<div class="min-w-0 space-y-0.5">
+											<p class="font-semibold">
+												{i18n.t('backups.config.remote.revokedTitle', {
+													name: remoteAgent.agentName
+												})}
+											</p>
+											<p class="leading-relaxed opacity-90">
+												{i18n.t('backups.config.remote.revokedHint')}
+											</p>
+										</div>
+									</div>
+								{:else if remoteAgent.status === 'offline' || remoteAgent.status === 'waiting'}
+									<div
+										data-testid="backup-agent-offline-hint"
+										class="flex items-start gap-2.5 rounded-2xl border border-amber-200 bg-amber-50/70 px-4 py-2.5 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/25 dark:text-amber-200"
+									>
+										<AlertCircleIcon
+											class="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400"
+											aria-hidden="true"
+										/>
+										<p class="leading-relaxed">
+											{remoteAgent.status === 'waiting'
+												? i18n.t('backups.config.remote.waitingHint', {
+														name: remoteAgent.agentName
+													})
+												: i18n.t('backups.config.remote.offlineHint', {
+														name: remoteAgent.agentName
+													})}
+										</p>
+									</div>
+								{:else if agentsLoadError && !remoteAgent.agent}
+									<div
+										class="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-border bg-muted/40 px-4 py-2.5 text-xs text-muted-foreground"
+									>
+										<span>{i18n.t('backups.config.remote.agentsUnavailable')}</span>
+										<Button
+											type="button"
+											variant="outline"
+											size="xs"
+											class="rounded-full"
+											disabled={agentsRetrying}
+											onclick={() => void retryLoadAgents()}
+										>
+											<RotateCwIcon class="size-3" aria-hidden="true" />
+											{i18n.t('backups.config.remote.retry')}
+										</Button>
+									</div>
+								{/if}
+
+								{#if grantCheck === 'unauthorized'}
+									<div
+										role="alert"
+										data-testid="backup-agent-unauthorized-warning"
+										class="flex flex-col gap-3 rounded-2xl border border-l-[3px] border-amber-300 border-l-amber-500 bg-amber-50/90 px-4 py-3 text-xs text-amber-950 dark:border-amber-900/60 dark:border-l-amber-500 dark:bg-amber-950/35 dark:text-amber-100 sm:flex-row sm:items-center sm:justify-between"
+									>
+										<div class="flex items-start gap-2.5">
+											<ShieldAlertIcon
+												class="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400"
+												aria-hidden="true"
+											/>
+											<div class="min-w-0 space-y-0.5">
+												<p class="font-semibold">
+													{i18n.t('backups.config.remote.grantMissingTitle')}
+												</p>
+												<p class="leading-relaxed text-amber-900/85 dark:text-amber-200/85">
+													{i18n.t('backups.config.remote.grantMissingHint', {
+														agent: remoteAgent.agentName,
+														repo: selectedRepository?.name ?? draft.repo_id
+													})}
+												</p>
+											</div>
+										</div>
+										<Button
+											href={`/agents/${encodeURIComponent(remoteAgent.agentId)}`}
+											variant="outline"
+											size="sm"
+											class="shrink-0 self-start rounded-full border-amber-400/80 bg-white/80 text-amber-950 hover:bg-amber-100 dark:border-amber-700 dark:bg-amber-950/60 dark:text-amber-100 dark:hover:bg-amber-900/50 sm:self-auto"
+										>
+											{i18n.t('backups.config.remote.grantAction')}
+											<ExternalLinkIcon class="size-3" aria-hidden="true" />
+										</Button>
+									</div>
+								{:else if grantCheck === 'error'}
+									<div
+										class="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-amber-200 bg-amber-50/70 px-4 py-2.5 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/25 dark:text-amber-200"
+									>
+										<span>
+											{i18n.t('backups.config.remote.grantError', {
+												name: remoteAgent.agentName
+											})}
+										</span>
+										<Button
+											type="button"
+											variant="outline"
+											size="xs"
+											class="rounded-full"
+											onclick={() => void loadGrantsForAgent(remoteAgent.agentId)}
+										>
+											<RotateCwIcon class="size-3" aria-hidden="true" />
+											{i18n.t('backups.config.remote.retry')}
+										</Button>
+									</div>
+								{/if}
+							</div>
+						{/if}
 					</Card.Content>
 				</Card.Root>
 

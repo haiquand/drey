@@ -27,6 +27,9 @@
 	import { agentStatusKind, type Agent } from '$lib/agents/flow';
 	import { createLatestRequestGuard } from '$lib/async/latest-request';
 	import { i18n } from '$lib/i18n/index.svelte';
+	import { runtimeState } from '$lib/runtime-state.svelte';
+	import GitOpsOnlyBadge from '$lib/components/GitOpsOnlyBadge.svelte';
+	import GitOpsOnlyBanner from '$lib/components/GitOpsOnlyBanner.svelte';
 	import { copyTextToClipboard } from '$lib/components/clipboard';
 	import { createSourcesApi } from '$lib/sources/client';
 	import {
@@ -144,10 +147,11 @@
 	let leaveDialogOpen = $state(false);
 	let pendingUrl = $state<string | null>(null);
 
+	const gitopsOnly = $derived(runtimeState.gitopsOnly);
 	const gitops = $derived(mode === 'config' && source ? isGitManaged(source.managed_by) : false);
-	const editable = $derived(!gitops);
+	const editable = $derived(!gitops && !gitopsOnly);
 	const controlsDisabled = $derived(!editable || saving);
-	const dirty = $derived(isSourceDraftDirty(draft, initial));
+	const dirty = $derived(!gitopsOnly && isSourceDraftDirty(draft, initial));
 	const selectedAgentId = $derived((draft.agent_id ?? '').trim());
 	const selectedHostValue = $derived(agentIdToHostValue(selectedAgentId));
 	const hostOptions = $derived(selectableAgentsForSource(agents));
@@ -216,6 +220,9 @@
 		notFound = false;
 		const { token } = loadGuard.next();
 		try {
+			await runtimeState.ensureLoaded();
+			if (!loadGuard.isLatest(token)) return;
+			if (runtimeState.gitopsOnly) return;
 			let agentsFailed = false;
 			const [allSources, backups, agentList, stateDefaultDir] = await Promise.all([
 				api.listSources(),
@@ -841,6 +848,56 @@
 			<Alert.Description>{i18n.t('sources.detail.notFoundDescription')}</Alert.Description>
 		</Alert.Root>
 		<Button variant="outline" href="/sources">{i18n.t('sources.detail.backToList')}</Button>
+	</div>
+{:else if gitopsOnly}
+	<div class="space-y-6">
+		<Breadcrumb.Root>
+			<Breadcrumb.List>
+				<Breadcrumb.Item>
+					<Breadcrumb.Link href="/sources" class="text-xs">
+						{i18n.t('sources.detail.breadcrumb')}
+					</Breadcrumb.Link>
+				</Breadcrumb.Item>
+				<Breadcrumb.Separator />
+				{#if mode === 'new'}
+					<Breadcrumb.Item>
+						<Breadcrumb.Page class="text-xs font-medium">
+							{i18n.t('sources.new.breadcrumb')}
+						</Breadcrumb.Page>
+					</Breadcrumb.Item>
+				{:else}
+					<Breadcrumb.Item>
+						<Breadcrumb.Link
+							href={`/sources/${encodeURIComponent(sourceId)}`}
+							class="text-xs"
+						>
+							{sourceId}
+						</Breadcrumb.Link>
+					</Breadcrumb.Item>
+					<Breadcrumb.Separator />
+					<Breadcrumb.Item>
+						<Breadcrumb.Page class="text-xs font-medium">
+							{i18n.t('sources.detail.config')}
+						</Breadcrumb.Page>
+					</Breadcrumb.Item>
+				{/if}
+			</Breadcrumb.List>
+		</Breadcrumb.Root>
+
+		<div class="flex flex-wrap items-center gap-2.5">
+			<h1 class="text-2xl font-semibold tracking-tight">
+				{mode === 'new' ? i18n.t('sources.new.title') : i18n.t('sources.detail.config')}
+			</h1>
+			<GitOpsOnlyBadge />
+		</div>
+
+		<GitOpsOnlyBanner
+			variant="page"
+			backHref={mode === 'config' ? `/sources/${encodeURIComponent(sourceId)}` : '/sources'}
+			backLabel={mode === 'config'
+				? i18n.t('gitopsOnly.backToDetail')
+				: i18n.t('gitopsOnly.backToList')}
+		/>
 	</div>
 {:else if loadError}
 	<Alert.Root variant="destructive">

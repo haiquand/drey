@@ -239,6 +239,26 @@ export const en = {
 	'backups.config.select.repository': 'Select a repository',
 	'backups.config.noSources': 'No sources available.',
 	'backups.config.noRepositories': 'No repositories available.',
+	'backups.config.remote.executedBy': 'Executed by Agent {name}',
+	'backups.config.remote.executedByReadOnly': 'Inherited from Source',
+	'backups.config.remote.offlineHint':
+		'Agent "{name}" is currently offline. You can still save this backup; runs will fail preflight until it reconnects.',
+	'backups.config.remote.waitingHint':
+		'Agent "{name}" has not connected yet. You can still save this backup; runs will fail preflight until it comes online.',
+	'backups.config.remote.revokedTitle': 'Agent "{name}" has been revoked',
+	'backups.config.remote.revokedHint':
+		'You can still save or edit this backup, but runs will fail preflight until the Source is switched to an active host.',
+	'backups.config.remote.agentsUnavailable':
+		'Could not load Agent status or repository authorizations right now.',
+	'backups.config.remote.grantAuthorized': 'Authorized (append_only)',
+	'backups.config.remote.grantChecking': 'Checking repository authorization…',
+	'backups.config.remote.grantError':
+		'Could not verify repository authorization for Agent "{name}".',
+	'backups.config.remote.grantMissingTitle': 'Repository not authorized for this Agent',
+	'backups.config.remote.grantMissingHint':
+		'Agent "{agent}" does not have append_only access to repository "{repo}". You can still save now, but runs will fail until authorized.',
+	'backups.config.remote.grantAction': 'Authorize on Agent page',
+	'backups.config.remote.retry': 'Retry',
 	'backups.config.schedule.title': 'Schedule & Overlap',
 	'backups.config.schedule.enable': 'Enable schedule',
 	'backups.config.schedule.manualHint':
@@ -1755,6 +1775,24 @@ export const en = {
 	'agents.validation.nameInvalid':
 		'Agent name may only contain lowercase letters, digits, hyphens and underscores.',
 	'agents.validation.nameDuplicate': 'Agent name "{name}" is already in use.',
+	'agents.version.updateAvailable': 'Update available',
+	'agents.version.mismatchTooltip': 'Agent {agentVersion} · Server {serverVersion}',
+
+	'gitopsOnly.badge': 'GitOps Only',
+	'gitopsOnly.bannerTitle': 'Strict GitOps-only mode enabled (DREY_GITOPS_ONLY)',
+	'gitopsOnly.bannerDescription':
+		'Repositories, sources, and backups can only be managed through GitOps. Direct creation, editing, and deletion in the Web UI are disabled, while monitoring, manual runs, job approvals, snapshot restores, GitOps sync, Settings, and Agents remain available.',
+	'gitopsOnly.emptyHint': 'Manage this resource through GitOps.',
+	'gitopsOnly.lockedPageTitle': 'Read-only in GitOps-only mode',
+	'gitopsOnly.lockedPageDescription':
+		'Direct creation, editing, and deletion of declarative resources (repositories, sources, and backups) are disabled while DREY_GITOPS_ONLY is enabled.',
+	'gitopsOnly.goToGitops': 'Open GitOps Sync',
+	'gitopsOnly.backToList': 'Back to list',
+	'gitopsOnly.backToDetail': 'Back to detail',
+	'gitopsOnly.switchLockedTip':
+		'Locked in DREY_GITOPS_ONLY mode — manage schedules through GitOps.',
+	'gitopsOnly.overviewEmptyHint':
+		'Strict GitOps-only mode is enabled — create repositories, sources, and backups through GitOps.'
 } as const;
 
 export type MessageKey = keyof typeof en;

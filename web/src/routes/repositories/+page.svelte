@@ -13,6 +13,9 @@
 	import { i18n } from '$lib/i18n/index.svelte';
 	import { formatBytes, formatNumber } from '$lib/backups/v3/format';
 	import { preferences } from '$lib/preferences.svelte';
+	import { runtimeState } from '$lib/runtime-state.svelte';
+	import GitOpsOnlyBadge from '$lib/components/GitOpsOnlyBadge.svelte';
+	import GitOpsOnlyBanner from '$lib/components/GitOpsOnlyBanner.svelte';
 	import { createRepositoriesApi } from '$lib/repositories/client';
 	import {
 		describeError,
@@ -32,6 +35,7 @@
 	let repositories = $state<Repository[]>([]);
 	let statusFilter = $state<StatusFilter>('all');
 	let now = $state(Date.now());
+	const gitopsOnly = $derived(runtimeState.gitopsOnly);
 
 	const counts = $derived.by(() => {
 		const result = { all: repositories.length, healthy: 0, unreachable: 0, never_checked: 0 };
@@ -79,6 +83,7 @@
 	);
 
 	onMount(() => {
+		void runtimeState.ensureLoaded();
 		void load();
 		const timer = setInterval(() => {
 			now = Date.now();
@@ -135,18 +140,29 @@
 <div class="space-y-5">
 	<div class="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
 		<div>
-			<h1 class="text-2xl font-semibold tracking-tight">{i18n.t('repositories.list.title')}</h1>
+			<div class="flex flex-wrap items-center gap-2.5">
+				<h1 class="text-2xl font-semibold tracking-tight">{i18n.t('repositories.list.title')}</h1>
+				{#if gitopsOnly}
+					<GitOpsOnlyBadge />
+				{/if}
+			</div>
 			<p class="mt-1 max-w-2xl text-sm text-muted-foreground">
 				{i18n.t('repositories.list.subtitle')}
 			</p>
 		</div>
-		<div class="flex flex-wrap gap-2 self-start sm:self-auto">
-			<Button onclick={openNew}>
-				<PlusIcon class="size-3.5" aria-hidden="true" />
-				{i18n.t('repositories.list.newRepository')}
-			</Button>
-		</div>
+		{#if !gitopsOnly}
+			<div class="flex flex-wrap gap-2 self-start sm:self-auto">
+				<Button onclick={openNew}>
+					<PlusIcon class="size-3.5" aria-hidden="true" />
+					{i18n.t('repositories.list.newRepository')}
+				</Button>
+			</div>
+		{/if}
 	</div>
+
+	{#if gitopsOnly}
+		<GitOpsOnlyBanner />
+	{/if}
 
 	{#if error}
 		<Alert.Root variant="destructive">

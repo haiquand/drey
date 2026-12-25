@@ -31,6 +31,7 @@ import HistoryIcon from '@lucide/svelte/icons/history';
 	} from '$lib/backups/v3/format';
 	import { parseBackupLog, type ParsedBackupLogEntry } from '$lib/backups/v3/log';
 	import { preferences } from '$lib/preferences.svelte';
+	import { runtimeState } from '$lib/runtime-state.svelte';
 import { hasMissingPathWarning } from '$lib/runs/flow';
 	import { formatScheduleShort } from '$lib/backups/v3/cron';
 	import { retentionShortSummary } from '$lib/backups/v3/form';
@@ -41,6 +42,7 @@ import { hasMissingPathWarning } from '$lib/runs/flow';
 	} from '$lib/backups/v3/status';
 	import BackupStatusBadge from '$lib/components/backups/BackupStatusBadge.svelte';
 	import GitOpsBadge from '$lib/components/backups/GitOpsBadge.svelte';
+	import GitOpsOnlyBadge from '$lib/components/GitOpsOnlyBadge.svelte';
 	import DeleteBackupConfirm from '$lib/components/backups/DeleteBackupConfirm.svelte';
 	import { cn } from '$lib/utils';
 
@@ -51,6 +53,7 @@ import { hasMissingPathWarning } from '$lib/runs/flow';
 	let error = $state<string | null>(null);
 	let backup = $state<BackupRecord | null>(null);
 	let backupsPaused = $state(false);
+	let gitopsOnly = $state(false);
 	let now = $state(Date.now());
 	let runningAction = $state(false);
 	let deleteOpen = $state(false);
@@ -200,9 +203,12 @@ import { hasMissingPathWarning } from '$lib/runs/flow';
 		// an existing, valid backup into a not-found screen.
 		try {
 			const state = await api.getState();
+			runtimeState.syncFromState(state);
 			backupsPaused = Boolean(state.backups_paused);
+			gitopsOnly = Boolean(state.gitops_only);
 		} catch {
 			backupsPaused = false;
+			gitopsOnly = runtimeState.gitopsOnly;
 		} finally {
 			loading = false;
 		}
@@ -392,6 +398,9 @@ import { hasMissingPathWarning } from '$lib/runs/flow';
 					{#if gitops}
 						<GitOpsBadge label={i18n.t('backups.config.gitopsBadge')} />
 					{/if}
+					{#if gitopsOnly}
+						<GitOpsOnlyBadge />
+					{/if}
 					{#if latestRun?.parent_job_run}
 						{@const parentJobRun = latestRun.parent_job_run}
 						{#if parentJobRun.job_id}
@@ -437,15 +446,17 @@ import { hasMissingPathWarning } from '$lib/runs/flow';
 						{i18n.t('backups.detail.runNow')}
 					</Button>
 				{/if}
-				<Button
-					href={`/backups/${encodeURIComponent(backup.id)}/config`}
-					variant="outline"
-					class="rounded-full bg-card"
-				>
-					<SlidersHorizontalIcon class="size-3.5" aria-hidden="true" />
-					{i18n.t('backups.detail.config')}
-				</Button>
-				{#if !gitops}
+				{#if !gitopsOnly}
+					<Button
+						href={`/backups/${encodeURIComponent(backup.id)}/config`}
+						variant="outline"
+						class="rounded-full bg-card"
+					>
+						<SlidersHorizontalIcon class="size-3.5" aria-hidden="true" />
+						{i18n.t('backups.detail.config')}
+					</Button>
+				{/if}
+				{#if !gitops && !gitopsOnly}
 					<Button
 						variant="outline"
 						class="rounded-full border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-300"
