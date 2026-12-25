@@ -24,6 +24,7 @@
 	} from '$lib/backups/v3/model';
 	import { formatBytes } from '$lib/backups/v3/format';
 	import { preferences } from '$lib/preferences.svelte';
+	import { runtimeState } from '$lib/runtime-state.svelte';
 	import { formatScheduleShort } from '$lib/backups/v3/cron';
 	import { retentionShortSummary } from '$lib/backups/v3/form';
 	import {
@@ -34,6 +35,8 @@
 	} from '$lib/backups/v3/status';
 	import BackupStatusBadge from '$lib/components/backups/BackupStatusBadge.svelte';
 	import GitOpsBadge from '$lib/components/backups/GitOpsBadge.svelte';
+	import GitOpsOnlyBadge from '$lib/components/GitOpsOnlyBadge.svelte';
+	import GitOpsOnlyBanner from '$lib/components/GitOpsOnlyBanner.svelte';
 	import PauseAllConfirm from '$lib/components/backups/PauseAllConfirm.svelte';
 	import { cn } from '$lib/utils';
 
@@ -43,6 +46,7 @@
 	let error = $state<string | null>(null);
 	let backups = $state<BackupRecord[]>([]);
 	let backupsPaused = $state(false);
+	let gitopsOnly = $state(false);
 	function initialFilter(): FilterId {
 		const raw = page.url.searchParams.get('status');
 		if (
@@ -128,7 +132,9 @@
 	async function refresh(): Promise<void> {
 		try {
 			const state = await api.getState();
+			runtimeState.syncFromState(state);
 			backupsPaused = state.backups_paused;
+			gitopsOnly = Boolean(state.gitops_only);
 			backups = state.backups;
 			error = null;
 		} catch {
@@ -187,7 +193,7 @@
 	}
 
 	async function toggleEnabled(backup: BackupRecord, enabled: boolean): Promise<void> {
-		if (isGitOpsManaged(backup.managed_by)) return;
+		if (gitopsOnly || isGitOpsManaged(backup.managed_by)) return;
 		mutatingId = backup.id;
 		try {
 			await api.setBackupEnabled(backup.id, enabled);
@@ -277,7 +283,12 @@
 <div class="space-y-5">
 	<div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
 		<div>
-			<h1 class="text-2xl font-semibold tracking-tight">{i18n.t('backups.list.title')}</h1>
+			<div class="flex flex-wrap items-center gap-2.5">
+				<h1 class="text-2xl font-semibold tracking-tight">{i18n.t('backups.list.title')}</h1>
+				{#if gitopsOnly}
+					<GitOpsOnlyBadge />
+				{/if}
+			</div>
 			<p class="mt-1 text-sm text-muted-foreground">{i18n.t('backups.list.subtitle')}</p>
 		</div>
 		<div class="flex flex-wrap items-center gap-2">
@@ -298,12 +309,18 @@
 					{i18n.t('backups.list.pauseAll')}
 				{/if}
 			</Button>
-			<Button href="/backups/new" class="rounded-full">
-				<PlusIcon class="size-3.5" aria-hidden="true" />
-				{i18n.t('backups.list.newBackup')}
-			</Button>
+			{#if !gitopsOnly}
+				<Button href="/backups/new" class="rounded-full">
+					<PlusIcon class="size-3.5" aria-hidden="true" />
+					{i18n.t('backups.list.newBackup')}
+				</Button>
+			{/if}
 		</div>
 	</div>
+
+	{#if gitopsOnly}
+		<GitOpsOnlyBanner />
+	{/if}
 
 	{#if error}
 		<Alert.Root
@@ -373,12 +390,16 @@
 		<div class="rounded-2xl border border-border bg-card p-10 text-center">
 			<p class="text-sm font-medium">{i18n.t('backups.list.emptyTitle')}</p>
 			<p class="mt-1 text-sm text-muted-foreground">
-				{i18n.t('backups.list.emptyDescription')}
+				{gitopsOnly
+					? i18n.t('gitopsOnly.emptyHint')
+					: i18n.t('backups.list.emptyDescription')}
 			</p>
-			<Button href="/backups/new" size="sm" class="mt-4 rounded-full">
-				<PlusIcon class="size-3.5" aria-hidden="true" />
-				{i18n.t('backups.list.newBackup')}
-			</Button>
+			{#if !gitopsOnly}
+				<Button href="/backups/new" size="sm" class="mt-4 rounded-full">
+					<PlusIcon class="size-3.5" aria-hidden="true" />
+					{i18n.t('backups.list.newBackup')}
+				</Button>
+			{/if}
 		</div>
 	{:else}
 		<div class="overflow-hidden rounded-2xl border border-border bg-card shadow-xs">
@@ -525,14 +546,17 @@
 							</Table.Cell>
 
 							<Table.Cell class="px-3 py-4 text-center" onclick={(event) => event.stopPropagation()}>
-								{#if gitops}
+								{#if gitops || gitopsOnly}
+									{@const lockedTip = gitopsOnly
+										? i18n.t('gitopsOnly.switchLockedTip')
+										: i18n.t('backups.list.gitopsLockedTip')}
 									<Tooltip.Root>
 										<Tooltip.Trigger>
 											{#snippet child({ props })}
 												<span
 													{...props}
 													class="inline-flex items-center gap-1.5"
-													title={i18n.t('backups.list.gitopsLockedTip')}
+													title={lockedTip}
 												>
 													<Switch
 														checked={backup.schedule?.enabled ?? false}
@@ -543,7 +567,7 @@
 												</span>
 											{/snippet}
 										</Tooltip.Trigger>
-										<Tooltip.Content>{i18n.t('backups.list.gitopsLockedTip')}</Tooltip.Content>
+										<Tooltip.Content>{lockedTip}</Tooltip.Content>
 									</Tooltip.Root>
 								{:else}
 									<Switch

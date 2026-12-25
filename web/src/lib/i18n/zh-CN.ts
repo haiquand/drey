@@ -238,6 +238,24 @@ export const zhCN: Record<MessageKey, string> = {
 	'backups.config.select.repository': '选择仓库',
 	'backups.config.noSources': '暂无可用来源。',
 	'backups.config.noRepositories': '暂无可用仓库。',
+	'backups.config.remote.executedBy': '由 Agent {name} 执行',
+	'backups.config.remote.executedByReadOnly': '继承自 Source',
+	'backups.config.remote.offlineHint':
+		'Agent「{name}」当前离线。仍可保存此备份；重新上线前运行时预检会失败。',
+	'backups.config.remote.waitingHint':
+		'Agent「{name}」尚未首次连接。仍可保存此备份；上线前运行时预检会失败。',
+	'backups.config.remote.revokedTitle': 'Agent「{name}」已吊销',
+	'backups.config.remote.revokedHint':
+		'仍可保存或编辑此备份，但在 Source 切换到可用节点前运行时预检会失败。',
+	'backups.config.remote.agentsUnavailable': '暂时无法加载 Agent 状态或仓库授权信息。',
+	'backups.config.remote.grantAuthorized': '仓库已授权（append_only）',
+	'backups.config.remote.grantChecking': '正在检查仓库授权…',
+	'backups.config.remote.grantError': '暂时无法校验 Agent「{name}」对该仓库的授权状态。',
+	'backups.config.remote.grantMissingTitle': '目标仓库尚未授权给该 Agent',
+	'backups.config.remote.grantMissingHint':
+		'Agent「{agent}」尚未获得仓库「{repo}」的 append_only 授权。仍可先保存，但在完成授权前备份运行会失败。',
+	'backups.config.remote.grantAction': '前往 Agent 页面授权',
+	'backups.config.remote.retry': '重试',
 	'backups.config.schedule.title': '调度与防重叠',
 	'backups.config.schedule.enable': '启用定时计划',
 	'backups.config.schedule.manualHint': '已关闭定时计划：此任务仅支持手动运行，YAML 中将省略 on: 配置块。',
@@ -1739,4 +1757,20 @@ export const zhCN: Record<MessageKey, string> = {
 	'agents.validation.nameRequired': '请填写 Agent 名称。',
 	'agents.validation.nameInvalid': 'Agent 名称仅允许小写字母、数字、连字符与下划线。',
 	'agents.validation.nameDuplicate': 'Agent 名称「{name}」已被使用。',
+	'agents.version.updateAvailable': '可更新',
+	'agents.version.mismatchTooltip': 'Agent {agentVersion} · Server {serverVersion}',
+
+	'gitopsOnly.badge': '仅限 GitOps',
+	'gitopsOnly.bannerTitle': '已启用严格 GitOps 模式（DREY_GITOPS_ONLY）',
+	'gitopsOnly.bannerDescription':
+		'仓库、源与备份仅允许通过 GitOps 声明式管理，网页端新建、编辑与删除已锁定；观测、手动运行、作业审批、快照浏览/还原、GitOps 同步、设置与 Agents 仍正常可用。',
+	'gitopsOnly.emptyHint': '请通过 GitOps 管理此资源。',
+	'gitopsOnly.lockedPageTitle': '严格 GitOps 模式下只读',
+	'gitopsOnly.lockedPageDescription':
+		'当前已启用 DREY_GITOPS_ONLY 严格模式，不允许通过网页端直接新建、编辑或删除仓库、源与备份。',
+	'gitopsOnly.goToGitops': '前往 GitOps 同步',
+	'gitopsOnly.backToList': '返回列表',
+	'gitopsOnly.backToDetail': '返回详情',
+	'gitopsOnly.switchLockedTip': 'DREY_GITOPS_ONLY 模式下已锁定，请通过 GitOps 修改调度。',
+	'gitopsOnly.overviewEmptyHint': '当前为严格 GitOps 模式，请通过 GitOps 同步创建仓库、源与备份。'
 };

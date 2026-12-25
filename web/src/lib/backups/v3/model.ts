@@ -109,6 +109,7 @@ export interface BackupRecord {
 export interface SourceOption {
 	id: string;
 	name: string;
+	agent_id?: string;
 }
 
 export interface RepositoryOption {
@@ -118,6 +119,7 @@ export interface RepositoryOption {
 
 export interface BackupStateResponse {
 	backups_paused: boolean;
+	gitops_only?: boolean;
 	default_timezone: string;
 	version: {
 		component: string;

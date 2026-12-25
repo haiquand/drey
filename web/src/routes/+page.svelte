@@ -18,6 +18,7 @@
 	import GitOpsBadge from '$lib/components/backups/GitOpsBadge.svelte';
 	import { i18n } from '$lib/i18n/index.svelte';
 	import { preferences } from '$lib/preferences.svelte';
+	import { runtimeState } from '$lib/runtime-state.svelte';
 	import { formatBytes, formatNumber } from '$lib/backups/v3/format';
 	import { createOverviewApi } from '$lib/overview/client';
 	import OverviewActivityRow from '$lib/overview/OverviewActivityRow.svelte';
@@ -37,7 +38,12 @@
 
 	const data = $derived(overview.stats.state);
 	const stats = $derived(overview.stats);
+	const gitopsOnly = $derived(Boolean(data?.gitops_only));
 	const empty = $derived(data !== null && (data.backups?.length ?? 0) === 0);
+
+	$effect(() => {
+		if (data) runtimeState.syncFromState(data);
+	});
 	const failedBackupNames = $derived(stats.failedBackupNames);
 	const failedBackupCount = $derived(stats.backupHealth.failed);
 	const showFailureBanner = $derived(failedBackupCount > 0);
@@ -440,17 +446,25 @@
 				</span>
 				<p class="text-sm font-medium">{i18n.t('overview.empty.title')}</p>
 				<p class="max-w-[520px] text-xs leading-relaxed text-muted-foreground">
-					{i18n.t('overview.empty.description')}
+					{gitopsOnly
+						? i18n.t('gitopsOnly.overviewEmptyHint')
+						: i18n.t('overview.empty.description')}
 				</p>
 				<div class="mt-2 flex flex-wrap items-center justify-center gap-2">
-					<Button href="/backups/new" size="sm" class="rounded-full">
-						<PlusIcon class="size-3.5" aria-hidden="true" />
-						{i18n.t('overview.empty.newBackup')}
-					</Button>
-					<Button href="/repositories/new" size="sm" variant="outline" class="rounded-full">
-						<DatabaseIcon class="size-3.5" aria-hidden="true" />
-						{i18n.t('overview.empty.addRepo')}
-					</Button>
+					{#if gitopsOnly}
+						<Button href="/gitops" size="sm" class="rounded-full">
+							{i18n.t('gitopsOnly.goToGitops')}
+						</Button>
+					{:else}
+						<Button href="/backups/new" size="sm" class="rounded-full">
+							<PlusIcon class="size-3.5" aria-hidden="true" />
+							{i18n.t('overview.empty.newBackup')}
+						</Button>
+						<Button href="/repositories/new" size="sm" variant="outline" class="rounded-full">
+							<DatabaseIcon class="size-3.5" aria-hidden="true" />
+							{i18n.t('overview.empty.addRepo')}
+						</Button>
+					{/if}
 				</div>
 			</div>
 		{:else}

@@ -23,6 +23,8 @@
 	import { i18n } from '$lib/i18n/index.svelte';
 	import { formatBytes, formatNumber } from '$lib/backups/v3/format';
 	import { preferences } from '$lib/preferences.svelte';
+	import { runtimeState } from '$lib/runtime-state.svelte';
+	import GitOpsOnlyBadge from '$lib/components/GitOpsOnlyBadge.svelte';
 	import { copyTextToClipboard } from '$lib/components/clipboard';
 	import { createRepositoriesApi } from '$lib/repositories/client';
 	import {
@@ -55,6 +57,7 @@
 
 
 	const gitops = $derived(repository ? isGitManaged(repository.managed_by) : false);
+	const gitopsOnly = $derived(runtimeState.gitopsOnly);
 	const unreachable = $derived(repository?.last_status === 'unreachable');
 	const isLocal = $derived(repository?.type === 'local');
 
@@ -68,6 +71,7 @@
 	});
 
 	onMount(() => {
+		void runtimeState.ensureLoaded();
 		if (!loadedKey) {
 			loadedKey = repositoryId;
 			void load();
@@ -295,6 +299,9 @@
 						{i18n.t('repositories.badge.yaml')}
 					</Badge>
 				{/if}
+				{#if gitopsOnly}
+					<GitOpsOnlyBadge />
+				{/if}
 			</div>
 
 			<!-- Header Layout A -->
@@ -333,10 +340,12 @@
 						: i18n.t('repositories.detail.unlock')}
 				</Button>
 
-				<Button variant="outline" size="sm" href={`/repositories/${encodeURIComponent(repository.id)}/config`}>
-					<SlidersHorizontalIcon class="size-3.5" aria-hidden="true" />
-					{i18n.t('repositories.detail.config')}
-				</Button>
+				{#if !gitopsOnly}
+					<Button variant="outline" size="sm" href={`/repositories/${encodeURIComponent(repository.id)}/config`}>
+						<SlidersHorizontalIcon class="size-3.5" aria-hidden="true" />
+						{i18n.t('repositories.detail.config')}
+					</Button>
+				{/if}
 
 			</div>
 		</div>

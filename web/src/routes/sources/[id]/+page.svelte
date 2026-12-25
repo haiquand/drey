@@ -17,10 +17,12 @@
 	import * as Tooltip from '$lib/components/ui/tooltip';
 	import { Skeleton } from '$lib/components/ui/skeleton';
 	import ManagedByBadge from '$lib/components/ManagedByBadge.svelte';
+	import GitOpsOnlyBadge from '$lib/components/GitOpsOnlyBadge.svelte';
 	import { copyTextToClipboard } from '$lib/components/clipboard';
 	import { createAgentsApi } from '$lib/agents/client';
 	import type { Agent } from '$lib/agents/flow';
 	import { i18n } from '$lib/i18n/index.svelte';
+	import { runtimeState } from '$lib/runtime-state.svelte';
 	import { createSourcesApi } from '$lib/sources/client';
 	import {
 		agentHostAvailability,
@@ -65,6 +67,7 @@
 	let deleteError = $state<string | null>(null);
 
 	const gitops = $derived(source ? isGitManaged(source.managed_by) : false);
+	const gitopsOnly = $derived(runtimeState.gitopsOnly);
 	const boundAgentId = $derived((source?.agent_id ?? '').trim());
 	const boundAgentName = $derived(resolveAgentName(boundAgentId, agents));
 	const boundHostAvailability = $derived(agentHostAvailability(boundAgentId, agents));
@@ -95,6 +98,7 @@
 	});
 
 	onMount(() => {
+		void runtimeState.ensureLoaded();
 		// Load on initial mount as well (the effect above handles route param changes).
 		if (!loadedKey) {
 			loadedKey = sourceId;
@@ -321,6 +325,9 @@
 							{i18n.t('sources.badge.yaml')}
 						</Badge>
 					{/if}
+					{#if gitopsOnly}
+						<GitOpsOnlyBadge />
+					{/if}
 					{#if boundAgentId}
 						<Badge variant="outline" class="gap-1.5 font-mono text-[11px]">
 							<span
@@ -363,11 +370,13 @@
 					<CopyIcon class="size-3.5" aria-hidden="true" />
 					{i18n.t('sources.detail.copyYaml')}
 				</Button>
-				<Button variant="outline" size="sm" href={`/sources/${encodeURIComponent(source.id)}/config`}>
-					<SlidersHorizontalIcon class="size-3.5" aria-hidden="true" />
-					{i18n.t('sources.detail.config')}
-				</Button>
-				{#if !gitops}
+				{#if !gitopsOnly}
+					<Button variant="outline" size="sm" href={`/sources/${encodeURIComponent(source.id)}/config`}>
+						<SlidersHorizontalIcon class="size-3.5" aria-hidden="true" />
+						{i18n.t('sources.detail.config')}
+					</Button>
+				{/if}
+				{#if !gitops && !gitopsOnly}
 					<Tooltip.Root>
 						<Tooltip.Trigger>
 							{#snippet child({ props })}

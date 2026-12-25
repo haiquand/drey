@@ -3,6 +3,7 @@
 	import { auth } from '$lib/auth.svelte';
 	import { theme } from '$lib/theme.svelte';
 	import { preferences } from '$lib/preferences.svelte';
+	import { runtimeState } from '$lib/runtime-state.svelte';
 	import { createSettingsApi } from '$lib/settings/client';
 	import { i18n } from '$lib/i18n/index.svelte';
 	import AppShell from '$lib/components/AppShell.svelte';
@@ -30,8 +31,10 @@
 			if (auth.authenticated) {
 				authenticatedSession = true;
 				await preferences.activate(settingsApi);
+				await runtimeState.load();
 			} else {
 				preferences.resetUnauthenticated();
+				runtimeState.reset();
 			}
 		} finally {
 			booting = false;
@@ -44,10 +47,12 @@
 			if (!authenticatedSession) {
 				authenticatedSession = true;
 				void preferences.activate(settingsApi);
+				void runtimeState.load();
 			}
 		} else if (authenticatedSession) {
 			authenticatedSession = false;
 			preferences.resetForSignedOut();
+			runtimeState.reset();
 		}
 		if (isAuthRoute) {
 			if (auth.authenticated) {

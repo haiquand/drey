@@ -141,6 +141,7 @@ export const test = base.extend<
 		serverWave2B: DreyServer;
 		serverV011: DreyServer;
 		serverDefaultSourceDir: DreyServer;
+		serverGitOpsOnly: DreyServer;
 	}
 >({
 	server: [
@@ -330,6 +331,17 @@ export const test = base.extend<
 					DREY_DEFAULT_SOURCE_DIR: defaultDir
 				};
 			});
+			try {
+				await use(server);
+			} finally {
+				await cleanup();
+			}
+		},
+		{ scope: 'worker' }
+	],
+	serverGitOpsOnly: [
+		async ({}, use) => {
+			const { server, cleanup } = await launchServer({ DREY_GITOPS_ONLY: 'true' });
 			try {
 				await use(server);
 			} finally {

@@ -12,6 +12,7 @@
 	import * as Tooltip from '$lib/components/ui/tooltip';
 	import { i18n } from '$lib/i18n/index.svelte';
 	import { preferences } from '$lib/preferences.svelte';
+	import { runtimeState } from '$lib/runtime-state.svelte';
 	import { createAgentsApi } from '$lib/agents/client';
 	import {
 		agentDeleteBlockInfo,
@@ -22,6 +23,7 @@
 		deleteAgent,
 		hasAgentHostInfo,
 		isAgentDeleteBlocked,
+		isAgentUpdateAvailable,
 		loadAgents,
 		type Agent,
 		type AgentsState,
@@ -45,6 +47,7 @@
 	let now = $state(Date.now());
 
 	onMount(() => {
+		void runtimeState.ensureLoaded();
 		void loadAgents(agentsState, api);
 		const timer = setInterval(() => {
 			now = Date.now();
@@ -235,11 +238,27 @@
 									</div>
 								</Table.Cell>
 								<Table.Cell class="px-4 py-4">
+									{@const updateAvailable = isAgentUpdateAvailable(
+										agent.version,
+										runtimeState.serverVersion
+									)}
 									<div class={cn(revoked && 'opacity-60')}>
 										{#if hasAgentHostInfo(agent)}
 											<div class="text-sm">{agent.hostname || '—'}</div>
-											<div class="mt-1 font-mono text-[11px] text-muted-foreground">
-												{nodeSecondary(agent) || i18n.t('agents.node.notReported')}
+											<div class="mt-1 flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-muted-foreground">
+												<span>{nodeSecondary(agent) || i18n.t('agents.node.notReported')}</span>
+												{#if updateAvailable}
+													<span
+														data-testid="agent-update-pill"
+														title={i18n.t('agents.version.mismatchTooltip', {
+															agentVersion: agent.version.trim(),
+															serverVersion: runtimeState.serverVersion
+														})}
+														class="inline-flex items-center whitespace-nowrap rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 font-sans text-[10px] font-medium text-amber-700 dark:border-amber-800/60 dark:bg-amber-950/50 dark:text-amber-300"
+													>
+														{i18n.t('agents.version.updateAvailable')}
+													</span>
+												{/if}
 											</div>
 										{:else}
 											<div class="text-sm text-muted-foreground">
