@@ -89,9 +89,15 @@ func newRemoteJobLogEnv(t *testing.T) *remoteJobLogEnv {
 	}); err != nil {
 		t.Fatalf("UpsertGrant() error = %v", err)
 	}
+	source, err := st.CreateSource(ctx, store.CreateSourceParams{
+		Name: "remote-job-log-source", Paths: []string{"/remote/data"},
+	})
+	if err != nil {
+		t.Fatalf("CreateSource() error = %v", err)
+	}
 	backup, err := st.CreateBackup(ctx, store.CreateBackupParams{
 		Name: "remote-job-log-backup", RepoID: repo.ID, AgentID: agent.ID,
-		Sources: []string{"/remote/data"},
+		SourceID: source.ID, Sources: source.Paths,
 	})
 	if err != nil {
 		t.Fatalf("CreateBackup() error = %v", err)
@@ -421,6 +427,9 @@ func TestRemoteJobStepFailsWhenRunLogPersistenceFails(t *testing.T) {
 	}
 	if run.Status != store.RunStatusRunning || run.FinishedAt != nil || run.SnapshotID != "" {
 		t.Fatalf("stored run after failed persistence = %+v, want running", run)
+	}
+	if run.SourceName != "remote-job-log-source" {
+		t.Fatalf("remote job step run SourceName = %q, want %q", run.SourceName, "remote-job-log-source")
 	}
 	if _, err := env.st.GetRunLog(env.ctx, dispatch.RunID); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("GetRunLog() error = %v, want ErrNotFound", err)

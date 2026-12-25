@@ -600,6 +600,37 @@ func TestM63CrossRepoSnapshotsAndOfflineIsolationSmoke(t *testing.T) {
 		t.Fatalf("backup_id=%s snapshots = %+v", backupA.ID, byBackupBody)
 	}
 
+	// #15: renaming sourceA or switching backupA to a different source must not
+	// rewrite the historical snapshot's pinned source_name.
+	altSourceDir := filepath.Join(t.TempDir(), "source-alt")
+	writeFile(t, filepath.Join(altSourceDir, "alt.txt"), "alt source payload\n")
+	altSource := m63CreateSource(t, server, "m63-agg-source-alt", []string{altSourceDir})
+	renameSourceRes := server.api(t, http.MethodPut, "/api/v1/sources/"+url.PathEscape(sourceA.ID), map[string]any{
+		"name":  "m63-agg-source-a-renamed",
+		"paths": []string{sourceDirA},
+	})
+	requireStatus(t, renameSourceRes, http.StatusOK)
+	switchBackupRes := server.api(t, http.MethodPatch, "/api/v1/backups/"+url.PathEscape(backupA.ID), map[string]any{
+		"source_id": altSource.ID,
+	})
+	requireStatus(t, switchBackupRes, http.StatusOK)
+
+	pinnedRes := server.api(t, http.MethodGet, "/api/v1/snapshots?backup_id="+url.QueryEscape(backupA.ID), nil)
+	requireStatus(t, pinnedRes, http.StatusOK)
+	var pinnedBody m63AllSnapshotsResponse
+	pinnedRes.decode(t, &pinnedBody)
+	if pinnedBody.Total != 1 || len(pinnedBody.Items) != 1 || pinnedBody.Items[0].SourceName != sourceA.Name {
+		t.Fatalf("historical snapshot source_name mutated after rename/rebind: %+v, want %q", pinnedBody, sourceA.Name)
+	}
+	// Restore original source name/binding so downstream assertions see clean state.
+	requireStatus(t, server.api(t, http.MethodPut, "/api/v1/sources/"+url.PathEscape(sourceA.ID), map[string]any{
+		"name":  sourceA.Name,
+		"paths": []string{sourceDirA},
+	}), http.StatusOK)
+	requireStatus(t, server.api(t, http.MethodPatch, "/api/v1/backups/"+url.PathEscape(backupA.ID), map[string]any{
+		"source_id": sourceA.ID,
+	}), http.StatusOK)
+
 	// Pagination keeps a stable total and never duplicates an item.
 	page1Res := server.api(t, http.MethodGet, "/api/v1/snapshots?page=1&limit=1", nil)
 	requireStatus(t, page1Res, http.StatusOK)

@@ -292,6 +292,52 @@ func TestCleanupRunLogsCapsCompletedNoSnapshotRunsWithoutBackup(t *testing.T) {
 	}
 }
 
+func TestCleanupRunLogsCoversUnlockAsMaintenance(t *testing.T) {
+	t.Parallel()
+	if !isMaintenanceRunOperation("unlock") {
+		t.Fatal("expected unlock to be classified as maintenance run operation")
+	}
+	base := time.Date(2026, 10, 4, 10, 0, 0, 0, time.UTC)
+	s := openTestStore(t, WithClock(func() time.Time { return base.Add(2 * time.Hour) }))
+	ctx := context.Background()
+	repo := createTestRepo(t, s, "unlock-cleanup-repo")
+
+	runs := make([]*Run, 0, 52)
+	for i := range 52 {
+		run, err := s.CreateRun(ctx, CreateRunParams{
+			RepoID: repo.ID, Operation: "unlock", StartedAt: base.Add(time.Duration(i) * time.Minute),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.FinishRun(ctx, run.ID, FinishRunParams{Status: RunStatusCompleted}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.PutRunLog(ctx, run.ID, "unlock log"); err != nil {
+			t.Fatal(err)
+		}
+		runs = append(runs, run)
+	}
+	ageAllRunLogs(t, s)
+
+	deleted, err := s.CleanupRunLogsForRepo(ctx, repo.ID, nil, DefaultNoSnapshotRunLogRetention)
+	if err != nil {
+		t.Fatalf("CleanupRunLogsForRepo() error = %v", err)
+	}
+	if deleted != 2 {
+		t.Fatalf("deleted = %d, want 2 (oldest 2 of 52 unlock maintenance logs)", deleted)
+	}
+	for i, run := range runs {
+		_, err := s.GetRunLog(ctx, run.ID)
+		if i < 2 && !errors.Is(err, ErrNotFound) {
+			t.Fatalf("old unlock log %d still present: %v", i, err)
+		}
+		if i >= 2 && err != nil {
+			t.Fatalf("recent unlock log %d removed: %v", i, err)
+		}
+	}
+}
+
 func TestCleanupRunLogsForRepo(t *testing.T) {
 	t.Parallel()
 	base := time.Date(2026, 10, 1, 10, 0, 0, 0, time.UTC)

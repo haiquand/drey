@@ -226,6 +226,7 @@ func (s *Server) listAllSnapshots(ctx context.Context, in *allSnapshotsInput) (*
 			if run, ok := runsBySnapshot[snapshotRunKey{repoID: repository.ID, snapshotID: snapshot.ID}]; ok {
 				item.Origin = "drey"
 				item.RunID = run.ID
+				item.SourceName = strings.TrimSpace(run.SourceName)
 				if run.BackupID != nil {
 					backupID := strings.TrimSpace(*run.BackupID)
 					if backupID != "" {
@@ -233,8 +234,10 @@ func (s *Server) listAllSnapshots(ctx context.Context, in *allSnapshotsInput) (*
 						if backup, ok := backupsByID[backupID]; ok {
 							item.BackupName = backup.Name
 							item.RetentionSummary = retentionSummary(backup.Retention)
-							if source, ok := sourcesByID[backup.SourceID]; ok {
-								item.SourceName = source.Name
+							if item.SourceName == "" {
+								if source, ok := sourcesByID[backup.SourceID]; ok {
+									item.SourceName = source.Name
+								}
 							}
 						}
 					}

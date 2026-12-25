@@ -3,10 +3,12 @@
 package smoke
 
 import (
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 )
 
 type m65AgentDetail struct {
@@ -167,6 +169,151 @@ func TestM65Wave1ASmoke(t *testing.T) {
 	if !foundCheck {
 		t.Fatalf("activity runs missing check row with has_log: %+v", activity.Items)
 	}
+
+	// #5: unlock persists an operation=unlock run, its log, and appears under
+	// activity maintenance.
+	unlockRes := server.api(t, http.MethodPost, "/api/v1/repos/"+url.PathEscape(repo.ID)+"/unlock", map[string]any{})
+	requireStatus(t, unlockRes, http.StatusOK)
+	var unlockBody struct {
+		Status   string `json:"status"`
+		ExitCode int    `json:"exit_code"`
+		Output   string `json:"output"`
+	}
+	unlockRes.decode(t, &unlockBody)
+	if unlockBody.Status != "completed" || unlockBody.ExitCode != 0 {
+		t.Fatalf("unlock response = %+v", unlockBody)
+	}
+	repoRunsRes := server.api(t, http.MethodGet, "/api/v1/runs?repo_id="+url.PathEscape(repo.ID), nil)
+	requireStatus(t, repoRunsRes, http.StatusOK)
+	var repoRunsList struct {
+		Runs []run `json:"runs"`
+	}
+	repoRunsRes.decode(t, &repoRunsList)
+	var unlockRunID string
+	for _, r := range repoRunsList.Runs {
+		if r.Operation == "unlock" {
+			unlockRunID = r.ID
+			break
+		}
+	}
+	if unlockRunID == "" {
+		t.Fatalf("repo runs missing unlock row: %+v", repoRunsList.Runs)
+	}
+	unlockLogRes := server.api(t, http.MethodGet, "/api/v1/runs/"+url.PathEscape(unlockRunID)+"/log", nil)
+	requireStatus(t, unlockLogRes, http.StatusOK)
+	var unlockLog struct {
+		RunID     string `json:"run_id"`
+		Content   string `json:"content"`
+		Available bool   `json:"available"`
+	}
+	unlockLogRes.decode(t, &unlockLog)
+	if !unlockLog.Available || unlockLog.RunID != unlockRunID || strings.TrimSpace(unlockLog.Content) == "" {
+		t.Fatalf("unlock run log = %+v", unlockLog)
+	}
+	unlockActivityRes := server.api(t, http.MethodGet, "/api/v1/activity/runs?kind=maintenance&page_size=20", nil)
+	requireStatus(t, unlockActivityRes, http.StatusOK)
+	var unlockActivity m65ActivityList
+	unlockActivityRes.decode(t, &unlockActivity)
+	foundUnlock := false
+	for _, item := range unlockActivity.Items {
+		if item.ID == unlockRunID && item.Kind == "unlock" && item.Operation == "unlock" && item.HasLog {
+			foundUnlock = true
+		}
+	}
+	if !foundUnlock {
+		t.Fatalf("activity maintenance missing unlock row %s: %+v", unlockRunID, unlockActivity.Items)
+	}
+
+	// #14: job.approve and job.reject record "<job_name> #<run_number>" as
+	// resource_name and preserve detail.decision.
+	approvalJobRes := server.api(t, http.MethodPost, "/api/v1/jobs", map[string]any{
+		"name": "smoke-approval-audit",
+		"mode": "graph",
+		"definition": map[string]any{
+			"steps": []any{
+				map[string]any{
+					"id":     "gate",
+					"action": "approval",
+					"params": map[string]any{"message": "confirm", "timeout": "5m"},
+				},
+			},
+		},
+	})
+	requireStatus(t, approvalJobRes, http.StatusCreated)
+	var approvalJob job
+	approvalJobRes.decode(t, &approvalJob)
+	runApprovalCase := func(decisionPath, actorKey, actor, expectedAction, expectedDecision string) {
+		t.Helper()
+		triggerRes := server.api(t, http.MethodPost, "/api/v1/jobs/"+url.PathEscape(approvalJob.ID)+"/run", map[string]any{})
+		requireStatus(t, triggerRes, http.StatusAccepted)
+		var triggered struct {
+			JobRunID string `json:"job_run_id"`
+		}
+		triggerRes.decode(t, &triggered)
+		var runNumber int
+		deadline := time.Now().Add(asyncTimeout)
+		for {
+			jrRes := server.api(t, http.MethodGet, "/api/v1/job-runs/"+url.PathEscape(triggered.JobRunID), nil)
+			if jrRes.Status == http.StatusOK {
+				var jr struct {
+					RunNumber int `json:"run_number"`
+					Steps     []struct {
+						StepID string `json:"step_id"`
+						Status string `json:"status"`
+					} `json:"steps"`
+				}
+				jrRes.decode(t, &jr)
+				runNumber = jr.RunNumber
+				waiting := false
+				for _, st := range jr.Steps {
+					if st.StepID == "gate" && st.Status == "waiting_approval" {
+						waiting = true
+						break
+					}
+				}
+				if waiting {
+					break
+				}
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("job run %s step gate did not reach waiting_approval within %s", triggered.JobRunID, asyncTimeout)
+			}
+			time.Sleep(pollInterval)
+		}
+		payload := map[string]any{actorKey: actor}
+		if expectedDecision == "rejected" {
+			payload["reason"] = "smoke verify"
+		}
+		decRes := server.api(t, http.MethodPost,
+			"/api/v1/job-runs/"+url.PathEscape(triggered.JobRunID)+"/steps/gate/"+decisionPath, payload)
+		requireStatus(t, decRes, http.StatusAccepted)
+		auditQRes := server.api(t, http.MethodGet,
+			"/api/v1/audits?action="+url.QueryEscape(expectedAction)+"&limit=20", nil)
+		requireStatus(t, auditQRes, http.StatusOK)
+		var auditPage m65AuditList
+		auditQRes.decode(t, &auditPage)
+		wantName := fmt.Sprintf("smoke-approval-audit #%d", runNumber)
+		found := false
+		for _, a := range auditPage.Audits {
+			if a["resource_id"] == triggered.JobRunID {
+				if a["resource_name"] != wantName {
+					t.Fatalf("%s audit resource_name = %v, want %q", expectedAction, a["resource_name"], wantName)
+				}
+				detail, _ := a["detail"].(map[string]any)
+				if detail["decision"] != expectedDecision {
+					t.Fatalf("%s audit detail = %+v, want decision=%q", expectedAction, detail, expectedDecision)
+				}
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("missing %s audit for job run %s: %+v", expectedAction, triggered.JobRunID, auditPage.Audits)
+		}
+	}
+	runApprovalCase("approve", "approved_by", "alice", "job.approve", "approved")
+	runApprovalCase("reject", "rejected_by", "bob", "job.reject", "rejected")
+
 	requireStatus(t, server.api(t, http.MethodGet, "/api/v1/activity/runs?kind=bogus", nil), http.StatusBadRequest)
 	requireStatus(t, server.api(t, http.MethodGet, "/api/v1/activity/runs?page_size=0", nil), http.StatusBadRequest)
 

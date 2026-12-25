@@ -339,11 +339,13 @@ type UpdateBackupParams struct {
 }
 
 // Run records one operation against a repository. BackupID is nil for ad-hoc runs.
+// SourceName snapshots the backup's source name at run creation time.
 type Run struct {
 	ID         string
 	BackupID   *string
 	RepoID     string
 	AgentID    string
+	SourceName string
 	Operation  string
 	Status     RunStatus
 	ExitCode   *int
@@ -356,12 +358,13 @@ type Run struct {
 
 // CreateRunParams starts a run. Status defaults to running when empty.
 type CreateRunParams struct {
-	BackupID  *string
-	RepoID    string
-	AgentID   string
-	Operation string
-	Status    RunStatus
-	StartedAt time.Time
+	BackupID   *string
+	RepoID     string
+	AgentID    string
+	SourceName string
+	Operation  string
+	Status     RunStatus
+	StartedAt  time.Time
 }
 
 // FinishRunParams closes a run.
