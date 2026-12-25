@@ -4,14 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/haiquand/drey/internal/api"
 	"github.com/haiquand/drey/internal/logging"
@@ -217,6 +215,4 @@ func TestRunServerRejectsInvalidLogFormatWithoutLeakingMasterKey(t *testing.T) {
 	if strings.Contains(err.Error(), key) {
 		t.Fatalf("error leaked master key")
 	}
-	_ = io.Discard
-	_ = time.Second
 }

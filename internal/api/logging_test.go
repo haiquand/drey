@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -10,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/go-chi/chi/v5"
 
 	"github.com/haiquand/drey/internal/core"
 	"github.com/haiquand/drey/internal/logging"
@@ -303,3 +306,80 @@ func TestRedactionRedlineAtTraceAndDebug(t *testing.T) {
 	}
 }
 
+type failingSSEWriter struct {
+	header http.Header
+	code   int
+}
+
+func (w *failingSSEWriter) Header() http.Header         { return w.header }
+func (w *failingSSEWriter) WriteHeader(statusCode int)  { w.code = statusCode }
+func (w *failingSSEWriter) Flush()                      {}
+func (w *failingSSEWriter) Write(_ []byte) (int, error) { return 0, errors.New("broken pipe") }
+
+func TestSSEWriteFailureDoesNotLogSent(t *testing.T) {
+	t.Parallel()
+	logs := &syncBuffer{}
+	env := newTestEnv(t, func(cfg *Config) {
+		cfg.Logger = logging.NewLogger(logs, logging.LevelTrace, logging.FormatJSON)
+	})
+	repo := env.createRepositoryViaStore("sse-fail-repo", "/srv/restic/sse-fail", "pw")
+	run, err := env.store.CreateRun(context.Background(), store.CreateRunParams{
+		RepoID:    repo.ID,
+		Operation: string(core.OperationBackup),
+	})
+	if err != nil {
+		t.Fatalf("CreateRun error = %v", err)
+	}
+	if _, err := env.store.FinishRun(context.Background(), run.ID, store.FinishRunParams{
+		Status: store.RunStatusCompleted,
+	}); err != nil {
+		t.Fatalf("FinishRun error = %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/runs/"+run.ID+"/events", nil)
+	rctx := chi.NewRouteContext()
+	rctx.URLParams.Add("runID", run.ID)
+	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
+
+	w := &failingSSEWriter{header: make(http.Header)}
+	env.server.handleRunEvents(w, req)
+
+	if strings.Contains(logs.String(), `"msg":"sse event sent"`) {
+		t.Fatalf("failed SSE write must not log sse event sent:\n%s", logs.String())
+	}
+}
+
+func TestWebhookErrorLogsRedactSecrets(t *testing.T) {
+	t.Parallel()
+	logs := &syncBuffer{}
+	env := newTestEnv(t, func(cfg *Config) {
+		cfg.Logger = logging.NewLogger(logs, slog.LevelError, logging.FormatJSON)
+	})
+	const webhookSecret = "drey_pat_webhook_decrypt_should_never_leak"
+	syncCfg := newWebhookTestSync(t, env, "log-webhook-err-sync", "main", webhookSecret, false, true)
+	if err := env.store.Close(); err != nil {
+		t.Fatalf("close store: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/hooks/github/sync/"+syncCfg.ID, strings.NewReader(`{"ref":"refs/heads/main"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Hub-Signature-256", "sha256=deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef")
+	rec := httptest.NewRecorder()
+	env.server.Router().ServeHTTP(rec, req)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500", rec.Code)
+	}
+	raw := logs.String()
+	if strings.Contains(raw, webhookSecret) || strings.Contains(raw, "deadbeef") {
+		t.Fatalf("webhook error log leaked secret/signature:\n%s", raw)
+	}
+	entries := parseJSONLogLines(t, raw)
+	var sawErr bool
+	for _, e := range entries {
+		if e["msg"] == "webhook sync lookup failed" && e["level"] == "ERROR" {
+			sawErr = true
+		}
+	}
+	if !sawErr {
+		t.Fatalf("expected ERROR webhook sync lookup failed:\n%s", raw)
+	}
+}

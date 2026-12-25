@@ -43,13 +43,14 @@ func (s *Server) handleRunEvents(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		flusher.Flush()
 		term := terminalEvent(run)
-		_ = writeSSE(w, term)
-		flusher.Flush()
-		logging.Trace(r.Context(), s.logger, "sse event sent",
-			"run_id", runID,
-			"event_type", string(term.Type),
-			"status", string(term.Status),
-		)
+		if err := writeSSE(w, term); err == nil {
+			flusher.Flush()
+			logging.Trace(r.Context(), s.logger, "sse event sent",
+				"run_id", runID,
+				"event_type", string(term.Type),
+				"status", string(term.Status),
+			)
+		}
 		return
 	}
 
@@ -98,13 +99,14 @@ func (s *Server) handleRunEvents(w http.ResponseWriter, r *http.Request) {
 			}
 			if latest.Status.Terminal() {
 				term := terminalEvent(latest)
-				_ = writeSSE(w, term)
-				flusher.Flush()
-				logging.Trace(r.Context(), s.logger, "sse event sent",
-					"run_id", runID,
-					"event_type", string(term.Type),
-					"status", string(term.Status),
-				)
+				if err := writeSSE(w, term); err == nil {
+					flusher.Flush()
+					logging.Trace(r.Context(), s.logger, "sse event sent",
+						"run_id", runID,
+						"event_type", string(term.Type),
+						"status", string(term.Status),
+					)
+				}
 				return
 			}
 		}

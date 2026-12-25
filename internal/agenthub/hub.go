@@ -19,6 +19,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -204,6 +205,7 @@ type connection struct {
 	cleanupOnce sync.Once
 	readyOnce   sync.Once
 	ready       chan struct{}
+	online      atomic.Bool
 
 	reasonMu sync.Mutex
 	reason   string
@@ -384,16 +386,40 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 		old.cleanup("replaced by new connection")
 	}
 
-	reason := ""
-	if err := h.readLoop(conn); err != nil {
-		switch {
-		case errors.Is(err, ErrHeartbeatTimeout):
-			reason = "heartbeat timeout"
-		case errors.Is(err, store.ErrNotFound):
-			reason = "agent deleted"
+	reason := classifyReadLoopError(conn, h.readLoop(conn))
+	conn.cleanup(reason)
+}
+
+func classifyReadLoopError(conn *connection, err error) string {
+	if conn != nil {
+		if existing := strings.TrimSpace(conn.currentReason()); existing != "" && existing != "connection closed" {
+			return existing
 		}
 	}
-	conn.cleanup(reason)
+	switch {
+	case err == nil:
+		return "connection closed"
+	case errors.Is(err, ErrHeartbeatTimeout):
+		return "heartbeat timeout"
+	case errors.Is(err, store.ErrNotFound):
+		return "agent deleted"
+	case websocket.CloseStatus(err) == websocket.StatusNormalClosure:
+		return "connection closed"
+	case websocket.CloseStatus(err) != -1:
+		return fmt.Sprintf("abnormal close (%d)", websocket.CloseStatus(err))
+	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+		return "unexpected EOF"
+	case strings.Contains(err.Error(), "expected text frame"):
+		return "expected text frame"
+	case strings.Contains(err.Error(), "decode frame"):
+		return "invalid frame"
+	default:
+		msg := strings.TrimSpace(redact.Patterns(err.Error()))
+		if msg == "" {
+			return "read error"
+		}
+		return "read error: " + msg
+	}
 }
 
 func heartbeatIntervalSeconds(d time.Duration) int {
@@ -489,6 +515,7 @@ func readFrame(ctx context.Context, ws *websocket.Conn, timeout time.Duration) (
 }
 
 func (c *connection) markReady() {
+	c.online.Store(true)
 	c.readyOnce.Do(func() { close(c.ready) })
 }
 
@@ -630,13 +657,26 @@ func (h *Hub) cleanupConnection(conn *connection, reason string) {
 		close(pending.ch)
 	}
 
-	if isNormalDisconnectReason(reason) {
+	switch {
+	case !conn.online.Load():
+		h.cfg.Logger.Warn("agent handshake failed",
+			"agent_id", conn.agentID,
+			"agent_name", conn.agentName,
+			"reason", reason,
+		)
+	case !wasCurrent:
+		h.cfg.Logger.Debug("agent connection replaced",
+			"agent_id", conn.agentID,
+			"agent_name", conn.agentName,
+			"reason", reason,
+		)
+	case isNormalDisconnectReason(reason):
 		h.cfg.Logger.Info("agent offline",
 			"agent_id", conn.agentID,
 			"agent_name", conn.agentName,
 			"reason", reason,
 		)
-	} else {
+	default:
 		h.cfg.Logger.Warn("agent disconnected abnormally",
 			"agent_id", conn.agentID,
 			"agent_name", conn.agentName,

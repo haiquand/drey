@@ -76,8 +76,8 @@ func TestHubLoggingLevelsAndRedaction(t *testing.T) {
 	if pong := env.read(conn, 2*time.Second); pong.Type != agentproto.FramePong {
 		t.Fatalf("expected pong, got %q", pong.Type)
 	}
-	// Close and force server cleanup via DisconnectAgent with normal reason.
-	_ = conn.CloseNow()
+	// Normal closure (CloseNormalClosure) emits INFO agent offline.
+	_ = conn.Close(websocket.StatusNormalClosure, "bye")
 	deadline := time.Now().Add(2 * time.Second)
 	for env.hub.IsOnline(env.agent.ID) && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
@@ -134,6 +134,178 @@ func TestHubAbnormalDisconnectLogsWarn(t *testing.T) {
 	if !found {
 		t.Fatalf("expected WARN abnormal disconnect log:\n%s", raw)
 	}
+}
+
+func TestHubAbnormalCloseAndProtocolErrorsLogWarn(t *testing.T) {
+	t.Run("abrupt close (CloseNow)", func(t *testing.T) {
+		logs := &lockedLogBuffer{}
+		env := newHubEnv(t, func(cfg *Config) {
+			cfg.Logger = logging.NewLogger(logs, slog.LevelInfo, logging.FormatJSON)
+		})
+		conn := env.connectAgent(env.token)
+		_ = conn.CloseNow()
+		deadline := time.Now().Add(2 * time.Second)
+		for env.hub.IsOnline(env.agent.ID) && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		entries := parseHubJSONLogs(t, logs.String())
+		var sawWarn bool
+		for _, e := range entries {
+			if e["msg"] == "agent offline" {
+				t.Fatalf("abrupt close must not log INFO agent offline:\n%s", logs.String())
+			}
+			if e["msg"] == "agent disconnected abnormally" && e["level"] == "WARN" {
+				sawWarn = true
+			}
+		}
+		if !sawWarn {
+			t.Fatalf("expected WARN agent disconnected abnormally:\n%s", logs.String())
+		}
+	})
+
+	t.Run("abnormal close status 1011", func(t *testing.T) {
+		logs := &lockedLogBuffer{}
+		env := newHubEnv(t, func(cfg *Config) {
+			cfg.Logger = logging.NewLogger(logs, slog.LevelInfo, logging.FormatJSON)
+		})
+		conn := env.connectAgent(env.token)
+		_ = conn.Close(websocket.StatusInternalError, "crash")
+		deadline := time.Now().Add(2 * time.Second)
+		for env.hub.IsOnline(env.agent.ID) && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		entries := parseHubJSONLogs(t, logs.String())
+		var sawWarn bool
+		for _, e := range entries {
+			if e["msg"] == "agent offline" {
+				t.Fatalf("1011 close must not log INFO agent offline:\n%s", logs.String())
+			}
+			if e["msg"] == "agent disconnected abnormally" && e["level"] == "WARN" &&
+				strings.Contains(e["reason"].(string), "abnormal close (1011)") {
+				sawWarn = true
+			}
+		}
+		if !sawWarn {
+			t.Fatalf("expected WARN abnormal close (1011):\n%s", logs.String())
+		}
+	})
+
+	t.Run("invalid frame decode error", func(t *testing.T) {
+		logs := &lockedLogBuffer{}
+		env := newHubEnv(t, func(cfg *Config) {
+			cfg.Logger = logging.NewLogger(logs, slog.LevelInfo, logging.FormatJSON)
+		})
+		conn := env.connectAgent(env.token)
+		defer conn.CloseNow()
+		_ = conn.Write(context.Background(), websocket.MessageText, []byte("{not-json"))
+		deadline := time.Now().Add(2 * time.Second)
+		for env.hub.IsOnline(env.agent.ID) && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		entries := parseHubJSONLogs(t, logs.String())
+		var sawWarn bool
+		for _, e := range entries {
+			if e["msg"] == "agent offline" {
+				t.Fatalf("invalid frame must not log INFO agent offline:\n%s", logs.String())
+			}
+			if e["msg"] == "agent disconnected abnormally" && e["level"] == "WARN" && e["reason"] == "invalid frame" {
+				sawWarn = true
+			}
+		}
+		if !sawWarn {
+			t.Fatalf("expected WARN invalid frame:\n%s", logs.String())
+		}
+	})
+
+	t.Run("non-text frame error", func(t *testing.T) {
+		logs := &lockedLogBuffer{}
+		env := newHubEnv(t, func(cfg *Config) {
+			cfg.Logger = logging.NewLogger(logs, slog.LevelInfo, logging.FormatJSON)
+		})
+		conn := env.connectAgent(env.token)
+		defer conn.CloseNow()
+		_ = conn.Write(context.Background(), websocket.MessageBinary, []byte{1, 2, 3})
+		deadline := time.Now().Add(2 * time.Second)
+		for env.hub.IsOnline(env.agent.ID) && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		entries := parseHubJSONLogs(t, logs.String())
+		var sawWarn bool
+		for _, e := range entries {
+			if e["msg"] == "agent offline" {
+				t.Fatalf("binary frame must not log INFO agent offline:\n%s", logs.String())
+			}
+			if e["msg"] == "agent disconnected abnormally" && e["level"] == "WARN" && e["reason"] == "expected text frame" {
+				sawWarn = true
+			}
+		}
+		if !sawWarn {
+			t.Fatalf("expected WARN expected text frame:\n%s", logs.String())
+		}
+	})
+}
+
+func TestHubConnectionReplacementAndHandshakeFailureLogs(t *testing.T) {
+	t.Run("replaced connection logs DEBUG not INFO offline", func(t *testing.T) {
+		logs := &lockedLogBuffer{}
+		env := newHubEnv(t, func(cfg *Config) {
+			cfg.Logger = logging.NewLogger(logs, slog.LevelDebug, logging.FormatJSON)
+		})
+		conn1 := env.connectAgent(env.token)
+		defer conn1.CloseNow()
+		conn2 := env.connectAgent(env.token)
+		defer conn2.Close(websocket.StatusNormalClosure, "bye")
+
+		deadline := time.Now().Add(2 * time.Second)
+		for !strings.Contains(logs.String(), `"msg":"agent connection replaced"`) && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		entries := parseHubJSONLogs(t, logs.String())
+		var sawReplacedDebug bool
+		for _, e := range entries {
+			msg, _ := e["msg"].(string)
+			lvl, _ := e["level"].(string)
+			if msg == "agent offline" || msg == "agent disconnected abnormally" {
+				t.Fatalf("replacement must not log %q before conn2 closes:\n%s", msg, logs.String())
+			}
+			if msg == "agent connection replaced" && lvl == "DEBUG" {
+				sawReplacedDebug = true
+			}
+		}
+		if !sawReplacedDebug {
+			t.Fatalf("expected DEBUG agent connection replaced:\n%s", logs.String())
+		}
+	})
+
+	t.Run("handshake failure logs handshake event not offline", func(t *testing.T) {
+		logs := &lockedLogBuffer{}
+		env := newHubEnv(t, func(cfg *Config) {
+			cfg.Logger = logging.NewLogger(logs, slog.LevelDebug, logging.FormatJSON)
+		})
+		conn := env.dial(env.token)
+		_ = conn.Write(context.Background(), websocket.MessageText, []byte("{bad-hello"))
+		deadline := time.Now().Add(2 * time.Second)
+		for !strings.Contains(logs.String(), `"msg":"agent handshake failed"`) && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		_ = conn.CloseNow()
+
+		entries := parseHubJSONLogs(t, logs.String())
+		var sawHandshakeWarn bool
+		for _, e := range entries {
+			msg, _ := e["msg"].(string)
+			lvl, _ := e["level"].(string)
+			if msg == "agent offline" || msg == "agent disconnected abnormally" {
+				t.Fatalf("handshake failure must not log %q:\n%s", msg, logs.String())
+			}
+			if msg == "agent handshake failed" && lvl == "WARN" {
+				sawHandshakeWarn = true
+			}
+		}
+		if !sawHandshakeWarn {
+			t.Fatalf("expected WARN agent handshake failed:\n%s", logs.String())
+		}
+	})
 }
 
 func TestHubDebugSuppressesPingPong(t *testing.T) {

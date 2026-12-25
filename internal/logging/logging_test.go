@@ -12,19 +12,19 @@ import (
 func TestParseLevel(t *testing.T) {
 	t.Parallel()
 	cases := map[string]slog.Level{
-		"trace":     LevelTrace,
-		" TRACE ":   LevelTrace,
-		"verb":      LevelTrace,
-		" Verb\t":   LevelTrace,
-		"debug":     slog.LevelDebug,
-		"DEBUG":     slog.LevelDebug,
-		"info":      slog.LevelInfo,
-		" Info ":    slog.LevelInfo,
-		"warn":      slog.LevelWarn,
-		"WARN":      slog.LevelWarn,
-		"warning":   slog.LevelWarn,
-		"error":     slog.LevelError,
-		" Error\n":  slog.LevelError,
+		"trace":    LevelTrace,
+		" TRACE ":  LevelTrace,
+		"verb":     LevelTrace,
+		" Verb\t":  LevelTrace,
+		"debug":    slog.LevelDebug,
+		"DEBUG":    slog.LevelDebug,
+		"info":     slog.LevelInfo,
+		" Info ":   slog.LevelInfo,
+		"warn":     slog.LevelWarn,
+		"WARN":     slog.LevelWarn,
+		"warning":  slog.LevelWarn,
+		"error":    slog.LevelError,
+		" Error\n": slog.LevelError,
 	}
 	for raw, want := range cases {
 		got, err := ParseLevel(raw)
@@ -67,11 +67,11 @@ func TestLevelName(t *testing.T) {
 func TestParseFormat(t *testing.T) {
 	t.Parallel()
 	cases := map[string]Format{
-		"":       FormatText,
-		"   ":    FormatText,
-		"text":   FormatText,
-		" TEXT ": FormatText,
-		"json":   FormatJSON,
+		"":        FormatText,
+		"   ":     FormatText,
+		"text":    FormatText,
+		" TEXT ":  FormatText,
+		"json":    FormatJSON,
 		" JSON\n": FormatJSON,
 	}
 	for raw, want := range cases {

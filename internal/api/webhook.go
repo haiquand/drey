@@ -19,6 +19,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	gitopssync "github.com/haiquand/drey/internal/gitops/sync"
+	"github.com/haiquand/drey/internal/redact"
 	"github.com/haiquand/drey/internal/store"
 )
 
@@ -284,7 +285,7 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "resource not found")
 			return
 		}
-		s.logger.Error("webhook sync lookup failed", "provider", provider, "error", err)
+		s.logger.Error("webhook sync lookup failed", "provider", provider, "error", redact.Patterns(err.Error()))
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
 	}
@@ -304,7 +305,7 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 			writeWebhookUnauthorized(w)
 			return
 		}
-		s.logger.Error("webhook secret decrypt failed", "provider", provider, "sync_id", cfg.ID, "error", err)
+		s.logger.Error("webhook secret decrypt failed", "provider", provider, "sync_id", cfg.ID, "error", redact.Patterns(err.Error()))
 		writeError(w, http.StatusInternalServerError, "internal_error", "webhook authentication failed")
 		return
 	}
