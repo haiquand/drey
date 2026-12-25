@@ -1034,6 +1034,13 @@ func (s *Server) StartBackup(ctx context.Context, backupID string) (*store.Run, 
 		validatedBackup.Sources = sources
 		validatedBackup.Excludes = excludes
 		go s.runRemoteBackup(runCtx, ctxCancel, run.ID, &validatedBackup)
+		s.logger.Info("backup started",
+			"run_id", run.ID,
+			"backup_id", backup.ID,
+			"backup_name", backup.Name,
+			"repo_id", backup.RepoID,
+			"remote", true,
+		)
 		return run, nil
 	}
 
@@ -1050,6 +1057,13 @@ func (s *Server) StartBackup(ctx context.Context, backupID string) (*store.Run, 
 	validatedBackup.Sources = sources
 	validatedBackup.Excludes = excludes
 	go s.runBackup(runCtx, ctxCancel, run.ID, repository, password, restSecret, resticTarget, &validatedBackup)
+	s.logger.Info("backup started",
+		"run_id", run.ID,
+		"backup_id", backup.ID,
+		"backup_name", backup.Name,
+		"repo_id", backup.RepoID,
+		"remote", false,
+	)
 
 	return run, nil
 }

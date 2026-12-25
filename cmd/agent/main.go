@@ -10,11 +10,11 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"log/slog"
 	"os"
 	"os/signal"
 	"syscall"
 
+	"github.com/haiquand/drey/internal/logging"
 	"github.com/haiquand/drey/internal/version"
 )
 
@@ -39,7 +39,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 		_, err := fmt.Fprintln(stdout, version.Info("drey-agent"))
 		return err
 	}
-	logger := slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: cfg.LogLevel}))
+	logger := logging.NewLogger(stderr, cfg.LogLevel, cfg.LogFormat)
 	if cfg.TokenFileWarning != "" {
 		logger.Warn(cfg.TokenFileWarning)
 	}

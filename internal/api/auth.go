@@ -821,6 +821,7 @@ func (s *Server) setupOwner(ctx context.Context, in *authSetupInput) (*authSessi
 func (s *Server) loginOwner(ctx context.Context, in *authCredentialsInput) (*authSessionOutput, error) {
 	meta := requestMetaFrom(ctx)
 	if s.loginLimiter.Blocked(meta.ClientIP) {
+		s.logger.Warn("login rate limited")
 		return nil, huma.Error429TooManyRequests("too many login attempts; try again later")
 	}
 	s.authMu.Lock()
@@ -828,10 +829,12 @@ func (s *Server) loginOwner(ctx context.Context, in *authCredentialsInput) (*aut
 	// Re-check under authMu so a parallel burst cannot race past the limiter and
 	// perform more than loginRateLimit password comparisons per window.
 	if s.loginLimiter.Blocked(meta.ClientIP) {
+		s.logger.Warn("login rate limited")
 		return nil, huma.Error429TooManyRequests("too many login attempts; try again later")
 	}
 	fail := func() (*authSessionOutput, error) {
 		s.loginLimiter.RecordFailure(meta.ClientIP)
+		s.logger.Warn("login failed", "reason", "invalid_credentials")
 		return nil, huma.Error401Unauthorized("invalid username or password")
 	}
 	username := strings.TrimSpace(in.Body.Username)

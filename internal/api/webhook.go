@@ -284,6 +284,7 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "resource not found")
 			return
 		}
+		s.logger.Error("webhook sync lookup failed", "provider", provider, "error", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
 	}
@@ -292,19 +293,23 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !cfg.Enabled || !cfg.HasWebhookSecret {
+		s.logger.Warn("webhook verification failed", "provider", provider, "sync_id", cfg.ID, "reason", "sync_disabled_or_no_secret")
 		writeWebhookUnauthorized(w)
 		return
 	}
 	secret, err := s.store.DecryptGitSyncWebhookSecret(r.Context(), cfg.ID)
 	if err != nil {
 		if errors.Is(err, store.ErrInvalid) || errors.Is(err, store.ErrNotFound) {
+			s.logger.Warn("webhook verification failed", "provider", provider, "sync_id", cfg.ID, "reason", "secret_unavailable")
 			writeWebhookUnauthorized(w)
 			return
 		}
+		s.logger.Error("webhook secret decrypt failed", "provider", provider, "sync_id", cfg.ID, "error", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "webhook authentication failed")
 		return
 	}
 	if !hasWebhookCredential(provider, r.Header) {
+		s.logger.Warn("webhook verification failed", "provider", provider, "sync_id", cfg.ID, "reason", "missing_credential")
 		writeWebhookUnauthorized(w)
 		return
 	}
@@ -321,6 +326,7 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !verifyWebhookCredential(provider, r.Header, body, secret) {
+		s.logger.Warn("webhook verification failed", "provider", provider, "sync_id", cfg.ID, "reason", "invalid_signature")
 		writeWebhookUnauthorized(w)
 		return
 	}

@@ -116,6 +116,7 @@ func newM3DependenciesWithRuntimeConfig(st *store.Store, runner *core.Runner, bu
 		Hooks:     &jobHookAdapter{st: st, dispatcher: dispatcher, logger: logger, failureSink: hookFailureSink},
 	})
 	runtime := newJobRuntime(st, engine, approvals)
+	runtime.logger = logger
 	schedOpts := []scheduler.Option{scheduler.WithLogger(logger)}
 	if schedulerTestTick > 0 {
 		schedOpts = append(schedOpts, scheduler.WithTestTickInterval(schedulerTestTick))
@@ -427,6 +428,7 @@ type jobRuntime struct {
 	approvals         *job.ApprovalManager
 	backupStarter     backupRunStarter
 	onJobRunFinalized func(*store.JobRun)
+	logger            *slog.Logger
 
 	baseCtx context.Context
 	cancel  context.CancelFunc
@@ -467,6 +469,9 @@ func (r *jobRuntime) StartJobRun(ctx context.Context, run *store.JobRun, proc *s
 	go func() {
 		defer r.wg.Done()
 		defer r.unregister(run.ID)
+		if r.logger != nil {
+			r.logger.Info("job run started", "job_run_id", run.ID, "job_id", proc.ID, "job_name", proc.Name, "trigger", string(run.Trigger))
+		}
 		_, err := r.engine.Run(runCtx, job.RunRequest{
 			RunID: run.ID, JobName: proc.Name,
 			Mode: job.Mode(proc.Mode), Definition: proc.Definition,
@@ -484,10 +489,25 @@ func (r *jobRuntime) StartJobRun(ctx context.Context, run *store.JobRun, proc *s
 				Status: status, ErrorMsg: message,
 			})
 		}
-		if r.onJobRunFinalized != nil {
-			if stored, getErr := r.st.GetJobRun(context.Background(), run.ID); getErr == nil {
-				r.onJobRunFinalized(stored)
+		stored, getErr := r.st.GetJobRun(context.Background(), run.ID)
+		if r.logger != nil {
+			status := ""
+			if getErr == nil && stored != nil {
+				status = string(stored.Status)
+			} else if err != nil {
+				status = string(store.JobRunFailed)
 			}
+			level := slog.LevelInfo
+			switch status {
+			case string(store.JobRunCompletedWithWarnings), string(store.JobRunCanceled):
+				level = slog.LevelWarn
+			case string(store.JobRunFailed), string(store.JobRunInterrupted):
+				level = slog.LevelError
+			}
+			r.logger.Log(context.Background(), level, "job run finished", "job_run_id", run.ID, "job_id", proc.ID, "job_name", proc.Name, "status", status)
+		}
+		if r.onJobRunFinalized != nil && getErr == nil {
+			r.onJobRunFinalized(stored)
 		}
 	}()
 	return nil
@@ -1009,7 +1029,7 @@ func (r *jobStepRunner) cleanupRunLogsAfterForget(ctx context.Context, repo *sto
 		return
 	}
 	if deleted > 0 {
-		r.log().Info("cleaned up stale run logs", "repo_id", repo.ID, "deleted", deleted)
+		r.log().Debug("cleaned up stale run logs", "repo_id", repo.ID, "deleted", deleted)
 	}
 }
 

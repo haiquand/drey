@@ -387,6 +387,7 @@ func (s *Server) startRestore(ctx context.Context, in *restoreInput) (*restoreOu
 		SnapshotID: snapshotID,
 		Target:     target,
 	})
+	s.logger.Info("restore started", "run_id", run.ID, "repo_id", repository.ID, "snapshot_id", snapshotID)
 	return &restoreOutput{Body: toRunResponse(run, true)}, nil
 }
 
@@ -411,6 +412,12 @@ func (s *Server) runRestore(ctx context.Context, cancel context.CancelFunc, runI
 	if _, err := s.finishRun(context.Background(), runID, params); err != nil {
 		s.logger.Error("persist run result", "run_id", runID, "error", err)
 	}
+	s.logger.Log(context.Background(), runOutcomeLevel(params.Status), "restore finished",
+		"run_id", runID,
+		"repo_id", repository.ID,
+		"snapshot_id", opts.SnapshotID,
+		"status", string(params.Status),
+	)
 	s.invalidateSnapshots(repository.ID)
 }
 
@@ -505,6 +512,7 @@ func (s *Server) unlockRepository(ctx context.Context, in *unlockInput) (*unlock
 	if err != nil {
 		return nil, apiError(err)
 	}
+	s.logger.Info("unlock started", "run_id", run.ID, "repo_id", repository.ID, "remove_all", in.Body.RemoveAll)
 	result, runErr := s.executeUnlock(ctx, runner, run.ID, target, core.UnlockOptions{
 		RunID:     run.ID,
 		RemoveAll: in.Body.RemoveAll,
@@ -530,6 +538,12 @@ func (s *Server) unlockRepository(ctx context.Context, in *unlockInput) (*unlock
 	if _, finishErr := s.finishRun(context.Background(), run.ID, params); finishErr != nil {
 		s.logger.Error("persist run result", "run_id", run.ID, "error", finishErr)
 	}
+	s.logger.Log(context.Background(), runOutcomeLevel(params.Status), "unlock finished",
+		"run_id", run.ID,
+		"repo_id", repository.ID,
+		"remove_all", in.Body.RemoveAll,
+		"status", string(params.Status),
+	)
 
 	if runErr != nil {
 		return nil, apiResticStatusError(http.StatusBadGateway, runErr, password, restSecret)

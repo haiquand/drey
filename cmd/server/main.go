@@ -36,6 +36,7 @@ import (
 	"github.com/haiquand/drey/internal/assets"
 	"github.com/haiquand/drey/internal/core"
 	"github.com/haiquand/drey/internal/hooks"
+	"github.com/haiquand/drey/internal/logging"
 	"github.com/haiquand/drey/internal/restserver"
 	"github.com/haiquand/drey/internal/secret"
 	"github.com/haiquand/drey/internal/store"
@@ -57,7 +58,8 @@ const (
 	defaultGitopsDir = defaultDataDir + "/gitops"
 
 	defaultResticPath = "restic"
-	defaultLogLevel   = "info"
+	defaultLogLevel   = logging.DefaultLevel
+	defaultLogFormat  = logging.DefaultFormat
 	// defaultShutdownTimeout bounds the graceful shutdown drain.
 	defaultShutdownTimeout = 20 * time.Second
 	// readHeaderTimeout caps how long a client may take to send headers.
@@ -85,6 +87,7 @@ type config struct {
 	browseRoots          []string
 	allowInitNonemptyDir bool
 	logLevel             slog.Level
+	logFormat            logging.Format
 	shutdownTimeout      time.Duration
 	publicURL            string
 	trustedProxies       []netip.Prefix
@@ -104,6 +107,7 @@ func loadConfig(args []string, getenv func(string) string) (config, error) {
 		dbPath:           defaultDBPath,
 		resticPath:       defaultResticPath,
 		logLevel:         slog.LevelInfo,
+		logFormat:        logging.FormatText,
 		shutdownTimeout:  defaultShutdownTimeout,
 		hookAllowedHosts: hooks.AllowedHostsExternal,
 	}
@@ -165,9 +169,13 @@ func loadConfig(args []string, getenv func(string) string) (config, error) {
 			cfg.hookAllowedHostWarn = fmt.Sprintf("%s=%q is not recognized; failing closed to %q", hooks.EnvAllowedHosts, raw, hooks.AllowedHostsExternal)
 		}
 	}
-	logLevel := strings.TrimSpace(getenv("DREY_LOG_LEVEL"))
+	logLevel := strings.TrimSpace(getenv(logging.EnvLevel))
 	if logLevel == "" {
 		logLevel = defaultLogLevel
+	}
+	logFormat := strings.TrimSpace(getenv(logging.EnvFormat))
+	if logFormat == "" {
+		logFormat = defaultLogFormat
 	}
 
 	fs := flag.NewFlagSet("drey-server", flag.ContinueOnError)
@@ -179,7 +187,8 @@ func loadConfig(args []string, getenv func(string) string) (config, error) {
 	fs.StringVar(&cfg.publicURL, "public-url", cfg.publicURL, "public base URL advertised to remote Agents for built-in REST repositories")
 	fs.BoolVar(&cfg.allowInitNonemptyDir, "allow-init-nonempty-dir", cfg.allowInitNonemptyDir,
 		"allow declarative restic init in a non-empty non-repository directory after confirm_repo_name")
-	fs.StringVar(&logLevel, "log-level", logLevel, "log level (debug, info, warn, error)")
+	fs.StringVar(&logLevel, "log-level", logLevel, "log level (trace, verb, debug, info, warn, error)")
+	fs.StringVar(&logFormat, "log-format", logFormat, "log format (text, json)")
 	if err := fs.Parse(args); err != nil {
 		return config{}, fmt.Errorf("parse flags: %w", err)
 	}
@@ -201,6 +210,11 @@ func loadConfig(args []string, getenv func(string) string) (config, error) {
 		return config{}, err
 	}
 	cfg.logLevel = level
+	format, err := parseLogFormat(logFormat)
+	if err != nil {
+		return config{}, err
+	}
+	cfg.logFormat = format
 
 	switch {
 	case strings.TrimSpace(cfg.listen) == "":
@@ -358,18 +372,11 @@ func parseBoolEnv(name, raw string) (bool, error) {
 }
 
 func parseLogLevel(value string) (slog.Level, error) {
-	switch strings.ToLower(strings.TrimSpace(value)) {
-	case "debug":
-		return slog.LevelDebug, nil
-	case "info":
-		return slog.LevelInfo, nil
-	case "warn", "warning":
-		return slog.LevelWarn, nil
-	case "error":
-		return slog.LevelError, nil
-	default:
-		return 0, fmt.Errorf("unknown log level %q (want debug, info, warn or error)", value)
-	}
+	return logging.ParseLevel(value)
+}
+
+func parseLogFormat(value string) (logging.Format, error) {
+	return logging.ParseFormat(value)
 }
 
 // newMux mounts the restic REST backend under /rest/, the control plane API
@@ -433,7 +440,7 @@ func runServer(ctx context.Context, args []string, getenv func(string) string, o
 	if err != nil {
 		return err
 	}
-	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: cfg.logLevel}))
+	logger := logging.NewLogger(os.Stderr, cfg.logLevel, cfg.logFormat)
 	if cfg.hookAllowedHostWarn != "" {
 		logger.Warn(cfg.hookAllowedHostWarn)
 	}
@@ -534,7 +541,8 @@ func runServer(ctx context.Context, args []string, getenv func(string) string, o
 		_ = deps.runtime.Close(context.Background())
 		return fmt.Errorf("start sync poller: %w", err)
 	}
-	handler := newMux(apiServer.Router(), restHandler, assets.Handler())
+	accessLog := api.NewAccessLogMiddleware(logger)
+	handler := newMux(apiServer.Router(), accessLog(restHandler), accessLog(assets.Handler()))
 
 	server := &http.Server{
 		Addr:              cfg.listen,
@@ -597,6 +605,7 @@ func runServer(ctx context.Context, args []string, getenv func(string) string, o
 		if err := server.Shutdown(shutdownCtx); err != nil {
 			return fmt.Errorf("graceful shutdown: %w", err)
 		}
+		logger.Info("drey-server stopped")
 		return nil
 	case err := <-serveErr:
 		if errors.Is(err, http.ErrServerClosed) {

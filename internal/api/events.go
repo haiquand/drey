@@ -11,6 +11,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/haiquand/drey/internal/core"
+	"github.com/haiquand/drey/internal/logging"
 	"github.com/haiquand/drey/internal/store"
 )
 
@@ -41,8 +42,14 @@ func (s *Server) handleRunEvents(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Accel-Buffering", "no")
 		w.WriteHeader(http.StatusOK)
 		flusher.Flush()
-		_ = writeSSE(w, terminalEvent(run))
+		term := terminalEvent(run)
+		_ = writeSSE(w, term)
 		flusher.Flush()
+		logging.Trace(r.Context(), s.logger, "sse event sent",
+			"run_id", runID,
+			"event_type", string(term.Type),
+			"status", string(term.Status),
+		)
 		return
 	}
 
@@ -75,6 +82,12 @@ func (s *Server) handleRunEvents(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			flusher.Flush()
+			logging.Trace(r.Context(), s.logger, "sse event sent",
+				"run_id", runID,
+				"event_type", string(event.Type),
+				"sequence", event.Sequence,
+				"status", string(event.Status),
+			)
 			if isTerminalEventType(event.Type) {
 				return
 			}
@@ -84,8 +97,14 @@ func (s *Server) handleRunEvents(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if latest.Status.Terminal() {
-				_ = writeSSE(w, terminalEvent(latest))
+				term := terminalEvent(latest)
+				_ = writeSSE(w, term)
 				flusher.Flush()
+				logging.Trace(r.Context(), s.logger, "sse event sent",
+					"run_id", runID,
+					"event_type", string(term.Type),
+					"status", string(term.Status),
+				)
 				return
 			}
 		}

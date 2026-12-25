@@ -177,5 +177,8 @@ func sortSnapshotsNewestFirst(snapshots []core.Snapshot) {
 func (s *Server) invalidateSnapshots(repoID string) {
 	if s.snapshotCache != nil {
 		s.snapshotCache.Delete(repoID)
+		if s.logger != nil {
+			s.logger.Debug("snapshot cache invalidated", "repo_id", repoID)
+		}
 	}
 }

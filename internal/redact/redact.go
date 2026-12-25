@@ -30,7 +30,7 @@ var (
 	tokenPattern       = regexp.MustCompile(`(?i)(drey_(?:ag|ep|rp|pat|sess|join)_[A-Za-z0-9._~+/=%\-]+|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|glpat-[A-Za-z0-9_\-]{16,}|AGE-SECRET-KEY-[A-Z0-9]+)`)
 	authHeaderPattern  = regexp.MustCompile(`(?i)(authorization\s*:\s*)[^\r\n]+`)
 	gitConfigPattern   = regexp.MustCompile(`(?i)(git_config_value_0=)[^\r\n]+`)
-	secretEnvPattern   = regexp.MustCompile(`(?i)([A-Z0-9_]*(?:PASSWORD|TOKEN|SECRET|AGE_KEY)[A-Z0-9_]*=)[^\s"',;]+`)
+	secretEnvPattern   = regexp.MustCompile(`(?i)([A-Z0-9_]*(?:PASSWORD|TOKEN|SECRET|AGE_KEY|MASTER_KEY)[A-Z0-9_]*=)[^\s"',;]+`)
 	sopsRefPattern     = regexp.MustCompile(`(?i)sops://[^\s"']+`)
 )
 
@@ -83,7 +83,8 @@ func hasSecretEnvCandidate(s string) bool {
 	return containsFoldASCII(s, "password") ||
 		containsFoldASCII(s, "token") ||
 		containsFoldASCII(s, "secret") ||
-		containsFoldASCII(s, "age_key")
+		containsFoldASCII(s, "age_key") ||
+		containsFoldASCII(s, "master_key")
 }
 
 // containsFoldASCII reports whether s contains needle (ASCII lowercase) using

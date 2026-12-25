@@ -10,6 +10,7 @@ import (
 
 	"github.com/robfig/cron/v3"
 
+	"github.com/haiquand/drey/internal/redact"
 	"github.com/haiquand/drey/internal/scheduler"
 	"github.com/haiquand/drey/internal/store"
 )
@@ -180,7 +181,7 @@ func (s *Server) getState(ctx context.Context, _ *struct{}) (*stateOutput, error
 				RepoID: repository.ID, Available: false,
 			})
 			s.logger.Warn("state: snapshot summary unavailable",
-				"repo_id", repository.ID, "error", err.Error())
+				"repo_id", repository.ID, "error", redact.Patterns(err.Error()))
 			continue
 		}
 		snapshotCounts[repository.ID] = entry.Count
