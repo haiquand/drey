@@ -702,6 +702,11 @@ var migrations = []migration{
 			`CREATE INDEX IF NOT EXISTS idx_agent_repo_grants_repo_id ON agent_repo_grants(repo_id)`,
 		},
 	},
+	{
+		version: 15,
+		name:    "snapshot source_name on runs",
+		data:    migrateV15Data,
+	},
 }
 
 // migrateV8Data adds managed_by to the backups and hooks tables. SQLite has no

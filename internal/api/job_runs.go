@@ -234,10 +234,25 @@ func (s *Server) resolveJobApproval(ctx context.Context, runID, stepID, actor, r
 		Action:       action,
 		ResourceType: "job_run",
 		ResourceID:   runID,
-		ResourceName: run.ID,
+		ResourceName: formatJobRunAuditName(ctx, s.store, run),
 		Trigger:      store.AuditTriggerManual,
 		Status:       store.AuditStatusSucceeded,
 		Detail:       detail,
 	})
 	return &jobStepRunOutput{Body: toJobStepRunResponse(step)}, nil
+}
+
+func formatJobRunAuditName(ctx context.Context, st *store.Store, run *store.JobRun) string {
+	jobName := "Ad-hoc job"
+	if run.JobID != nil {
+		if jobID := strings.TrimSpace(*run.JobID); jobID != "" {
+			if j, err := st.GetJob(ctx, jobID); err == nil && strings.TrimSpace(j.Name) != "" {
+				jobName = strings.TrimSpace(j.Name)
+			}
+		}
+	}
+	if run.RunNumber > 0 {
+		return fmt.Sprintf("%s #%d", jobName, run.RunNumber)
+	}
+	return jobName
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync"
@@ -605,8 +606,12 @@ func TestUnifiedAuditInstrumentationIsSecretFree(t *testing.T) {
 		t.Fatal(err)
 	}
 	actions := map[string]bool{}
+	approvalAudits := map[string]store.AuditLog{}
 	for _, audit := range audits {
 		actions[audit.Action] = true
+		if audit.Action == "job.approve" || audit.Action == "job.reject" {
+			approvalAudits[audit.Action] = audit
+		}
 		raw, _ := json.Marshal(audit.Detail)
 		rendered := string(raw) + " " + audit.ErrorMsg
 		for _, secret := range []string{repoPassword, token.Token, agent.Token} {
@@ -622,6 +627,22 @@ func TestUnifiedAuditInstrumentationIsSecretFree(t *testing.T) {
 	} {
 		if !actions[want] {
 			t.Fatalf("missing audit action %q; got %v", want, actions)
+		}
+	}
+	wantResourceName := fmt.Sprintf("audit-job #%d", run.RunNumber)
+	for action, wantDecision := range map[string]string{
+		"job.approve": "approved",
+		"job.reject":  "rejected",
+	} {
+		audit := approvalAudits[action]
+		if audit.ResourceID != run.ID {
+			t.Fatalf("%s ResourceID = %q, want %q", action, audit.ResourceID, run.ID)
+		}
+		if audit.ResourceName != wantResourceName {
+			t.Fatalf("%s ResourceName = %q, want %q", action, audit.ResourceName, wantResourceName)
+		}
+		if got, _ := audit.Detail["decision"].(string); got != wantDecision {
+			t.Fatalf("%s detail.decision = %q, want %q", action, got, wantDecision)
 		}
 	}
 

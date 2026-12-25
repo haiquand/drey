@@ -498,10 +498,41 @@ func (s *Server) unlockRepository(ctx context.Context, in *unlockInput) (*unlock
 	if err != nil {
 		return nil, apiError(err)
 	}
-	result, err := runner.Unlock(ctx, target, core.UnlockOptions{RemoveAll: in.Body.RemoveAll})
-	s.invalidateSnapshots(repository.ID)
+	run, err := s.store.CreateRun(ctx, store.CreateRunParams{
+		RepoID:    repository.ID,
+		Operation: string(core.OperationUnlock),
+	})
 	if err != nil {
-		return nil, apiResticStatusError(http.StatusBadGateway, err, password, restSecret)
+		return nil, apiError(err)
+	}
+	result, runErr := s.executeUnlock(ctx, runner, run.ID, target, core.UnlockOptions{
+		RunID:     run.ID,
+		RemoveAll: in.Body.RemoveAll,
+	}, password, restSecret)
+	s.invalidateSnapshots(repository.ID)
+
+	params := unlockFinishParams(ctx, result, runErr, password, restSecret)
+	logContent := ""
+	if result != nil {
+		logContent = strings.TrimSpace(result.Output)
+	}
+	if logContent == "" && params.ErrorMsg != "" {
+		logContent = params.ErrorMsg
+	}
+	if logContent == "" {
+		if params.Status == store.RunStatusCompleted || params.Status == store.RunStatusCompletedWithWarnings {
+			logContent = "restic unlock completed"
+		} else {
+			logContent = "restic unlock failed"
+		}
+	}
+	s.persistRunLog(run.ID, "", logContent, password, restSecret)
+	if _, finishErr := s.finishRun(context.Background(), run.ID, params); finishErr != nil {
+		s.logger.Error("persist run result", "run_id", run.ID, "error", finishErr)
+	}
+
+	if runErr != nil {
+		return nil, apiResticStatusError(http.StatusBadGateway, runErr, password, restSecret)
 	}
 	if result == nil {
 		return nil, huma.Error502BadGateway("restic unlock returned no result")
@@ -511,6 +542,45 @@ func (s *Server) unlockRepository(ctx context.Context, in *unlockInput) (*unlock
 		ExitCode: result.ExitCode,
 		Output:   sanitizeSecret(strings.TrimSpace(result.Output), password, restSecret),
 	}}, nil
+}
+
+func (s *Server) executeUnlock(ctx context.Context, runner Maintenance, runID string, target core.Repository, opts core.UnlockOptions, secrets ...[]byte) (result *core.UnlockResult, err error) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			detail := sanitizeRepositoryError(fmt.Sprint(recovered), secrets...)
+			err = fmt.Errorf("unlock runner panicked: %s", detail)
+			if s.logger != nil {
+				s.logger.Error("unlock runner panicked", "run_id", runID, "panic", detail)
+			}
+			result = &core.UnlockResult{CommandResult: core.CommandResult{
+				RunID:     runID,
+				Operation: core.OperationUnlock,
+				Status:    core.StatusFailed,
+				ExitCode:  -1,
+			}}
+		}
+	}()
+	return runner.Unlock(ctx, target, opts)
+}
+
+func unlockFinishParams(ctx context.Context, result *core.UnlockResult, runErr error, secrets ...[]byte) store.FinishRunParams {
+	if ctx.Err() != nil {
+		return store.FinishRunParams{Status: store.RunStatusCanceled, ErrorMsg: "run canceled"}
+	}
+	params := store.FinishRunParams{Status: store.RunStatusFailed}
+	if result != nil {
+		params.Status = storeStatus(result.Status)
+		if result.ExitCode >= 0 {
+			exitCode := result.ExitCode
+			params.ExitCode = &exitCode
+		}
+	}
+	if runErr != nil {
+		params.ErrorMsg = sanitizeRepositoryError(runErr.Error(), secrets...)
+	} else if result == nil {
+		params.ErrorMsg = "restic unlock returned no result"
+	}
+	return params
 }
 
 // registerMaintenanceOperations adds the snapshot browser, restore and unlock

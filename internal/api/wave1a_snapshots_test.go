@@ -162,6 +162,125 @@ func TestWave1AImplListAllSnapshotsAggregationAndFilters(t *testing.T) {
 	}
 }
 
+func TestWave1AImplSnapshotSourceNamePinnedAndFallback(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	ctx := context.Background()
+	srcDirA := t.TempDir()
+	srcDirB := t.TempDir()
+	repo := env.createRepositoryViaStore("pin-repo", "/srv/restic/pin", "pass-pin")
+	sourceA, err := env.store.CreateSource(ctx, store.CreateSourceParams{
+		Name: "source-alpha", Paths: []string{srcDirA},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sourceB, err := env.store.CreateSource(ctx, store.CreateSourceParams{
+		Name: "source-beta", Paths: []string{srcDirB},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	backup, err := env.store.CreateBackup(ctx, store.CreateBackupParams{
+		Name: "pin-backup", RepoID: repo.ID, SourceID: sourceA.ID, Sources: sourceA.Paths,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Start first backup run through the API so startBackup snapshots source-alpha.
+	base := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	var snapSeq atomic.Int32
+	env.restic.backupFn = func(_ context.Context, _ core.Repository, opts core.BackupOptions) (*core.BackupResult, error) {
+		id := "snap-pin-1"
+		if snapSeq.Add(1) == 2 {
+			id = "snap-pin-2"
+		}
+		return &core.BackupResult{
+			CommandResult: core.CommandResult{RunID: opts.RunID, Operation: core.OperationBackup, Status: core.StatusCompleted, ExitCode: 0},
+			SnapshotID:    id,
+		}, nil
+	}
+	rec1 := env.request(http.MethodPost, "/api/v1/backups/"+backup.ID+"/backup", nil)
+	if rec1.Code != http.StatusAccepted {
+		t.Fatalf("startBackup(1) status = %d: %s", rec1.Code, rec1.Body.String())
+	}
+	var run1 runResponse
+	decodeBody(t, rec1, &run1)
+	env.waitForRunStatus(run1.ID, store.RunStatusCompleted, 5*time.Second)
+	storedRun1, err := env.store.GetRun(ctx, run1.ID)
+	if err != nil || storedRun1.SourceName != "source-alpha" {
+		t.Fatalf("run1 SourceName = %+v, %v, want source-alpha", storedRun1, err)
+	}
+
+	// Switch the backup to source-beta AND rename source-alpha.
+	renamedAlpha := "source-alpha-renamed"
+	if _, err := env.store.UpdateSource(ctx, sourceA.ID, store.UpdateSourceParams{Name: &renamedAlpha}); err != nil {
+		t.Fatal(err)
+	}
+	backup, err = env.store.UpdateBackup(ctx, backup.ID, store.UpdateBackupParams{
+		SourceID: &sourceB.ID,
+		Sources:  &sourceB.Paths,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rec2 := env.request(http.MethodPost, "/api/v1/backups/"+backup.ID+"/backup", nil)
+	if rec2.Code != http.StatusAccepted {
+		t.Fatalf("startBackup(2) status = %d: %s", rec2.Code, rec2.Body.String())
+	}
+	var run2 runResponse
+	decodeBody(t, rec2, &run2)
+	env.waitForRunStatus(run2.ID, store.RunStatusCompleted, 5*time.Second)
+	storedRun2, err := env.store.GetRun(ctx, run2.ID)
+	if err != nil || storedRun2.SourceName != "source-beta" {
+		t.Fatalf("run2 SourceName = %+v, %v, want source-beta", storedRun2, err)
+	}
+
+	// A legacy run with empty SourceName must fall back to dynamic lookup.
+	legacyRun, err := env.store.CreateRun(ctx, store.CreateRunParams{
+		BackupID: &backup.ID, RepoID: repo.ID, Operation: "backup", StartedAt: base.Add(-time.Hour),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.store.FinishRun(ctx, legacyRun.ID, store.FinishRunParams{
+		Status: store.RunStatusCompleted, SnapshotID: "snap-pin-legacy",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	env.restic.snapshotsFn = func(context.Context, core.Repository, core.SnapshotsOptions) (*core.SnapshotsResult, error) {
+		return &core.SnapshotsResult{Snapshots: []core.Snapshot{
+			{ID: "snap-pin-2", ShortID: "pin2", Time: base.Add(2 * time.Hour)},
+			{ID: "snap-pin-1", ShortID: "pin1", Time: base.Add(time.Hour)},
+			{ID: "snap-pin-legacy", ShortID: "leg1", Time: base},
+		}}, nil
+	}
+	env.server.invalidateSnapshots(repo.ID)
+
+	rec := env.request(http.MethodGet, "/api/v1/snapshots?repo_id="+repo.ID, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list snapshots status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var body allSnapshotsResponse
+	decodeBody(t, rec, &body)
+	got := map[string]string{}
+	for _, item := range body.Items {
+		got[item.ID] = item.SourceName
+	}
+	if got["snap-pin-1"] != "source-alpha" {
+		t.Fatalf("historical snap-pin-1 source_name = %q, want source-alpha", got["snap-pin-1"])
+	}
+	if got["snap-pin-2"] != "source-beta" {
+		t.Fatalf("new snap-pin-2 source_name = %q, want source-beta", got["snap-pin-2"])
+	}
+	if got["snap-pin-legacy"] != "source-beta" {
+		t.Fatalf("legacy empty-source_name fallback = %q, want source-beta", got["snap-pin-legacy"])
+	}
+}
+
 func TestWave1AImplListAllSnapshotsOfflineIsolationAndPanic(t *testing.T) {
 	t.Parallel()
 	env := newTestEnv(t)

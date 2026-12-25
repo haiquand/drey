@@ -77,8 +77,8 @@ func TestMigrationV7UpgradesFromV6AndEnforcesFKs(t *testing.T) {
 	if version, err := s.SchemaVersion(ctx); err != nil || version != len(migrations) {
 		t.Fatalf("SchemaVersion() = %d, %v, want %d", version, err, len(migrations))
 	}
-	if len(migrations) != 14 {
-		t.Fatalf("len(migrations) = %d, want 14", len(migrations))
+	if len(migrations) != 15 {
+		t.Fatalf("len(migrations) = %d, want 15", len(migrations))
 	}
 
 	for _, column := range []string{

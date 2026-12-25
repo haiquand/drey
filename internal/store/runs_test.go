@@ -31,11 +31,39 @@ func TestRunCreateAdHoc(t *testing.T) {
 	if run.StartedAt.IsZero() || run.FinishedAt != nil {
 		t.Fatalf("timestamps = %v / %v, want started and not finished", run.StartedAt, run.FinishedAt)
 	}
-	if run.ExitCode != nil || run.SnapshotID != "" || run.ErrorMsg != "" {
+	if run.ExitCode != nil || run.SnapshotID != "" || run.ErrorMsg != "" || run.SourceName != "" {
 		t.Fatalf("unexpected initial fields: %+v", run)
 	}
 	if string(run.Summary) != "{}" {
 		t.Fatalf("Summary = %s, want {}", run.Summary)
+	}
+}
+
+func TestRunCreateSourceNameTrimmed(t *testing.T) {
+	t.Parallel()
+	s := openTestStore(t)
+	ctx := context.Background()
+	repository := createTestRepo(t, s, "run-source-name")
+	backup := createTestBackup(t, s, repository, "run-source-name-backup")
+
+	run, err := s.CreateRun(ctx, CreateRunParams{
+		RepoID:     repository.ID,
+		BackupID:   &backup.ID,
+		SourceName: "  primary-src  ",
+		Operation:  "backup",
+	})
+	if err != nil {
+		t.Fatalf("CreateRun() error = %v", err)
+	}
+	if run.SourceName != "primary-src" {
+		t.Fatalf("SourceName = %q, want %q", run.SourceName, "primary-src")
+	}
+	reloaded, err := s.GetRun(ctx, run.ID)
+	if err != nil {
+		t.Fatalf("GetRun() error = %v", err)
+	}
+	if reloaded.SourceName != "primary-src" {
+		t.Fatalf("reloaded SourceName = %q, want %q", reloaded.SourceName, "primary-src")
 	}
 }
 
