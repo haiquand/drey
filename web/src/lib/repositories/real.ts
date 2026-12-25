@@ -289,17 +289,19 @@ export function createOpenApiRepositoriesApi(): RepositoryApi {
 					params: { query: { repo_id: repoId, limit: '50' } }
 				})
 			);
-			const checkRun = (runsData.runs ?? []).find((run) => run.operation === 'check');
-			if (!checkRun) {
+			const maintenanceRun = (runsData.runs ?? []).find(
+				(run) => run.operation === 'check' || run.operation === 'unlock'
+			);
+			if (!maintenanceRun) {
 				return { run_id: '', available: false, content: '', size_bytes: 0 };
 			}
 			const logData = unwrap<SchemaRunLog>(
 				await api.GET('/api/v1/runs/{runID}/log', {
-					params: { path: { runID: checkRun.id } }
+					params: { path: { runID: maintenanceRun.id } }
 				})
 			);
 			return {
-				run_id: logData.run_id || checkRun.id,
+				run_id: logData.run_id || maintenanceRun.id,
 				available: Boolean(logData.available),
 				content: logData.content ?? '',
 				size_bytes: typeof logData.size_bytes === 'number' ? logData.size_bytes : 0

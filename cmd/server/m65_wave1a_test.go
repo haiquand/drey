@@ -121,3 +121,50 @@ func TestRemoteJobStepLinksLegacyRunBeforeDispatchCompletes(t *testing.T) {
 		t.Fatalf("finished job step link = %+v, %v, want %q", steps, err, dispatch.RunID)
 	}
 }
+
+func TestJobStepRunnerSnapshotsSourceNameOnBackup(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := newGuardTestStore(t)
+	fixture := newM3JobFixture(t, st, "source-name-local")
+	srcDir := t.TempDir()
+	source, err := st.CreateSource(ctx, store.CreateSourceParams{
+		Name: "job-local-source", Paths: []string{srcDir},
+	})
+	if err != nil {
+		t.Fatalf("CreateSource() error = %v", err)
+	}
+	if _, err := st.UpdateBackup(ctx, fixture.backup.ID, store.UpdateBackupParams{
+		SourceID: &source.ID, Sources: &source.Paths,
+	}); err != nil {
+		t.Fatalf("UpdateBackup() error = %v", err)
+	}
+	jobRun, err := st.CreateJobRun(ctx, store.CreateJobRunParams{Trigger: store.JobTriggerManual})
+	if err != nil {
+		t.Fatalf("CreateJobRun() error = %v", err)
+	}
+	if _, err := st.CreateJobStepRun(ctx, store.CreateJobStepRunParams{
+		JobRunID: jobRun.ID, StepID: "work", Action: store.JobStepBackup,
+		Status: store.JobStepRunning,
+	}); err != nil {
+		t.Fatalf("CreateJobStepRun() error = %v", err)
+	}
+	stepRunner := &jobStepRunner{st: st, runner: m3FakeRunner(t, "lock", "", ""), logger: m3DiscardLogger()}
+	// The fake restic helper returns a lock error after the legacy run row is
+	// created; verify source_name was persisted at run creation time.
+	_, _ = stepRunner.RunStep(ctx, job.StepInvocation{
+		RunID: jobRun.ID, StepID: "work", Action: job.ActionBackup,
+		Params: m3ActionParams(job.ActionBackup, fixture),
+	})
+	step, err := st.GetJobStepRunByStep(ctx, jobRun.ID, "work")
+	if err != nil || step.RunID == nil || *step.RunID == "" {
+		t.Fatalf("GetJobStepRunByStep() = %+v, %v", step, err)
+	}
+	legacy, err := st.GetRun(ctx, *step.RunID)
+	if err != nil {
+		t.Fatalf("GetRun() error = %v", err)
+	}
+	if legacy.SourceName != "job-local-source" {
+		t.Fatalf("local job backup run SourceName = %q, want %q", legacy.SourceName, "job-local-source")
+	}
+}

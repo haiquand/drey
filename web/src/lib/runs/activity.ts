@@ -10,7 +10,7 @@ export type AuditListResponse = components['schemas']['AuditListResponse'];
 
 export type ActivityKindFilter = 'all' | 'backups' | 'jobs' | 'maintenance';
 export type ActivityStatusFilter = 'all' | 'running' | 'failed' | 'warnings';
-export type ActivityRunKind = 'backup' | 'job' | 'check' | 'forget' | 'restore' | 'other';
+export type ActivityRunKind = 'backup' | 'job' | 'check' | 'forget' | 'unlock' | 'restore' | 'other';
 export type ActivityStatusTone = 'success' | 'warning' | 'danger' | 'running' | 'waiting' | 'muted';
 
 export type AuditResourceGroup =
@@ -86,6 +86,7 @@ export function activityOperationKind(operation: string | null | undefined): Act
 	if (value === 'backup') return 'backup';
 	if (value === 'check') return 'check';
 	if (value === 'forget') return 'forget';
+	if (value === 'unlock') return 'unlock';
 	if (value === 'restore') return 'restore';
 	return 'other';
 }
@@ -102,6 +103,7 @@ export type ActivityKindLabelKey =
 	| 'activity.runs.kind.job'
 	| 'activity.runs.kind.check'
 	| 'activity.runs.kind.forget'
+	| 'activity.runs.kind.unlock'
 	| 'activity.runs.kind.restore'
 	| 'activity.runs.kind.other';
 
@@ -115,6 +117,8 @@ export function activityRunKindLabelKey(kind: ActivityRunKind): ActivityKindLabe
 			return 'activity.runs.kind.check';
 		case 'forget':
 			return 'activity.runs.kind.forget';
+		case 'unlock':
+			return 'activity.runs.kind.unlock';
 		case 'restore':
 			return 'activity.runs.kind.restore';
 		default:
@@ -171,7 +175,7 @@ export function activityRunDestination(item: ActivityRunItem): string {
 		if (!jobId) return '/jobs';
 		return `/jobs/${encodeURIComponent(jobId)}?run=${encodedId}`;
 	}
-	if (kind === 'check') {
+	if (kind === 'check' || kind === 'unlock') {
 		return `/repositories/${encodeURIComponent(item.target_id)}`;
 	}
 	if (kind === 'restore') {
@@ -315,16 +319,36 @@ export function auditTriggerKind(
 	return 'other';
 }
 
-export function auditStatusMeta(status: string | null | undefined): {
+export function auditStatusMeta(
+	status: string | null | undefined,
+	audit?: Pick<AuditLog, 'action' | 'detail'>
+): {
 	tone: 'success' | 'danger' | 'warning' | 'muted';
 	labelKey:
 		| 'activity.audit.status.succeeded'
+		| 'activity.audit.status.approved'
+		| 'activity.audit.status.rejected'
 		| 'activity.audit.status.failed'
 		| 'activity.audit.status.noop'
 		| 'activity.audit.status.pending'
 		| 'activity.audit.status.other';
 } {
-	switch ((status ?? '').trim().toLowerCase()) {
+	const normalizedStatus = (status ?? '').trim().toLowerCase();
+	if (normalizedStatus === 'succeeded' && audit) {
+		const action = (audit.action ?? '').trim().toLowerCase();
+		const detail =
+			audit.detail && typeof audit.detail === 'object' && !Array.isArray(audit.detail)
+				? (audit.detail as Record<string, unknown>)
+				: null;
+		const decision = typeof detail?.decision === 'string' ? detail.decision.trim().toLowerCase() : '';
+		if (action === 'job.reject' || (action === 'job.approve' && decision === 'rejected')) {
+			return { tone: 'warning', labelKey: 'activity.audit.status.rejected' };
+		}
+		if (action === 'job.approve' || (action === 'job.reject' && decision === 'approved')) {
+			return { tone: 'success', labelKey: 'activity.audit.status.approved' };
+		}
+	}
+	switch (normalizedStatus) {
 		case 'succeeded':
 			return { tone: 'success', labelKey: 'activity.audit.status.succeeded' };
 		case 'failed':

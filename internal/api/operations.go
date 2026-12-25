@@ -899,11 +899,13 @@ func (s *Server) StartBackup(ctx context.Context, backupID string) (*store.Run, 
 	}
 	rawSources := backup.Sources
 	rawExcludes := backup.Excludes
+	sourceName := ""
 	if backup.SourceID != "" {
 		source, err := s.store.GetSource(ctx, backup.SourceID)
 		if err != nil {
 			return nil, apiError(err)
 		}
+		sourceName = source.Name
 		rawSources = source.Paths
 		rawExcludes = source.Excludes
 	}
@@ -958,10 +960,11 @@ func (s *Server) StartBackup(ctx context.Context, backupID string) (*store.Run, 
 	}
 
 	run, err := s.store.CreateRun(ctx, store.CreateRunParams{
-		BackupID:  &backup.ID,
-		RepoID:    backup.RepoID,
-		AgentID:   backup.AgentID,
-		Operation: string(core.OperationBackup),
+		BackupID:   &backup.ID,
+		RepoID:     backup.RepoID,
+		AgentID:    backup.AgentID,
+		SourceName: sourceName,
+		Operation:  string(core.OperationBackup),
 	})
 	if err != nil {
 		return nil, apiError(err)

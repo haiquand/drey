@@ -460,3 +460,29 @@ func TestCleanupRunLogsRestoreWithSnapshotUsesThirtyDayFallback(t *testing.T) {
 		}
 	}
 }
+
+func TestActivityMaintenanceIncludesUnlock(t *testing.T) {
+	t.Parallel()
+	s := openTestStore(t)
+	ctx := context.Background()
+	repo := createTestRepo(t, s, "unlock-activity-repo")
+	unlockRun, err := s.CreateRun(ctx, CreateRunParams{
+		RepoID: repo.ID, Operation: "unlock",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.FinishRun(ctx, unlockRun.ID, FinishRunParams{Status: RunStatusCompleted}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.PutRunLog(ctx, unlockRun.ID, "restic unlock completed"); err != nil {
+		t.Fatal(err)
+	}
+	items, total, err := s.ListActivityRuns(ctx, ActivityRunFilter{Kind: ActivityKindMaintenance})
+	if err != nil || total != 1 || len(items) != 1 {
+		t.Fatalf("maintenance activity = %+v, total=%d, err=%v", items, total, err)
+	}
+	if items[0].ID != unlockRun.ID || items[0].Operation != "unlock" || items[0].Kind != "unlock" || !items[0].HasLog {
+		t.Fatalf("unlock activity item = %+v", items[0])
+	}
+}

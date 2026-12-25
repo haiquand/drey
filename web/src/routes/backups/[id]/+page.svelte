@@ -29,6 +29,7 @@ import HistoryIcon from '@lucide/svelte/icons/history';
 		formatDuration,
 		formatNumber
 	} from '$lib/backups/v3/format';
+	import { parseBackupLog, type ParsedBackupLogEntry } from '$lib/backups/v3/log';
 	import { preferences } from '$lib/preferences.svelte';
 import { hasMissingPathWarning } from '$lib/runs/flow';
 	import { formatScheduleShort } from '$lib/backups/v3/cron';
@@ -57,11 +58,14 @@ import { hasMissingPathWarning } from '$lib/runs/flow';
 	let deleteError = $state<string | null>(null);
 
 	let logLines = $state<string[]>([]);
+	let logViewMode = $state<'smart' | 'raw'>('smart');
 	let logRunId = $state('');
 	let logRunStatus = $state('');
 	let logLive = $state(false);
 	let logLoading = $state(false);
 	let logAbort: AbortController | null = null;
+	const parsedLog = $derived(parseBackupLog(logLines));
+	const showSmartLog = $derived(logViewMode === 'smart' && parsedLog.hasStructuredOutput);
 
 	function effectiveStatus(record: BackupRecord): BackupRecord['status'] {
 		return resolveBackupDisplayStatus(record, backupsPaused);
@@ -289,11 +293,13 @@ import { hasMissingPathWarning } from '$lib/runs/flow';
 		}
 	}
 
-	function logLineClass(line: string): string {
-		if (line.includes('[ERR ]')) return 'text-rose-400';
-		if (line.includes('[ADD ]')) return 'text-emerald-400';
-		if (line.includes('[DONE]')) return 'text-sky-300';
-		if (line.includes('[STOP]')) return 'text-amber-300';
+	function parsedEntryClass(kind: ParsedBackupLogEntry['kind']): string {
+		if (kind === 'error') return 'text-rose-400';
+		if (kind === 'warning') return 'text-amber-300';
+		if (kind === 'add') return 'text-emerald-400';
+		if (kind === 'done') return 'text-sky-300';
+		if (kind === 'stop') return 'text-amber-300';
+		if (kind === 'info') return 'text-zinc-200';
 		return 'text-zinc-400';
 	}
 
@@ -562,7 +568,7 @@ import { hasMissingPathWarning } from '$lib/runs/flow';
 		>
 			<div class="flex flex-wrap items-center gap-2 font-mono text-xs">
 				<a
-					href="/sources"
+					href={backup.source_id ? `/sources/${encodeURIComponent(backup.source_id)}` : '/sources'}
 					class="inline-flex items-center gap-1 rounded-full border border-border bg-muted px-3 py-1 font-medium transition-colors hover:bg-muted/70"
 				>
 					{i18n.t('backups.detail.strip.source', { name: backup.source_name })}
@@ -570,7 +576,7 @@ import { hasMissingPathWarning } from '$lib/runs/flow';
 				</a>
 				<ArrowRightIcon class="size-3.5 text-muted-foreground" aria-hidden="true" />
 				<a
-					href="/repositories"
+					href={`/repositories/${encodeURIComponent(backup.repo_id)}`}
 					class="inline-flex items-center gap-1 rounded-full border border-border bg-muted px-3 py-1 font-medium transition-colors hover:bg-muted/70"
 				>
 					{i18n.t('backups.detail.strip.repo', { name: backup.repo_name })}
@@ -627,28 +633,126 @@ import { hasMissingPathWarning } from '$lib/runs/flow';
 						</span>
 					{/if}
 				</div>
-				<Button
-					variant="outline"
-					size="sm"
-					class="rounded-full bg-card"
-					disabled={!latestRun}
-					onclick={() => void copyLog()}
-				>
-					<CopyIcon class="size-3" aria-hidden="true" />
-					{i18n.t('backups.detail.log.copy')}
-				</Button>
+				<div class="flex items-center gap-2">
+					{#if parsedLog.hasStructuredOutput}
+						<Button
+							variant="outline"
+							size="sm"
+							class="rounded-full bg-card"
+							onclick={() => (logViewMode = logViewMode === 'smart' ? 'raw' : 'smart')}
+						>
+							{logViewMode === 'smart'
+								? i18n.t('backups.detail.log.showRaw')
+								: i18n.t('backups.detail.log.showSummary')}
+						</Button>
+					{/if}
+					<Button
+						variant="outline"
+						size="sm"
+						class="rounded-full bg-card"
+						disabled={!latestRun}
+						onclick={() => void copyLog()}
+					>
+						<CopyIcon class="size-3" aria-hidden="true" />
+						{i18n.t('backups.detail.log.copy')}
+					</Button>
+				</div>
 			</div>
+			{#if showSmartLog && parsedLog.summary}
+				{@const s = parsedLog.summary}
+				<div class="rounded-2xl border border-border bg-muted/30 p-4 text-xs">
+					<div class="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+						<span class="font-medium">{i18n.t('backups.detail.log.summaryTitle')}</span>
+						{#if s.snapshot_id}
+							<span class="font-mono text-[11px] text-muted-foreground">
+								{i18n.t('backups.detail.log.snapshotId')}: #{s.snapshot_id.slice(0, 8)}
+							</span>
+						{/if}
+					</div>
+					<div class="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-7">
+						{#if s.files_new !== undefined}
+							<div>
+								<p class="text-[11px] text-muted-foreground">{i18n.t('backups.detail.log.filesNew')}</p>
+								<p class="mt-0.5 font-mono font-medium tabular-nums text-emerald-700 dark:text-emerald-400">
+									+{formatNumber(s.files_new, i18n.locale)}
+								</p>
+							</div>
+						{/if}
+						{#if s.files_changed !== undefined}
+							<div>
+								<p class="text-[11px] text-muted-foreground">{i18n.t('backups.detail.log.filesChanged')}</p>
+								<p class="mt-0.5 font-mono font-medium tabular-nums text-amber-700 dark:text-amber-400">
+									~{formatNumber(s.files_changed, i18n.locale)}
+								</p>
+							</div>
+						{/if}
+						{#if s.files_unmodified !== undefined}
+							<div>
+								<p class="text-[11px] text-muted-foreground">{i18n.t('backups.detail.log.filesUnmodified')}</p>
+								<p class="mt-0.5 font-mono font-medium tabular-nums">
+									{formatNumber(s.files_unmodified, i18n.locale)}
+								</p>
+							</div>
+						{/if}
+						{#if s.files_deleted !== undefined}
+							<div>
+								<p class="text-[11px] text-muted-foreground">{i18n.t('backups.detail.log.filesDeleted')}</p>
+								<p class="mt-0.5 font-mono font-medium tabular-nums text-rose-700 dark:text-rose-400">
+									-{formatNumber(s.files_deleted, i18n.locale)}
+								</p>
+							</div>
+						{/if}
+						{#if s.data_added !== undefined}
+							<div>
+								<p class="text-[11px] text-muted-foreground">{i18n.t('backups.detail.log.dataAdded')}</p>
+								<p class="mt-0.5 font-mono font-medium tabular-nums">
+									{formatBytes(s.data_added, i18n.locale)}
+								</p>
+							</div>
+						{/if}
+						{#if s.total_bytes_processed !== undefined}
+							<div>
+								<p class="text-[11px] text-muted-foreground">{i18n.t('backups.detail.log.bytesProcessed')}</p>
+								<p class="mt-0.5 font-mono font-medium tabular-nums">
+									{formatBytes(s.total_bytes_processed, i18n.locale)}
+								</p>
+							</div>
+						{/if}
+						{#if s.total_duration_seconds !== undefined}
+							<div>
+								<p class="text-[11px] text-muted-foreground">{i18n.t('backups.detail.log.duration')}</p>
+								<p class="mt-0.5 font-mono font-medium tabular-nums">
+									{formatDuration(Math.round(s.total_duration_seconds * 1000), i18n.locale)}
+								</p>
+							</div>
+						{/if}
+					</div>
+				</div>
+			{/if}
 			<div
 				class="max-h-80 overflow-auto rounded-2xl border border-zinc-800 bg-zinc-950 p-4 font-mono text-[11px] leading-relaxed text-zinc-200"
 			>
-				{#if logLines.length > 0}
-					{#each logLines as line, index (index)}
-						<div class={cn('whitespace-pre', logLineClass(line))}>{line}</div>
-					{/each}
-				{:else}
+				{#if logLines.length === 0}
 					<p class="text-zinc-500">
 						{logLoading ? i18n.t('common.loading') : i18n.t('backups.detail.log.empty')}
 					</p>
+				{:else if showSmartLog}
+					{#if parsedLog.entries.length > 0}
+						{#each parsedLog.entries as entry, index (index)}
+							<div class={cn('whitespace-pre', parsedEntryClass(entry.kind))}>{entry.text}</div>
+						{/each}
+					{:else}
+						<p class="text-zinc-400">{i18n.t('backups.detail.log.noMessages')}</p>
+					{/if}
+					{#if parsedLog.hiddenStatusCount > 0}
+						<p class="mt-2 text-[10px] text-zinc-500">
+							{i18n.t('backups.detail.log.hiddenProgress', { n: parsedLog.hiddenStatusCount })}
+						</p>
+					{/if}
+				{:else}
+					{#each logLines as line, index (index)}
+						<div class={cn('whitespace-pre', parsedEntryClass(line.includes('[ERR ]') ? 'error' : line.includes('[ADD ]') ? 'add' : line.includes('[DONE]') ? 'done' : line.includes('[STOP]') ? 'stop' : 'text'))}>{line}</div>
+					{/each}
 				{/if}
 			</div>
 		</div>
@@ -667,8 +771,9 @@ import { hasMissingPathWarning } from '$lib/runs/flow';
 			{:else}
 				<div class="divide-y divide-border/80">
 					{#each displaySnapshots as snapshot (snapshot.id)}
-						<div
-							class="flex flex-col gap-2 px-5 py-3.5 text-xs sm:flex-row sm:items-center sm:justify-between"
+						<a
+							href={`/snapshots/${encodeURIComponent(backup.repo_id)}/${encodeURIComponent(snapshot.id)}`}
+							class="flex flex-col gap-2 px-5 py-3.5 text-xs transition-colors hover:bg-muted/40 sm:flex-row sm:items-center sm:justify-between"
 						>
 							<div class="flex flex-wrap items-center gap-2.5">
 								<span class="font-mono font-medium">#{snapshot.short_id}</span>
@@ -705,8 +810,9 @@ import { hasMissingPathWarning } from '$lib/runs/flow';
 								>
 									{i18n.t('backups.detail.snapshots.modified', { n: snapshot.modified })}
 								</span>
+								<ArrowUpRightIcon class="size-3.5 text-muted-foreground" aria-hidden="true" />
 							</div>
-						</div>
+						</a>
 					{/each}
 				</div>
 			{/if}

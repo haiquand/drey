@@ -396,7 +396,7 @@
 								>
 									{hasSecret
 										? i18n.t('settings.notifications.secretReplace')
-										: i18n.t('settings.save')}
+										: i18n.t('settings.notifications.secretConfigure')}
 								</Button>
 								{#if hasSecret}
 									<Button

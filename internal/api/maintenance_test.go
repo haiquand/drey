@@ -409,6 +409,47 @@ func TestUnlockRepository(t *testing.T) {
 		t.Fatalf("unlock calls = %+v", calls)
 	}
 
+	// Unlock execution must persist a runs row, its log, and surface under
+	// activity maintenance.
+	runsRec := env.request(http.MethodGet, "/api/v1/runs?repo_id="+repository.ID, nil)
+	if runsRec.Code != http.StatusOK {
+		t.Fatalf("list repo runs status = %d: %s", runsRec.Code, runsRec.Body.String())
+	}
+	var runsBody runListResponse
+	decodeBody(t, runsRec, &runsBody)
+	if len(runsBody.Runs) != 1 {
+		t.Fatalf("repo runs after unlock = %+v, want 1", runsBody.Runs)
+	}
+	unlockRun := runsBody.Runs[0]
+	if unlockRun.Operation != string(core.OperationUnlock) || unlockRun.Status != string(store.RunStatusCompleted) ||
+		unlockRun.ExitCode == nil || *unlockRun.ExitCode != 0 || unlockRun.FinishedAt == nil || unlockRun.StartedAt.IsZero() {
+		t.Fatalf("persisted unlock run = %+v", unlockRun)
+	}
+	logRec := env.request(http.MethodGet, "/api/v1/runs/"+unlockRun.ID+"/log", nil)
+	if logRec.Code != http.StatusOK {
+		t.Fatalf("get unlock run log status = %d: %s", logRec.Code, logRec.Body.String())
+	}
+	var logBody runLogResponse
+	decodeBody(t, logRec, &logBody)
+	if !logBody.Available || logBody.Content != body.Output {
+		t.Fatalf("unlock run log = %+v, want %q", logBody, body.Output)
+	}
+	actRec := env.request(http.MethodGet, "/api/v1/activity/runs?kind=maintenance", nil)
+	if actRec.Code != http.StatusOK {
+		t.Fatalf("activity maintenance status = %d: %s", actRec.Code, actRec.Body.String())
+	}
+	var actBody activityRunListResponse
+	decodeBody(t, actRec, &actBody)
+	foundActivity := false
+	for _, item := range actBody.Items {
+		if item.ID == unlockRun.ID && item.Operation == "unlock" && item.Kind == "unlock" && item.HasLog {
+			foundActivity = true
+		}
+	}
+	if !foundActivity {
+		t.Fatalf("activity maintenance missing unlock run %s: %+v", unlockRun.ID, actBody.Items)
+	}
+
 	if rec := env.request(http.MethodPost, "/api/v1/repos/"+repository.ID+"/unlock", map[string]any{"remove_all": true}); rec.Code != http.StatusOK {
 		t.Fatalf("remove_all status = %d, want 200", rec.Code)
 	}
@@ -418,25 +459,167 @@ func TestUnlockRepository(t *testing.T) {
 	if len(calls) != 2 || !calls[1].RemoveAll {
 		t.Fatalf("unlock calls = %+v, want remove_all propagated", calls)
 	}
+
+	// Empty unlock output still persists a readable summary log.
+	env.restic.mu.Lock()
+	env.restic.unlockOut = &core.UnlockResult{CommandResult: core.CommandResult{
+		Operation: core.OperationUnlock, Status: core.StatusCompleted, ExitCode: 0, Output: "   ",
+	}}
+	env.restic.mu.Unlock()
+	if rec := env.request(http.MethodPost, "/api/v1/repos/"+repository.ID+"/unlock", map[string]any{}); rec.Code != http.StatusOK {
+		t.Fatalf("empty output unlock status = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	repoRuns, err := env.store.ListRunsByRepo(t.Context(), repository.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(repoRuns) != 3 {
+		t.Fatalf("len(repoRuns) = %d, want 3", len(repoRuns))
+	}
+	emptyLog, err := env.store.GetRunLog(t.Context(), repoRuns[0].ID)
+	if err != nil || emptyLog.Content != "restic unlock completed" {
+		t.Fatalf("empty output unlock log = %+v, %v", emptyLog, err)
+	}
 }
 
 func TestUnlockFailureIsSanitized(t *testing.T) {
 	t.Parallel()
 	env := newTestEnv(t)
 	const password = "unlock-failure-password"
-	repository := env.createRepositoryViaStore("unlock-failure", "/srv/restic/uf", password)
-	env.restic.unlockErr = errors.New("restic unlock failed: wrong password " + password)
+	const restPassword = "unlock-failure-rest-secret"
+	repository, err := env.store.CreateRepository(t.Context(), store.CreateRepositoryParams{
+		Name: "unlock-failure", Type: store.RepoTypeREST, Location: "rest:https://restic.example.com/uf",
+		Origin: store.RepoOriginAttach, Password: []byte(password),
+		RestUsername: "unlock-user", RestPassword: []byte(restPassword),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.restic.unlockErr = errors.New("restic unlock failed: wrong password " + password + " " + restPassword)
 
 	rec := env.request(http.MethodPost, "/api/v1/repos/"+repository.ID+"/unlock", map[string]any{})
 	if rec.Code != http.StatusBadGateway {
 		t.Fatalf("status = %d, want 502: %s", rec.Code, rec.Body.String())
 	}
-	if strings.Contains(rec.Body.String(), password) {
-		t.Fatalf("response leaks the password: %s", rec.Body.String())
+	if strings.Contains(rec.Body.String(), password) || strings.Contains(rec.Body.String(), restPassword) {
+		t.Fatalf("response leaks secret: %s", rec.Body.String())
 	}
+	runs, err := env.store.ListRunsByRepo(t.Context(), repository.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runs) != 1 {
+		t.Fatalf("failed unlock runs = %+v, want 1", runs)
+	}
+	failedRun := runs[0]
+	if failedRun.Operation != string(core.OperationUnlock) || failedRun.Status != store.RunStatusFailed ||
+		failedRun.FinishedAt == nil || !strings.Contains(failedRun.ErrorMsg, "***") ||
+		strings.Contains(failedRun.ErrorMsg, password) || strings.Contains(failedRun.ErrorMsg, restPassword) {
+		t.Fatalf("failed unlock run = %+v", failedRun)
+	}
+	logEntry, err := env.store.GetRunLog(t.Context(), failedRun.ID)
+	if err != nil {
+		t.Fatalf("GetRunLog(failed unlock) error = %v", err)
+	}
+	if !strings.Contains(logEntry.Content, "***") ||
+		strings.Contains(logEntry.Content, password) || strings.Contains(logEntry.Content, restPassword) {
+		t.Fatalf("failed unlock log leaks secret or missing mask: %q", logEntry.Content)
+	}
+
+	// Output containing secrets is masked in both HTTP response and persisted log.
+	env.restic.mu.Lock()
+	env.restic.unlockErr = nil
+	env.restic.unlockOut = &core.UnlockResult{CommandResult: core.CommandResult{
+		Operation: core.OperationUnlock, Status: core.StatusCompleted, ExitCode: 0,
+		Output: "unlocked with " + password + " and " + restPassword,
+	}}
+	env.restic.mu.Unlock()
+	okRec := env.request(http.MethodPost, "/api/v1/repos/"+repository.ID+"/unlock", map[string]any{})
+	if okRec.Code != http.StatusOK {
+		t.Fatalf("secret output unlock status = %d, want 200: %s", okRec.Code, okRec.Body.String())
+	}
+	if strings.Contains(okRec.Body.String(), password) || strings.Contains(okRec.Body.String(), restPassword) {
+		t.Fatalf("unlock response leaks secret in output: %s", okRec.Body.String())
+	}
+	runs, err = env.store.ListRunsByRepo(t.Context(), repository.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runs) != 2 {
+		t.Fatalf("runs after second unlock = %d, want 2", len(runs))
+	}
+	maskedLog, err := env.store.GetRunLog(t.Context(), runs[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(maskedLog.Content, "***") ||
+		strings.Contains(maskedLog.Content, password) || strings.Contains(maskedLog.Content, restPassword) {
+		t.Fatalf("unlock log leaks secret: %q", maskedLog.Content)
+	}
+
 	if got := env.request(http.MethodPost, "/api/v1/repos/missing/unlock", map[string]any{}).Code; got != http.StatusNotFound {
 		t.Fatalf("unknown repo status = %d, want 404", got)
 	}
+}
+
+func TestUnlockWarningsAndPanicRecovery(t *testing.T) {
+	t.Parallel()
+	t.Run("warnings status persisted", func(t *testing.T) {
+		env := newTestEnv(t)
+		repository := env.createRepositoryViaStore("unlock-warn", "/srv/restic/uw", "pw")
+		env.restic.unlockOut = &core.UnlockResult{CommandResult: core.CommandResult{
+			Operation: core.OperationUnlock, Status: core.StatusCompletedWithWarnings, ExitCode: 3, Output: "stale lock warning",
+		}}
+		rec := env.request(http.MethodPost, "/api/v1/repos/"+repository.ID+"/unlock", map[string]any{})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
+		}
+		var body unlockResponse
+		decodeBody(t, rec, &body)
+		if body.Status != string(core.StatusCompletedWithWarnings) || body.ExitCode != 3 {
+			t.Fatalf("response = %+v", body)
+		}
+		runs, err := env.store.ListRunsByRepo(t.Context(), repository.ID)
+		if err != nil || len(runs) != 1 {
+			t.Fatalf("runs = %+v, %v", runs, err)
+		}
+		if runs[0].Status != store.RunStatusCompletedWithWarnings || runs[0].ExitCode == nil || *runs[0].ExitCode != 3 {
+			t.Fatalf("run = %+v", runs[0])
+		}
+	})
+
+	t.Run("panic recorded as sanitized failed run", func(t *testing.T) {
+		env := newTestEnv(t)
+		const password = "unlock-panic-password"
+		repository := env.createRepositoryViaStore("unlock-panic", "/srv/restic/up", password)
+		panicEnv := &panicUnlockMaintenance{Restic: env.restic, Maintenance: env.restic, msg: "boom " + password}
+		env.server.restic = panicEnv
+		rec := env.request(http.MethodPost, "/api/v1/repos/"+repository.ID+"/unlock", map[string]any{})
+		if rec.Code != http.StatusBadGateway {
+			t.Fatalf("status = %d, want 502: %s", rec.Code, rec.Body.String())
+		}
+		if strings.Contains(rec.Body.String(), password) {
+			t.Fatalf("response leaks secret: %s", rec.Body.String())
+		}
+		runs, err := env.store.ListRunsByRepo(t.Context(), repository.ID)
+		if err != nil || len(runs) != 1 {
+			t.Fatalf("runs = %+v, %v", runs, err)
+		}
+		if runs[0].Status != store.RunStatusFailed || runs[0].FinishedAt == nil ||
+			!strings.Contains(runs[0].ErrorMsg, "***") || strings.Contains(runs[0].ErrorMsg, password) {
+			t.Fatalf("panic run = %+v", runs[0])
+		}
+	})
+}
+
+type panicUnlockMaintenance struct {
+	Restic
+	Maintenance
+	msg string
+}
+
+func (p *panicUnlockMaintenance) Unlock(context.Context, core.Repository, core.UnlockOptions) (*core.UnlockResult, error) {
+	panic(p.msg)
 }
 
 func TestMaintenanceRoutesRequireOwnerAuth(t *testing.T) {

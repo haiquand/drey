@@ -276,11 +276,13 @@ func (r *remoteJobStepRunner) RunStep(ctx context.Context, invocation job.StepIn
 	}
 	sources := backup.Sources
 	excludes := backup.Excludes
+	sourceName := ""
 	if backup.SourceID != "" {
 		source, err := r.st.GetSource(ctx, backup.SourceID)
 		if err != nil {
 			return job.StepResult{Status: job.StepFailed, Error: err.Error(), Err: err}, err
 		}
+		sourceName = source.Name
 		sources = source.Paths
 		excludes = source.Excludes
 	}
@@ -294,10 +296,11 @@ func (r *remoteJobStepRunner) RunStep(ctx context.Context, invocation job.StepIn
 	}
 	defer releaseSlot()
 	legacyRun, err := r.st.CreateRun(ctx, store.CreateRunParams{
-		BackupID:  &backup.ID,
-		RepoID:    backup.RepoID,
-		AgentID:   backup.AgentID,
-		Operation: string(core.OperationBackup),
+		BackupID:   &backup.ID,
+		RepoID:     backup.RepoID,
+		AgentID:    backup.AgentID,
+		SourceName: sourceName,
+		Operation:  string(core.OperationBackup),
 	})
 	if err != nil {
 		return job.StepResult{Status: job.StepFailed, Error: err.Error(), Err: err}, err
@@ -1062,6 +1065,7 @@ func (r *jobStepRunner) RunStep(ctx context.Context, invocation job.StepInvocati
 			return job.StepResult{Status: job.StepFailed, Error: "repository REST credentials are unavailable", Err: err}, err
 		}
 		opts := core.BackupOptions{}
+		sourceName := ""
 		if backup != nil {
 			opts.Paths = backup.Sources
 			opts.Tags = backup.Tags
@@ -1071,6 +1075,7 @@ func (r *jobStepRunner) RunStep(ctx context.Context, invocation job.StepInvocati
 				if err != nil {
 					return job.StepResult{Status: job.StepFailed, Error: err.Error(), Err: err}, err
 				}
+				sourceName = source.Name
 				opts.Paths = source.Paths
 				opts.Excludes = source.Excludes
 			}
@@ -1090,7 +1095,7 @@ func (r *jobStepRunner) RunStep(ctx context.Context, invocation job.StepInvocati
 			legacyBackupID = &backup.ID
 		}
 		legacyRun, err := r.st.CreateRun(ctx, store.CreateRunParams{
-			BackupID: legacyBackupID, RepoID: repo.ID, Operation: string(core.OperationBackup),
+			BackupID: legacyBackupID, RepoID: repo.ID, SourceName: sourceName, Operation: string(core.OperationBackup),
 		})
 		if err != nil {
 			return job.StepResult{Status: job.StepFailed, Error: err.Error(), Err: err}, err

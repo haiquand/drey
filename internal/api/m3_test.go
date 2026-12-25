@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync"
@@ -246,6 +247,88 @@ func TestJobRunTriggerApproveRejectCancel(t *testing.T) {
 	_, cancels, _, _ := runtime.snapshot()
 	if len(cancels) != 1 || cancels[0] != trigger.JobRunID {
 		t.Fatalf("runtime cancels = %v", cancels)
+	}
+}
+
+func TestJobApprovalAuditReadableNamesAndFallbacks(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t, func(cfg *Config) { cfg.Jobs = &fakeJobRuntime{} })
+	ctx := t.Context()
+
+	proc := createM3Job(t, env.store, "weekly-offsite-verify")
+	namedRun, err := env.store.CreateJobRun(ctx, store.CreateJobRunParams{
+		JobID: &proc.ID, Trigger: store.JobTriggerManual,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.store.CreateJobStepRun(ctx, store.CreateJobStepRunParams{
+		JobRunID: namedRun.ID, StepID: "gate", Action: store.JobStepApproval, Status: store.JobStepWaitingApproval,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if rec := env.request(http.MethodPost, "/api/v1/job-runs/"+namedRun.ID+"/steps/gate/approve", map[string]any{"approved_by": "alice"}); rec.Code != http.StatusAccepted {
+		t.Fatalf("approve status = %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Ad-hoc (nil JobID) run must fall back to "Ad-hoc job #<run_number>", never bare UUID.
+	adhocRun, err := env.store.CreateJobRun(ctx, store.CreateJobRunParams{
+		JobID: nil, Trigger: store.JobTriggerManual,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.store.CreateJobStepRun(ctx, store.CreateJobStepRunParams{
+		JobRunID: adhocRun.ID, StepID: "gate", Action: store.JobStepApproval, Status: store.JobStepWaitingApproval,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if rec := env.request(http.MethodPost, "/api/v1/job-runs/"+adhocRun.ID+"/steps/gate/reject", map[string]any{"rejected_by": "bob", "reason": "freeze"}); rec.Code != http.StatusAccepted {
+		t.Fatalf("reject status = %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Deleted job (JobID cleared or missing) also falls back cleanly.
+	deletedJob := createM3Job(t, env.store, "ephemeral-job")
+	deletedRun, err := env.store.CreateJobRun(ctx, store.CreateJobRunParams{
+		JobID: &deletedJob.ID, Trigger: store.JobTriggerManual,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.store.CreateJobStepRun(ctx, store.CreateJobStepRunParams{
+		JobRunID: deletedRun.ID, StepID: "gate", Action: store.JobStepApproval, Status: store.JobStepWaitingApproval,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.store.DeleteJob(ctx, deletedJob.ID); err != nil {
+		t.Fatal(err)
+	}
+	if rec := env.request(http.MethodPost, "/api/v1/job-runs/"+deletedRun.ID+"/steps/gate/reject", map[string]any{"rejected_by": "carol", "reason": "gone"}); rec.Code != http.StatusAccepted {
+		t.Fatalf("reject deleted job status = %d: %s", rec.Code, rec.Body.String())
+	}
+
+	audits, err := env.store.ListAudits(ctx, store.AuditFilter{Limit: 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	byRun := map[string]store.AuditLog{}
+	for _, a := range audits {
+		byRun[a.ResourceID] = a
+	}
+	if got := byRun[namedRun.ID]; got.Action != "job.approve" ||
+		got.ResourceName != fmt.Sprintf("weekly-offsite-verify #%d", namedRun.RunNumber) ||
+		got.Detail["decision"] != "approved" {
+		t.Fatalf("named approve audit = %+v", got)
+	}
+	if got := byRun[adhocRun.ID]; got.Action != "job.reject" ||
+		got.ResourceName != fmt.Sprintf("Ad-hoc job #%d", adhocRun.RunNumber) ||
+		got.ResourceName == adhocRun.ID || got.Detail["decision"] != "rejected" {
+		t.Fatalf("adhoc reject audit = %+v", got)
+	}
+	if got := byRun[deletedRun.ID]; got.Action != "job.reject" ||
+		got.ResourceName != fmt.Sprintf("Ad-hoc job #%d", deletedRun.RunNumber) ||
+		got.ResourceName == deletedRun.ID || got.Detail["decision"] != "rejected" {
+		t.Fatalf("deleted job reject audit = %+v", got)
 	}
 }
 

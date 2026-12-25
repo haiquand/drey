@@ -18,6 +18,12 @@ const LEGACY_PRIMITIVE_IMPORT_RE =
 	/from\s+['"][^'"]*components\/(?:Alert|Badge|Button|Card|Dialog|Input|RunsView|EntityYamlDialog|JobYamlDialog)\.svelte['"]/;
 const TOAST_ERROR_SUCCESS_KEY_RE =
 	/\btoast\.error\s*\([^;]{0,200}['"][^'"]*(?:\.deleted|\.delete\.success|\.toastDeleted|\.toastRevoked|\.toastUndone|\.canceled|\.resumed|\.saved|\.created|\.copied|\.copySuccess|\.applySuccess|\.rotateSuccess)['"]/;
+const EACH_BARE_KEY_RE =
+	/\{#each\s+([^}]+?)\s+as\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(\s*\2\s*\)\s*\}/g;
+const LINE_SPLIT_EXPR_RE = /\.split\s*\(/;
+const LINE_COLLECTION_EXPR_RE =
+	/\b(?:lines|logLines|yamlLines|outputLines|rawLines|textLines)\b/;
+const LINE_ITEM_IDENT_RE = /^(?:line|rawLine|logLine|textLine)$/;
 const IGNORE_MARKER = '// svelte-guard-ignore';
 
 function normalizeSlash(filePath) {
@@ -133,6 +139,28 @@ export function checkSvelteSource(filePath, source) {
 					reason:
 						'dialog uses setTimeout( without clearTimeout; ensure timers are cleared on teardown/reset'
 				});
+			}
+		}
+
+		if (!source.includes(IGNORE_MARKER)) {
+			EACH_BARE_KEY_RE.lastIndex = 0;
+			let match;
+			while ((match = EACH_BARE_KEY_RE.exec(code)) !== null) {
+				const expr = match[1].trim();
+				const item = match[2];
+				if (
+					LINE_SPLIT_EXPR_RE.test(expr) ||
+					LINE_COLLECTION_EXPR_RE.test(expr) ||
+					LINE_ITEM_IDENT_RE.test(item)
+				) {
+					violations.push({
+						file: filePath,
+						rule: 'no-text-line-each-key',
+						reason:
+							'text line content used as {#each} key can throw each_key_duplicate on repeated or blank lines; use an index key such as "as line, idx (idx)"'
+					});
+					break;
+				}
 			}
 		}
 	}
@@ -255,7 +283,7 @@ async function main() {
 	}
 
 	console.log(
-		`check-svelte-guards: OK (${files.length} source files scanned; number-input, dialog $effect/untrack, setTimeout/clearTimeout, safeStorage, Sheet, legacy-primitives and toast guards passed)`
+		`check-svelte-guards: OK (${files.length} source files scanned; number-input, dialog $effect/untrack, setTimeout/clearTimeout, safeStorage, Sheet, legacy-primitives, toast and text-line each-key guards passed)`
 	);
 }
 
