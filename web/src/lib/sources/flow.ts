@@ -572,27 +572,40 @@ export function treeAncestorPathsWithinRoot(
 export interface TreeAncestorLoadResult {
 	expandedPaths: string[];
 	childrenByPath: Record<string, FsTreeEntry[]>;
+	cancelled?: boolean;
 }
 
 /**
  * Loads the ancestor directories of `path` that live inside `rootPath`.
  * Individual 403/404 ancestor failures are skipped so locate can continue and
  * highlight the target row instead of aborting on the first forbidden path.
+ * When `shouldContinue` returns false, iteration stops immediately and
+ * `cancelled: true` is returned so callers do not merge stale results.
  */
 export async function loadTreeAncestorsWithinRoot(
 	path: string,
 	rootPath: string | null | undefined,
-	browse: (path: string) => Promise<FsTreeResponse>
+	browse: (path: string) => Promise<FsTreeResponse>,
+	shouldContinue?: () => boolean
 ): Promise<TreeAncestorLoadResult> {
 	const ancestors = treeAncestorPathsWithinRoot(path, rootPath);
 	const expandedPaths: string[] = [];
 	const childrenByPath: Record<string, FsTreeEntry[]> = {};
 	for (const ancestor of ancestors) {
+		if (shouldContinue && !shouldContinue()) {
+			return { expandedPaths, childrenByPath, cancelled: true };
+		}
 		try {
 			const tree = await browse(ancestor);
+			if (shouldContinue && !shouldContinue()) {
+				return { expandedPaths, childrenByPath, cancelled: true };
+			}
 			childrenByPath[ancestor] = [...(tree.entries ?? [])];
 			expandedPaths.push(ancestor);
 		} catch {
+			if (shouldContinue && !shouldContinue()) {
+				return { expandedPaths, childrenByPath, cancelled: true };
+			}
 			// Forbidden/missing ancestors are skipped individually.
 			continue;
 		}
@@ -636,9 +649,56 @@ export type SourceTreeErrorKind =
 	| 'agent_revoked'
 	| 'agent_timeout'
 	| 'agent_error'
+	| 'permission_denied'
 	| 'forbidden'
 	| 'not_found'
 	| 'generic';
+
+export type YamlCopyBlockReason = 'agents_unavailable' | 'agent_unknown' | null;
+
+export function yamlCopyBlockReason(params: {
+	agentId?: string | null;
+	agentName?: string | null;
+	agentsLoadError?: boolean;
+}): YamlCopyBlockReason {
+	const agentId = (params.agentId ?? '').trim();
+	if (!agentId) return null;
+	if ((params.agentName ?? '').trim()) return null;
+	return params.agentsLoadError ? 'agents_unavailable' : 'agent_unknown';
+}
+
+export interface LocalInitialBrowseRequest {
+	requested: string | undefined;
+	retryPath: string;
+	allowFallback: boolean;
+}
+
+export function resolveLocalInitialBrowseRequest(
+	defaultSourceDir: string | null | undefined,
+	targetPath?: string
+): LocalInitialBrowseRequest {
+	const normalizedDefault = normalizeDefaultSourceDir(defaultSourceDir);
+	if (targetPath !== undefined) {
+		const normalizedTarget = canonicalTreePath(targetPath || '/') || '/';
+		return {
+			requested: normalizedTarget,
+			retryPath: normalizedTarget,
+			allowFallback: false
+		};
+	}
+	if (normalizedDefault !== '/') {
+		return {
+			requested: normalizedDefault,
+			retryPath: normalizedDefault,
+			allowFallback: true
+		};
+	}
+	return {
+		requested: undefined,
+		retryPath: '/',
+		allowFallback: false
+	};
+}
 
 export function hostValueToAgentId(value: string | null | undefined): string {
 	const trimmed = (value ?? '').trim();
@@ -714,7 +774,11 @@ export function isBrowseRootForbiddenError(error: unknown): boolean {
 	return false;
 }
 
-export function sourceTreeErrorKind(error: unknown): SourceTreeErrorKind {
+export function sourceTreeErrorKind(
+	error: unknown,
+	options: { isRemote?: boolean } = {}
+): SourceTreeErrorKind {
+	const isRemote = Boolean(options.isRemote);
 	const code =
 		error instanceof SourceApiError
 			? error.code
@@ -729,18 +793,22 @@ export function sourceTreeErrorKind(error: unknown): SourceTreeErrorKind {
 				: 0;
 	const message = describeError(error).toLowerCase();
 
-	if (code === 'agent_revoked' || message.includes('agent_revoked') || (status === 409 && message.includes('revoked'))) {
+	if (
+		code === 'agent_revoked' ||
+		message.includes('agent_revoked') ||
+		(status === 409 && message.includes('revoked'))
+	) {
 		return 'agent_revoked';
 	}
-	if (code === 'agent_offline' || message.includes('agent_offline') || status === 503) {
+	if (code === 'agent_offline' || message.includes('agent_offline') || (isRemote && status === 503)) {
 		return 'agent_offline';
 	}
-	if (code === 'agent_timeout' || message.includes('agent_timeout') || status === 504) {
+	if (code === 'agent_timeout' || message.includes('agent_timeout') || (isRemote && status === 504)) {
 		return 'agent_timeout';
 	}
-	if (status === 403) return 'forbidden';
+	if (status === 403) return isRemote ? 'permission_denied' : 'forbidden';
 	if (status === 404) return 'not_found';
-	if (code === 'agent_error' || message.includes('agent_error') || status === 502) {
+	if (code === 'agent_error' || message.includes('agent_error') || (isRemote && status === 502)) {
 		return 'agent_error';
 	}
 	return 'generic';

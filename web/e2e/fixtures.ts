@@ -63,7 +63,8 @@ async function stopServer(child: ChildProcess): Promise<void> {
 const MASTER_KEY = '0123456789abcdef'.repeat(4);
 
 async function launchServer(
-	envOverrides: Record<string, string> = {}
+	envOverrides: Record<string, string> = {},
+	setup?: (tempDir: string) => Promise<Record<string, string> | void>
 ): Promise<{ server: DreyServer; cleanup: () => Promise<void> }> {
 	const serverBin = path.resolve(process.cwd(), '..', 'bin', 'drey-server');
 	try {
@@ -73,6 +74,7 @@ async function launchServer(
 	}
 
 	const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'drey-e2e-'));
+	const extraEnv = (await setup?.(tempDir)) ?? {};
 	const dataDir = path.join(tempDir, 'data');
 	const cacheDir = path.join(tempDir, 'restic-cache');
 	const port = await freePort();
@@ -93,7 +95,8 @@ async function launchServer(
 			DREY_LOG_LEVEL: process.env.DREY_E2E_LOG_LEVEL || 'warn',
 			RESTIC_CACHE_DIR: cacheDir,
 			DREY_ALLOW_INIT_NONEMPTY_DIR: 'false',
-			...envOverrides
+			...envOverrides,
+			...extraEnv
 		},
 		stdio: ['ignore', 'pipe', 'pipe']
 	});
@@ -318,36 +321,18 @@ export const test = base.extend<
 	],
 	serverDefaultSourceDir: [
 		async ({}, use) => {
-			const { server, cleanup } = await launchServer();
-			const defaultDir = path.join(server.tempDir, 'default-sources');
-			await fs.mkdir(path.join(defaultDir, 'app-data'), { recursive: true });
-			await fs.writeFile(path.join(defaultDir, 'app-data', 'notes.txt'), 'hello\n');
-			await stopServer(server.process);
-			const port = new URL(server.baseURL).port;
-			const { spawn: spawnChild } = await import('node:child_process');
-			const child = spawnChild(path.resolve(process.cwd(), '..', 'bin', 'drey-server'), [], {
-				env: {
-					...process.env,
-					DREY_DATA_DIR: server.dataDir,
-					DREY_LISTEN: `127.0.0.1:${port}`,
-					DREY_MASTER_KEY: MASTER_KEY,
-					DREY_RESTIC_PATH: process.env.DREY_RESTIC_PATH || 'restic',
-					DREY_HOOK_ALLOWED_HOSTS: 'loopback',
-					DREY_GITOPS_ALLOW_LOCAL_REPOS: 'true',
-					DREY_BROWSE_ROOTS: server.tempDir,
-					DREY_DEFAULT_SOURCE_DIR: defaultDir,
-					DREY_LOG_LEVEL: process.env.DREY_E2E_LOG_LEVEL || 'warn',
-					RESTIC_CACHE_DIR: path.join(server.tempDir, 'restic-cache'),
-					DREY_ALLOW_INIT_NONEMPTY_DIR: 'false'
-				},
-				stdio: ['ignore', 'pipe', 'pipe']
+			const { server, cleanup } = await launchServer({}, async (tempDir) => {
+				const defaultDir = path.join(tempDir, 'default-sources');
+				await fs.mkdir(path.join(defaultDir, 'app-data'), { recursive: true });
+				await fs.writeFile(path.join(defaultDir, 'app-data', 'notes.txt'), 'hello\n');
+				return {
+					DREY_BROWSE_ROOTS: tempDir,
+					DREY_DEFAULT_SOURCE_DIR: defaultDir
+				};
 			});
-			const restarted: DreyServer = { ...server, process: child };
 			try {
-				await waitForHealth(restarted.baseURL, child);
-				await use(restarted);
+				await use(server);
 			} finally {
-				await stopServer(child);
 				await cleanup();
 			}
 		},

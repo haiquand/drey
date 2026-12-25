@@ -49,6 +49,7 @@ import {
 	parseConflictBackupNames,
 	resolveAgentName,
 	resolveConflictBackupRefs,
+	resolveLocalInitialBrowseRequest,
 	parseExcludeLines,
 	parseSourceList,
 	previewToggleAction,
@@ -71,6 +72,7 @@ import {
 	treeSelectionOptions,
 	validateSourceDraft,
 	validateSourceName,
+	yamlCopyBlockReason,
 	type FsTreeResponse,
 	type Source,
 	type SourceBackupRef,
@@ -952,7 +954,7 @@ describe('sources UI source contracts', () => {
 		expect(sourceEditorSource).toContain('copyTextToClipboard');
 		expect(sourceEditorSource).toContain('{#snippet child({ props })}');
 		expect(sourceEditorSource).not.toContain('navigator.clipboard');
-		expect(sourceEditorSource).toContain('disabled={!editable}');
+		expect(sourceEditorSource).toContain('disabled={!editable || saving}');
 		expect(sourceEditorSource).toContain('DeleteSourceDialog');
 		expect(sourceEditorSource).toContain('parseConflictBackupNames(message)');
 		expect(sourceEditorSource).toContain('resolveConflictBackupRefs(names, currentBackups, sourceId)');
@@ -1165,10 +1167,103 @@ describe('execution host selector, remote tree errors and navigation (#240)', ()
 		expect(sourceEditorSource).toContain('sources.config.tree.errorAgentOffline');
 		expect(sourceEditorSource).toContain('sources.config.tree.errorAgentRevoked');
 		expect(sourceEditorSource).toContain('sources.config.tree.errorAgentTimeout');
+		expect(sourceEditorSource).toContain('sources.config.tree.errorPermissionDenied');
 		expect(sourceEditorSource).toContain('agent_id: agentId');
 		expect(sourceEditorSource).toContain('source-tree-current-path');
+		expect(sourceEditorSource).toContain('resolveLocalInitialBrowseRequest');
+		expect(sourceEditorSource).toContain('yamlCopyBlockReason');
+		expect(sourceEditorSource).toContain('retryTreeAction');
+		expect(sourceEditorSource).toContain('const savedDraft = cloneSourceDraft(draft)');
+		expect(sourceEditorSource).toContain('initial = savedDraft');
+		expect(sourceEditorSource).toContain('disabled={!editable || saving}');
+		expect(sourceEditorSource).toContain('browseHostTree(targetAgentId, ancestor)');
 		expect(sourceDetailSource).toContain('browseAgentTree');
 		expect(sourceDetailSource).toContain('sourceTreeErrorKind');
+		expect(sourceDetailSource).toContain('yamlCopyBlockReason');
+		expect(sourceDetailSource).toContain('sources.config.yaml.blockedAgentsError');
 		expect(sourceDetailSource).toContain('sources.badge.localHost');
+	});
+
+	it('stops locate ancestor traversal immediately when host switches mid-flight', async () => {
+		let active = true;
+		const requested: string[] = [];
+		const result = await loadTreeAncestorsWithinRoot(
+			'/a/b/c/file.txt',
+			'/',
+			async (ancestor) => {
+				requested.push(ancestor);
+				// Simulate switching hosts while first ancestor is in flight.
+				active = false;
+				return { path: ancestor, entries: [], truncated: false };
+			},
+			() => active
+		);
+		expect(requested).toEqual(['/a']);
+		expect(result.cancelled).toBe(true);
+		expect(result.expandedPaths).toEqual([]);
+		expect(result.childrenByPath).toEqual({});
+	});
+
+	it('resolves local initial browse requests and retry targets without falling back to /', () => {
+		expect(resolveLocalInitialBrowseRequest('/sources')).toEqual({
+			requested: '/sources',
+			retryPath: '/sources',
+			allowFallback: true
+		});
+		expect(resolveLocalInitialBrowseRequest('/sources/')).toEqual({
+			requested: '/sources',
+			retryPath: '/sources',
+			allowFallback: true
+		});
+		expect(resolveLocalInitialBrowseRequest('/')).toEqual({
+			requested: undefined,
+			retryPath: '/',
+			allowFallback: false
+		});
+		expect(resolveLocalInitialBrowseRequest('/sources', '/srv/data')).toEqual({
+			requested: '/srv/data',
+			retryPath: '/srv/data',
+			allowFallback: false
+		});
+	});
+
+	it('blocks YAML copy when a remote source cannot resolve agent_name', () => {
+		expect(yamlCopyBlockReason({ agentId: '', agentName: '', agentsLoadError: true })).toBeNull();
+		expect(
+			yamlCopyBlockReason({ agentId: 'ag-1', agentName: 'pve-vm1', agentsLoadError: false })
+		).toBeNull();
+		expect(
+			yamlCopyBlockReason({ agentId: 'ag-1', agentName: '', agentsLoadError: true })
+		).toBe('agents_unavailable');
+		expect(
+			yamlCopyBlockReason({ agentId: 'ag-1', agentName: '', agentsLoadError: false })
+		).toBe('agent_unknown');
+	});
+
+	it('distinguishes local vs remote 403/503/504/502 error semantics', () => {
+		expect(sourceTreeErrorKind(new SourceApiError('denied', 403), { isRemote: true })).toBe(
+			'permission_denied'
+		);
+		expect(sourceTreeErrorKind(new SourceApiError('outside', 403), { isRemote: false })).toBe(
+			'forbidden'
+		);
+		expect(sourceTreeErrorKind(new SourceApiError('unavailable', 503), { isRemote: false })).toBe(
+			'generic'
+		);
+		expect(sourceTreeErrorKind(new SourceApiError('unavailable', 503), { isRemote: true })).toBe(
+			'agent_offline'
+		);
+		expect(sourceTreeErrorKind(new SourceApiError('timeout', 504), { isRemote: false })).toBe(
+			'generic'
+		);
+		expect(sourceTreeErrorKind(new SourceApiError('timeout', 504), { isRemote: true })).toBe(
+			'agent_timeout'
+		);
+		expect(sourceTreeErrorKind(new SourceApiError('gateway', 502), { isRemote: false })).toBe(
+			'generic'
+		);
+		expect(sourceTreeErrorKind(new SourceApiError('gateway', 502), { isRemote: true })).toBe(
+			'agent_error'
+		);
 	});
 });

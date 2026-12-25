@@ -49,6 +49,7 @@
 		parseExcludeLines,
 		resolveAgentName,
 		resolveConflictBackupRefs,
+		resolveLocalInitialBrowseRequest,
 		selectTreePath,
 		selectableAgentsForSource,
 		sourcePathErrorCode,
@@ -59,6 +60,7 @@
 		treeSelectionOptions,
 		unselectTreePath,
 		validateSourceDraft,
+		yamlCopyBlockReason,
 		type FsTreeEntry,
 		type FsTreeResponse,
 		type Source,
@@ -101,6 +103,8 @@
 
 	let sources = $state<Source[]>([]);
 	let agents = $state<Agent[]>([]);
+	let agentsLoadError = $state(false);
+	let agentsRetrying = $state(false);
 	let defaultSourceDir = $state('/');
 	let source = $state<Source | null>(null);
 	let usedBy = $state<SourceBackupRef[]>([]);
@@ -108,6 +112,12 @@
 	let draft = $state<SourceDraft>(emptySourceDraft());
 	let initial = $state<SourceDraft>(emptySourceDraft());
 	let excludesText = $state('');
+
+	interface TreeRetryTarget {
+		kind: 'root' | 'nav' | 'expand';
+		path: string;
+		origin?: 'parent' | 'root';
+	}
 
 	let rootEntries = $state<FileTreeEntry[]>([]);
 	let childrenByPath = $state<Record<string, FileTreeEntry[]>>({});
@@ -118,6 +128,7 @@
 	let treeLoadingPath = $state<string | null>(null);
 	let treeError = $state<string | null>(null);
 	let treeErrorRetryable = $state(false);
+	let treeRetryTarget = $state<TreeRetryTarget | null>(null);
 	let navNotice = $state<string | null>(null);
 	let parentForbiddenPaths = $state<Set<string>>(new Set());
 	let rootForbidden = $state(false);
@@ -135,6 +146,7 @@
 
 	const gitops = $derived(mode === 'config' && source ? isGitManaged(source.managed_by) : false);
 	const editable = $derived(!gitops);
+	const controlsDisabled = $derived(!editable || saving);
 	const dirty = $derived(isSourceDraftDirty(draft, initial));
 	const selectedAgentId = $derived((draft.agent_id ?? '').trim());
 	const selectedHostValue = $derived(agentIdToHostValue(selectedAgentId));
@@ -145,9 +157,16 @@
 	const selectedAgentName = $derived(resolveAgentName(selectedAgentId, agents));
 	const hostAvailability = $derived(agentHostAvailability(selectedAgentId, agents));
 	const canBrowseHost = $derived(hostAvailability === 'local' || hostAvailability === 'online');
+	const yamlBlockReason = $derived(
+		yamlCopyBlockReason({
+			agentId: selectedAgentId,
+			agentName: selectedAgentName,
+			agentsLoadError
+		})
+	);
 	const navState = $derived(
 		treeNavigationState(rootPath, {
-			loading: treeLoading,
+			loading: treeLoading || saving,
 			parentForbidden: parentForbiddenPaths.has(canonicalTreePath(rootPath || '/') || '/'),
 			rootForbidden
 		})
@@ -197,20 +216,26 @@
 		notFound = false;
 		const { token } = loadGuard.next();
 		try {
+			let agentsFailed = false;
 			const [allSources, backups, agentList, stateDefaultDir] = await Promise.all([
 				api.listSources(),
 				api.listBackups(),
-				agentsApi.listAgents().catch(() => [] as Agent[]),
+				agentsApi.listAgents().catch(() => {
+					agentsFailed = true;
+					return [] as Agent[];
+				}),
 				api.getDefaultSourceDir().catch(() => '/')
 			]);
 			if (!loadGuard.isLatest(token)) return;
 			sources = allSources;
 			agents = agentList;
+			agentsLoadError = agentsFailed;
 			defaultSourceDir = normalizeDefaultSourceDir(stateDefaultDir);
 			hostSwitchNotice = null;
 			navNotice = null;
 			parentForbiddenPaths = new Set();
 			rootForbidden = false;
+			treeRetryTarget = null;
 			if (mode === 'config') {
 				let loaded: Source;
 				try {
@@ -228,6 +253,7 @@
 				excludesText = excludesToText(draft.excludes);
 				missingPaths = loaded.agent_id ? [] : [...(loaded.missing_paths ?? [])];
 				usedBy = backups.filter((backup) => backup.source_id === loaded.id);
+				rootPath = loaded.agent_id ? '/' : defaultSourceDir;
 			} else {
 				source = null;
 				draft = emptySourceDraft();
@@ -237,12 +263,30 @@
 				excludesText = '';
 				missingPaths = [];
 				usedBy = [];
+				rootPath = defaultSourceDir;
 			}
 			await loadRootTree();
 		} catch (caught) {
 			if (loadGuard.isLatest(token)) loadError = describeError(caught);
 		} finally {
 			if (loadGuard.isLatest(token)) loading = false;
+		}
+	}
+
+	async function retryLoadAgents(): Promise<void> {
+		if (agentsRetrying) return;
+		agentsRetrying = true;
+		try {
+			const agentList = await agentsApi.listAgents();
+			agents = agentList;
+			agentsLoadError = false;
+			if (selectedAgentId && canBrowseHost) {
+				await loadRootTree();
+			}
+		} catch {
+			agentsLoadError = true;
+		} finally {
+			agentsRetrying = false;
 		}
 	}
 
@@ -263,8 +307,11 @@
 		return i18n.t('sources.config.host.statusOffline');
 	}
 
-	function formatTreeError(caught: unknown): { message: string; retryable: boolean } {
-		const kind = sourceTreeErrorKind(caught);
+	function formatTreeError(
+		caught: unknown,
+		isRemote = Boolean(selectedAgentId)
+	): { message: string; retryable: boolean } {
+		const kind = sourceTreeErrorKind(caught, { isRemote });
 		if (kind === 'agent_offline') {
 			return { message: i18n.t('sources.config.tree.errorAgentOffline'), retryable: true };
 		}
@@ -277,6 +324,9 @@
 		if (kind === 'agent_error') {
 			return { message: i18n.t('sources.config.tree.errorAgentGeneric'), retryable: true };
 		}
+		if (kind === 'permission_denied') {
+			return { message: i18n.t('sources.config.tree.errorPermissionDenied'), retryable: false };
+		}
 		if (kind === 'forbidden') {
 			return { message: i18n.t('sources.config.tree.browseRootBoundary'), retryable: false };
 		}
@@ -286,8 +336,7 @@
 		return { message: describeError(caught), retryable: true };
 	}
 
-	async function browseActiveHost(path?: string): Promise<FsTreeResponse> {
-		const agentId = selectedAgentId;
+	async function browseHostTree(agentId: string, path?: string): Promise<FsTreeResponse> {
 		if (agentId) {
 			return api.browseAgentTree(agentId, path || '/', true);
 		}
@@ -295,7 +344,7 @@
 	}
 
 	function handleHostChange(value: string): void {
-		if (!editable) return;
+		if (!editable || saving) return;
 		const nextAgentId = hostValueToAgentId(value);
 		const prevAgentId = selectedAgentId;
 		if (nextAgentId === prevAgentId) return;
@@ -323,6 +372,7 @@
 		highlightedPath = null;
 		treeError = null;
 		treeErrorRetryable = false;
+		treeRetryTarget = null;
 		navNotice = null;
 		parentForbiddenPaths = new Set();
 		rootForbidden = false;
@@ -332,29 +382,52 @@
 	}
 
 	async function loadRootTree(targetPath?: string): Promise<void> {
+		const agentId = selectedAgentId;
+		const isRemote = Boolean(agentId);
 		if (!canBrowseHost) {
 			treeGuard.next();
 			treeLoading = false;
 			treeLoadingPath = null;
 			treeError = null;
 			treeErrorRetryable = false;
+			treeRetryTarget = null;
 			rootEntries = [];
 			childrenByPath = {};
 			expandedPaths = new Set();
 			truncatedPaths = new Set();
-			rootPath = selectedAgentId ? '/' : defaultSourceDir;
+			rootPath = isRemote ? '/' : defaultSourceDir;
 			return;
 		}
 		const { token } = treeGuard.next();
 		treeLoading = true;
+		treeLoadingPath = null;
 		treeError = null;
 		treeErrorRetryable = false;
+		treeRetryTarget = null;
 		navNotice = null;
+		const localReq = isRemote
+			? null
+			: resolveLocalInitialBrowseRequest(defaultSourceDir, targetPath);
+		const requested = isRemote ? (targetPath ?? '/') : localReq!.requested;
+		const retryPath = isRemote ? (targetPath ?? '/') : localReq!.retryPath;
 		try {
-			const requested = targetPath ?? (selectedAgentId ? '/' : undefined);
-			const tree = await browseActiveHost(requested);
-			if (!treeGuard.isLatest(token)) return;
-			const root = canonicalTreePath(tree.path || requested || (selectedAgentId ? '/' : defaultSourceDir));
+			let tree: FsTreeResponse;
+			try {
+				tree = await browseHostTree(agentId, requested);
+			} catch (initialError) {
+				const kind = sourceTreeErrorKind(initialError, { isRemote: false });
+				if (
+					!isRemote &&
+					localReq?.allowFallback &&
+					(kind === 'forbidden' || kind === 'not_found')
+				) {
+					tree = await browseHostTree('', undefined);
+				} else {
+					throw initialError;
+				}
+			}
+			if (!treeGuard.isLatest(token) || agentId !== selectedAgentId) return;
+			const root = canonicalTreePath(tree.path || requested || (isRemote ? '/' : defaultSourceDir));
 			const mapped = (tree.entries ?? []).map(mapEntry);
 			rootEntries = mapped;
 			rootPath = root;
@@ -362,10 +435,11 @@
 			expandedPaths = new Set();
 			truncatedPaths = new Set(tree.truncated ? [root] : []);
 		} catch (caught) {
-			if (!treeGuard.isLatest(token)) return;
-			const formatted = formatTreeError(caught);
+			if (!treeGuard.isLatest(token) || agentId !== selectedAgentId) return;
+			const formatted = formatTreeError(caught, isRemote);
 			treeError = formatted.message;
 			treeErrorRetryable = formatted.retryable;
+			treeRetryTarget = formatted.retryable ? { kind: 'root', path: retryPath } : null;
 			rootEntries = [];
 		} finally {
 			if (treeGuard.isLatest(token)) treeLoading = false;
@@ -373,17 +447,21 @@
 	}
 
 	async function navigateToDirectory(targetPath: string, origin: 'parent' | 'root'): Promise<void> {
-		if (!canBrowseHost || treeLoading) return;
+		if (!canBrowseHost || treeLoading || saving) return;
+		const agentId = selectedAgentId;
+		const isRemote = Boolean(agentId);
 		const canonicalTarget = canonicalTreePath(targetPath || '/') || '/';
 		const currentRoot = canonicalTreePath(rootPath || '/') || '/';
 		const { token } = treeGuard.next();
 		treeLoading = true;
+		treeLoadingPath = null;
 		treeError = null;
 		treeErrorRetryable = false;
+		treeRetryTarget = null;
 		navNotice = null;
 		try {
-			const tree = await browseActiveHost(canonicalTarget);
-			if (!treeGuard.isLatest(token)) return;
+			const tree = await browseHostTree(agentId, canonicalTarget);
+			if (!treeGuard.isLatest(token) || agentId !== selectedAgentId) return;
 			const nextRoot = canonicalTreePath(tree.path || canonicalTarget) || '/';
 			const mapped = (tree.entries ?? []).map(mapEntry);
 			rootEntries = mapped;
@@ -393,8 +471,8 @@
 			truncatedPaths = new Set(tree.truncated ? [nextRoot] : []);
 			highlightedPath = null;
 		} catch (caught) {
-			if (!treeGuard.isLatest(token)) return;
-			if (isBrowseRootForbiddenError(caught)) {
+			if (!treeGuard.isLatest(token) || agentId !== selectedAgentId) return;
+			if (!isRemote && isBrowseRootForbiddenError(caught)) {
 				if (origin === 'root' || canonicalTarget === '/') {
 					rootForbidden = true;
 				}
@@ -404,9 +482,12 @@
 				navNotice = i18n.t('sources.config.tree.browseRootBoundary');
 				return;
 			}
-			const formatted = formatTreeError(caught);
+			const formatted = formatTreeError(caught, isRemote);
 			treeError = formatted.message;
 			treeErrorRetryable = formatted.retryable;
+			treeRetryTarget = formatted.retryable
+				? { kind: 'nav', path: canonicalTarget, origin }
+				: null;
 		} finally {
 			if (treeGuard.isLatest(token)) treeLoading = false;
 		}
@@ -422,8 +503,41 @@
 		void navigateToDirectory('/', 'root');
 	}
 
+	async function loadDirectoryChildren(path: string): Promise<void> {
+		const agentId = selectedAgentId;
+		const isRemote = Boolean(agentId);
+		const { token } = treeGuard.next();
+		treeLoadingPath = path;
+		treeError = null;
+		treeErrorRetryable = false;
+		treeRetryTarget = null;
+		try {
+			const tree = await browseHostTree(agentId, path);
+			if (!treeGuard.isLatest(token) || agentId !== selectedAgentId) return;
+			const mapped = (tree.entries ?? []).map(mapEntry);
+			childrenByPath = { ...childrenByPath, [path]: mapped };
+			const nextTruncated = new Set(truncatedPaths);
+			if (tree.truncated) nextTruncated.add(path);
+			else nextTruncated.delete(path);
+			truncatedPaths = nextTruncated;
+			expandedPaths = new Set([...expandedPaths, path]);
+		} catch (caught) {
+			if (!treeGuard.isLatest(token) || agentId !== selectedAgentId) return;
+			if (!isRemote && isBrowseRootForbiddenError(caught)) {
+				navNotice = i18n.t('sources.config.tree.browseRootBoundary');
+			} else {
+				const formatted = formatTreeError(caught, isRemote);
+				treeError = formatted.message;
+				treeErrorRetryable = formatted.retryable;
+				treeRetryTarget = formatted.retryable ? { kind: 'expand', path } : null;
+			}
+		} finally {
+			if (treeGuard.isLatest(token)) treeLoadingPath = null;
+		}
+	}
+
 	async function toggleDirectory(entry: FileTreeEntry): Promise<void> {
-		if (!canBrowseHost) return;
+		if (!canBrowseHost || saving) return;
 		const path = canonicalTreePath(entry.path || entry.name);
 		if (expandedPaths.has(path)) {
 			const next = new Set(expandedPaths);
@@ -435,36 +549,28 @@
 			expandedPaths = new Set([...expandedPaths, path]);
 			return;
 		}
-		const { token } = treeGuard.next();
-		treeLoadingPath = path;
-		treeError = null;
-		treeErrorRetryable = false;
-		try {
-			const tree = await browseActiveHost(path);
-			if (!treeGuard.isLatest(token)) return;
-			const mapped = (tree.entries ?? []).map(mapEntry);
-			childrenByPath = { ...childrenByPath, [path]: mapped };
-			const nextTruncated = new Set(truncatedPaths);
-			if (tree.truncated) nextTruncated.add(path);
-			else nextTruncated.delete(path);
-			truncatedPaths = nextTruncated;
-			expandedPaths = new Set([...expandedPaths, path]);
-		} catch (caught) {
-			if (!treeGuard.isLatest(token)) return;
-			if (isBrowseRootForbiddenError(caught)) {
-				navNotice = i18n.t('sources.config.tree.browseRootBoundary');
-			} else {
-				const formatted = formatTreeError(caught);
-				treeError = formatted.message;
-				treeErrorRetryable = formatted.retryable;
-			}
-		} finally {
-			if (treeGuard.isLatest(token)) treeLoadingPath = null;
+		await loadDirectoryChildren(path);
+	}
+
+	function retryTreeAction(): void {
+		const target = treeRetryTarget;
+		if (!target) {
+			void loadRootTree();
+			return;
 		}
+		if (target.kind === 'expand') {
+			void loadDirectoryChildren(target.path);
+			return;
+		}
+		if (target.kind === 'nav') {
+			void navigateToDirectory(target.path, target.origin ?? 'parent');
+			return;
+		}
+		void loadRootTree(target.path);
 	}
 
 	function handleSelect(entry: FileTreeEntry, path: string, checked: boolean): void {
-		if (!editable) return;
+		if (controlsDisabled) return;
 		pathsTouched = true;
 		const options = treeSelectionOptions(rootPath, truncatedPaths);
 		draft.paths = checked
@@ -474,7 +580,7 @@
 	}
 
 	function removePath(path: string): void {
-		if (!editable) return;
+		if (controlsDisabled) return;
 		pathsTouched = true;
 		draft.paths = unselectTreePath(
 			draft.paths,
@@ -545,13 +651,31 @@
 	}
 
 	async function locateInTree(path: string): Promise<void> {
-		if (!editable || !canBrowseHost || !canLocatePath(path, missingPaths)) return;
+		if (controlsDisabled || !canBrowseHost || !canLocatePath(path, missingPaths)) return;
 		const canonical = canonicalTreePath(path);
+		const targetAgentId = selectedAgentId;
+		const targetRoot = canonicalTreePath(rootPath || '/') || '/';
+		const { token } = treeGuard.next();
+		treeLoadingPath = null;
 		// Only request ancestors inside the active browse root; forbidden or
 		// missing ancestors are skipped individually instead of aborting locate.
-		const loaded = await loadTreeAncestorsWithinRoot(canonical, rootPath, (ancestor) =>
-			browseActiveHost(ancestor)
+		const loaded = await loadTreeAncestorsWithinRoot(
+			canonical,
+			targetRoot,
+			(ancestor) => browseHostTree(targetAgentId, ancestor),
+			() =>
+				treeGuard.isLatest(token) &&
+				targetAgentId === selectedAgentId &&
+				(canonicalTreePath(rootPath || '/') || '/') === targetRoot
 		);
+		if (
+			loaded.cancelled ||
+			!treeGuard.isLatest(token) ||
+			targetAgentId !== selectedAgentId ||
+			(canonicalTreePath(rootPath || '/') || '/') !== targetRoot
+		) {
+			return;
+		}
 		if (Object.keys(loaded.childrenByPath).length > 0) {
 			const merged = { ...childrenByPath };
 			for (const [ancestor, entries] of Object.entries(loaded.childrenByPath)) {
@@ -562,6 +686,7 @@
 		expandedPaths = new Set([...expandedPaths, ...loaded.expandedPaths]);
 		highlightedPath = canonical;
 		await tick();
+		if (!treeGuard.isLatest(token) || targetAgentId !== selectedAgentId) return;
 		const escaped =
 			typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
 				? CSS.escape(canonical)
@@ -617,6 +742,7 @@
 	}
 
 	async function copyYaml(): Promise<void> {
+		if (yamlBlockReason !== null) return;
 		if (await copyTextToClipboard(yamlText)) {
 			toast.success(i18n.t('sources.toast.copiedYaml'));
 		} else {
@@ -629,13 +755,14 @@
 		if (!canSave) return;
 		saving = true;
 		localError = null;
+		const savedDraft = cloneSourceDraft(draft);
 		try {
-			const agentId = selectedAgentId;
+			const agentId = (savedDraft.agent_id ?? '').trim();
 			if (mode === 'new') {
 				const created = await api.createSource({
-					name: draft.name.trim(),
-					paths: [...draft.paths],
-					excludes: [...draft.excludes],
+					name: savedDraft.name.trim(),
+					paths: [...savedDraft.paths],
+					excludes: [...savedDraft.excludes],
 					...(agentId ? { agent_id: agentId } : {})
 				});
 				toast.success(i18n.t('sources.toast.created', { name: created.name }));
@@ -643,15 +770,15 @@
 				await goto(`/sources/${encodeURIComponent(created.id)}`);
 			} else {
 				const updated = await api.updateSource(sourceId, {
-					name: draft.name.trim(),
-					paths: [...draft.paths],
-					excludes: [...draft.excludes],
+					name: savedDraft.name.trim(),
+					paths: [...savedDraft.paths],
+					excludes: [...savedDraft.excludes],
 					agent_id: agentId,
 					managed_by: source?.managed_by ?? 'ui'
 				});
 				source = updated;
 				missingPaths = updated.agent_id ? [] : [...(updated.missing_paths ?? missingPaths)];
-				initial = cloneSourceDraft(draft);
+				initial = savedDraft;
 				hostSwitchNotice = null;
 				toast.success(i18n.t('sources.toast.saved'));
 			}
@@ -783,7 +910,7 @@
 								type="single"
 								value={selectedHostValue}
 								onValueChange={handleHostChange}
-								disabled={!editable}
+								disabled={!editable || saving}
 							>
 								<Select.Trigger id="source-host" class="w-full text-xs">
 									<span class="flex min-w-0 items-center gap-2 truncate">
@@ -845,6 +972,21 @@
 							<p class="px-1 text-[11px] text-muted-foreground">
 								{i18n.t('sources.config.host.hint')}
 							</p>
+							{#if agentsLoadError && !selectedAgentId}
+								<div class="flex flex-wrap items-center gap-2 px-1 text-[11px] text-amber-700 dark:text-amber-400" role="status">
+									<span>{i18n.t('sources.config.host.agentsLoadError')}</span>
+									<Button
+										type="button"
+										variant="outline"
+										size="xs"
+										disabled={agentsRetrying}
+										onclick={() => void retryLoadAgents()}
+									>
+										<RotateCwIcon class="size-3" aria-hidden="true" />
+										{i18n.t('sources.config.tree.retry')}
+									</Button>
+								</div>
+							{/if}
 						</div>
 
 						{#if hostSwitchNotice}
@@ -874,7 +1016,7 @@
 								bind:value={draft.name}
 								placeholder={i18n.t('sources.config.field.namePlaceholder')}
 								autocomplete="off"
-								disabled={!editable}
+								disabled={!editable || saving}
 								class={cn(
 									'font-mono text-xs',
 									editable && validation.nameCode && 'border-rose-500'
@@ -917,7 +1059,7 @@
 								type="button"
 								variant="outline"
 								size="xs"
-								disabled={!editable}
+								disabled={!editable || saving}
 								onclick={collapseAll}
 							>
 								{i18n.t('sources.config.tree.collapseAll')}
@@ -934,7 +1076,7 @@
 									placeholder={i18n.t('sources.config.manual.placeholder')}
 									autocomplete="off"
 									spellcheck={false}
-									disabled={!editable}
+									disabled={!editable || saving}
 									class="font-mono text-xs"
 									onkeydown={(event) => {
 										if (event.key === 'Enter') {
@@ -946,7 +1088,7 @@
 								<Button
 									type="button"
 									variant="outline"
-									disabled={!editable || !manualPath.trim()}
+									disabled={!editable || saving || !manualPath.trim()}
 									onclick={addManualPath}
 								>
 									+ {i18n.t('sources.config.manual.add')}
@@ -989,10 +1131,28 @@
 						{:else if hostAvailability === 'unknown'}
 							<div class="px-5 pb-4" role="status">
 								<div
-									class="flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-3 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200"
+									class="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-3 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200"
 								>
-									<AlertCircleIcon class="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
-									<span>{i18n.t('sources.config.host.unknownBanner')}</span>
+									<span class="flex items-start gap-2.5">
+										<AlertCircleIcon class="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+										<span>
+											{agentsLoadError
+												? i18n.t('sources.config.host.agentsLoadErrorBanner')
+												: i18n.t('sources.config.host.unknownBanner')}
+										</span>
+									</span>
+									{#if agentsLoadError}
+										<Button
+											type="button"
+											variant="outline"
+											size="xs"
+											disabled={agentsRetrying}
+											onclick={() => void retryLoadAgents()}
+										>
+											<RotateCwIcon class="size-3" aria-hidden="true" />
+											{i18n.t('sources.config.tree.retry')}
+										</Button>
+									{/if}
 								</div>
 							</div>
 						{:else}
@@ -1054,7 +1214,7 @@
 													type="button"
 													variant="outline"
 													size="xs"
-													onclick={() => void loadRootTree(rootPath || undefined)}
+													onclick={retryTreeAction}
 												>
 													<RotateCwIcon class="size-3" aria-hidden="true" />
 													{i18n.t('sources.config.tree.retry')}
@@ -1077,9 +1237,9 @@
 										expanded={expandedPaths}
 										loadingPath={treeLoadingPath}
 										selectedPaths={draft.paths}
-										selectable={editable}
+										selectable={editable && !saving}
 										{highlightedPath}
-										onToggle={editable ? (entry) => void toggleDirectory(entry) : undefined}
+										onToggle={editable && !saving ? (entry) => void toggleDirectory(entry) : undefined}
 										onSelect={handleSelect}
 									/>
 								</div>
@@ -1104,7 +1264,7 @@
 								{@const active = draft.excludes.includes(pattern)}
 								<button
 									type="button"
-									disabled={!editable}
+									disabled={!editable || saving}
 									onclick={() => togglePreset(pattern)}
 									class={cn(
 										'rounded-full border px-3 py-1 font-mono text-[11px] transition-colors disabled:cursor-not-allowed disabled:opacity-60',
@@ -1128,7 +1288,7 @@
 								placeholder={'*.tmp\n.DS_Store\nnode_modules/'}
 								rows={4}
 								spellcheck={false}
-								disabled={!editable}
+								disabled={!editable || saving}
 								class="min-h-24 max-h-[360px] resize-none overflow-y-auto rounded-2xl p-3.5 font-mono text-xs leading-relaxed"
 							/>
 						</div>
@@ -1277,7 +1437,7 @@
 												'break-all text-left font-mono hover:underline',
 												missing && 'text-muted-foreground'
 											)}
-											disabled={!editable || missing}
+											disabled={!editable || saving || missing}
 											title={missing
 												? i18n.t('sources.missing.tooltip')
 												: i18n.t('sources.config.selected.locate')}
@@ -1306,7 +1466,8 @@
 									{#if editable}
 										<button
 											type="button"
-											class="flex size-6 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-muted"
+											class="flex size-6 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50"
+											disabled={saving}
 											aria-label={i18n.t('sources.config.selected.remove', { path })}
 											onclick={() => removePath(path)}
 										>
@@ -1322,11 +1483,40 @@
 				<div class="overflow-hidden rounded-2xl border border-border bg-card shadow-xs">
 					<div class="flex items-center justify-between gap-2 border-b border-border bg-muted/40 px-4 py-3">
 						<span class="text-xs font-semibold">{i18n.t('sources.config.yaml.title')}</span>
-						<Button type="button" size="sm" class="h-7 rounded-full px-3 text-[11px]" onclick={() => void copyYaml()}>
+						<Button
+							type="button"
+							size="sm"
+							class="h-7 rounded-full px-3 text-[11px]"
+							disabled={yamlBlockReason !== null}
+							onclick={() => void copyYaml()}
+						>
 							<CopyIcon class="size-3" aria-hidden="true" />
 							{i18n.t('sources.config.yaml.copy')}
 						</Button>
 					</div>
+					{#if yamlBlockReason !== null}
+						<div class="border-b border-amber-200 bg-amber-50/70 px-4 py-2.5 text-[11px] text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200" role="alert">
+							<div class="flex flex-wrap items-center justify-between gap-2">
+								<span>
+									{yamlBlockReason === 'agents_unavailable'
+										? i18n.t('sources.config.yaml.blockedAgentsError')
+										: i18n.t('sources.config.yaml.blockedUnknownAgent')}
+								</span>
+								{#if yamlBlockReason === 'agents_unavailable'}
+									<Button
+										type="button"
+										variant="outline"
+										size="xs"
+										disabled={agentsRetrying}
+										onclick={() => void retryLoadAgents()}
+									>
+										<RotateCwIcon class="size-3" aria-hidden="true" />
+										{i18n.t('sources.config.tree.retry')}
+									</Button>
+								{/if}
+							</div>
+						</div>
+					{/if}
 					<pre
 						class="max-h-[300px] overflow-auto bg-muted/20 p-4 font-mono text-xs leading-relaxed"
 						aria-readonly="true"

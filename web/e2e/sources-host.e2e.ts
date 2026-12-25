@@ -136,13 +136,35 @@ test.describe('v0.1.2 Wave 2A: sources host selector, remote tree and default st
 		await expect(page.getByText('e2e-offline-host', { exact: true }).first()).toBeVisible();
 		await expect(page.locator('pre[aria-readonly="true"]')).toContainText('agent_name: e2e-offline-host');
 
-		// Config page echoes agent_id; switching back to Local Server keeps paths and clears agent_id.
+		// Config page echoes agent_id; switching back to Local Server keeps paths,
+		// saves agent_id: "", and persists across reload/detail/config views.
 		await page.getByRole('link', { name: 'Config', exact: true }).click();
 		await expect(page.locator('#source-host')).toContainText('e2e-offline-host');
 		await page.locator('#source-host').click();
 		await page.locator('[data-slot="select-item"]').filter({ hasText: 'Local Server' }).click();
 		await expect(page.getByText(/Execution host changed\. Existing paths \(1\)/)).toBeVisible();
 		await expect(page.getByRole('button', { name: 'Remove /data', exact: true })).toBeVisible();
+
+		const updatePromise = page.waitForResponse(
+			(response) =>
+				response.request().method() === 'PUT' &&
+				new URL(response.url()).pathname === `/api/v1/sources/${created.id}`
+		);
+		await page.getByRole('button', { name: 'Save changes', exact: true }).click();
+		const updateRes = await updatePromise;
+		expect(updateRes.status()).toBe(200);
+		expect(updateRes.request().postDataJSON()).toMatchObject({ agent_id: '' });
+		const updated = (await updateRes.json()) as SourcePayload;
+		expect(updated.agent_id || '').toBe('');
+
+		// Detail page reflects Local Server and drops agent_name from YAML after save.
+		await page.goto(`${server.baseURL}/sources/${created.id}`);
+		await expect(page.getByText('Local Server', { exact: true }).first()).toBeVisible();
+		await expect(page.locator('pre[aria-readonly="true"]')).not.toContainText('agent_name:');
+
+		// Re-entering config confirms Local Server persisted.
+		await page.goto(`${server.baseURL}/sources/${created.id}/config`);
+		await expect(page.locator('#source-host')).toContainText('Local Server');
 
 		// Clean up created source.
 		const { status: deleteStatus } = await apiRequest<void>(
@@ -157,10 +179,16 @@ test.describe('v0.1.2 Wave 2A: sources host selector, remote tree and default st
 		page,
 		serverDefaultSourceDir
 	}) => {
+		// Mock boundary: `make e2e-test` only starts `drey-server` without a live
+		// `drey-agent` process. Real WSS `ListDir` and `/api/v1/agents/{id}/fs/tree`
+		// behavior are covered by Go tests (`internal/api/remote_agent_wave1a_test.go`),
+		// and the OpenAPI adapter error-code mapping by Vitest (`tests/real-adapters.test.ts`).
 		const server = serverDefaultSourceDir;
 		await login(page, server);
 
 		let remoteCalls = 0;
+		let includeFilesParams: string[] = [];
+		let failSlowOnce = true;
 		await page.route('**/api/v1/agents', async (route) => {
 			if (route.request().method() !== 'GET') {
 				await route.continue();
@@ -194,27 +222,48 @@ test.describe('v0.1.2 Wave 2A: sources host selector, remote tree and default st
 			remoteCalls += 1;
 			const url = new URL(route.request().url());
 			const reqPath = url.searchParams.get('path') || '/';
+			const includeFiles = url.searchParams.get('include_files') === 'true';
+			includeFilesParams.push(url.searchParams.get('include_files') ?? '');
 			if (reqPath === '/slow') {
-				await route.fulfill({
-					status: 504,
-					contentType: 'application/problem+json',
-					body: JSON.stringify({
+				if (failSlowOnce) {
+					failSlowOnce = false;
+					await route.fulfill({
 						status: 504,
-						title: 'agent_timeout',
-						detail: 'directory listing timed out'
+						contentType: 'application/problem+json',
+						body: JSON.stringify({
+							status: 504,
+							title: 'agent_timeout',
+							detail: 'directory listing timed out'
+						})
+					});
+					return;
+				}
+				await route.fulfill({
+					status: 200,
+					contentType: 'application/json',
+					body: JSON.stringify({
+						path: '/slow',
+						entries: includeFiles
+							? [{ name: 'recovered.log', path: '/slow/recovered.log', is_dir: false, has_children: false, size: 64 }]
+							: [],
+						truncated: false
 					})
 				});
 				return;
 			}
 			if (reqPath === '/srv') {
+				const entries = [
+					{ name: 'nested', path: '/srv/nested', is_dir: true, has_children: false },
+					...(includeFiles
+						? [{ name: 'remote.txt', path: '/srv/remote.txt', is_dir: false, has_children: false, size: 128 }]
+						: [])
+				];
 				await route.fulfill({
 					status: 200,
 					contentType: 'application/json',
 					body: JSON.stringify({
 						path: '/srv',
-						entries: [
-							{ name: 'remote.txt', path: '/srv/remote.txt', is_dir: false, has_children: false, size: 128 }
-						],
+						entries,
 						truncated: false
 					})
 				});
@@ -245,12 +294,75 @@ test.describe('v0.1.2 Wave 2A: sources host selector, remote tree and default st
 		await srvRow.getByRole('button', { name: 'Expand', exact: true }).click();
 		await expect(page.locator('[data-tree-row="/srv/remote.txt"]')).toBeVisible();
 
-		// Expanding a timed-out remote directory displays localized error + retry button.
+		// Expanding a timed-out remote directory displays localized error + retry button;
+		// retrying targets `/slow` directly instead of collapsing/reloading `/`.
 		await page.locator('[data-tree-row="/slow"]').getByRole('button', { name: 'Expand', exact: true }).click();
 		await expect(
 			page.getByText('Timed out waiting for the remote Agent to list this directory.')
 		).toBeVisible();
-		await expect(page.getByRole('button', { name: 'Retry', exact: true })).toBeVisible();
-		expect(remoteCalls).toBeGreaterThanOrEqual(3);
+		await page.getByRole('button', { name: 'Retry', exact: true }).click();
+		await expect(page.locator('[data-tree-row="/slow/recovered.log"]')).toBeVisible();
+		await expect(page.locator('[data-tree-row="/srv/remote.txt"]')).toBeVisible();
+		expect(includeFilesParams.every((value) => value === 'true')).toBe(true);
+		expect(remoteCalls).toBe(4);
+	});
+
+	test('blocks YAML copy when Agents fail to load for a remote source and recovers on retry', async ({
+		page,
+		serverDefaultSourceDir
+	}) => {
+		const server = serverDefaultSourceDir;
+		await login(page, server);
+
+		const { status: agentStatus, data: agent } = await apiRequest<AgentPayload>(
+			server,
+			'POST',
+			'/api/v1/agents',
+			{ name: 'e2e-yaml-guard-agent' }
+		);
+		expect(agentStatus).toBe(201);
+
+		const { status: sourceStatus, data: remoteSource } = await apiRequest<SourcePayload>(
+			server,
+			'POST',
+			'/api/v1/sources',
+			{ name: 'e2e-yaml-guard-src', agent_id: agent.id, paths: ['/data'] }
+		);
+		expect(sourceStatus).toBe(201);
+
+		let failAgentsOnce = true;
+		await page.route('**/api/v1/agents', async (route) => {
+			if (route.request().method() === 'GET' && failAgentsOnce) {
+				failAgentsOnce = false;
+				await route.fulfill({
+					status: 500,
+					contentType: 'application/problem+json',
+					body: JSON.stringify({ status: 500, title: 'Internal Error', detail: 'agents down' })
+				});
+				return;
+			}
+			await route.continue();
+		});
+
+		await page.goto(`${server.baseURL}/sources/${remoteSource.id}`);
+		await expect(
+			page.getByText('Copy disabled: failed to load Agents, so agent_name cannot be resolved safely.')
+		).toBeVisible();
+		const copyButtons = page.getByRole('button', { name: 'Copy YAML', exact: true });
+		await expect(copyButtons.first()).toBeDisabled();
+		await expect(copyButtons.nth(1)).toBeDisabled();
+
+		await page.getByRole('button', { name: 'Retry', exact: true }).click();
+		await expect(page.locator('pre[aria-readonly="true"]')).toContainText(
+			'agent_name: e2e-yaml-guard-agent'
+		);
+		await expect(copyButtons.first()).toBeEnabled();
+
+		const { status: deleteStatus } = await apiRequest<void>(
+			server,
+			'DELETE',
+			`/api/v1/sources/${remoteSource.id}`
+		);
+		expect(deleteStatus).toBe(204);
 	});
 });

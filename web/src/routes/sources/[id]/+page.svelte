@@ -6,6 +6,7 @@
 	import ArrowUpRightIcon from '@lucide/svelte/icons/arrow-up-right';
 	import CopyIcon from '@lucide/svelte/icons/copy';
 	import LockIcon from '@lucide/svelte/icons/lock';
+	import RotateCwIcon from '@lucide/svelte/icons/rotate-cw';
 	import SlidersHorizontalIcon from '@lucide/svelte/icons/sliders-horizontal';
 	import Trash2Icon from '@lucide/svelte/icons/trash-2';
 	import * as Alert from '$lib/components/ui/alert';
@@ -29,6 +30,7 @@
 		resolveAgentName,
 		sourceToCanonicalYaml,
 		sourceTreeErrorKind,
+		yamlCopyBlockReason,
 		type FsTreeEntry,
 		type Source,
 		type SourceBackupRef
@@ -49,6 +51,8 @@
 	let source = $state<Source | null>(null);
 	let backups = $state<SourceBackupRef[]>([]);
 	let agents = $state<Agent[]>([]);
+	let agentsLoadError = $state(false);
+	let agentsRetrying = $state(false);
 
 	let previewRoots = $state<FileTreeEntry[]>([]);
 	let childrenByPath = $state<Record<string, FileTreeEntry[]>>({});
@@ -64,6 +68,13 @@
 	const boundAgentId = $derived((source?.agent_id ?? '').trim());
 	const boundAgentName = $derived(resolveAgentName(boundAgentId, agents));
 	const boundHostAvailability = $derived(agentHostAvailability(boundAgentId, agents));
+	const yamlBlockReason = $derived(
+		yamlCopyBlockReason({
+			agentId: boundAgentId,
+			agentName: boundAgentName,
+			agentsLoadError
+		})
+	);
 	const usedBy = $derived.by(() => {
 		const current = source;
 		return current ? backups.filter((backup) => backup.source_id === current.id) : [];
@@ -98,15 +109,20 @@
 		notFound = false;
 		error = null;
 		try {
+			let agentsFailed = false;
 			const [loadedSource, backupList, agentList] = await Promise.all([
 				api.getSource(currentId),
 				api.listBackups(),
-				agentsApi.listAgents().catch(() => [] as Agent[])
+				agentsApi.listAgents().catch(() => {
+					agentsFailed = true;
+					return [] as Agent[];
+				})
 			]);
 			if (seq !== loadSeq || currentId !== sourceId) return;
 			source = loadedSource;
 			backups = backupList;
 			agents = agentList;
+			agentsLoadError = agentsFailed;
 			preparePreview(loadedSource);
 		} catch (caught) {
 			if (seq !== loadSeq || currentId !== sourceId) return;
@@ -151,12 +167,28 @@
 		};
 	}
 
+	async function retryLoadAgents(): Promise<void> {
+		if (agentsRetrying) return;
+		agentsRetrying = true;
+		try {
+			const agentList = await agentsApi.listAgents();
+			agents = agentList;
+			agentsLoadError = false;
+		} catch {
+			agentsLoadError = true;
+		} finally {
+			agentsRetrying = false;
+		}
+	}
+
 	function formatTreeError(caught: unknown): string {
-		const kind = sourceTreeErrorKind(caught);
+		const isRemote = Boolean((source?.agent_id ?? '').trim());
+		const kind = sourceTreeErrorKind(caught, { isRemote });
 		if (kind === 'agent_offline') return i18n.t('sources.config.tree.errorAgentOffline');
 		if (kind === 'agent_revoked') return i18n.t('sources.config.tree.errorAgentRevoked');
 		if (kind === 'agent_timeout') return i18n.t('sources.config.tree.errorAgentTimeout');
 		if (kind === 'agent_error') return i18n.t('sources.config.tree.errorAgentGeneric');
+		if (kind === 'permission_denied') return i18n.t('sources.config.tree.errorPermissionDenied');
 		if (kind === 'forbidden') return i18n.t('sources.config.tree.browseRootBoundary');
 		if (kind === 'not_found') return i18n.t('sources.config.tree.errorNotFound');
 		return describeError(caught);
@@ -200,6 +232,7 @@
 	}
 
 	async function copyYaml(): Promise<void> {
+		if (yamlBlockReason !== null) return;
 		if (await copyTextToClipboard(yamlText)) {
 			toast.success(i18n.t('sources.toast.copiedYaml'));
 		} else {
@@ -321,7 +354,12 @@
 			</div>
 
 			<div class="flex flex-wrap items-center gap-2">
-				<Button variant="outline" size="sm" onclick={() => void copyYaml()}>
+				<Button
+					variant="outline"
+					size="sm"
+					disabled={yamlBlockReason !== null}
+					onclick={() => void copyYaml()}
+				>
 					<CopyIcon class="size-3.5" aria-hidden="true" />
 					{i18n.t('sources.detail.copyYaml')}
 				</Button>
@@ -480,11 +518,39 @@
 		<Card.Root class="overflow-hidden">
 			<Card.Header class="flex flex-row items-center justify-between gap-2 bg-muted/40">
 				<Card.Title class="text-sm">{i18n.t('sources.detail.yamlTitle')}</Card.Title>
-				<Button size="sm" class="h-7 rounded-full px-3 text-[11px]" onclick={() => void copyYaml()}>
+				<Button
+					size="sm"
+					class="h-7 rounded-full px-3 text-[11px]"
+					disabled={yamlBlockReason !== null}
+					onclick={() => void copyYaml()}
+				>
 					<CopyIcon class="size-3" aria-hidden="true" />
 					{i18n.t('sources.detail.copyYaml')}
 				</Button>
 			</Card.Header>
+			{#if yamlBlockReason !== null}
+				<div class="border-b border-amber-200 bg-amber-50/70 px-4 py-2.5 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200" role="alert">
+					<div class="flex flex-wrap items-center justify-between gap-2">
+						<span>
+							{yamlBlockReason === 'agents_unavailable'
+								? i18n.t('sources.config.yaml.blockedAgentsError')
+								: i18n.t('sources.config.yaml.blockedUnknownAgent')}
+						</span>
+						{#if yamlBlockReason === 'agents_unavailable'}
+							<Button
+								type="button"
+								variant="outline"
+								size="xs"
+								disabled={agentsRetrying}
+								onclick={() => void retryLoadAgents()}
+							>
+								<RotateCwIcon class="size-3" aria-hidden="true" />
+								{i18n.t('sources.config.tree.retry')}
+							</Button>
+						{/if}
+					</div>
+				</div>
+			{/if}
 			<pre
 				class="max-h-[360px] overflow-auto bg-muted/20 p-4 font-mono text-xs leading-relaxed"
 				aria-readonly="true"
