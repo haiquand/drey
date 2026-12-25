@@ -408,7 +408,7 @@ func (s *Scheduler) Reload(ctx context.Context) error {
 	for key, next := range nextRuns {
 		s.persistNextRun(runCtx, prepared[key], next)
 	}
-	s.logger.Info("scheduler: reloaded", "schedules", len(nextRuns))
+	s.logger.Debug("scheduler: reloaded", "schedules", len(nextRuns))
 	return nil
 }
 
@@ -548,7 +548,7 @@ func (s *Scheduler) skipPausedBackup(target target) bool {
 	if !s.pausedFlag.Load() || !backupPauseApplies(target) {
 		return false
 	}
-	s.logger.Info("scheduler: backup paused globally",
+	s.logger.Debug("scheduler: backup paused globally",
 		"kind", target.kind.String(), "id", target.id(), "name", target.name())
 	return true
 }
@@ -591,11 +591,11 @@ func (s *Scheduler) fire(e *entry) {
 				e.pendingQueued = false
 				return
 			}
-			s.logger.Info("scheduler: tick queued behind active run",
+			s.logger.Debug("scheduler: tick queued behind active run",
 				"kind", target.kind.String(), "id", target.id(), "name", target.name(),
 				"active_status", status, "pending_slots", maxPendingQueuedPerSchedule)
 		default:
-			s.logger.Info("scheduler: tick skipped, previous run still active",
+			s.logger.Debug("scheduler: tick skipped, previous run still active",
 				"kind", target.kind.String(), "id", target.id(), "name", target.name(),
 				"active_status", status, "overlap_policy", string(store.ScheduleOverlapSkip))
 		}
@@ -691,7 +691,7 @@ func (s *Scheduler) launch(e *entry, ctx context.Context) {
 			"kind", target.kind.String(), "id", target.id(), "name", target.name(), "error", err)
 		return
 	}
-	s.logger.Info("scheduler: schedule triggered",
+	s.logger.Debug("scheduler: schedule triggered",
 		"kind", target.kind.String(), "id", target.id(), "name", target.name(),
 		"last_run_at", now, "next_run_at", next)
 
@@ -862,7 +862,7 @@ type cronLogAdapter struct {
 
 // Info implements cron.Logger.
 func (a cronLogAdapter) Info(msg string, keysAndValues ...any) {
-	a.logger.Info("scheduler cron: "+msg, keysAndValues...)
+	a.logger.Debug("scheduler cron: "+msg, keysAndValues...)
 }
 
 // Error implements cron.Logger.

@@ -19,12 +19,14 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
 
 	"github.com/haiquand/drey/internal/agentproto"
 	"github.com/haiquand/drey/internal/core"
+	"github.com/haiquand/drey/internal/logging"
 	"github.com/haiquand/drey/internal/redact"
 	"github.com/haiquand/drey/internal/restserver"
 	"github.com/haiquand/drey/internal/store"
@@ -203,6 +205,7 @@ type connection struct {
 	cleanupOnce sync.Once
 	readyOnce   sync.Once
 	ready       chan struct{}
+	online      atomic.Bool
 
 	reasonMu sync.Mutex
 	reason   string
@@ -266,12 +269,14 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 	}
 	token, ok := parseBearerToken(r.Header.Get("Authorization"))
 	if !ok || !strings.HasPrefix(token, "drey_ag_") {
+		h.cfg.Logger.Warn("agent websocket authentication failed", "reason", "missing_or_invalid_token")
 		writeUnauthorized(w)
 		return
 	}
 	agent, err := h.cfg.Store.VerifyAgentToken(r.Context(), token)
 	if err != nil {
 		// Unknown, malformed and revoked tokens all collapse to 401.
+		h.cfg.Logger.Warn("agent websocket authentication failed", "reason", "token_rejected")
 		writeUnauthorized(w)
 		return
 	}
@@ -371,20 +376,50 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	conn.markReady()
+	h.cfg.Logger.Info("agent online",
+		"agent_id", agent.ID,
+		"agent_name", agent.Name,
+		"version", meta.Version,
+		"hostname", meta.Hostname,
+	)
 	if old != nil && old != conn {
 		old.cleanup("replaced by new connection")
 	}
 
-	reason := "connection closed"
-	if err := h.readLoop(conn); err != nil {
-		switch {
-		case errors.Is(err, ErrHeartbeatTimeout):
-			reason = "heartbeat timeout"
-		case errors.Is(err, store.ErrNotFound):
-			reason = "agent deleted"
+	reason := classifyReadLoopError(conn, h.readLoop(conn))
+	conn.cleanup(reason)
+}
+
+func classifyReadLoopError(conn *connection, err error) string {
+	if conn != nil {
+		if existing := strings.TrimSpace(conn.currentReason()); existing != "" && existing != "connection closed" {
+			return existing
 		}
 	}
-	conn.cleanup(reason)
+	switch {
+	case err == nil:
+		return "connection closed"
+	case errors.Is(err, ErrHeartbeatTimeout):
+		return "heartbeat timeout"
+	case errors.Is(err, store.ErrNotFound):
+		return "agent deleted"
+	case websocket.CloseStatus(err) == websocket.StatusNormalClosure:
+		return "connection closed"
+	case websocket.CloseStatus(err) != -1:
+		return fmt.Sprintf("abnormal close (%d)", websocket.CloseStatus(err))
+	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+		return "unexpected EOF"
+	case strings.Contains(err.Error(), "expected text frame"):
+		return "expected text frame"
+	case strings.Contains(err.Error(), "decode frame"):
+		return "invalid frame"
+	default:
+		msg := strings.TrimSpace(redact.Patterns(err.Error()))
+		if msg == "" {
+			return "read error"
+		}
+		return "read error: " + msg
+	}
 }
 
 func heartbeatIntervalSeconds(d time.Duration) int {
@@ -407,6 +442,7 @@ func (h *Hub) readLoop(conn *connection) error {
 			if err != nil {
 				return err
 			}
+			logging.Trace(conn.ctx, h.cfg.Logger, "agent ws ping received", "agent_id", conn.agentID, "nonce", payload.Nonce)
 			if err := h.touchAgent(conn.agentID); err != nil && errors.Is(err, store.ErrNotFound) {
 				return err
 			}
@@ -417,10 +453,13 @@ func (h *Hub) readLoop(conn *connection) error {
 			if err := conn.writeFrame(conn.ctx, pong); err != nil {
 				return err
 			}
+			logging.Trace(conn.ctx, h.cfg.Logger, "agent ws pong sent", "agent_id", conn.agentID, "nonce", payload.Nonce)
 		case agentproto.FramePong:
-			if _, err := agentproto.DecodePayload[agentproto.PongPayload](frame); err != nil {
+			payload, err := agentproto.DecodePayload[agentproto.PongPayload](frame)
+			if err != nil {
 				return err
 			}
+			logging.Trace(conn.ctx, h.cfg.Logger, "agent ws pong received", "agent_id", conn.agentID, "nonce", payload.Nonce)
 			if err := h.touchAgent(conn.agentID); err != nil && errors.Is(err, store.ErrNotFound) {
 				return err
 			}
@@ -429,6 +468,7 @@ func (h *Hub) readLoop(conn *connection) error {
 			if err != nil {
 				return err
 			}
+			logging.Trace(conn.ctx, h.cfg.Logger, "agent run event received", "agent_id", conn.agentID, "run_id", payload.RunID, "event_type", payload.Type)
 			h.handleRunEvent(conn, payload)
 		case agentproto.FrameRunResult:
 			payload, err := agentproto.DecodePayload[agentproto.RunResultPayload](frame)
@@ -441,6 +481,7 @@ func (h *Hub) readLoop(conn *connection) error {
 			if err != nil {
 				return err
 			}
+			h.cfg.Logger.Debug("agent list dir response received", "agent_id", conn.agentID, "req_id", payload.ReqID, "entries", len(payload.Entries))
 			h.handleListDirResponse(conn, payload)
 		default:
 			// Ignore frames that are not valid agent-to-server frames instead
@@ -474,6 +515,7 @@ func readFrame(ctx context.Context, ws *websocket.Conn, timeout time.Duration) (
 }
 
 func (c *connection) markReady() {
+	c.online.Store(true)
 	c.readyOnce.Do(func() { close(c.ready) })
 }
 
@@ -568,6 +610,15 @@ func (h *Hub) registerConnection(conn *connection, meta AgentMetadata) (*connect
 	return old, true
 }
 
+func isNormalDisconnectReason(reason string) bool {
+	switch strings.TrimSpace(reason) {
+	case "", "connection closed", "server shutting down", "agent deleted", "agent token revoked", "replaced by new connection":
+		return true
+	default:
+		return false
+	}
+}
+
 func (h *Hub) isClosed() bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -604,6 +655,33 @@ func (h *Hub) cleanupConnection(conn *connection, reason string) {
 
 	for _, pending := range pendingDirs {
 		close(pending.ch)
+	}
+
+	switch {
+	case !conn.online.Load():
+		h.cfg.Logger.Warn("agent handshake failed",
+			"agent_id", conn.agentID,
+			"agent_name", conn.agentName,
+			"reason", reason,
+		)
+	case !wasCurrent:
+		h.cfg.Logger.Debug("agent connection replaced",
+			"agent_id", conn.agentID,
+			"agent_name", conn.agentName,
+			"reason", reason,
+		)
+	case isNormalDisconnectReason(reason):
+		h.cfg.Logger.Info("agent offline",
+			"agent_id", conn.agentID,
+			"agent_name", conn.agentName,
+			"reason", reason,
+		)
+	default:
+		h.cfg.Logger.Warn("agent disconnected abnormally",
+			"agent_id", conn.agentID,
+			"agent_name", conn.agentName,
+			"reason", reason,
+		)
 	}
 
 	message := "run interrupted: agent disconnected"

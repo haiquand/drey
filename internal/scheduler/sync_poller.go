@@ -194,7 +194,7 @@ func (p *SyncPoller) Reload(ctx context.Context) error {
 		entry.cancel()
 		delete(p.entries, id)
 	}
-	p.logger.Info("sync poller: reloaded", "syncs", len(desired))
+	p.logger.Debug("sync poller: reloaded", "syncs", len(desired))
 	return nil
 }
 
@@ -328,7 +328,7 @@ func (p *SyncPoller) pollOnce(loopCtx context.Context, syncID string) {
 		if ctx.Err() != nil {
 			return
 		}
-		p.logger.Warn("sync poller: plan failed",
+		p.logger.Error("sync poller: plan failed",
 			"sync_id", cfg.ID, "sync_name", cfg.Name, "error", err)
 		return
 	}
@@ -344,7 +344,7 @@ func (p *SyncPoller) pollOnce(loopCtx context.Context, syncID string) {
 		if ctx.Err() != nil {
 			return
 		}
-		p.logger.Warn("sync poller: apply failed",
+		p.logger.Error("sync poller: apply failed",
 			"sync_id", cfg.ID, "sync_name", cfg.Name, "error", err)
 	}
 }

@@ -269,7 +269,11 @@ func (c *agentClient) connectAndServe(ctx context.Context) (connected bool, heal
 	if serveErr != nil {
 		reason = redactSecrets(serveErr.Error(), c.cfg.Token)
 	}
-	c.logger.Info("agent disconnected",
+	disconnectLevel := slog.LevelInfo
+	if ctx.Err() == nil && serveErr != nil {
+		disconnectLevel = slog.LevelWarn
+	}
+	c.logger.Log(context.Background(), disconnectLevel, "agent disconnected",
 		"agent_id", ack.AgentID,
 		"agent_name", ack.AgentName,
 		"reason", reason,

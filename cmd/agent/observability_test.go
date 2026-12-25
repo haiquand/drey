@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/haiquand/drey/internal/core"
+	"github.com/haiquand/drey/internal/logging"
 )
 
 func mustURL(t *testing.T, raw string) *url.URL {
@@ -41,6 +42,10 @@ func TestLoadConfigLogLevel(t *testing.T) {
 	}
 
 	cases := map[string]slog.Level{
+		"trace":   logging.LevelTrace,
+		" TRACE ": logging.LevelTrace,
+		"verb":    logging.LevelTrace,
+		" Verb ":  logging.LevelTrace,
 		"debug":   slog.LevelDebug,
 		" DEBUG ": slog.LevelDebug,
 		"Info":    slog.LevelInfo,
@@ -75,6 +80,41 @@ func TestLoadConfigLogLevel(t *testing.T) {
 	}
 	if cfg.LogLevel != slog.LevelDebug {
 		t.Fatalf("flag LogLevel = %v, want debug", cfg.LogLevel)
+	}
+
+	// Log format env and flag override.
+	if cfg.LogFormat != logging.FormatText {
+		t.Fatalf("default LogFormat = %q, want text", cfg.LogFormat)
+	}
+	cfg, err = loadConfig(nil, mapEnv(map[string]string{
+		"DREY_SERVER_URL":  "http://127.0.0.1:8000",
+		"DREY_AGENT_TOKEN": "drey_ag_log_level_token",
+		"DREY_LOG_FORMAT":  " JSON ",
+	}))
+	if err != nil {
+		t.Fatalf("loadConfig(DREY_LOG_FORMAT=json) error = %v", err)
+	}
+	if cfg.LogFormat != logging.FormatJSON {
+		t.Fatalf("LogFormat = %q, want json", cfg.LogFormat)
+	}
+	cfg, err = loadConfig([]string{"--log-format", "text"}, mapEnv(map[string]string{
+		"DREY_SERVER_URL":  "http://127.0.0.1:8000",
+		"DREY_AGENT_TOKEN": "drey_ag_log_level_token",
+		"DREY_LOG_FORMAT":  "json",
+	}))
+	if err != nil {
+		t.Fatalf("loadConfig(--log-format) error = %v", err)
+	}
+	if cfg.LogFormat != logging.FormatText {
+		t.Fatalf("flag LogFormat = %q, want text", cfg.LogFormat)
+	}
+	_, err = loadConfig(nil, mapEnv(map[string]string{
+		"DREY_SERVER_URL":  "http://127.0.0.1:8000",
+		"DREY_AGENT_TOKEN": "drey_ag_secret_should_not_leak",
+		"DREY_LOG_FORMAT":  "xml",
+	}))
+	if err == nil || !strings.Contains(err.Error(), "log format") || strings.Contains(err.Error(), "drey_ag_secret_should_not_leak") {
+		t.Fatalf("invalid log format error = %v", err)
 	}
 
 	// Invalid level returns a clear error and never leaks the token.
@@ -137,6 +177,43 @@ func TestRunRespectsDREYLogLevel(t *testing.T) {
 		}), &stdout, &stderr)
 		if err == nil || !strings.Contains(err.Error(), "log level") {
 			t.Fatalf("run(invalid level) error = %v, want log level error", err)
+		}
+	})
+
+	t.Run("json format emits structured startup line", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		err := run(ctx, nil, mapEnv(map[string]string{
+			"DREY_SERVER_URL":  "http://127.0.0.1:1",
+			"DREY_AGENT_TOKEN": "drey_ag_json_startup_secret",
+			"DREY_LOG_LEVEL":   "verb",
+			"DREY_LOG_FORMAT":  "json",
+			"RESTIC_BIN":       "restic",
+		}), &stdout, &stderr)
+		if err != nil {
+			t.Fatalf("run(json) error = %v", err)
+		}
+		var entry map[string]any
+		if err := json.Unmarshal([]byte(strings.TrimSpace(stderr.String())), &entry); err != nil {
+			t.Fatalf("expected valid JSON startup log, got %q: %v", stderr.String(), err)
+		}
+		if entry["level"] != "INFO" || entry["msg"] != "drey-agent starting" {
+			t.Fatalf("unexpected startup JSON record: %+v", entry)
+		}
+		if strings.Contains(stderr.String(), "drey_ag_json_startup_secret") {
+			t.Fatalf("JSON startup log leaked token: %s", stderr.String())
+		}
+	})
+
+	t.Run("invalid format rejects startup", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		err := run(ctx, nil, mapEnv(map[string]string{
+			"DREY_SERVER_URL":  "http://127.0.0.1:1",
+			"DREY_AGENT_TOKEN": "drey_ag_invalid_format_secret",
+			"DREY_LOG_FORMAT":  "yaml",
+			"RESTIC_BIN":       "restic",
+		}), &stdout, &stderr)
+		if err == nil || !strings.Contains(err.Error(), "log format") || strings.Contains(err.Error(), "drey_ag_invalid_format_secret") {
+			t.Fatalf("run(invalid format) error = %v", err)
 		}
 	})
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -122,6 +123,15 @@ func (s *Server) runBackup(ctx context.Context, cancel context.CancelFunc, runID
 		// The error carries no secret (store messages name columns only).
 		s.logger.Error("persist run result", "run_id", runID, "error", err)
 	}
+	s.logger.Log(context.Background(), runOutcomeLevel(params.Status), "backup finished",
+		"run_id", runID,
+		"backup_id", backup.ID,
+		"backup_name", backup.Name,
+		"repo_id", repository.ID,
+		"status", string(params.Status),
+		"snapshot_id", params.SnapshotID,
+		"remote", false,
+	)
 	s.invalidateSnapshots(repository.ID)
 }
 
@@ -182,6 +192,15 @@ func (s *Server) runRemoteBackup(ctx context.Context, cancel context.CancelFunc,
 	if outcome.Status == store.RunStatusCompleted || outcome.Status == store.RunStatusCompletedWithWarnings {
 		s.invalidateSnapshots(backup.RepoID)
 	}
+	s.logger.Log(context.Background(), runOutcomeLevel(outcome.Status), "backup finished",
+		"run_id", runID,
+		"backup_id", backup.ID,
+		"backup_name", backup.Name,
+		"repo_id", backup.RepoID,
+		"status", string(outcome.Status),
+		"snapshot_id", outcome.SnapshotID,
+		"remote", true,
+	)
 	notifyCtx, notifyCancel := context.WithTimeout(context.Background(), runPersistTimeout)
 	s.NotifyRunOutcome(notifyCtx, runID, backup.Name, outcome.Status, outcome.ErrorMsg)
 	notifyCancel()
@@ -316,6 +335,17 @@ func finishParams(ctx context.Context, result *core.BackupResult, runErr error, 
 		params.ErrorMsg = sanitizeSecret(runErr.Error(), secrets...)
 	}
 	return params
+}
+
+func runOutcomeLevel(status store.RunStatus) slog.Level {
+	switch status {
+	case store.RunStatusCompletedWithWarnings, store.RunStatusCanceled:
+		return slog.LevelWarn
+	case store.RunStatusFailed, store.RunStatusInterrupted:
+		return slog.LevelError
+	default:
+		return slog.LevelInfo
+	}
 }
 
 func storeStatus(status core.Status) store.RunStatus {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 
 	"github.com/haiquand/drey/internal/core"
@@ -77,6 +78,15 @@ func (e *Engine) PlanWithRequest(ctx context.Context, req PlanRequest) (*SyncPla
 		})
 		auditErr := e.recordAudit(ctx, cfg, "sync.plan", trigger, req.Actor, store.AuditStatusFailed,
 			map[string]any{"status": "failed"}, message, duration)
+		if e.logger != nil {
+			e.logger.Error("gitops plan failed",
+				"sync_id", cfg.ID,
+				"sync_name", cfg.Name,
+				"trigger", string(trigger),
+				"duration_ms", duration,
+				"error", message,
+			)
+		}
 		return nil, combineErrors(planErr, persistErr, auditErr)
 	}
 
@@ -99,6 +109,21 @@ func (e *Engine) PlanWithRequest(ctx context.Context, req PlanRequest) (*SyncPla
 	}
 	if err := e.recordAudit(ctx, cfg, "sync.plan", trigger, req.Actor, auditStatus, planAuditDetail(computed.plan, nil), "", duration); err != nil {
 		return nil, err
+	}
+	if e.logger != nil {
+		level := slog.LevelDebug
+		if trigger == store.AuditTriggerManual || computed.plan.HasWork() {
+			level = slog.LevelInfo
+		}
+		e.logger.Log(ctx, level, "gitops plan completed",
+			"sync_id", cfg.ID,
+			"sync_name", cfg.Name,
+			"trigger", string(trigger),
+			"commit", computed.commitSHA,
+			"status", status,
+			"has_changes", computed.plan.HasChanges(),
+			"duration_ms", duration,
+		)
 	}
 	return computed.plan, nil
 }
@@ -146,6 +171,15 @@ func (e *Engine) Apply(ctx context.Context, req ApplyRequest) (*ApplyResult, err
 		})
 		auditErr := e.recordAudit(ctx, cfg, "sync.apply", trigger, req.Actor, store.AuditStatusFailed,
 			map[string]any{"status": "failed"}, message, duration)
+		if e.logger != nil {
+			e.logger.Error("gitops apply failed",
+				"sync_id", cfg.ID,
+				"sync_name", cfg.Name,
+				"trigger", string(trigger),
+				"duration_ms", duration,
+				"error", message,
+			)
+		}
 		return nil, combineErrors(planErr, persistErr, auditErr)
 	}
 
@@ -212,6 +246,16 @@ func (e *Engine) Apply(ctx context.Context, req ApplyRequest) (*ApplyResult, err
 			persistErr = e.persistSyncState(ctx, cfg, params)
 		}
 		auditErr := e.recordAudit(ctx, cfg, "sync.apply", trigger, req.Actor, auditStatus, detail, clean, e.timestamp().Sub(start).Milliseconds())
+		if e.logger != nil {
+			e.logger.Error("gitops apply failed",
+				"sync_id", cfg.ID,
+				"sync_name", cfg.Name,
+				"trigger", string(trigger),
+				"commit", plan.CommitSHA,
+				"status", syncStatus,
+				"error", clean,
+			)
+		}
 		causeErr := wrapRedactedError(cause, clean)
 		return nil, combineErrors(causeErr, persistErr, auditErr)
 	}
@@ -224,6 +268,17 @@ func (e *Engine) Apply(ctx context.Context, req ApplyRequest) (*ApplyResult, err
 		detail := planAuditDetail(plan, map[string]any{"downgraded": true, "reason": "auto_apply_high_risk"})
 		if err := e.recordAudit(ctx, cfg, "sync.apply", trigger, req.Actor, store.AuditStatusPendingApproval, detail, "", e.timestamp().Sub(start).Milliseconds()); err != nil {
 			return nil, err
+		}
+		if e.logger != nil {
+			e.logger.Warn("gitops apply requires approval",
+				"sync_id", cfg.ID,
+				"sync_name", cfg.Name,
+				"trigger", string(trigger),
+				"commit", plan.CommitSHA,
+				"has_conflicts", plan.HasConflicts,
+				"has_deletes", plan.HasDeletes,
+				"has_repo_warnings", plan.HasRepoWarnings,
+			)
 		}
 		return &ApplyResult{
 			Plan:       plan,
@@ -267,6 +322,18 @@ func (e *Engine) Apply(ctx context.Context, req ApplyRequest) (*ApplyResult, err
 		if err := e.recordAudit(ctx, cfg, "sync.apply", trigger, req.Actor, store.AuditStatusNoop, detail, "", e.timestamp().Sub(start).Milliseconds()); err != nil {
 			return nil, err
 		}
+		if e.logger != nil {
+			level := slog.LevelDebug
+			if trigger == store.AuditTriggerManual {
+				level = slog.LevelInfo
+			}
+			e.logger.Log(ctx, level, "gitops apply noop",
+				"sync_id", cfg.ID,
+				"sync_name", cfg.Name,
+				"trigger", string(trigger),
+				"commit", plan.CommitSHA,
+			)
+		}
 		return &ApplyResult{
 			Plan:      plan,
 			Status:    store.GitSyncStatusNoop,
@@ -306,6 +373,19 @@ func (e *Engine) Apply(ctx context.Context, req ApplyRequest) (*ApplyResult, err
 	})
 	if err := e.recordAudit(ctx, cfg, "sync.apply", trigger, req.Actor, store.AuditStatusSucceeded, detail, "", e.timestamp().Sub(start).Milliseconds()); err != nil {
 		return result, err
+	}
+	if e.logger != nil {
+		e.logger.Info("gitops apply succeeded",
+			"sync_id", cfg.ID,
+			"sync_name", cfg.Name,
+			"trigger", string(trigger),
+			"commit", plan.CommitSHA,
+			"applied", result.Applied,
+			"created", result.Created,
+			"updated", result.Updated,
+			"deleted", result.Deleted,
+			"duration_ms", e.timestamp().Sub(start).Milliseconds(),
+		)
 	}
 	result.Status = store.GitSyncStatusSucceeded
 	result.CommitSHA = plan.CommitSHA

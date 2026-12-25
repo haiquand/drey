@@ -50,6 +50,7 @@ import (
 	"github.com/haiquand/drey/internal/agenthub"
 	"github.com/haiquand/drey/internal/core"
 	"github.com/haiquand/drey/internal/hooks"
+	"github.com/haiquand/drey/internal/logging"
 	"github.com/haiquand/drey/internal/redact"
 	"github.com/haiquand/drey/internal/store"
 )
@@ -643,25 +644,48 @@ func (r *statusRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	return hijacker.Hijack()
 }
 
-// accessLog logs method, path, status and duration. It deliberately never logs
-// headers, query strings or bodies, so passwords and tokens cannot leak.
+// NewAccessLogMiddleware returns an HTTP middleware that logs requests using
+// Drey's 5-level policy:
+//   - ERROR: 5xx responses
+//   - WARN:  401, 403, 429 responses
+//   - TRACE: /healthz and static/SPA resource requests
+//   - DEBUG: API (/api/*), webhook (/hooks/*), REST (/rest/*), and doc routes
+//
+// It deliberately never logs headers, query strings or bodies, and runs the
+// request path through redact.Patterns before logging.
+func NewAccessLogMiddleware(logger *slog.Logger) func(http.Handler) http.Handler {
+	if logger == nil {
+		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
+	}
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			start := time.Now()
+			recorder := &statusRecorder{ResponseWriter: w}
+			next.ServeHTTP(recorder, r)
+			status := recorder.status
+			if status == 0 {
+				status = http.StatusOK
+			}
+			level := logging.HTTPRequestLevel(r.URL.Path, status)
+			if !logger.Enabled(r.Context(), level) {
+				return
+			}
+			logger.Log(r.Context(), level, "http request",
+				"method", r.Method,
+				"path", redact.Patterns(r.URL.Path),
+				"status", status,
+				"bytes", recorder.bytes,
+				"duration_ms", time.Since(start).Milliseconds(),
+			)
+		})
+	}
+}
+
+// accessLog logs method, path, status and duration using Drey's 5-level policy.
+// It deliberately never logs headers, query strings or bodies, so passwords and
+// tokens cannot leak.
 func (s *Server) accessLog(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		start := time.Now()
-		recorder := &statusRecorder{ResponseWriter: w}
-		next.ServeHTTP(recorder, r)
-		status := recorder.status
-		if status == 0 {
-			status = http.StatusOK
-		}
-		s.logger.Info("http request",
-			"method", r.Method,
-			"path", r.URL.Path,
-			"status", status,
-			"bytes", recorder.bytes,
-			"duration_ms", time.Since(start).Milliseconds(),
-		)
-	})
+	return NewAccessLogMiddleware(s.logger)(next)
 }
 
 // recoverPanics turns a handler panic into a generic 500 response.
