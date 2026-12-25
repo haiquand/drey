@@ -157,3 +157,129 @@ func TestFSTreeCapsAt500Entries(t *testing.T) {
 		t.Fatal("truncated = false, want true")
 	}
 }
+
+func TestFSTreeDefaultSourceDir(t *testing.T) {
+	t.Parallel()
+
+	t.Run("unset browse roots uses existing default_source_dir", func(t *testing.T) {
+		defaultDir := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(defaultDir, "photos"), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		env := newTestEnv(t, func(cfg *Config) { cfg.DefaultSourceDir = defaultDir })
+		rec := env.request(http.MethodGet, "/api/v1/fs/tree", nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
+		}
+		var body fsTreeResponse
+		decodeBody(t, rec, &body)
+		if body.Path != defaultDir {
+			t.Fatalf("path = %q, want %q", body.Path, defaultDir)
+		}
+		if len(body.Entries) != 1 || body.Entries[0].Name != "photos" {
+			t.Fatalf("entries = %+v, want [photos]", body.Entries)
+		}
+	})
+
+	t.Run("unset browse roots falls back to slash when default_source_dir unavailable", func(t *testing.T) {
+		base := t.TempDir()
+		regularFile := filepath.Join(base, "file.txt")
+		if err := os.WriteFile(regularFile, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		brokenLink := filepath.Join(base, "broken")
+		if err := os.Symlink(filepath.Join(base, "nope"), brokenLink); err != nil {
+			t.Fatal(err)
+		}
+		for _, candidate := range []string{filepath.Join(base, "missing"), regularFile, brokenLink} {
+			env := newTestEnv(t, func(cfg *Config) { cfg.DefaultSourceDir = candidate })
+			rec := env.request(http.MethodGet, "/api/v1/fs/tree", nil)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("candidate %q status = %d: %s", candidate, rec.Code, rec.Body.String())
+			}
+			var body fsTreeResponse
+			decodeBody(t, rec, &body)
+			if body.Path != "/" {
+				t.Fatalf("candidate %q path = %q, want /", candidate, body.Path)
+			}
+		}
+	})
+
+	t.Run("browse roots whitelist cannot be bypassed by default_source_dir", func(t *testing.T) {
+		rootA := t.TempDir()
+		rootB := t.TempDir()
+		outside := t.TempDir()
+		escapeLink := filepath.Join(rootA, "escape")
+		if err := os.Symlink(outside, escapeLink); err != nil {
+			t.Fatal(err)
+		}
+
+		// Outside browse roots: default falls back to rootA, explicit access is 403.
+		env := newTestEnv(t, func(cfg *Config) {
+			cfg.BrowseRoots = []string{rootA}
+			cfg.DefaultSourceDir = rootB
+		})
+		rec := env.request(http.MethodGet, "/api/v1/fs/tree", nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
+		}
+		var body fsTreeResponse
+		decodeBody(t, rec, &body)
+		if body.Path != rootA {
+			t.Fatalf("path = %q, want %q", body.Path, rootA)
+		}
+		if got := env.request(http.MethodGet, fsTreeURL(rootB, false), nil).Code; got != http.StatusForbidden {
+			t.Fatalf("explicit outside default_source_dir status = %d, want 403", got)
+		}
+
+		// Symlink inside rootA pointing outside: falls back to rootA.
+		envEscape := newTestEnv(t, func(cfg *Config) {
+			cfg.BrowseRoots = []string{rootA}
+			cfg.DefaultSourceDir = escapeLink
+		})
+		recEscape := envEscape.request(http.MethodGet, "/api/v1/fs/tree", nil)
+		if recEscape.Code != http.StatusOK {
+			t.Fatalf("escape status = %d: %s", recEscape.Code, recEscape.Body.String())
+		}
+		decodeBody(t, recEscape, &body)
+		if body.Path != rootA {
+			t.Fatalf("escape path = %q, want %q", body.Path, rootA)
+		}
+
+		// Inside browse roots: default starts at rootB.
+		envInside := newTestEnv(t, func(cfg *Config) {
+			cfg.BrowseRoots = []string{rootA, rootB}
+			cfg.DefaultSourceDir = rootB
+		})
+		recInside := envInside.request(http.MethodGet, "/api/v1/fs/tree", nil)
+		if recInside.Code != http.StatusOK {
+			t.Fatalf("inside status = %d: %s", recInside.Code, recInside.Body.String())
+		}
+		decodeBody(t, recInside, &body)
+		if body.Path != rootB {
+			t.Fatalf("inside path = %q, want %q", body.Path, rootB)
+		}
+
+		// Missing directory inside rootA: falls back to rootA.
+		envMissing := newTestEnv(t, func(cfg *Config) {
+			cfg.BrowseRoots = []string{rootA}
+			cfg.DefaultSourceDir = filepath.Join(rootA, "missing")
+		})
+		recMissing := envMissing.request(http.MethodGet, "/api/v1/fs/tree", nil)
+		if recMissing.Code != http.StatusOK {
+			t.Fatalf("missing inside status = %d: %s", recMissing.Code, recMissing.Body.String())
+		}
+		decodeBody(t, recMissing, &body)
+		if body.Path != rootA {
+			t.Fatalf("missing inside path = %q, want %q", body.Path, rootA)
+		}
+	})
+
+	t.Run("NormalizeDefaultSourceDir validation", func(t *testing.T) {
+		for _, bad := range []string{"sources", "/sources/../etc", "/sources\x00x"} {
+			if _, err := NormalizeDefaultSourceDir(bad); err == nil {
+				t.Fatalf("NormalizeDefaultSourceDir(%q) error = nil, want error", bad)
+			}
+		}
+	})
+}

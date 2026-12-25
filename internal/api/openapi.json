@@ -3792,6 +3792,9 @@
           "default_repo_dir": {
             "type": "string"
           },
+          "default_source_dir": {
+            "type": "string"
+          },
           "default_timezone": {
             "type": "string"
           },
@@ -6362,12 +6365,12 @@
         "operationId": "browseFilesystemTree",
         "parameters": [
           {
-            "description": "Directory to browse (defaults to / or the first allowed root)",
+            "description": "Directory to browse (defaults to default_source_dir when allowed and available, otherwise / or the first allowed root)",
             "explode": false,
             "in": "query",
             "name": "path",
             "schema": {
-              "description": "Directory to browse (defaults to / or the first allowed root)",
+              "description": "Directory to browse (defaults to default_source_dir when allowed and available, otherwise / or the first allowed root)",
               "type": "string"
             }
           },

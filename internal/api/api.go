@@ -147,6 +147,15 @@ type Config struct {
 	// BrowseRoots optionally restricts GET /api/v1/fs/tree to these absolute
 	// directories (DREY_BROWSE_ROOTS). Empty defaults to "/".
 	BrowseRoots []string
+	// DefaultSourceDir is the default starting directory for GET /api/v1/fs/tree
+	// when no path query parameter is given (DREY_DEFAULT_SOURCE_DIR). Empty
+	// defaults to "/".
+	DefaultSourceDir string
+	// RestoreUID and RestoreGID optionally set the numeric UID/GID applied
+	// recursively after a successful restore (DREY_RESTORE_UID / DREY_RESTORE_GID).
+	// Both must be set to positive integers to enable ownership updates.
+	RestoreUID *int
+	RestoreGID *int
 	// Version is reported by GET /api/v1/version.
 	Version string
 	// SpecVersion is the OpenAPI info.version. Defaults to "1.0.0" so the
@@ -200,6 +209,13 @@ type Server struct {
 	gitopsOnly           bool
 	browseRoots          []string
 	browseRootsReal      []string
+	browseRootsExplicit  bool
+	defaultSourceDir     string
+	restoreUID           *int
+	restoreGID           *int
+	// chownFn is injected only in tests before serving requests and is immutable
+	// at runtime.
+	chownFn              restoreChownFunc
 	version              string
 	specVersion          string
 	setupTokenHash       [32]byte
@@ -253,7 +269,15 @@ func New(cfg Config) (*Server, error) {
 	if cfg.SnapshotCache == nil {
 		cfg.SnapshotCache = core.NewSnapshotCache(core.DefaultSnapshotCacheTTL, time.Now)
 	}
-	browseRoots, browseRootsReal, err := normalizeBrowseRoots(cfg.BrowseRoots)
+	browseRoots, browseRootsReal, browseRootsExplicit, err := normalizeBrowseRoots(cfg.BrowseRoots)
+	if err != nil {
+		return nil, fmt.Errorf("api: %w", err)
+	}
+	defaultSourceDir, err := NormalizeDefaultSourceDir(cfg.DefaultSourceDir)
+	if err != nil {
+		return nil, fmt.Errorf("api: %w", err)
+	}
+	restoreUID, restoreGID, err := validateRestoreOwnerConfig(cfg.RestoreUID, cfg.RestoreGID)
 	if err != nil {
 		return nil, fmt.Errorf("api: %w", err)
 	}
@@ -332,6 +356,11 @@ func New(cfg Config) (*Server, error) {
 		gitopsOnly:           cfg.GitOpsOnly,
 		browseRoots:          browseRoots,
 		browseRootsReal:      browseRootsReal,
+		browseRootsExplicit:  browseRootsExplicit,
+		defaultSourceDir:     defaultSourceDir,
+		restoreUID:           restoreUID,
+		restoreGID:           restoreGID,
+		chownFn:              defaultRestoreChown,
 		version:              cfg.Version,
 		specVersion:          cfg.SpecVersion,
 		setupTokenHash:       setupHash,

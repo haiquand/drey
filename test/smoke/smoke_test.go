@@ -59,6 +59,7 @@ type stateIssue struct {
 type stateResponse struct {
 	Version            versionInfo    `json:"version"`
 	DefaultRepoDir     string         `json:"default_repo_dir"`
+	DefaultSourceDir   string         `json:"default_source_dir"`
 	DefaultTimezone    string         `json:"default_timezone"`
 	BackupsPaused      bool           `json:"backups_paused"`
 	Repositories       []repository   `json:"repositories"`
@@ -307,6 +308,9 @@ func TestDreySmoke(t *testing.T) {
 		}
 		if want := filepath.Join(server.dataDir, "restic-repos"); state.DefaultRepoDir != want {
 			t.Fatalf("default_repo_dir = %q, want %q", state.DefaultRepoDir, want)
+		}
+		if state.DefaultSourceDir != "/" {
+			t.Fatalf("default_source_dir = %q, want /", state.DefaultSourceDir)
 		}
 		if state.DefaultTimezone == "" {
 			t.Fatal("state default_timezone is empty")

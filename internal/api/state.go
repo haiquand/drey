@@ -73,6 +73,7 @@ type nextScheduledRunResponse struct {
 type stateResponse struct {
 	Version              versionResponse             `json:"version"`
 	DefaultRepoDir       string                      `json:"default_repo_dir,omitempty"`
+	DefaultSourceDir     string                      `json:"default_source_dir,omitempty"`
 	AllowInitNonemptyDir bool                        `json:"allow_init_nonempty_dir"`
 	GitOpsOnly           bool                        `json:"gitops_only"`
 	DefaultTimezone      string                      `json:"default_timezone"`
@@ -214,6 +215,7 @@ func (s *Server) getState(ctx context.Context, _ *struct{}) (*stateOutput, error
 			GoVersion: runtime.Version(),
 		},
 		DefaultRepoDir:       s.repoDir,
+		DefaultSourceDir:     s.defaultSourceDir,
 		AllowInitNonemptyDir: s.allowInitNonemptyDir,
 		GitOpsOnly:           s.gitopsOnly,
 		DefaultTimezone:      resolveDefaultTimezone(),

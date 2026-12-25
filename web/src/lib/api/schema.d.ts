@@ -2696,6 +2696,7 @@ export interface components {
             backups_paused: boolean;
             counts: components["schemas"]["StateCountsResponse"];
             default_repo_dir?: string;
+            default_source_dir?: string;
             default_timezone: string;
             gitops_only: boolean;
             /** @description Earliest upcoming backup schedule; omitted while backups_paused is true */
@@ -4152,7 +4153,7 @@ export interface operations {
     browseFilesystemTree: {
         parameters: {
             query?: {
-                /** @description Directory to browse (defaults to / or the first allowed root) */
+                /** @description Directory to browse (defaults to default_source_dir when allowed and available, otherwise / or the first allowed root) */
                 path?: string;
                 /** @description Include regular files in the listing */
                 include_files?: boolean;
