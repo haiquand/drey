@@ -6,9 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/url"
+	"os"
 	"path"
+	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -391,12 +395,274 @@ func (s *Server) startRestore(ctx context.Context, in *restoreInput) (*restoreOu
 	return &restoreOutput{Body: toRunResponse(run, true)}, nil
 }
 
+const (
+	// EnvRestoreUID configures the optional numeric UID applied recursively to
+	// a restored target directory after a successful restore.
+	EnvRestoreUID = "DREY_RESTORE_UID"
+	// EnvRestoreGID configures the optional numeric GID applied recursively to
+	// a restored target directory after a successful restore.
+	EnvRestoreGID = "DREY_RESTORE_GID"
+)
+
+// ParseRestoreOwnerEnv parses DREY_RESTORE_UID and DREY_RESTORE_GID. Both must
+// be unset (disabled) or both must be positive decimal integers (enabled).
+// Error messages intentionally omit raw input values so nothing sensitive can
+// ever leak into startup logs.
+func ParseRestoreOwnerEnv(getenv func(string) string) (*int, *int, error) {
+	if getenv == nil {
+		return nil, nil, nil
+	}
+	rawUID := strings.TrimSpace(getenv(EnvRestoreUID))
+	rawGID := strings.TrimSpace(getenv(EnvRestoreGID))
+	if rawUID == "" && rawGID == "" {
+		return nil, nil, nil
+	}
+	if rawUID == "" || rawGID == "" {
+		return nil, nil, fmt.Errorf("%s and %s must both be set when configuring restore ownership", EnvRestoreUID, EnvRestoreGID)
+	}
+	uid, err := parsePositiveIntEnv(EnvRestoreUID, rawUID)
+	if err != nil {
+		return nil, nil, err
+	}
+	gid, err := parsePositiveIntEnv(EnvRestoreGID, rawGID)
+	if err != nil {
+		return nil, nil, err
+	}
+	return &uid, &gid, nil
+}
+
+func parsePositiveIntEnv(name, raw string) (int, error) {
+	if raw == "" {
+		return 0, fmt.Errorf("%s must be a positive integer", name)
+	}
+	for i := 0; i < len(raw); i++ {
+		if raw[i] < '0' || raw[i] > '9' {
+			return 0, fmt.Errorf("%s must be a positive integer", name)
+		}
+	}
+	val, err := strconv.Atoi(raw)
+	if err != nil || val <= 0 {
+		return 0, fmt.Errorf("%s must be a positive integer", name)
+	}
+	return val, nil
+}
+
+func validateRestoreOwnerConfig(uid, gid *int) (*int, *int, error) {
+	if uid == nil && gid == nil {
+		return nil, nil, nil
+	}
+	if uid == nil || gid == nil {
+		return nil, nil, fmt.Errorf("%s and %s must both be set when configuring restore ownership", EnvRestoreUID, EnvRestoreGID)
+	}
+	if *uid <= 0 {
+		return nil, nil, fmt.Errorf("%s must be a positive integer", EnvRestoreUID)
+	}
+	if *gid <= 0 {
+		return nil, nil, fmt.Errorf("%s must be a positive integer", EnvRestoreGID)
+	}
+	u, g := *uid, *gid
+	return &u, &g, nil
+}
+
+type restoreChownResult struct {
+	UID             int    `json:"uid"`
+	GID             int    `json:"gid"`
+	Chowned         int    `json:"chowned"`
+	SkippedSymlinks int    `json:"skipped_symlinks"`
+	Failed          int    `json:"failed"`
+	FirstError      string `json:"-"`
+}
+
+func (r *restoreChownResult) warningMessage() string {
+	if r == nil || r.Failed == 0 {
+		return ""
+	}
+	if r.FirstError != "" {
+		return fmt.Sprintf("restore ownership update failed for %d item(s) (uid=%d, gid=%d): %s", r.Failed, r.UID, r.GID, r.FirstError)
+	}
+	return fmt.Sprintf("restore ownership update failed for %d item(s) (uid=%d, gid=%d)", r.Failed, r.UID, r.GID)
+}
+
+func (r *restoreChownResult) logLine() string {
+	if r == nil {
+		return ""
+	}
+	if r.Failed > 0 {
+		return "warning: " + r.warningMessage()
+	}
+	return fmt.Sprintf("restore ownership updated (uid=%d, gid=%d, chowned=%d, skipped_symlinks=%d)", r.UID, r.GID, r.Chowned, r.SkippedSymlinks)
+}
+
+func (s *Server) shouldChownRestore(ctx context.Context, result *core.RestoreResult, runErr error) bool {
+	if s.restoreUID == nil || s.restoreGID == nil {
+		return false
+	}
+	if ctx.Err() != nil || runErr != nil || result == nil {
+		return false
+	}
+	status := storeStatus(result.Status)
+	return status == store.RunStatusCompleted || status == store.RunStatusCompletedWithWarnings
+}
+
+func (s *Server) applyRestoreOwnership(ctx context.Context, runID, target string) restoreChownResult {
+	uid, gid := *s.restoreUID, *s.restoreGID
+	chownFn := s.chownFn
+	if chownFn == nil {
+		chownFn = os.Lchown
+	}
+	res := chownRestoreTarget(ctx, target, uid, gid, chownFn)
+	if res.Failed > 0 {
+		s.logger.Warn("restore ownership update incomplete",
+			"run_id", runID,
+			"target", target,
+			"uid", uid,
+			"gid", gid,
+			"chowned", res.Chowned,
+			"skipped_symlinks", res.SkippedSymlinks,
+			"failed", res.Failed,
+			"error", res.FirstError,
+		)
+	} else {
+		s.logger.Info("restore ownership updated",
+			"run_id", runID,
+			"target", target,
+			"uid", uid,
+			"gid", gid,
+			"chowned", res.Chowned,
+			"skipped_symlinks", res.SkippedSymlinks,
+		)
+	}
+	return res
+}
+
+// chownRestoreTarget recursively applies uid/gid to non-symlink entries within
+// target using a non-following chown function (os.Lchown by default). It
+// refuses invalid paths, filesystem roots, and symlink targets, and skips all
+// symlinks found inside target so ownership can never escape the restore tree.
+func chownRestoreTarget(ctx context.Context, target string, uid, gid int, chownFn func(path string, uid, gid int) error) restoreChownResult {
+	res := restoreChownResult{UID: uid, GID: gid}
+	recordErr := func(err error) {
+		res.Failed++
+		if res.FirstError == "" && err != nil {
+			res.FirstError = err.Error()
+		}
+	}
+	cleanTarget, err := validateLocalPath("target", strings.TrimSpace(target))
+	if err != nil {
+		recordErr(err)
+		return res
+	}
+	if filepath.Dir(cleanTarget) == cleanTarget {
+		recordErr(errors.New("refusing to chown filesystem root"))
+		return res
+	}
+	rootInfo, err := os.Lstat(cleanTarget)
+	if err != nil {
+		recordErr(err)
+		return res
+	}
+	if rootInfo.Mode()&os.ModeSymlink != 0 {
+		recordErr(errors.New("refusing to chown symlink restore target"))
+		return res
+	}
+	if !rootInfo.IsDir() {
+		recordErr(errors.New("restore target is not a directory"))
+		return res
+	}
+
+	_ = filepath.WalkDir(cleanTarget, func(entryPath string, d fs.DirEntry, walkErr error) error {
+		if ctx != nil {
+			if cerr := ctx.Err(); cerr != nil {
+				recordErr(cerr)
+				return cerr
+			}
+		}
+		if walkErr != nil {
+			recordErr(walkErr)
+			return nil
+		}
+		if !pathWithinRoot(cleanTarget, entryPath) {
+			recordErr(errors.New("path escapes restore target"))
+			if d != nil && d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			res.SkippedSymlinks++
+			return nil
+		}
+		info, lerr := os.Lstat(entryPath)
+		if lerr != nil {
+			recordErr(lerr)
+			return nil
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			res.SkippedSymlinks++
+			return nil
+		}
+		if err := chownFn(entryPath, uid, gid); err != nil {
+			recordErr(err)
+			return nil
+		}
+		res.Chowned++
+		return nil
+	})
+	return res
+}
+
+func applyRestoreChownToFinishParams(params *store.FinishRunParams, chownResult *restoreChownResult, secrets ...[]byte) {
+	if params == nil || chownResult == nil {
+		return
+	}
+	doc := map[string]any{}
+	if len(params.Summary) > 0 {
+		_ = json.Unmarshal(params.Summary, &doc)
+	}
+	doc["ownership"] = chownResult
+	if chownResult.Failed > 0 {
+		if params.Status == store.RunStatusCompleted {
+			params.Status = store.RunStatusCompletedWithWarnings
+		}
+		warnMsg := sanitizeSecret(chownResult.warningMessage(), secrets...)
+		warnings := extractStringSlice(doc["warnings"])
+		warnings = append(warnings, warnMsg)
+		doc["warnings"] = warnings
+	}
+	encoded, err := json.Marshal(doc)
+	if err == nil {
+		params.Summary = json.RawMessage(sanitizeSecret(string(encoded), secrets...))
+	}
+}
+
+func extractStringSlice(raw any) []string {
+	switch typed := raw.(type) {
+	case []string:
+		return append([]string(nil), typed...)
+	case []any:
+		out := make([]string, 0, len(typed))
+		for _, item := range typed {
+			if s, ok := item.(string); ok {
+				out = append(out, s)
+			}
+		}
+		return out
+	default:
+		return nil
+	}
+}
+
 func (s *Server) runRestore(ctx context.Context, cancel context.CancelFunc, runID string, repository *store.Repository, password, restSecret []byte, target core.Repository, runner Maintenance, opts core.RestoreOptions) {
 	defer s.wg.Done()
 	defer cancel()
 	defer s.unregisterRun(runID)
 
 	result, runErr := s.executeRestore(ctx, runner, runID, target, opts, password, restSecret)
+	var chownResult *restoreChownResult
+	if s.shouldChownRestore(ctx, result, runErr) {
+		res := s.applyRestoreOwnership(ctx, runID, opts.Target)
+		chownResult = &res
+	}
 	// Unregister before persisting the terminal status so observers that see a
 	// completed row can never still see a stale cancelable=true flag.
 	s.unregisterRun(runID)
@@ -407,8 +673,19 @@ func (s *Server) runRestore(ctx context.Context, cancel context.CancelFunc, runI
 	if logContent == "" && runErr != nil {
 		logContent = runErr.Error()
 	}
+	if chownResult != nil {
+		if line := chownResult.logLine(); line != "" {
+			if logContent != "" && !strings.HasSuffix(logContent, "\n") {
+				logContent += "\n"
+			}
+			logContent += line
+		}
+	}
 	s.persistRunLog(runID, "", logContent, password, restSecret)
 	params := restoreFinishParams(ctx, result, runErr, password, restSecret)
+	if chownResult != nil {
+		applyRestoreChownToFinishParams(&params, chownResult, password, restSecret)
+	}
 	if _, err := s.finishRun(context.Background(), runID, params); err != nil {
 		s.logger.Error("persist run result", "run_id", runID, "error", err)
 	}

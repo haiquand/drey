@@ -85,6 +85,9 @@ type config struct {
 	gitopsDir            string
 	resticPath           string
 	browseRoots          []string
+	defaultSourceDir     string
+	restoreUID           *int
+	restoreGID           *int
 	allowInitNonemptyDir bool
 	gitopsOnly           bool
 	logLevel             slog.Level
@@ -136,6 +139,17 @@ func loadConfig(args []string, getenv func(string) string) (config, error) {
 	}
 	cfg.publicURL = publicURL
 	cfg.browseRoots = parseBrowseRoots(getenv("DREY_BROWSE_ROOTS"))
+	defaultSourceDir, err := api.NormalizeDefaultSourceDir(getenv(api.EnvDefaultSourceDir))
+	if err != nil {
+		return config{}, err
+	}
+	cfg.defaultSourceDir = defaultSourceDir
+	restoreUID, restoreGID, err := api.ParseRestoreOwnerEnv(getenv)
+	if err != nil {
+		return config{}, err
+	}
+	cfg.restoreUID = restoreUID
+	cfg.restoreGID = restoreGID
 	allowInitNonemptyDir, err := parseBoolEnv("DREY_ALLOW_INIT_NONEMPTY_DIR", getenv("DREY_ALLOW_INIT_NONEMPTY_DIR"))
 	if err != nil {
 		return config{}, err
@@ -529,7 +543,7 @@ func runServer(ctx context.Context, args []string, getenv func(string) string, o
 		return err
 	}
 	defer hub.Close()
-	deps, err := newM3DependenciesWithRuntimeConfig(st, runner, bus, restHandler, setupToken, cfg.repoDir, cfg.allowInitNonemptyDir, cfg.gitopsOnly, logger, hub, snapshotCache, cfg.dataDir, cfg.publicURL, cfg.hookAllowedHosts, cfg.trustedProxies, resticVersion, cfg.maxConcurrentEnv, cfg.schedulerTestTick, cfg.browseRoots...)
+	deps, err := newM3DependenciesWithRuntimeConfig(st, runner, bus, restHandler, setupToken, cfg.repoDir, cfg.allowInitNonemptyDir, cfg.gitopsOnly, cfg.defaultSourceDir, cfg.restoreUID, cfg.restoreGID, logger, hub, snapshotCache, cfg.dataDir, cfg.publicURL, cfg.hookAllowedHosts, cfg.trustedProxies, resticVersion, cfg.maxConcurrentEnv, cfg.schedulerTestTick, cfg.browseRoots...)
 	if err != nil {
 		return err
 	}
@@ -567,6 +581,8 @@ func runServer(ctx context.Context, args []string, getenv func(string) string, o
 		"hook_allowed_hosts", string(cfg.hookAllowedHosts),
 		"allow_init_nonempty_dir", cfg.allowInitNonemptyDir,
 		"gitops_only", cfg.gitopsOnly,
+		"default_source_dir", cfg.defaultSourceDir,
+		"restore_chown_enabled", cfg.restoreUID != nil && cfg.restoreGID != nil,
 		"restic", cfg.resticPath,
 		"rest_prefix", restHandler.Prefix(),
 		"public_url", cfg.publicURL,

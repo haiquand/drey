@@ -14,6 +14,11 @@ services:
     environment:
       DREY_LISTEN_ADDR: ":8000"
       DREY_DATA_DIR: "/data"
+      DREY_DEFAULT_SOURCE_DIR: "${DREY_DEFAULT_SOURCE_DIR:-/sources}"
+      # Optional positive integers; set both to recursively chown restored
+      # targets after a successful restore (unset keeps restic's UID/GID).
+      DREY_RESTORE_UID: "${DREY_RESTORE_UID:-}"
+      DREY_RESTORE_GID: "${DREY_RESTORE_GID:-}"
       # Default info; set DREY_LOG_LEVEL=debug for troubleshooting. DEBUG exec
       # logs are sanitized and never include passwords, tokens or key material.
       DREY_LOG_LEVEL: "${DREY_LOG_LEVEL:-info}"
@@ -29,6 +34,8 @@ services:
       DREY_MASTER_KEY: "${DREY_MASTER_KEY:-CHANGE_ME}"
     volumes:
       - drey-data:/data
+      # Optional: mount host directories to back up under /sources (default start dir):
+      # - /path/to/backup:/sources:ro
 
   agent:
     image: ghcr.io/haiquand/drey-agent:latest
