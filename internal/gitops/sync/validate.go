@@ -618,6 +618,27 @@ func (e *Engine) resolveActiveAgentByName(ctx context.Context, name, owner strin
 	return agent, nil
 }
 
+// resolveActiveAgentByID checks an already-persisted agent_id referenced via a
+// stored source. Missing or revoked agents block Plan/Apply; offline agents
+// remain allowed.
+func (e *Engine) resolveActiveAgentByID(ctx context.Context, agentID, owner string) (*store.Agent, error) {
+	trimmed := strings.TrimSpace(agentID)
+	if trimmed == "" {
+		return nil, nil
+	}
+	agent, err := e.store.GetAgentByID(ctx, trimmed)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, fmt.Errorf("%w: %s references unknown agent %q", ErrValidation, owner, trimmed)
+		}
+		return nil, err
+	}
+	if agent.Revoked() {
+		return nil, fmt.Errorf("%w: %s references revoked agent %q", ErrValidation, owner, agent.Name)
+	}
+	return agent, nil
+}
+
 // resolveBackupAgentID merges the execution agent inherited from a bound source
 // with an explicit backup agent_name. When both are non-empty and disagree it
 // returns an explicit ErrValidation error.
@@ -657,7 +678,11 @@ func (e *Engine) lookupSourceSpecWithAgent(ctx context.Context, bundle *declarat
 		}
 		return nil, "", err
 	}
-	return &declarative.SourceSpec{Name: source.Name, Paths: source.Paths, Excludes: source.Excludes}, strings.TrimSpace(source.AgentID), nil
+	sourceAgentID := strings.TrimSpace(source.AgentID)
+	if _, err := e.resolveActiveAgentByID(ctx, sourceAgentID, fmt.Sprintf("source %q", source.Name)); err != nil {
+		return nil, "", err
+	}
+	return &declarative.SourceSpec{Name: source.Name, Paths: source.Paths, Excludes: source.Excludes}, sourceAgentID, nil
 }
 
 func (e *Engine) desiredReferenceLookup(ctx context.Context, own string) declarative.ReferenceLookupFunc {

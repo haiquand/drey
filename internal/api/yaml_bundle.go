@@ -256,6 +256,24 @@ func (s *Server) resolveActiveAgentByName(ctx context.Context, name, owner strin
 	return agent, nil
 }
 
+func (s *Server) resolveActiveAgentByID(ctx context.Context, agentID, owner string) (*store.Agent, error) {
+	trimmed := strings.TrimSpace(agentID)
+	if trimmed == "" {
+		return nil, nil
+	}
+	agent, err := s.store.GetAgentByID(ctx, trimmed)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, huma.Error400BadRequest(owner + " references unknown agent " + strconv.Quote(trimmed))
+		}
+		return nil, apiError(err)
+	}
+	if agent.Revoked() {
+		return nil, huma.Error400BadRequest(owner + " references revoked agent " + strconv.Quote(agent.Name))
+	}
+	return agent, nil
+}
+
 func (s *Server) backupGrantWarning(ctx context.Context, backupName, repoName, agentID, repoID string) (*yamlPlanWarning, error) {
 	agentID = strings.TrimSpace(agentID)
 	if agentID == "" {
@@ -339,8 +357,9 @@ func (s *Server) validateBundleForPlanApply(ctx context.Context, bundle *declara
 			explicitAgentID = agent.ID
 		}
 		var (
-			sourceAgentID string
-			backupPaths   []string
+			sourceAgentID  string
+			backupPaths    []string
+			backupExcludes []string
 		)
 		if name := strings.TrimSpace(spec.SourceName); name != "" {
 			if paths, ok := sourcePathsByName[name]; ok {
@@ -348,19 +367,23 @@ func (s *Server) validateBundleForPlanApply(ctx context.Context, bundle *declara
 				sourceAgentID = sourceAgentByName[name]
 			} else if source, err := s.store.GetSourceByName(ctx, name); err == nil {
 				sourceAgentID = strings.TrimSpace(source.AgentID)
+				if _, err := s.resolveActiveAgentByID(ctx, sourceAgentID, "backup "+strconv.Quote(spec.Name)+" source "+strconv.Quote(source.Name)); err != nil {
+					return err
+				}
 				backupPaths = source.Paths
+				backupExcludes = source.Excludes
 			} else if !errors.Is(err, store.ErrNotFound) {
 				return apiError(err)
 			}
+		} else {
+			backupPaths = spec.Paths
+			backupExcludes = spec.Excludes
 		}
 		// Validate source-inherited vs explicit backup agent conflicts for BOTH
 		// plan and apply before any repository/source/hook mutations occur.
 		effectiveAgentID, err := resolveBackupAgentID(sourceAgentID, explicitAgentID)
 		if err != nil {
 			return err
-		}
-		if effectiveAgentID != "" {
-			continue
 		}
 		// Resolve the target repository from the bundle first, then stored rows.
 		var repoType store.RepoType
@@ -373,6 +396,17 @@ func (s *Server) validateBundleForPlanApply(ctx context.Context, bundle *declara
 			repoLocation = repository.Location
 		} else if !errors.Is(err, store.ErrNotFound) {
 			return apiError(err)
+		}
+		if effectiveAgentID != "" {
+			// Remote backups still validate path syntax and excludes before any
+			// Stage 1 writes; only server-local containment checks are skipped.
+			if _, err := validateBackupSourcesMode(backupPaths, true); err != nil {
+				return huma.Error400BadRequest("backup " + spec.Name + ": " + err.Error())
+			}
+			if _, err := validateBackupExcludes(backupExcludes); err != nil {
+				return huma.Error400BadRequest("backup " + spec.Name + ": " + err.Error())
+			}
+			continue
 		}
 		if strings.TrimSpace(spec.SourceName) == "" && len(spec.Paths) > 0 {
 			paths, err := validateBackupSourcesMode(spec.Paths, false)
@@ -488,6 +522,9 @@ func (s *Server) planDeclarativeYAML(ctx context.Context, in *planYAMLInput) (*y
 				sourceAgentID = plannedAgentID
 			} else if source, err := s.store.GetSourceByName(ctx, name); err == nil {
 				sourceAgentID = strings.TrimSpace(source.AgentID)
+				if _, err := s.resolveActiveAgentByID(ctx, sourceAgentID, "backup "+strconv.Quote(spec.Name)+" source "+strconv.Quote(source.Name)); err != nil {
+					return nil, err
+				}
 			} else if !errors.Is(err, store.ErrNotFound) {
 				return nil, apiError(err)
 			}

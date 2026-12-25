@@ -623,6 +623,9 @@ func (s *Server) backupParamsFromSpec(ctx context.Context, spec declarative.Back
 		}
 		sourceID = source.ID
 		sourceAgentID = source.AgentID
+		if _, err := s.resolveActiveAgentByID(ctx, sourceAgentID, "backup "+strconv.Quote(spec.Name)+" source "+strconv.Quote(source.Name)); err != nil {
+			return resolvedBackupParams{}, err
+		}
 		rawSources = source.Paths
 		rawExcludes = source.Excludes
 		sourceBound = true

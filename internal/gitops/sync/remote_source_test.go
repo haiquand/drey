@@ -374,8 +374,27 @@ func TestGitOpsSyncClearSourceAgentPreservesLegacyBackupAgent(t *testing.T) {
 	// Clear source agent_name while backup keeps explicit legacy agent_name.
 	updated := "version: 1\nsources:\n  - name: legacy-src\n    paths: [/remote/docs]\nbackups:\n  - name: legacy-bk\n    repo_name: legacy-repo\n    source_name: legacy-src\n    agent_name: legacy-agent-a\n"
 	sha2 := env.gitRepo.commit(t, map[string]string{"drey.yaml": updated})
-	if _, err := engine.Apply(env.ctx, ApplyRequest{SyncID: cfg.ID, ExpectedCommitSHA: sha2}); err != nil {
+	plan2, err := engine.Plan(env.ctx, cfg.ID)
+	if err != nil {
+		t.Fatalf("update plan error = %v", err)
+	}
+	if plan2.Counts.Create != 0 || plan2.Counts.Update != 1 || plan2.Counts.Unchanged != 1 {
+		t.Fatalf("plan2 counts = %+v, want create=0 update=1 unchanged=1", plan2.Counts)
+	}
+	applied2, err := engine.Apply(env.ctx, ApplyRequest{SyncID: cfg.ID, ExpectedCommitSHA: sha2})
+	if err != nil {
 		t.Fatalf("update apply error = %v", err)
+	}
+	if applied2.Created != 0 || applied2.Updated != 1 || applied2.Applied != 1 {
+		t.Fatalf("applied2 = %+v, want created=0 updated=1 applied=1 (matching plan counts)", applied2)
+	}
+	audits, err := env.st.ListAudits(env.ctx, store.AuditFilter{Action: "sync.apply", ResourceID: cfg.ID, Limit: 5})
+	if err != nil || len(audits) == 0 {
+		t.Fatalf("ListAudits error=%v len=%d", err, len(audits))
+	}
+	detailJSON := canonicalJSON(audits[0].Detail)
+	if !strings.Contains(detailJSON, `"updated":1`) || !strings.Contains(detailJSON, `"applied":1`) {
+		t.Fatalf("apply audit detail = %s, want updated=1 applied=1", detailJSON)
 	}
 	src, _ := env.st.GetSourceByName(env.ctx, "legacy-src")
 	bk, _ := env.st.GetBackupByName(env.ctx, "legacy-bk")
@@ -384,6 +403,51 @@ func TestGitOpsSyncClearSourceAgentPreservesLegacyBackupAgent(t *testing.T) {
 	}
 	if bk.AgentID != agentA.ID {
 		t.Fatalf("backup AgentID = %q, want preserved explicit %q", bk.AgentID, agentA.ID)
+	}
+}
+
+func TestGitOpsSyncBackupInheritingRevokedStoredSourceBlocked(t *testing.T) {
+	t.Parallel()
+	env := newSyncEnv(t)
+	engine := env.newEngine()
+
+	revokedAgent, tokenRevoked, err := env.st.CreateAgent(env.ctx, store.CreateAgentParams{Name: "stored-revoked-agent"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo, err := env.st.CreateRepository(env.ctx, store.CreateRepositoryParams{
+		Name: "rev-inherit-repo", Type: store.RepoTypeLocal, Location: filepath.Join(env.t.TempDir(), "repo"),
+		Origin: store.RepoOriginInit, Password: []byte("repo-secret-pw"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = repo
+	if _, err := env.st.CreateSource(env.ctx, store.CreateSourceParams{
+		Name: "stored-revoked-src", Paths: []string{"/remote/docs"}, AgentID: revokedAgent.ID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.st.RevokeAgent(env.ctx, revokedAgent.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := env.createSync("rev-inherit-sync", nil)
+	bundle := "version: 1\nrepositories:\n  - name: partial-rev-repo\n    type: local\n    location: " + quoteYAML(filepath.Join(env.t.TempDir(), "partial")) +
+		"\n    password: pw\nbackups:\n  - name: rev-inherit-bk\n    repo_name: rev-inherit-repo\n    source_name: stored-revoked-src\n"
+	sha := env.gitRepo.commit(t, map[string]string{"drey.yaml": bundle})
+	_, err = engine.Plan(env.ctx, cfg.ID)
+	if !errors.Is(err, ErrValidation) || !strings.Contains(err.Error(), "revoked") || !strings.Contains(err.Error(), "stored-revoked-agent") {
+		t.Fatalf("Plan(inherited revoked source) err = %v, want ErrValidation mentioning revoked agent", err)
+	}
+	if strings.Contains(err.Error(), tokenRevoked) {
+		t.Fatalf("Plan error leaked agent token")
+	}
+	if _, err := engine.Apply(env.ctx, ApplyRequest{SyncID: cfg.ID, ExpectedCommitSHA: sha}); !errors.Is(err, ErrValidation) {
+		t.Fatalf("Apply(inherited revoked source) err = %v, want ErrValidation", err)
+	}
+	if _, err := env.st.GetRepositoryByName(env.ctx, "partial-rev-repo"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("Apply(inherited revoked source) left partial repo: %v", err)
 	}
 }
 

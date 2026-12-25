@@ -105,10 +105,18 @@ func TestSourceYAMLAgentNameRoundTripAndValidation(t *testing.T) {
 		t.Fatalf("bound backup agent_id after A->B = %q, want %q", afterSwitch.AgentID, agentB.ID)
 	}
 
-	// Clearing agent_name with overlapping local path fails containment.
+	// Clearing agent_name with overlapping local path fails containment and leaves
+	// both source and bound backup untouched.
 	badClearYAML := "version: 1\nname: yaml-remote-src\npaths:\n  - " + dataDir + "\n"
 	if rec := env.request(http.MethodPut, "/api/v1/sources/"+src.ID+"/yaml", map[string]any{"yaml": badClearYAML}); rec.Code != http.StatusBadRequest {
 		t.Fatalf("clear to overlapping local path = %d %s, want 400", rec.Code, rec.Body.String())
+	}
+	var unchangedSrc sourceResponse
+	decodeBody(t, env.request(http.MethodGet, "/api/v1/sources/"+src.ID, nil), &unchangedSrc)
+	var unchangedBk backupResponse
+	decodeBody(t, env.request(http.MethodGet, "/api/v1/backups/"+bk.ID, nil), &unchangedBk)
+	if unchangedSrc.AgentID != agentB.ID || unchangedBk.AgentID != agentB.ID {
+		t.Fatalf("after 400 clear failure: src.agent_id=%q bk.agent_id=%q, want both %q", unchangedSrc.AgentID, unchangedBk.AgentID, agentB.ID)
 	}
 
 	// Clearing agent_name with safe path clears source and bound backup agent_id.
@@ -192,6 +200,73 @@ func TestBundleYAMLSourceAgentNamePlanApplyLayered(t *testing.T) {
 	}
 	if storedSrc.AgentID != agentA.ID || storedBk.AgentID != agentA.ID {
 		t.Fatalf("stored src.AgentID=%q bk.AgentID=%q, want both %q", storedSrc.AgentID, storedBk.AgentID, agentA.ID)
+	}
+
+	// Remote inline backup with invalid relative path or bad exclude must fail
+	// BOTH Plan and Apply with 400 BEFORE any Stage 1 writes (zero partial repo/source).
+	badInlineRepoPath := filepath.Join(t.TempDir(), "inline-atomic-repo")
+	badInlineBundle := "version: 1\n" +
+		"repositories:\n  - name: inline-atomic-repo\n    type: local\n    location: " + badInlineRepoPath + "\n    password: pw\n" +
+		"sources:\n  - name: inline-atomic-src\n    paths: [/tmp/safe-inline]\n" +
+		"backups:\n  - name: inline-bad-path\n    repo_name: " + repo.Name + "\n    agent_name: bundle-agent-a\n    paths: [relative]\n"
+	if rec := env.request(http.MethodPost, "/api/v1/yaml/plan", map[string]any{"yaml": badInlineBundle}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("plan remote inline relative path = %d %s, want 400", rec.Code, rec.Body.String())
+	}
+	if rec := env.request(http.MethodPost, "/api/v1/yaml/apply", map[string]any{"yaml": badInlineBundle}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("apply remote inline relative path = %d %s, want 400", rec.Code, rec.Body.String())
+	}
+	if _, err := env.store.GetRepositoryByName(t.Context(), "inline-atomic-repo"); err == nil {
+		t.Fatal("apply remote inline relative path left partial repository")
+	}
+	if _, err := env.store.GetSourceByName(t.Context(), "inline-atomic-src"); err == nil {
+		t.Fatal("apply remote inline relative path left partial source")
+	}
+
+	badExcludeBundle := "version: 1\n" +
+		"sources:\n  - name: inline-excl-src\n    paths: [/tmp/safe-excl]\n" +
+		"backups:\n  - name: inline-bad-excl\n    repo_name: " + repo.Name + "\n    agent_name: bundle-agent-a\n    paths: [/remote/ok]\n    excludes: ['../bad']\n"
+	if rec := env.request(http.MethodPost, "/api/v1/yaml/plan", map[string]any{"yaml": badExcludeBundle}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("plan remote inline bad exclude = %d %s, want 400", rec.Code, rec.Body.String())
+	}
+	if rec := env.request(http.MethodPost, "/api/v1/yaml/apply", map[string]any{"yaml": badExcludeBundle}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("apply remote inline bad exclude = %d %s, want 400", rec.Code, rec.Body.String())
+	}
+	if _, err := env.store.GetSourceByName(t.Context(), "inline-excl-src"); err == nil {
+		t.Fatal("apply remote inline bad exclude left partial source")
+	}
+
+	// Backup inheriting from a stored source whose agent_id points to a revoked
+	// agent must fail Plan, Apply, and single-entity backup YAML with 400 and zero partial writes.
+	storedRevAgent, storedRevToken := env.createAgentViaAPI("stored-src-revoked-agent")
+	if _, err := env.store.CreateSource(t.Context(), store.CreateSourceParams{
+		Name: "stored-src-revoked", Paths: []string{"/remote/rev"}, AgentID: storedRevAgent.ID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if rec := env.request(http.MethodPost, "/api/v1/agents/"+storedRevAgent.ID+"/revoke", nil); rec.Code != http.StatusOK {
+		t.Fatalf("revoke stored source agent = %d %s", rec.Code, rec.Body.String())
+	}
+	inheritRevBundle := "version: 1\n" +
+		"sources:\n  - name: rev-atomic-src\n    paths: [/tmp/safe-rev]\n" +
+		"backups:\n  - name: rev-inherited-bk\n    repo_name: " + repo.Name + "\n    source_name: stored-src-revoked\n"
+	planRev := env.request(http.MethodPost, "/api/v1/yaml/plan", map[string]any{"yaml": inheritRevBundle})
+	if planRev.Code != http.StatusBadRequest || !strings.Contains(planRev.Body.String(), "revoked") || !strings.Contains(planRev.Body.String(), "stored-src-revoked-agent") {
+		t.Fatalf("plan inherited revoked source = %d %s, want 400 revoked", planRev.Code, planRev.Body.String())
+	}
+	if strings.Contains(planRev.Body.String(), storedRevToken) {
+		t.Fatal("plan inherited revoked source leaked agent token")
+	}
+	applyRev := env.request(http.MethodPost, "/api/v1/yaml/apply", map[string]any{"yaml": inheritRevBundle})
+	if applyRev.Code != http.StatusBadRequest || !strings.Contains(applyRev.Body.String(), "revoked") {
+		t.Fatalf("apply inherited revoked source = %d %s, want 400 revoked", applyRev.Code, applyRev.Body.String())
+	}
+	if _, err := env.store.GetSourceByName(t.Context(), "rev-atomic-src"); err == nil {
+		t.Fatal("apply inherited revoked source left partial source")
+	}
+	singleRev := "version: 1\nname: rev-single-bk\nrepo_name: " + repo.Name + "\nsource_name: stored-src-revoked\n"
+	singleRevRec := env.request(http.MethodPost, "/api/v1/backups/yaml", map[string]any{"yaml": singleRev})
+	if singleRevRec.Code != http.StatusBadRequest || !strings.Contains(singleRevRec.Body.String(), "revoked") {
+		t.Fatalf("single backup YAML inherited revoked source = %d %s, want 400 revoked", singleRevRec.Code, singleRevRec.Body.String())
 	}
 }
 
