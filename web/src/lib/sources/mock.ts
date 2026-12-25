@@ -91,12 +91,15 @@ function missingPaths(paths: string[]): string[] {
 
 function cloneSource(source: Source, detail = false): Source {
 	const paths = [...source.paths];
-	const missing = missingPaths(paths);
+	const agentId = (source.agent_id ?? '').trim();
+	const missing = agentId ? [] : missingPaths(paths);
 	const clone: Source = {
 		...source,
 		paths,
-		excludes: [...source.excludes]
+		excludes: [...source.excludes],
+		...(agentId ? { agent_id: agentId } : {})
 	};
+	if (!agentId) delete clone.agent_id;
 	delete clone.missing_paths;
 	if (detail && missing.length > 0) clone.missing_paths = missing;
 	return clone;
@@ -169,12 +172,14 @@ export function createMockSourcesApi(): SourcesApi {
 
 		async createSource(input: CreateSourceRequest): Promise<Source> {
 			counter += 1;
+			const agentId = (input.agent_id ?? '').trim();
 			const created: Source = {
 				id: `src-created-${counter}`,
 				name: input.name ?? '',
 				managed_by: input.managed_by ?? 'ui',
 				paths: [...(input.paths ?? [])],
 				excludes: [...(input.excludes ?? [])],
+				...(agentId ? { agent_id: agentId } : {}),
 				created_at: NEW_DATE(),
 				updated_at: NEW_DATE()
 			};
@@ -184,14 +189,18 @@ export function createMockSourcesApi(): SourcesApi {
 
 		async updateSource(id: string, input: UpdateSourceRequest): Promise<Source> {
 			const existing = find(id);
+			const nextAgentId =
+				input.agent_id !== undefined ? input.agent_id.trim() : (existing.agent_id ?? '').trim();
 			const updated: Source = {
 				...existing,
 				name: input.name ?? existing.name,
 				paths: input.paths ? [...input.paths] : existing.paths,
 				excludes: input.excludes ? [...input.excludes] : existing.excludes,
 				managed_by: input.managed_by ?? existing.managed_by,
+				...(nextAgentId ? { agent_id: nextAgentId } : {}),
 				updated_at: NEW_DATE()
 			};
+			if (!nextAgentId) delete updated.agent_id;
 			sources = sources.map((item) => (item.id === id ? updated : item));
 			// Keep local mock backup display names in sync with source renames.
 			return cloneSource(updated, true);
@@ -220,6 +229,27 @@ export function createMockSourcesApi(): SourcesApi {
 				entries: childrenOf(normalized, includeFiles),
 				truncated: false
 			};
+		},
+
+		async browseAgentTree(
+			agentId: string,
+			path?: string,
+			includeFiles = false
+		): Promise<FsTreeResponse> {
+			const normalized = path?.trim() ? path.trim().replace(/\/+$/, '') || '/' : '/';
+			const node = VFS_BY_PATH.get(normalized);
+			if (normalized !== '/' && (!node || !node.is_dir)) {
+				throw new SourceApiError(`Path not found on Agent ${agentId}: ${normalized}`, 404);
+			}
+			return {
+				path: normalized,
+				entries: childrenOf(normalized, includeFiles),
+				truncated: false
+			};
+		},
+
+		async getDefaultSourceDir(): Promise<string> {
+			return '/';
 		},
 
 		async listBackups(): Promise<SourceBackupRef[]> {

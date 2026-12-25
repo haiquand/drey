@@ -8,10 +8,13 @@
 	import { Button } from '$lib/components/ui/button';
 	import { Skeleton } from '$lib/components/ui/skeleton';
 	import * as Table from '$lib/components/ui/table';
+	import { createAgentsApi } from '$lib/agents/client';
+	import type { Agent } from '$lib/agents/flow';
 	import { i18n } from '$lib/i18n/index.svelte';
 	import { createSourcesApi } from '$lib/sources/client';
 	import {
 		describeError,
+		resolveAgentName,
 		sortSources,
 		type Source,
 		type SourceBackupRef
@@ -19,11 +22,13 @@
 	import { gitManagedTitle, isGitManaged } from '$lib/syncs/flow';
 
 	const api = createSourcesApi();
+	const agentsApi = createAgentsApi();
 
 	let loading = $state(true);
 	let error = $state<string | null>(null);
 	let sources = $state<Source[]>([]);
 	let backups = $state<SourceBackupRef[]>([]);
+	let agents = $state<Agent[]>([]);
 
 	const usedByMap = $derived.by(() => {
 		const map = new Map<string, SourceBackupRef[]>();
@@ -43,9 +48,14 @@
 		loading = true;
 		error = null;
 		try {
-			const [sourceList, backupList] = await Promise.all([api.listSources(), api.listBackups()]);
+			const [sourceList, backupList, agentList] = await Promise.all([
+				api.listSources(),
+				api.listBackups(),
+				agentsApi.listAgents().catch(() => [] as Agent[])
+			]);
 			sources = sortSources(sourceList);
 			backups = backupList;
+			agents = agentList;
 		} catch (caught) {
 			error = describeError(caught);
 		} finally {
@@ -131,6 +141,12 @@
 								<Table.Cell class="pl-6">
 									<div class="flex flex-wrap items-center gap-2">
 										<span class="text-sm font-semibold">{source.name}</span>
+										{#if source.agent_id}
+											{@const hostLabel = resolveAgentName(source.agent_id, agents) || source.agent_id}
+											<Badge variant="outline" class="font-mono text-[10px]">
+												{hostLabel}
+											</Badge>
+										{/if}
 										{#if isGitManaged(source.managed_by)}
 											<Badge variant="secondary" title={gitManagedTitle(source.managed_by)}>
 												<LockIcon class="size-3" aria-hidden="true" />

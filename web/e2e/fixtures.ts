@@ -63,7 +63,8 @@ async function stopServer(child: ChildProcess): Promise<void> {
 const MASTER_KEY = '0123456789abcdef'.repeat(4);
 
 async function launchServer(
-	envOverrides: Record<string, string> = {}
+	envOverrides: Record<string, string> = {},
+	setup?: (tempDir: string) => Promise<Record<string, string> | void>
 ): Promise<{ server: DreyServer; cleanup: () => Promise<void> }> {
 	const serverBin = path.resolve(process.cwd(), '..', 'bin', 'drey-server');
 	try {
@@ -73,6 +74,7 @@ async function launchServer(
 	}
 
 	const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'drey-e2e-'));
+	const extraEnv = (await setup?.(tempDir)) ?? {};
 	const dataDir = path.join(tempDir, 'data');
 	const cacheDir = path.join(tempDir, 'restic-cache');
 	const port = await freePort();
@@ -93,7 +95,8 @@ async function launchServer(
 			DREY_LOG_LEVEL: process.env.DREY_E2E_LOG_LEVEL || 'warn',
 			RESTIC_CACHE_DIR: cacheDir,
 			DREY_ALLOW_INIT_NONEMPTY_DIR: 'false',
-			...envOverrides
+			...envOverrides,
+			...extraEnv
 		},
 		stdio: ['ignore', 'pipe', 'pipe']
 	});
@@ -137,6 +140,7 @@ export const test = base.extend<
 		serverAuthMatrix: DreyServer;
 		serverWave2B: DreyServer;
 		serverV011: DreyServer;
+		serverDefaultSourceDir: DreyServer;
 	}
 >({
 	server: [
@@ -307,6 +311,25 @@ export const test = base.extend<
 	serverV011: [
 		async ({}, use) => {
 			const { server, cleanup } = await launchServer();
+			try {
+				await use(server);
+			} finally {
+				await cleanup();
+			}
+		},
+		{ scope: 'worker' }
+	],
+	serverDefaultSourceDir: [
+		async ({}, use) => {
+			const { server, cleanup } = await launchServer({}, async (tempDir) => {
+				const defaultDir = path.join(tempDir, 'default-sources');
+				await fs.mkdir(path.join(defaultDir, 'app-data'), { recursive: true });
+				await fs.writeFile(path.join(defaultDir, 'app-data', 'notes.txt'), 'hello\n');
+				return {
+					DREY_BROWSE_ROOTS: tempDir,
+					DREY_DEFAULT_SOURCE_DIR: defaultDir
+				};
+			});
 			try {
 				await use(server);
 			} finally {

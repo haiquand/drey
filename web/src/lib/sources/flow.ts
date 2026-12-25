@@ -59,18 +59,24 @@ export interface SourcesApi {
 	updateSource(id: string, input: UpdateSourceRequest): Promise<Source>;
 	deleteSource(id: string): Promise<void>;
 	browseTree(path?: string, includeFiles?: boolean): Promise<FsTreeResponse>;
+	browseAgentTree(agentId: string, path?: string, includeFiles?: boolean): Promise<FsTreeResponse>;
+	getDefaultSourceDir(): Promise<string>;
 	listBackups(): Promise<SourceBackupRef[]>;
 }
+
+export const LOCAL_HOST_VALUE = '__local__';
 
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
 
 export class SourceApiError extends Error {
 	readonly status: number;
+	readonly code: string;
 
-	constructor(message: string, status = 0) {
+	constructor(message: string, status = 0, code = '') {
 		super(message);
 		this.name = 'SourceApiError';
 		this.status = status;
+		this.code = code;
 	}
 }
 
@@ -88,6 +94,7 @@ export interface SourcePayload {
 	name: string;
 	paths: string[];
 	excludes: string[];
+	agent_id?: string;
 	managed_by?: string;
 }
 
@@ -112,6 +119,7 @@ export interface SourceDraft {
 	name: string;
 	paths: string[];
 	excludes: string[];
+	agent_id?: string;
 }
 
 export function createSourcesState(): SourcesState {
@@ -153,24 +161,31 @@ export function emptySourceDraft(): SourceDraft {
 	return { name: '', paths: [], excludes: [] };
 }
 
-export function sourceToDraft(source: Pick<Source, 'name' | 'paths' | 'excludes'>): SourceDraft {
+export function sourceToDraft(
+	source: Pick<Source, 'name' | 'paths' | 'excludes' | 'agent_id'>
+): SourceDraft {
+	const agentId = (source.agent_id ?? '').trim();
 	return {
 		name: source.name,
 		paths: [...(source.paths ?? [])],
-		excludes: [...(source.excludes ?? [])]
+		excludes: [...(source.excludes ?? [])],
+		...(agentId ? { agent_id: agentId } : {})
 	};
 }
 
 export function cloneSourceDraft(draft: SourceDraft): SourceDraft {
+	const agentId = (draft.agent_id ?? '').trim();
 	return {
 		name: draft.name,
 		paths: [...draft.paths],
-		excludes: [...draft.excludes]
+		excludes: [...draft.excludes],
+		...(agentId ? { agent_id: agentId } : {})
 	};
 }
 
 export function isSourceDraftDirty(draft: SourceDraft, initial: SourceDraft): boolean {
 	if (draft.name !== initial.name) return true;
+	if ((draft.agent_id ?? '').trim() !== (initial.agent_id ?? '').trim()) return true;
 	if (draft.paths.length !== initial.paths.length) return true;
 	if (draft.paths.some((path, index) => path !== initial.paths[index])) return true;
 	if (draft.excludes.length !== initial.excludes.length) return true;
@@ -290,10 +305,12 @@ export function toUpdateSourceRequest(form: SourceFormValues): UpdateSourceReque
 }
 
 export function sourceDraftToPayload(draft: SourceDraft): SourcePayload {
+	const agentId = (draft.agent_id ?? '').trim();
 	const payload: SourcePayload = {
 		name: draft.name.trim(),
 		paths: [...draft.paths],
-		excludes: [...draft.excludes]
+		excludes: [...draft.excludes],
+		...(agentId ? { agent_id: agentId } : {})
 	};
 	return payload;
 }
@@ -413,9 +430,16 @@ function formatYamlPlain(value: string): string {
 }
 
 /** Client-side canonical Sources YAML preview (read-only, never editable). */
-export function sourceToCanonicalYaml(source: Pick<Source, 'name' | 'paths' | 'excludes'>): string {
+export function sourceToCanonicalYaml(
+	source: Pick<Source, 'name' | 'paths' | 'excludes'>,
+	agentName?: string
+): string {
 	const name = source.name.trim() || 'untitled-source';
 	const lines = ['version: 1', 'sources:', `  - name: ${formatYamlPlain(name)}`];
+	const trimmedAgent = (agentName ?? '').trim();
+	if (trimmedAgent) {
+		lines.push(`    agent_name: ${formatYamlPlain(trimmedAgent)}`);
+	}
 	const paths = (source.paths ?? []).map((path) => path.trim()).filter(Boolean);
 	if (paths.length === 0) {
 		lines.push('    paths: []');
@@ -548,27 +572,40 @@ export function treeAncestorPathsWithinRoot(
 export interface TreeAncestorLoadResult {
 	expandedPaths: string[];
 	childrenByPath: Record<string, FsTreeEntry[]>;
+	cancelled?: boolean;
 }
 
 /**
  * Loads the ancestor directories of `path` that live inside `rootPath`.
  * Individual 403/404 ancestor failures are skipped so locate can continue and
  * highlight the target row instead of aborting on the first forbidden path.
+ * When `shouldContinue` returns false, iteration stops immediately and
+ * `cancelled: true` is returned so callers do not merge stale results.
  */
 export async function loadTreeAncestorsWithinRoot(
 	path: string,
 	rootPath: string | null | undefined,
-	browse: (path: string) => Promise<FsTreeResponse>
+	browse: (path: string) => Promise<FsTreeResponse>,
+	shouldContinue?: () => boolean
 ): Promise<TreeAncestorLoadResult> {
 	const ancestors = treeAncestorPathsWithinRoot(path, rootPath);
 	const expandedPaths: string[] = [];
 	const childrenByPath: Record<string, FsTreeEntry[]> = {};
 	for (const ancestor of ancestors) {
+		if (shouldContinue && !shouldContinue()) {
+			return { expandedPaths, childrenByPath, cancelled: true };
+		}
 		try {
 			const tree = await browse(ancestor);
+			if (shouldContinue && !shouldContinue()) {
+				return { expandedPaths, childrenByPath, cancelled: true };
+			}
 			childrenByPath[ancestor] = [...(tree.entries ?? [])];
 			expandedPaths.push(ancestor);
 		} catch {
+			if (shouldContinue && !shouldContinue()) {
+				return { expandedPaths, childrenByPath, cancelled: true };
+			}
 			// Forbidden/missing ancestors are skipped individually.
 			continue;
 		}
@@ -595,6 +632,186 @@ export function treeParentPath(path: string): string | null {
 	const index = canonical.lastIndexOf('/');
 	if (index <= 0) return '/';
 	return canonical.slice(0, index);
+}
+
+export interface HostAgentRef {
+	id: string;
+	name: string;
+	online: boolean;
+	revoked_at?: string | null;
+	last_seen_at?: string | null;
+}
+
+export type SourceHostAvailability = 'local' | 'online' | 'offline' | 'revoked' | 'unknown';
+
+export type SourceTreeErrorKind =
+	| 'agent_offline'
+	| 'agent_revoked'
+	| 'agent_timeout'
+	| 'agent_error'
+	| 'permission_denied'
+	| 'forbidden'
+	| 'not_found'
+	| 'generic';
+
+export type YamlCopyBlockReason = 'agents_unavailable' | 'agent_unknown' | null;
+
+export function yamlCopyBlockReason(params: {
+	agentId?: string | null;
+	agentName?: string | null;
+	agentsLoadError?: boolean;
+}): YamlCopyBlockReason {
+	const agentId = (params.agentId ?? '').trim();
+	if (!agentId) return null;
+	if ((params.agentName ?? '').trim()) return null;
+	return params.agentsLoadError ? 'agents_unavailable' : 'agent_unknown';
+}
+
+export interface LocalInitialBrowseRequest {
+	requested: string | undefined;
+	retryPath: string;
+	allowFallback: boolean;
+}
+
+export function resolveLocalInitialBrowseRequest(
+	defaultSourceDir: string | null | undefined,
+	targetPath?: string
+): LocalInitialBrowseRequest {
+	const normalizedDefault = normalizeDefaultSourceDir(defaultSourceDir);
+	if (targetPath !== undefined) {
+		const normalizedTarget = canonicalTreePath(targetPath || '/') || '/';
+		return {
+			requested: normalizedTarget,
+			retryPath: normalizedTarget,
+			allowFallback: false
+		};
+	}
+	if (normalizedDefault !== '/') {
+		return {
+			requested: normalizedDefault,
+			retryPath: normalizedDefault,
+			allowFallback: true
+		};
+	}
+	return {
+		requested: undefined,
+		retryPath: '/',
+		allowFallback: false
+	};
+}
+
+export function hostValueToAgentId(value: string | null | undefined): string {
+	const trimmed = (value ?? '').trim();
+	if (!trimmed || trimmed === LOCAL_HOST_VALUE) return '';
+	return trimmed;
+}
+
+export function agentIdToHostValue(agentId: string | null | undefined): string {
+	const trimmed = (agentId ?? '').trim();
+	return trimmed || LOCAL_HOST_VALUE;
+}
+
+export function selectableAgentsForSource<T extends HostAgentRef>(agents: readonly T[]): T[] {
+	return agents
+		.filter((agent) => !agent.revoked_at)
+		.sort((left, right) => left.name.localeCompare(right.name));
+}
+
+export function agentHostAvailability(
+	agentId: string | null | undefined,
+	agents: readonly HostAgentRef[]
+): SourceHostAvailability {
+	const trimmed = (agentId ?? '').trim();
+	if (!trimmed) return 'local';
+	const agent = agents.find((item) => item.id === trimmed);
+	if (!agent) return 'unknown';
+	if (agent.revoked_at) return 'revoked';
+	return agent.online ? 'online' : 'offline';
+}
+
+export function resolveAgentName(
+	agentId: string | null | undefined,
+	agents: readonly Pick<HostAgentRef, 'id' | 'name'>[]
+): string {
+	const trimmed = (agentId ?? '').trim();
+	if (!trimmed) return '';
+	return agents.find((agent) => agent.id === trimmed)?.name ?? '';
+}
+
+export function normalizeDefaultSourceDir(raw: string | null | undefined): string {
+	const trimmed = (raw ?? '').trim();
+	if (!trimmed) return '/';
+	return canonicalTreePath(trimmed) || '/';
+}
+
+export interface TreeNavigationState {
+	canonical: string;
+	parentPath: string | null;
+	canGoUp: boolean;
+	canGoRoot: boolean;
+}
+
+export function treeNavigationState(
+	currentPath: string,
+	options: { loading?: boolean; parentForbidden?: boolean; rootForbidden?: boolean } = {}
+): TreeNavigationState {
+	const canonical = canonicalTreePath(currentPath || '/') || '/';
+	const parentPath = treeParentPath(canonical);
+	const loading = Boolean(options.loading);
+	return {
+		canonical,
+		parentPath,
+		canGoUp: Boolean(parentPath) && !loading && !options.parentForbidden,
+		canGoRoot: canonical !== '/' && !loading && !options.rootForbidden
+	};
+}
+
+export function isBrowseRootForbiddenError(error: unknown): boolean {
+	if (error instanceof SourceApiError && error.status === 403) return true;
+	if (error && typeof error === 'object') {
+		return (error as { status?: unknown }).status === 403;
+	}
+	return false;
+}
+
+export function sourceTreeErrorKind(
+	error: unknown,
+	options: { isRemote?: boolean } = {}
+): SourceTreeErrorKind {
+	const isRemote = Boolean(options.isRemote);
+	const code =
+		error instanceof SourceApiError
+			? error.code
+			: error && typeof error === 'object' && typeof (error as { code?: unknown }).code === 'string'
+				? String((error as { code?: unknown }).code)
+				: '';
+	const status =
+		error instanceof SourceApiError
+			? error.status
+			: error && typeof error === 'object' && typeof (error as { status?: unknown }).status === 'number'
+				? Number((error as { status?: unknown }).status)
+				: 0;
+	const message = describeError(error).toLowerCase();
+
+	if (
+		code === 'agent_revoked' ||
+		message.includes('agent_revoked') ||
+		(status === 409 && message.includes('revoked'))
+	) {
+		return 'agent_revoked';
+	}
+	if (code === 'agent_offline' || message.includes('agent_offline') || (isRemote && status === 503)) {
+		return 'agent_offline';
+	}
+	if (code === 'agent_timeout' || message.includes('agent_timeout') || (isRemote && status === 504)) {
+		return 'agent_timeout';
+	}
+	if (status === 403) return isRemote ? 'permission_denied' : 'forbidden';
+	if (status === 404) return 'not_found';
+	if (code === 'agent_error' || message.includes('agent_error') || (isRemote && status === 502)) {
+		return 'agent_error';
+	}
+	return 'generic';
 }
 
 export function sortSources(sources: Source[]): Source[] {
