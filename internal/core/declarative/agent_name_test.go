@@ -2,7 +2,11 @@ package declarative_test
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -245,5 +249,180 @@ sources:
 		if err == nil {
 			t.Fatalf("ValidateBundle(agent_name=%q) = nil, want error", bad)
 		}
+	}
+}
+
+func TestSourceBackupAgentNameConflictAcrossEntrypoints(t *testing.T) {
+	const secret = "super-secret-repo-pw-259"
+	conflictYAML := fmt.Sprintf(`version: 1
+repositories:
+  - name: main
+    type: local
+    location: /srv/restic/main
+    password: %q
+sources:
+  - name: docs
+    paths: [/data/docs]
+    agent_name: agent-alpha
+backups:
+  - name: docs-daily
+    repo_name: main
+    source_name: docs
+    agent_name: agent-beta
+`, secret)
+
+	assertConflictErr := func(t *testing.T, op string, err error) {
+		t.Helper()
+		if err == nil {
+			t.Fatalf("%s accepted conflicting source/backup agent_name", op)
+		}
+		if !errors.Is(err, declarative.ErrInvalidBundle) {
+			t.Fatalf("%s error = %v, want ErrInvalidBundle", op, err)
+		}
+		msg := err.Error()
+		for _, want := range []string{"docs-daily", "docs", "agent-alpha", "agent-beta", "conflicts"} {
+			if !strings.Contains(msg, want) {
+				t.Fatalf("%s error = %q, want substring %q", op, msg, want)
+			}
+		}
+		if strings.Contains(msg, secret) {
+			t.Fatalf("%s error leaked repository secret", op)
+		}
+	}
+
+	_, err := declarative.ParseFile("conflict.yaml", []byte(conflictYAML))
+	assertConflictErr(t, "ParseFile", err)
+
+	err = declarative.LintYAML(conflictYAML)
+	assertConflictErr(t, "LintYAML", err)
+
+	_, err = declarative.FormatYAML(conflictYAML)
+	assertConflictErr(t, "FormatYAML", err)
+
+	_, err = declarative.FormatYAMLFile("conflict.yaml", []byte(conflictYAML))
+	assertConflictErr(t, "FormatYAMLFile", err)
+
+	conflictBundle := &declarative.Bundle{
+		Version: declarative.BundleYAMLSchemaVersion,
+		Repositories: []declarative.RepositorySpec{
+			{Name: "main", Type: declarative.RepositoryTypeLocal, Location: "/srv/restic/main", Password: secret},
+		},
+		Sources: []declarative.SourceSpec{
+			{Name: "docs", Paths: []string{"/data/docs"}, AgentName: "agent-alpha"},
+		},
+		Backups: []declarative.BackupSpec{
+			{Name: "docs-daily", RepoName: "main", SourceName: "docs", AgentName: "agent-beta"},
+		},
+	}
+	assertConflictErr(t, "ValidateBundle", declarative.ValidateBundle(conflictBundle))
+	assertConflictErr(t, "LintBundle", declarative.LintBundle(conflictBundle))
+	assertConflictErr(t, "ValidateBundleWithOptions(Lookup)", declarative.ValidateBundleWithOptions(
+		context.Background(),
+		conflictBundle,
+		declarative.ValidationOptions{Lookup: func(declarative.EntityKind, string) bool { return true }},
+	))
+	_, err = declarative.FormatBundleYAML(conflictBundle)
+	assertConflictErr(t, "FormatBundleYAML", err)
+
+	// Cross-file conflict via LintPaths / ParseFilesWithOptions.
+	dir := t.TempDir()
+	srcFile := filepath.Join(dir, "sources.yaml")
+	bkFile := filepath.Join(dir, "backups.yaml")
+	if err := os.WriteFile(srcFile, []byte(fmt.Sprintf(`version: 1
+repositories:
+  - name: main
+    type: local
+    location: /srv/restic/main
+    password: %q
+sources:
+  - name: docs
+    paths: [/data/docs]
+    agent_name: agent-alpha
+`, secret)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bkFile, []byte(`version: 1
+backups:
+  - name: docs-daily
+    repo_name: main
+    source_name: docs
+    agent_name: agent-beta
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	assertConflictErr(t, "LintPaths", declarative.LintPaths([]string{srcFile, bkFile}))
+	assertConflictErr(t, "LintDir", declarative.LintDir(dir))
+
+	// External source lookup (source not declared in bundle) must not trigger an in-bundle conflict.
+	externalSourceBundle := &declarative.Bundle{
+		Version: declarative.BundleYAMLSchemaVersion,
+		Repositories: []declarative.RepositorySpec{
+			{Name: "main", Type: declarative.RepositoryTypeLocal, Location: "/srv/restic/main"},
+		},
+		Backups: []declarative.BackupSpec{
+			{Name: "docs-daily", RepoName: "main", SourceName: "external-docs", AgentName: "agent-beta"},
+		},
+	}
+	if err := declarative.ValidateBundleWithOptions(
+		context.Background(),
+		externalSourceBundle,
+		declarative.ValidationOptions{Lookup: func(declarative.EntityKind, string) bool { return true }},
+	); err != nil {
+		t.Fatalf("ValidateBundleWithOptions(external source) error = %v, want nil", err)
+	}
+
+	// Positive cases: matching agent_name and single-side / neither declarations must pass all entrypoints.
+	cases := []struct {
+		name        string
+		sourceAgent string
+		backupAgent string
+	}{
+		{name: "matching", sourceAgent: "agent-alpha", backupAgent: "agent-alpha"},
+		{name: "source only", sourceAgent: "agent-alpha", backupAgent: ""},
+		{name: "backup only", sourceAgent: "", backupAgent: "agent-beta"},
+		{name: "neither", sourceAgent: "", backupAgent: ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var srcAgentLine, bkAgentLine string
+			if tc.sourceAgent != "" {
+				srcAgentLine = "    agent_name: " + tc.sourceAgent + "\n"
+			}
+			if tc.backupAgent != "" {
+				bkAgentLine = "    agent_name: " + tc.backupAgent + "\n"
+			}
+			doc := "version: 1\nrepositories:\n  - name: main\n    type: local\n    location: /srv/restic/main\n" +
+				"sources:\n  - name: docs\n    paths: [/data/docs]\n" + srcAgentLine +
+				"backups:\n  - name: docs-daily\n    repo_name: main\n    source_name: docs\n" + bkAgentLine
+
+			b, err := declarative.ParseFile("ok.yaml", []byte(doc))
+			if err != nil {
+				t.Fatalf("ParseFile() error = %v", err)
+			}
+			if err := declarative.ValidateBundle(b); err != nil {
+				t.Fatalf("ValidateBundle() error = %v", err)
+			}
+			if err := declarative.LintYAML(doc); err != nil {
+				t.Fatalf("LintYAML() error = %v", err)
+			}
+			okDir := t.TempDir()
+			okFile := filepath.Join(okDir, "ok.yaml")
+			if err := os.WriteFile(okFile, []byte(doc), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := declarative.LintPaths([]string{okFile}); err != nil {
+				t.Fatalf("LintPaths() error = %v", err)
+			}
+			formatted, err := declarative.FormatYAML(doc)
+			if err != nil {
+				t.Fatalf("FormatYAML() error = %v", err)
+			}
+			if _, err := declarative.FormatBundleYAML(b); err != nil {
+				t.Fatalf("FormatBundleYAML() error = %v", err)
+			}
+			if _, err := declarative.FormatYAML(formatted); err != nil {
+				t.Fatalf("FormatYAML(second pass) error = %v", err)
+			}
+		})
 	}
 }
