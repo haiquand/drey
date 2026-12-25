@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -111,11 +112,17 @@ func TestChownRestoreTargetRecursiveAndSymlinkSafe(t *testing.T) {
 	}
 
 	var called []string
-	res := chownRestoreTarget(context.Background(), target, 1000, 1001, func(p string, uid, gid int) error {
-		if uid != 1000 || gid != 1001 {
-			t.Errorf("unexpected uid/gid %d/%d for %s", uid, gid, p)
+	res := chownRestoreTarget(context.Background(), target, 1000, 1001, func(root *os.Root, absPath, relName string, uid, gid int) error {
+		if root == nil {
+			t.Errorf("nil os.Root for %s", absPath)
 		}
-		called = append(called, p)
+		if relName != "." && strings.ContainsAny(relName, `/\`) {
+			t.Errorf("expected single path component relName, got %q", relName)
+		}
+		if uid != 1000 || gid != 1001 {
+			t.Errorf("unexpected uid/gid %d/%d for %s", uid, gid, absPath)
+		}
+		called = append(called, absPath)
 		return nil
 	})
 	if res.Failed != 0 {
@@ -143,6 +150,130 @@ func TestChownRestoreTargetRecursiveAndSymlinkSafe(t *testing.T) {
 	}
 }
 
+func TestChownRestoreTargetMidWalkDirectorySymlinkSwap(t *testing.T) {
+	t.Parallel()
+	target := t.TempDir()
+	outside := t.TempDir()
+	victim := filepath.Join(outside, "victim.txt")
+	if err := os.WriteFile(victim, []byte("outside-secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sub1 := filepath.Join(target, "sub1")
+	sub2 := filepath.Join(target, "sub2")
+	for _, dir := range []string{sub1, sub2} {
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "inside.txt"), []byte("ok"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	swapped := false
+	swappedPath := ""
+	var called []string
+	res := chownRestoreTarget(context.Background(), target, 1000, 1001, func(_ *os.Root, absPath, _ string, _, _ int) error {
+		called = append(called, absPath)
+		// Wait until ReadDir(".") has already snapshotted both sub1 and sub2,
+		// then replace the unvisited sibling directory with a symlink to outside.
+		if !swapped && (filepath.Clean(absPath) == filepath.Clean(sub1) || filepath.Clean(absPath) == filepath.Clean(sub2)) {
+			other := sub2
+			if filepath.Clean(absPath) == filepath.Clean(sub2) {
+				other = sub1
+			}
+			if err := os.RemoveAll(other); err != nil {
+				return err
+			}
+			if err := os.Symlink(outside, other); err != nil {
+				return err
+			}
+			swapped = true
+			swappedPath = other
+		}
+		return nil
+	})
+	if !swapped {
+		t.Fatal("test setup error: sibling swap did not trigger")
+	}
+	if res.Failed != 0 {
+		t.Fatalf("Failed = %d (first=%q), want 0", res.Failed, res.FirstError)
+	}
+	if res.SkippedSymlinks != 1 {
+		t.Fatalf("SkippedSymlinks = %d, want 1", res.SkippedSymlinks)
+	}
+	for _, p := range called {
+		clean := filepath.Clean(p)
+		if clean == filepath.Clean(victim) || clean == filepath.Clean(outside) ||
+			clean == filepath.Clean(filepath.Join(swappedPath, "victim.txt")) ||
+			clean == filepath.Clean(filepath.Join(swappedPath, "inside.txt")) {
+			t.Fatalf("escaped restore target and attempted to chown %s (all=%v)", p, called)
+		}
+	}
+}
+
+func TestChownRestoreTargetConcurrentSymlinkSwap(t *testing.T) {
+	t.Parallel()
+	target := t.TempDir()
+	outside := t.TempDir()
+	victim := filepath.Join(outside, "victim.txt")
+	if err := os.WriteFile(victim, []byte("outside"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	swapPath := filepath.Join(target, "swap")
+	if err := os.MkdirAll(swapPath, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(swapPath, "safe.txt"), []byte("safe"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var stop atomic.Bool
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		useLink := true
+		for !stop.Load() {
+			tmp := filepath.Join(target, "swap-tmp")
+			_ = os.RemoveAll(tmp)
+			if useLink {
+				_ = os.Symlink(outside, tmp)
+			} else {
+				if err := os.MkdirAll(tmp, 0o750); err == nil {
+					_ = os.WriteFile(filepath.Join(tmp, "safe.txt"), []byte("safe"), 0o600)
+				}
+			}
+			_ = os.RemoveAll(swapPath)
+			_ = os.Rename(tmp, swapPath)
+			useLink = !useLink
+		}
+	}()
+
+	var escaped atomic.Bool
+	for range 50 {
+		_ = chownRestoreTarget(context.Background(), target, 1000, 1001, func(root *os.Root, absPath, relName string, _, _ int) error {
+			if strings.HasSuffix(filepath.Clean(absPath), "victim.txt") {
+				escaped.Store(true)
+			}
+			// Verify the opened root itself never refers to outside.
+			if info, err := root.Stat("."); err == nil {
+				if outInfo, oerr := os.Stat(outside); oerr == nil && os.SameFile(info, outInfo) {
+					escaped.Store(true)
+				}
+			}
+			if relName != "." && strings.ContainsAny(relName, `/\`) {
+				escaped.Store(true)
+			}
+			return nil
+		})
+	}
+	stop.Store(true)
+	wg.Wait()
+	if escaped.Load() {
+		t.Fatal("concurrent directory-to-symlink swap escaped restore target")
+	}
+}
+
 func TestChownRestoreTargetRejectsUnsafeTargets(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -159,7 +290,7 @@ func TestChownRestoreTargetRejectsUnsafeTargets(t *testing.T) {
 	for name, target := range map[string]string{
 		"empty":     "",
 		"relative":  "relative/path",
-		"traversal": filepath.Join(dir, "..", "other"),
+		"traversal": dir + "/../other",
 		"root":      "/",
 		"missing":   filepath.Join(dir, "does-not-exist"),
 		"file":      regular,
@@ -167,7 +298,7 @@ func TestChownRestoreTargetRejectsUnsafeTargets(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			called := 0
-			res := chownRestoreTarget(context.Background(), target, 1000, 1000, func(string, int, int) error {
+			res := chownRestoreTarget(context.Background(), target, 1000, 1000, func(*os.Root, string, string, int, int) error {
 				called++
 				return nil
 			})
@@ -193,8 +324,8 @@ func TestChownRestoreTargetPartialFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	res := chownRestoreTarget(context.Background(), target, 1000, 1000, func(p string, _, _ int) error {
-		if filepath.Clean(p) == filepath.Clean(failFile) {
+	res := chownRestoreTarget(context.Background(), target, 1000, 1000, func(_ *os.Root, absPath, _ string, _, _ int) error {
+		if filepath.Clean(absPath) == filepath.Clean(failFile) {
 			return os.ErrPermission
 		}
 		return nil
@@ -210,6 +341,34 @@ func TestChownRestoreTargetPartialFailure(t *testing.T) {
 	}
 }
 
+func TestApplyRestoreOwnershipSanitizesLogs(t *testing.T) {
+	t.Parallel()
+	const secret = "super-secret-repo-pw"
+	var buf bytes.Buffer
+	env := newTestEnv(t, func(cfg *Config) {
+		cfg.RestoreUID = intPtr(1000)
+		cfg.RestoreGID = intPtr(1000)
+		cfg.Logger = slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	})
+	target := filepath.Join(t.TempDir(), "dir-"+secret)
+	if err := os.MkdirAll(target, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	env.server.chownFn = func(*os.Root, string, string, int, int) error {
+		return errors.New("denied accessing " + secret)
+	}
+	res := env.server.applyRestoreOwnership(context.Background(), "run-1", target, []byte(secret))
+	if res.Failed == 0 {
+		t.Fatal("expected failure")
+	}
+	if strings.Contains(buf.String(), secret) {
+		t.Fatalf("server warning log leaked secret: %s", buf.String())
+	}
+	if !strings.Contains(buf.String(), "***") {
+		t.Fatalf("server warning log missing redaction mask: %s", buf.String())
+	}
+}
+
 func TestRestoreChownLifecycle(t *testing.T) {
 	t.Parallel()
 	const snapshotID = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -217,7 +376,7 @@ func TestRestoreChownLifecycle(t *testing.T) {
 	t.Run("disabled by default does not chown", func(t *testing.T) {
 		env := newTestEnv(t)
 		called := 0
-		env.server.chownFn = func(string, int, int) error {
+		env.server.chownFn = func(*os.Root, string, string, int, int) error {
 			called++
 			return nil
 		}
@@ -261,13 +420,13 @@ func TestRestoreChownLifecycle(t *testing.T) {
 
 		var mu sync.Mutex
 		var chowned []string
-		env.server.chownFn = func(p string, uid, gid int) error {
+		env.server.chownFn = func(_ *os.Root, absPath, _ string, uid, gid int) error {
 			mu.Lock()
 			defer mu.Unlock()
 			if uid != 1000 || gid != 1002 {
 				t.Errorf("got uid/gid %d/%d, want 1000/1002", uid, gid)
 			}
-			chowned = append(chowned, p)
+			chowned = append(chowned, absPath)
 			return nil
 		}
 
@@ -312,7 +471,7 @@ func TestRestoreChownLifecycle(t *testing.T) {
 			cfg.RestoreGID = intPtr(1000)
 		})
 		called := 0
-		env.server.chownFn = func(string, int, int) error {
+		env.server.chownFn = func(*os.Root, string, string, int, int) error {
 			called++
 			return nil
 		}
@@ -350,8 +509,8 @@ func TestRestoreChownLifecycle(t *testing.T) {
 		if err := os.WriteFile(denyFile, []byte("x"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		env.server.chownFn = func(p string, _, _ int) error {
-			if filepath.Clean(p) == filepath.Clean(denyFile) {
+		env.server.chownFn = func(_ *os.Root, absPath, _ string, _, _ int) error {
+			if filepath.Clean(absPath) == filepath.Clean(denyFile) {
 				return os.ErrPermission
 			}
 			return nil
@@ -390,7 +549,7 @@ func TestRestoreChownLifecycle(t *testing.T) {
 		target := t.TempDir()
 		var mu sync.Mutex
 		called := 0
-		env.server.chownFn = func(string, int, int) error {
+		env.server.chownFn = func(*os.Root, string, string, int, int) error {
 			mu.Lock()
 			called++
 			mu.Unlock()
@@ -430,7 +589,7 @@ func TestRestoreChownLifecycle(t *testing.T) {
 		})
 		var mu sync.Mutex
 		called := 0
-		env.server.chownFn = func(string, int, int) error {
+		env.server.chownFn = func(*os.Root, string, string, int, int) error {
 			mu.Lock()
 			called++
 			mu.Unlock()

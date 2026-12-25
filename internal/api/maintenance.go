@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
@@ -504,28 +503,35 @@ func (s *Server) shouldChownRestore(ctx context.Context, result *core.RestoreRes
 	return status == store.RunStatusCompleted || status == store.RunStatusCompletedWithWarnings
 }
 
-func (s *Server) applyRestoreOwnership(ctx context.Context, runID, target string) restoreChownResult {
+type restoreChownFunc func(root *os.Root, absPath, relName string, uid, gid int) error
+
+func defaultRestoreChown(root *os.Root, _ string, relName string, uid, gid int) error {
+	return root.Lchown(relName, uid, gid)
+}
+
+func (s *Server) applyRestoreOwnership(ctx context.Context, runID, target string, secrets ...[]byte) restoreChownResult {
 	uid, gid := *s.restoreUID, *s.restoreGID
 	chownFn := s.chownFn
 	if chownFn == nil {
-		chownFn = os.Lchown
+		chownFn = defaultRestoreChown
 	}
 	res := chownRestoreTarget(ctx, target, uid, gid, chownFn)
+	safeTarget := sanitizeSecret(target, secrets...)
 	if res.Failed > 0 {
 		s.logger.Warn("restore ownership update incomplete",
 			"run_id", runID,
-			"target", target,
+			"target", safeTarget,
 			"uid", uid,
 			"gid", gid,
 			"chowned", res.Chowned,
 			"skipped_symlinks", res.SkippedSymlinks,
 			"failed", res.Failed,
-			"error", res.FirstError,
+			"error", sanitizeSecret(res.FirstError, secrets...),
 		)
 	} else {
 		s.logger.Info("restore ownership updated",
 			"run_id", runID,
-			"target", target,
+			"target", safeTarget,
 			"uid", uid,
 			"gid", gid,
 			"chowned", res.Chowned,
@@ -536,16 +542,25 @@ func (s *Server) applyRestoreOwnership(ctx context.Context, runID, target string
 }
 
 // chownRestoreTarget recursively applies uid/gid to non-symlink entries within
-// target using a non-following chown function (os.Lchown by default). It
-// refuses invalid paths, filesystem roots, and symlink targets, and skips all
-// symlinks found inside target so ownership can never escape the restore tree.
-func chownRestoreTarget(ctx context.Context, target string, uid, gid int, chownFn func(path string, uid, gid int) error) restoreChownResult {
+// target using fd-anchored os.Root traversal and a non-following chown
+// function (root.Lchown by default). It refuses invalid paths, filesystem
+// roots, and symlink or non-directory targets, and checks inode identity with
+// os.SameFile across opens so a directory replaced with a symlink mid-walk
+// can never escape target.
+//
+// Symlinks themselves are intentionally skipped (neither followed nor passed
+// to Lchown) as a conservative safety trade-off; the skipped count is reported
+// in summary.ownership.skipped_symlinks.
+func chownRestoreTarget(ctx context.Context, target string, uid, gid int, chownFn restoreChownFunc) restoreChownResult {
 	res := restoreChownResult{UID: uid, GID: gid}
 	recordErr := func(err error) {
 		res.Failed++
 		if res.FirstError == "" && err != nil {
 			res.FirstError = err.Error()
 		}
+	}
+	if chownFn == nil {
+		chownFn = defaultRestoreChown
 	}
 	cleanTarget, err := validateLocalPath("target", strings.TrimSpace(target))
 	if err != nil {
@@ -569,46 +584,115 @@ func chownRestoreTarget(ctx context.Context, target string, uid, gid int, chownF
 		recordErr(errors.New("restore target is not a directory"))
 		return res
 	}
+	root, err := os.OpenRoot(cleanTarget)
+	if err != nil {
+		recordErr(err)
+		return res
+	}
+	defer func() { _ = root.Close() }()
+	openedInfo, err := root.Stat(".")
+	if err != nil {
+		recordErr(err)
+		return res
+	}
+	if !os.SameFile(rootInfo, openedInfo) {
+		recordErr(errors.New("restore target changed while opening"))
+		return res
+	}
 
-	_ = filepath.WalkDir(cleanTarget, func(entryPath string, d fs.DirEntry, walkErr error) error {
+	walkRestoreRoot(ctx, root, cleanTarget, uid, gid, chownFn, &res)
+	return res
+}
+
+func walkRestoreRoot(ctx context.Context, root *os.Root, absDir string, uid, gid int, chownFn restoreChownFunc, res *restoreChownResult) {
+	recordErr := func(err error) {
+		res.Failed++
+		if res.FirstError == "" && err != nil {
+			res.FirstError = err.Error()
+		}
+	}
+	if ctx != nil {
+		if cerr := ctx.Err(); cerr != nil {
+			recordErr(cerr)
+			return
+		}
+	}
+	if err := chownFn(root, absDir, ".", uid, gid); err != nil {
+		recordErr(err)
+	} else {
+		res.Chowned++
+	}
+
+	dirFile, err := root.Open(".")
+	if err != nil {
+		recordErr(err)
+		return
+	}
+	entries, readErr := dirFile.ReadDir(-1)
+	_ = dirFile.Close()
+	if readErr != nil {
+		recordErr(readErr)
+	}
+	for _, entry := range entries {
 		if ctx != nil {
 			if cerr := ctx.Err(); cerr != nil {
 				recordErr(cerr)
-				return cerr
+				return
 			}
 		}
-		if walkErr != nil {
-			recordErr(walkErr)
-			return nil
+		name := entry.Name()
+		if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
+			recordErr(errors.New("invalid directory entry name"))
+			continue
 		}
-		if !pathWithinRoot(cleanTarget, entryPath) {
-			recordErr(errors.New("path escapes restore target"))
-			if d != nil && d.IsDir() {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if d.Type()&os.ModeSymlink != 0 {
+		if entry.Type()&os.ModeSymlink != 0 {
 			res.SkippedSymlinks++
-			return nil
+			continue
 		}
-		info, lerr := os.Lstat(entryPath)
+		info, lerr := root.Lstat(name)
 		if lerr != nil {
 			recordErr(lerr)
-			return nil
+			continue
 		}
 		if info.Mode()&os.ModeSymlink != 0 {
 			res.SkippedSymlinks++
-			return nil
+			continue
 		}
-		if err := chownFn(entryPath, uid, gid); err != nil {
+		if info.IsDir() {
+			subRoot, openErr := root.OpenRoot(name)
+			if openErr != nil {
+				if curInfo, cerr := root.Lstat(name); cerr == nil && curInfo.Mode()&os.ModeSymlink != 0 {
+					res.SkippedSymlinks++
+					continue
+				}
+				recordErr(openErr)
+				continue
+			}
+			subInfo, statErr := subRoot.Stat(".")
+			if statErr != nil {
+				_ = subRoot.Close()
+				recordErr(statErr)
+				continue
+			}
+			if !os.SameFile(info, subInfo) {
+				_ = subRoot.Close()
+				if curInfo, cerr := root.Lstat(name); cerr == nil && curInfo.Mode()&os.ModeSymlink != 0 {
+					res.SkippedSymlinks++
+				} else {
+					recordErr(errors.New("directory changed during restore ownership traversal"))
+				}
+				continue
+			}
+			walkRestoreRoot(ctx, subRoot, filepath.Join(absDir, name), uid, gid, chownFn, res)
+			_ = subRoot.Close()
+			continue
+		}
+		if err := chownFn(root, filepath.Join(absDir, name), name, uid, gid); err != nil {
 			recordErr(err)
-			return nil
+			continue
 		}
 		res.Chowned++
-		return nil
-	})
-	return res
+	}
 }
 
 func applyRestoreChownToFinishParams(params *store.FinishRunParams, chownResult *restoreChownResult, secrets ...[]byte) {
@@ -660,7 +744,7 @@ func (s *Server) runRestore(ctx context.Context, cancel context.CancelFunc, runI
 	result, runErr := s.executeRestore(ctx, runner, runID, target, opts, password, restSecret)
 	var chownResult *restoreChownResult
 	if s.shouldChownRestore(ctx, result, runErr) {
-		res := s.applyRestoreOwnership(ctx, runID, opts.Target)
+		res := s.applyRestoreOwnership(ctx, runID, opts.Target, password, restSecret)
 		chownResult = &res
 	}
 	// Unregister before persisting the terminal status so observers that see a

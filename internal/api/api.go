@@ -213,7 +213,7 @@ type Server struct {
 	defaultSourceDir     string
 	restoreUID           *int
 	restoreGID           *int
-	chownFn              func(path string, uid, gid int) error
+	chownFn              restoreChownFunc
 	version              string
 	specVersion          string
 	setupTokenHash       [32]byte
@@ -358,7 +358,7 @@ func New(cfg Config) (*Server, error) {
 		defaultSourceDir:     defaultSourceDir,
 		restoreUID:           restoreUID,
 		restoreGID:           restoreGID,
-		chownFn:              os.Lchown,
+		chownFn:              defaultRestoreChown,
 		version:              cfg.Version,
 		specVersion:          cfg.SpecVersion,
 		setupTokenHash:       setupHash,
