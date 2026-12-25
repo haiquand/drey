@@ -24,7 +24,6 @@
 	const timezones = listTimezones();
 	let tzOpen = $state(false);
 	let tzSearch = $state('');
-	let saved = $state(false);
 	let saveError = $state<string | null>(null);
 	const previewDate = new Date(Date.now() + (3 * 60 + 41) * 60_000);
 
@@ -77,11 +76,10 @@
 	}
 
 	async function save(patch: PreferencesRequest): Promise<void> {
-		saved = false;
 		saveError = null;
 		const result = await preferences.update(api, patch);
 		if (result.ok) {
-			saved = true;
+			toast.success(i18n.t('settings.saved'));
 			return;
 		}
 		saveError = result.error ?? i18n.t('settings.preferences.saveFailed');
@@ -280,10 +278,6 @@
 	<div class="flex min-h-6 flex-wrap items-center justify-between gap-2">
 		{#if saveError}
 			<p class="text-xs text-rose-600 dark:text-rose-400">{saveError}</p>
-		{:else if saved}
-			<p class="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-[11px] font-medium text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300">
-				{i18n.t('settings.saved')}
-			</p>
 		{/if}
 		{#if preferences.saving}
 			<span class="text-[11px] text-muted-foreground">{i18n.t('settings.saving')}</span>

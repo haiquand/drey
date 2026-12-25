@@ -132,7 +132,7 @@ test.describe.serial('Settings suite', () => {
 		expect(notifications.data.enabled).toBe(true);
 		expect(notifications.data.has_secret).toBe(false);
 
-		await page.getByRole('button', { name: 'Save', exact: true }).click();
+		await page.getByRole('button', { name: 'Configure', exact: true }).click();
 		await page.locator('#notify-secret-input').fill('secret-123');
 		const secretPut = page.waitForResponse(
 			(response) =>

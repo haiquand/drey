@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import * as AlertDialog from '$lib/components/ui/alert-dialog';
 	import * as Breadcrumb from '$lib/components/ui/breadcrumb';
@@ -19,11 +20,10 @@
 	const TABS: SettingsTab[] = ['preferences', 'system', 'notifications', 'account', 'credentials'];
 
 	const api = createSettingsApi();
-	const queryTab = page.url.searchParams.get('tab');
-	const initialTab: SettingsTab = TABS.includes(queryTab as SettingsTab)
-		? (queryTab as SettingsTab)
-		: 'preferences';
-	let activeTab = $state<SettingsTab>(initialTab);
+	function resolveTabParam(raw: string | null): SettingsTab {
+		return TABS.includes(raw as SettingsTab) ? (raw as SettingsTab) : 'preferences';
+	}
+	const activeTab = $derived<SettingsTab>(resolveTabParam(page.url.searchParams.get('tab')));
 	let systemDirty = $state(false);
 	let systemActions = $state<SystemTabActions | null>(null);
 	let pendingTab = $state<SettingsTab | null>(null);
@@ -64,16 +64,14 @@
 	});
 
 	function commitTab(tab: SettingsTab): void {
-		activeTab = tab;
-		try {
-			if (typeof window !== 'undefined') {
-				const url = new URL(window.location.href);
-				url.searchParams.set('tab', tab);
-				window.history.replaceState(window.history.state, '', url);
-			}
-		} catch {
-			// URL syncing is best-effort.
-		}
+		const params = new URLSearchParams(page.url.searchParams);
+		if (tab === 'preferences') params.delete('tab');
+		else params.set('tab', tab);
+		const qs = params.toString();
+		void goto(qs ? `/settings?${qs}` : '/settings', {
+			keepFocus: true,
+			noScroll: true
+		});
 	}
 
 	function selectTab(tab: SettingsTab): void {

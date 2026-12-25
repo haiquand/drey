@@ -61,5 +61,5 @@
 			<span class="font-mono uppercase tracking-wide">YAML</span>
 		</div>
 	{/if}
-	<pre class="max-h-[34rem] overflow-auto p-4 text-xs leading-relaxed"><code class="font-mono">{#each lines as line, index (index)}<span class="block min-w-max">{#each line.tokens as token, tokenIndex (tokenIndex)}<span class={tokenClass(token.kind)}>{token.text}</span>{/each}</span>{#if index < lines.length - 1}{'\n'}{/if}{/each}</code></pre>
+	<pre class="max-h-[34rem] overflow-auto p-4 text-xs leading-relaxed"><code class="font-mono">{#each lines as line, index (index)}<span>{#each line.tokens as token, tokenIndex (tokenIndex)}<span class={tokenClass(token.kind)}>{token.text}</span>{/each}</span>{#if index < lines.length - 1}{'\n'}{/if}{/each}</code></pre>
 </div>

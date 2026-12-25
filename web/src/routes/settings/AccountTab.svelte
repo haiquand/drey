@@ -491,6 +491,7 @@
 			{:else}
 				<div class="divide-y divide-border">
 					{#each tokens as token (token.id)}
+						{@const revoked = Boolean(token.revoked_at)}
 						{@const expired = isTokenExpired(token)}
 						<div class="flex flex-wrap items-center justify-between gap-4 px-6 py-4">
 							<div class="min-w-0 flex-1 basis-64">
@@ -503,7 +504,19 @@
 									>
 										{tokenMasked(token)}
 									</span>
-									{#if expired}
+									{#if revoked}
+										<Badge
+											variant="secondary"
+											class="rounded-full px-2 py-0.5 text-[10px] text-muted-foreground"
+											title={token.revoked_at
+												? i18n.t('settings.account.tokens.revokedAt', {
+														time: preferences.formatTimestamp(token.revoked_at)
+													})
+												: undefined}
+										>
+											{i18n.t('settings.account.tokens.revokedBadge')}
+										</Badge>
+									{:else if expired}
 										<Badge
 											variant="destructive"
 											class="rounded-full px-2 py-0.5 text-[10px]"
@@ -530,15 +543,17 @@
 									<span>{tokenExpiryText(token)}</span>
 								</div>
 							</div>
-							<Button
-								type="button"
-								variant="outline"
-								size="sm"
-								class="border-rose-200 text-rose-600 hover:bg-rose-50 dark:border-rose-900/60 dark:text-rose-400 dark:hover:bg-rose-950/40"
-								onclick={() => openRevoke(token)}
-							>
-								{i18n.t('settings.account.tokens.revoke')}
-							</Button>
+							{#if !revoked}
+								<Button
+									type="button"
+									variant="outline"
+									size="sm"
+									class="border-rose-200 text-rose-600 hover:bg-rose-50 dark:border-rose-900/60 dark:text-rose-400 dark:hover:bg-rose-950/40"
+									onclick={() => openRevoke(token)}
+								>
+									{i18n.t('settings.account.tokens.revoke')}
+								</Button>
+							{/if}
 						</div>
 					{/each}
 				</div>
