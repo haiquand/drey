@@ -45,7 +45,7 @@ The repository ships an out-of-the-box [`docker-compose.yml`](./docker-compose.y
    docker compose logs -f server
    ```
 
-   The server image includes its own `HEALTHCHECK` using `drey-server healthcheck`. At build time, `restic`, `sops`, and `age` are pinned to explicit versions and verified by SHA-256; `git` is installed from Alpine `apk` repositories without a pinned version.
+   The server image includes its own `HEALTHCHECK` using `drey-server healthcheck`, and prints its build version via `drey-server --version` (without requiring `DREY_MASTER_KEY` or other config). Neither image installs the `curl` or `wget` packages (`curl` is installed temporarily during the build and removed with `apk del`); `alpine:3.21` ships BusyBox, whose built-in `wget` applet may still appear in `PATH`, but `HEALTHCHECK` does not depend on `curl` or `wget`. At build time, `restic`, `sops`, and `age` (binary only, without `age-keygen`) are pinned to explicit versions and verified by SHA-256; `git` is installed from Alpine `apk` repositories without a pinned version.
 
 ## Configuration Reference
 
@@ -71,6 +71,8 @@ The repository ships an out-of-the-box [`docker-compose.yml`](./docker-compose.y
 | `DREY_RESTIC_PATH` | `restic` | Path or name of the `restic` executable on the server host. |
 | `SOPS_AGE_KEY_FILE` | empty | Path to an age private key file for GitOps SOPS decryption. |
 | `SOPS_AGE_KEY` | empty | Inline age private key for GitOps SOPS decryption (alternative to `SOPS_AGE_KEY_FILE`). When neither is set, the age key can be stored encrypted via Settings → Credentials. |
+
+`drey-server` also accepts CLI flags (`--listen`, `--data-dir`, `--db`, `--restic`, `--public-url`, `--allow-init-nonempty-dir`, `--log-level`, `--version`) and offline subcommands (`fmt`, `lint`, `healthcheck`).
 
 ### `drey-agent` environment variables
 

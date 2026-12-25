@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"os"
 	"os/exec"
 	"strings"
 	"testing"
@@ -58,7 +59,7 @@ func TestBeginLogsStartAndDoneAtDebugOnly(t *testing.T) {
 	logger := slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
 
 	trace := Begin(context.Background(), logger, "restic", []string{
-		"backup", "--repo", "https://u:p@example.com/repo", "--token", "tok", "/data",
+		"backup", "--repo", "https://u:p@example.com/repo", "--token", "tok", "drey_pat_begin_secret_999", "/data",
 	}, "/work/dir")
 	if trace == nil {
 		t.Fatal("Begin returned nil for DEBUG logger")
@@ -84,7 +85,7 @@ func TestBeginLogsStartAndDoneAtDebugOnly(t *testing.T) {
 		t.Fatalf("exec.start args = %v", start["args"])
 	}
 	joinedArgs := strings.Join(toStrings(args), " ")
-	if strings.Contains(joinedArgs, "https://u:p@") || strings.Contains(joinedArgs, " tok ") {
+	if strings.Contains(joinedArgs, "https://u:p@") || strings.Contains(joinedArgs, " tok ") || strings.Contains(joinedArgs, "drey_pat_begin_secret_999") {
 		t.Fatalf("exec.start args leaked credentials: %s", joinedArgs)
 	}
 	if !strings.Contains(joinedArgs, "https://***@example.com/repo") {
@@ -98,6 +99,26 @@ func TestBeginLogsStartAndDoneAtDebugOnly(t *testing.T) {
 	}
 	if code, ok := done["exit_code"].(float64); !ok || int(code) != -1 {
 		t.Fatalf("exec.done exit_code = %v, want -1", done["exit_code"])
+	}
+
+	// Empty dir resolves to the effective process working directory.
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("os.Getwd() error = %v", err)
+	}
+	buf.Reset()
+	emptyDirTrace := Begin(context.Background(), logger, "sops", []string{"-d", "secrets.yaml"}, "")
+	if emptyDirTrace == nil {
+		t.Fatal("Begin returned nil for DEBUG logger with empty dir")
+	}
+	emptyDirTrace.Done(nil, nil)
+	startLine := strings.Split(strings.TrimSpace(buf.String()), "\n")[0]
+	var emptyDirStart map[string]any
+	if err := json.Unmarshal([]byte(startLine), &emptyDirStart); err != nil {
+		t.Fatalf("decode empty-dir start: %v", err)
+	}
+	if emptyDirStart["dir"] != cwd {
+		t.Fatalf("exec.start dir for empty arg = %v, want cwd %q", emptyDirStart["dir"], cwd)
 	}
 
 	// INFO logger must not emit any exec logs.

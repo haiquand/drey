@@ -408,6 +408,13 @@ func run(ctx context.Context, args []string, getenv func(string) string) error {
 }
 
 func runWithIO(ctx context.Context, args []string, getenv func(string) string, stdin io.Reader, stdout io.Writer) error {
+	if len(args) > 0 && (args[0] == "--version" || args[0] == "-version") {
+		if len(args) != 1 {
+			return errors.New("usage: drey-server --version")
+		}
+		_, err := fmt.Fprintln(stdout, version.Info("drey-server"))
+		return err
+	}
 	if len(args) > 0 && isCLISubcommand(args[0]) {
 		switch args[0] {
 		case "fmt":

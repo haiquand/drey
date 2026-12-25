@@ -90,10 +90,26 @@ mkdir -p "$tmp_dir"
   chmod 600 "$tmp_dir/master_key"
 )
 
-image_size() {
-  local bytes
-  bytes="$(docker image inspect --format '{{.Size}}' "$1")"
-  awk -v b="$bytes" 'BEGIN { printf "%.1f MiB", b / 1048576 }'
+image_size_bytes() {
+  docker image inspect --format '{{.Size}}' "$1"
+}
+
+format_mib() {
+  awk -v b="$1" 'BEGIN { printf "%.1f MiB", b / 1048576 }'
+}
+
+warn_if_oversized() {
+  local name="$1" bytes="$2" limit_mib="$3"
+  local limit_bytes=$(( limit_mib * 1048576 ))
+  if [ "$bytes" -gt "$limit_bytes" ]; then
+    local actual
+    actual="$(format_mib "$bytes")"
+    if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
+      echo "::warning::${name} image size ${actual} exceeds soft threshold ${limit_mib} MiB"
+    else
+      echo "docker-smoke: WARNING: ${name} image size ${actual} exceeds soft threshold ${limit_mib} MiB" >&2
+    fi
+  fi
 }
 
 assert_image_env() {
@@ -120,9 +136,13 @@ docker buildx build --load --platform "$PLATFORM" \
   -t "$AGENT_IMAGE" .
 agent_build_s=$(( $(date +%s) - t0 ))
 
-server_size="$(image_size "$SERVER_IMAGE")"
-agent_size="$(image_size "$AGENT_IMAGE")"
+server_size_bytes="$(image_size_bytes "$SERVER_IMAGE")"
+agent_size_bytes="$(image_size_bytes "$AGENT_IMAGE")"
+server_size="$(format_mib "$server_size_bytes")"
+agent_size="$(format_mib "$agent_size_bytes")"
 echo "==> Image sizes: ${SERVER_IMAGE}=${server_size}, ${AGENT_IMAGE}=${agent_size}"
+warn_if_oversized "$SERVER_IMAGE" "$server_size_bytes" 220
+warn_if_oversized "$AGENT_IMAGE" "$agent_size_bytes" 80
 
 assert_image_env "$SERVER_IMAGE" "DREY_LISTEN_ADDR=:8000"
 assert_image_env "$SERVER_IMAGE" "DREY_DATA_DIR=/data"
@@ -188,10 +208,18 @@ done
 echo "==> Container HEALTHCHECK status: healthy"
 
 echo "==> Verifying drey-server runtime tools"
+server_version_out="$(docker exec "$server_container" drey-server --version)"
+[ "$server_version_out" = "drey-server ${VERSION}" ] || \
+  fail "drey-server --version = '${server_version_out}', want 'drey-server ${VERSION}'"
 restic_out="$(docker exec "$server_container" restic version)"
 sops_out="$(docker exec "$server_container" sops --version 2>/dev/null)"
 age_out="$(docker exec "$server_container" age --version)"
 git_out="$(docker exec "$server_container" git --version)"
+docker exec "$server_container" sh -c \
+  'if command -v age-keygen >/dev/null 2>&1; then
+     echo "unexpected binary in server image: age-keygen" >&2
+     exit 1
+   fi' || fail "server image unexpectedly contains age-keygen"
 
 printf '%s\n' "$restic_out" | grep -Fq "restic ${RESTIC_VERSION}" || \
   fail "restic version mismatch: want ${RESTIC_VERSION}, got: $restic_out"
@@ -203,7 +231,7 @@ case "$git_out" in
   "git version "*) ;;
   *) fail "git is not runnable: $git_out" ;;
 esac
-printf '  %s\n' "$restic_out" "$sops_out" "$age_out" "$git_out"
+printf '  %s\n' "$server_version_out" "$restic_out" "$sops_out" "$age_out" "$git_out"
 
 echo "==> Verifying drey-agent image"
 agent_version_out="$(docker run --rm --platform "$PLATFORM" "$AGENT_IMAGE" --version)"
