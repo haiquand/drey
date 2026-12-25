@@ -365,4 +365,140 @@ test.describe('v0.1.2 Wave 2A: sources host selector, remote tree and default st
 		);
 		expect(deleteStatus).toBe(204);
 	});
+
+	test('disables locate while tree is navigating and recovers cleanly without stuck skeleton', async ({
+		page,
+		serverDefaultSourceDir
+	}) => {
+		const server = serverDefaultSourceDir;
+		const defaultDir = path.join(server.tempDir, 'default-sources');
+		const selectedDir = path.join(defaultDir, 'app-data');
+		await login(page, server);
+
+		const { status: sourceStatus, data: localSource } = await apiRequest<SourcePayload>(
+			server,
+			'POST',
+			'/api/v1/sources',
+			{ name: 'e2e-locate-guard-src', paths: [selectedDir] }
+		);
+		expect(sourceStatus).toBe(201);
+
+		let releaseNav: (() => void) | undefined;
+		let navStartedResolve: (() => void) | undefined;
+		const navStarted = new Promise<void>((resolve) => {
+			navStartedResolve = resolve;
+		});
+
+		await page.route('**/api/v1/fs/tree**', async (route) => {
+			const url = new URL(route.request().url());
+			if (url.searchParams.get('path') === server.tempDir) {
+				navStartedResolve?.();
+				await new Promise<void>((resolve) => {
+					releaseNav = resolve;
+				});
+			}
+			await route.continue();
+		});
+
+		await page.goto(`${server.baseURL}/sources/${localSource.id}/config`);
+		const currentPath = page.getByTestId('source-tree-current-path');
+		const parentButton = page.getByRole('button', { name: 'Parent directory', exact: true });
+		const rootButton = page.getByRole('button', { name: 'Root directory', exact: true });
+		const locateButton = page.getByRole('button', { name: selectedDir, exact: true }).first();
+
+		await expect(currentPath).toHaveText(defaultDir);
+		await expect(locateButton).toBeEnabled();
+
+		// Trigger parent navigation and hold it in flight: nav buttons and locate button must be disabled.
+		await parentButton.click();
+		await navStarted;
+		await expect(parentButton).toBeDisabled();
+		await expect(rootButton).toBeDisabled();
+		await expect(locateButton).toBeDisabled();
+
+		// Release navigation: skeleton disappears, current path updates, buttons recover.
+		releaseNav?.();
+		await expect(currentPath).toHaveText(server.tempDir);
+		await expect(page.locator(`[data-tree-row="${defaultDir}"]`)).toBeVisible();
+		await expect(parentButton).toBeEnabled();
+		await expect(rootButton).toBeEnabled();
+		await expect(locateButton).toBeEnabled();
+
+		const { status: deleteStatus } = await apiRequest<void>(
+			server,
+			'DELETE',
+			`/api/v1/sources/${localSource.id}`
+		);
+		expect(deleteStatus).toBe(204);
+	});
+
+	test('preserves default_source_dir fallback strategy when retrying initial browse failure', async ({
+		page,
+		serverDefaultSourceDir
+	}) => {
+		const server = serverDefaultSourceDir;
+		const defaultDir = path.join(server.tempDir, 'default-sources');
+		await login(page, server);
+
+		const requestedPaths: Array<string | null> = [];
+		let failFallbackOnce = true;
+
+		await page.route('**/api/v1/fs/tree**', async (route) => {
+			const url = new URL(route.request().url());
+			const reqPath = url.searchParams.get('path');
+			requestedPaths.push(reqPath);
+			if (reqPath === defaultDir) {
+				await route.fulfill({
+					status: 403,
+					contentType: 'application/problem+json',
+					body: JSON.stringify({
+						status: 403,
+						title: 'Forbidden',
+						detail: 'path is outside the allowed browse roots'
+					})
+				});
+				return;
+			}
+			if (reqPath === null && failFallbackOnce) {
+				failFallbackOnce = false;
+				await route.fulfill({
+					status: 500,
+					contentType: 'application/problem+json',
+					body: JSON.stringify({
+						status: 500,
+						title: 'Internal Error',
+						detail: 'temporary browse failure'
+					})
+				});
+				return;
+			}
+			if (reqPath === null) {
+				// Simulate server fallback returning the first allowed browse root
+				// when DREY_DEFAULT_SOURCE_DIR is outside DREY_BROWSE_ROOTS.
+				await route.fulfill({
+					status: 200,
+					contentType: 'application/json',
+					body: JSON.stringify({
+						path: server.tempDir,
+						entries: [
+							{ name: 'default-sources', path: defaultDir, is_dir: true, has_children: true }
+						],
+						truncated: false
+					})
+				});
+				return;
+			}
+			await route.continue();
+		});
+
+		await page.goto(`${server.baseURL}/sources/new`);
+		await expect(page.getByText('Directory tree unavailable', { exact: true })).toBeVisible();
+		await page.getByRole('button', { name: 'Retry', exact: true }).click();
+		await expect(page.getByTestId('source-tree-current-path')).toHaveText(server.tempDir);
+		await expect(page.locator(`[data-tree-row="${defaultDir}"]`)).toBeVisible();
+
+		// Initial attempt tried defaultDir (403) -> fallback (null, 500);
+		// Retry reused the exact same initial strategy: defaultDir (403) -> fallback (null, 200).
+		expect(requestedPaths).toEqual([defaultDir, null, defaultDir, null]);
+	});
 });

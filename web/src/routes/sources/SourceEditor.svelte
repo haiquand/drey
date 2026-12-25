@@ -115,7 +115,7 @@
 
 	interface TreeRetryTarget {
 		kind: 'root' | 'nav' | 'expand';
-		path: string;
+		path?: string;
 		origin?: 'parent' | 'root';
 	}
 
@@ -409,7 +409,7 @@
 			? null
 			: resolveLocalInitialBrowseRequest(defaultSourceDir, targetPath);
 		const requested = isRemote ? (targetPath ?? '/') : localReq!.requested;
-		const retryPath = isRemote ? (targetPath ?? '/') : localReq!.retryPath;
+		const retryPath = isRemote ? (targetPath ?? '/') : targetPath !== undefined ? localReq!.retryPath : undefined;
 		try {
 			let tree: FsTreeResponse;
 			try {
@@ -504,9 +504,11 @@
 	}
 
 	async function loadDirectoryChildren(path: string): Promise<void> {
+		if (treeLoading) return;
 		const agentId = selectedAgentId;
 		const isRemote = Boolean(agentId);
 		const { token } = treeGuard.next();
+		treeLoading = false;
 		treeLoadingPath = path;
 		treeError = null;
 		treeErrorRetryable = false;
@@ -558,11 +560,11 @@
 			void loadRootTree();
 			return;
 		}
-		if (target.kind === 'expand') {
+		if (target.kind === 'expand' && target.path) {
 			void loadDirectoryChildren(target.path);
 			return;
 		}
-		if (target.kind === 'nav') {
+		if (target.kind === 'nav' && target.path) {
 			void navigateToDirectory(target.path, target.origin ?? 'parent');
 			return;
 		}
@@ -651,11 +653,14 @@
 	}
 
 	async function locateInTree(path: string): Promise<void> {
-		if (controlsDisabled || !canBrowseHost || !canLocatePath(path, missingPaths)) return;
+		if (controlsDisabled || treeLoading || !canBrowseHost || !canLocatePath(path, missingPaths)) {
+			return;
+		}
 		const canonical = canonicalTreePath(path);
 		const targetAgentId = selectedAgentId;
 		const targetRoot = canonicalTreePath(rootPath || '/') || '/';
 		const { token } = treeGuard.next();
+		treeLoading = false;
 		treeLoadingPath = null;
 		// Only request ancestors inside the active browse root; forbidden or
 		// missing ancestors are skipped individually instead of aborting locate.
@@ -1434,10 +1439,10 @@
 										<button
 											type="button"
 											class={cn(
-												'break-all text-left font-mono hover:underline',
+												'break-all text-left font-mono hover:underline disabled:cursor-not-allowed disabled:opacity-60',
 												missing && 'text-muted-foreground'
 											)}
-											disabled={!editable || saving || missing}
+											disabled={!editable || saving || treeLoading || missing}
 											title={missing
 												? i18n.t('sources.missing.tooltip')
 												: i18n.t('sources.config.selected.locate')}

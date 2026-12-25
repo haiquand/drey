@@ -1176,6 +1176,11 @@ describe('execution host selector, remote tree errors and navigation (#240)', ()
 		expect(sourceEditorSource).toContain('const savedDraft = cloneSourceDraft(draft)');
 		expect(sourceEditorSource).toContain('initial = savedDraft');
 		expect(sourceEditorSource).toContain('disabled={!editable || saving}');
+		expect(sourceEditorSource).toContain('disabled={!editable || saving || treeLoading || missing}');
+		expect(sourceEditorSource).toContain(
+			'if (controlsDisabled || treeLoading || !canBrowseHost || !canLocatePath(path, missingPaths))'
+		);
+		expect(sourceEditorSource).toContain('treeLoading = false;');
 		expect(sourceEditorSource).toContain('browseHostTree(targetAgentId, ancestor)');
 		expect(sourceDetailSource).toContain('browseAgentTree');
 		expect(sourceDetailSource).toContain('sourceTreeErrorKind');
