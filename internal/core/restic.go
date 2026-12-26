@@ -1238,8 +1238,8 @@ var (
 	// Real restic 0.18.1 `copy --json` emits plain-text lines such as
 	// "snapshot 3e4162a0 saved" and optionally
 	// "old snapshot 767f74c5 saved as a new snapshot 3e4162a0".
-	copyOldSavedNewPattern = regexp.MustCompile(`(?i)old\s+snapshot\s+[0-9a-f]{8,64}\s+saved\s+as\s+a?\s*new\s+snapshot\s+([0-9a-f]{8,64})\b`)
-	copySnapshotSavedRe    = regexp.MustCompile(`(?i)^snapshot\s+([0-9a-f]{8,64})\s+saved\b`)
+	copyOldSavedNewPattern  = regexp.MustCompile(`(?i)old\s+snapshot\s+[0-9a-f]{8,64}\s+saved\s+as\s+a?\s*new\s+snapshot\s+([0-9a-f]{8,64})\b`)
+	copySnapshotSavedRe     = regexp.MustCompile(`(?i)^snapshot\s+([0-9a-f]{8,64})\s+saved\b`)
 	copySnapshotTextPattern = regexp.MustCompile(`(?i)copied\s+(?:as|to)\s+([0-9a-f]{8,64})\b`)
 )
 

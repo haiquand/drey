@@ -34,31 +34,31 @@ type backupListResponse struct {
 }
 
 type createBackupRequest struct {
-	Name      string           `json:"name"`
-	RepoID    string           `json:"repo_id,omitempty"`
-	SourceID  string           `json:"source_id,omitempty"`
-	AgentID   string           `json:"agent_id,omitempty"`
-	ManagedBy string           `json:"managed_by,omitempty"`
+	Name            string           `json:"name"`
+	RepoID          string           `json:"repo_id,omitempty"`
+	SourceID        string           `json:"source_id,omitempty"`
+	AgentID         string           `json:"agent_id,omitempty"`
+	ManagedBy       string           `json:"managed_by,omitempty"`
 	Sources         []string         `json:"sources,omitempty"`
 	Excludes        []string         `json:"excludes,omitempty"`
 	SkipIfUnchanged bool             `json:"skip_if_unchanged,omitempty"`
 	Tags            []string         `json:"tags,omitempty"`
-	Retention map[string]any   `json:"retention,omitempty"`
-	Schedule  *scheduleRequest `json:"schedule,omitempty"`
+	Retention       map[string]any   `json:"retention,omitempty"`
+	Schedule        *scheduleRequest `json:"schedule,omitempty"`
 }
 
 type updateBackupRequest struct {
-	Name      *string          `json:"name,omitempty"`
-	RepoID    *string          `json:"repo_id,omitempty"`
-	SourceID  *string          `json:"source_id,omitempty"`
-	AgentID   *string          `json:"agent_id,omitempty"`
-	ManagedBy *string          `json:"managed_by,omitempty"`
+	Name            *string          `json:"name,omitempty"`
+	RepoID          *string          `json:"repo_id,omitempty"`
+	SourceID        *string          `json:"source_id,omitempty"`
+	AgentID         *string          `json:"agent_id,omitempty"`
+	ManagedBy       *string          `json:"managed_by,omitempty"`
 	Sources         *[]string        `json:"sources,omitempty"`
 	Excludes        *[]string        `json:"excludes,omitempty"`
 	SkipIfUnchanged *bool            `json:"skip_if_unchanged,omitempty"`
 	Tags            *[]string        `json:"tags,omitempty"`
-	Retention *map[string]any  `json:"retention,omitempty"`
-	Schedule  *scheduleRequest `json:"schedule,omitempty"`
+	Retention       *map[string]any  `json:"retention,omitempty"`
+	Schedule        *scheduleRequest `json:"schedule,omitempty"`
 }
 
 func toBackupResponse(backup *store.Backup) backupResponse {

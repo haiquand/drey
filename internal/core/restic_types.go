@@ -139,7 +139,7 @@ type SnapshotsResult struct {
 // BackupResult is returned by Runner.Backup.
 type BackupResult struct {
 	CommandResult
-	SnapshotID string         `json:"snapshot_id,omitempty"`
+	SnapshotID string `json:"snapshot_id,omitempty"`
 	// SkippedNoChanges is true when restic backup exited 0 with an empty
 	// summary snapshot_id (for example under --skip-if-unchanged). Status
 	// remains StatusCompleted.

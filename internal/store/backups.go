@@ -36,18 +36,18 @@ func (s *Store) CreateBackup(ctx context.Context, params CreateBackupParams) (*B
 		managedBy = DefaultManagedBy
 	}
 	backup := &Backup{
-		Name:          name,
-		RepoID:        repoID,
-		SourceID:      strings.TrimSpace(params.SourceID),
-		AgentID:       strings.TrimSpace(params.AgentID),
-		ManagedBy:     managedBy,
-		ExcludeCaches: params.ExcludeCaches,
-		OneFileSystem: params.OneFileSystem,
+		Name:            name,
+		RepoID:          repoID,
+		SourceID:        strings.TrimSpace(params.SourceID),
+		AgentID:         strings.TrimSpace(params.AgentID),
+		ManagedBy:       managedBy,
+		ExcludeCaches:   params.ExcludeCaches,
+		OneFileSystem:   params.OneFileSystem,
 		SkipIfUnchanged: params.SkipIfUnchanged,
-		LimitUpload:   params.LimitUpload,
-		LimitDownload: params.LimitDownload,
+		LimitUpload:     params.LimitUpload,
+		LimitDownload:   params.LimitDownload,
 		ReadConcurrency: params.ReadConcurrency,
-		LastRunStatus: BackupLastRunNever,
+		LastRunStatus:   BackupLastRunNever,
 	}
 	if backup.Sources, err = normalizeStringList("sources", params.Sources); err != nil {
 		return nil, err
@@ -411,20 +411,20 @@ func (s *Store) queryBackups(ctx context.Context, query string, args ...any) ([]
 
 func scanBackup(row scanner, id string) (*Backup, error) {
 	var (
-		backup                                     Backup
-		sourceID                                   sql.NullString
-		agentID                                    sql.NullString
-		sources, excludes                          string
-		iexcludes, excludeFiles, excludeIfPresent  string
-		excludeCaches, oneFileSystem, skipUnch     int
-		tags, retention                            string
-		scheduleJSON                               string
-		lastRunID                                  sql.NullString
-		lastRunStatus                              string
-		lastSnapshotID                             string
-		lastSnapshotSize                           int64
-		lastRunAt                                  sql.NullInt64
-		createdAt, updatedAt                       int64
+		backup                                    Backup
+		sourceID                                  sql.NullString
+		agentID                                   sql.NullString
+		sources, excludes                         string
+		iexcludes, excludeFiles, excludeIfPresent string
+		excludeCaches, oneFileSystem, skipUnch    int
+		tags, retention                           string
+		scheduleJSON                              string
+		lastRunID                                 sql.NullString
+		lastRunStatus                             string
+		lastSnapshotID                            string
+		lastSnapshotSize                          int64
+		lastRunAt                                 sql.NullInt64
+		createdAt, updatedAt                      int64
 	)
 	if err := row.Scan(&backup.ID, &backup.Name, &backup.RepoID, &sourceID, &agentID, &backup.ManagedBy,
 		&sources, &excludes, &iexcludes, &excludeFiles, &excludeCaches, &excludeIfPresent, &backup.ExcludeLargerThan, &oneFileSystem,

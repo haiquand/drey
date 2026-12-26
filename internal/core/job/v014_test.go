@@ -272,10 +272,10 @@ func TestEngineRealCancelRunsContinueOnAlwaysAndCanceled(t *testing.T) {
 			defer cancel()
 
 			var (
-				mu                  sync.Mutex
-				ran                 []string
-				unmountCtxActive    bool
-				unmountHasDeadline  bool
+				mu                 sync.Mutex
+				ran                []string
+				unmountCtxActive   bool
+				unmountHasDeadline bool
 			)
 			runner := StepRunnerFunc(func(stepCtx context.Context, inv StepInvocation) (StepResult, error) {
 				mu.Lock()

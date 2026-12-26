@@ -11,8 +11,8 @@ import (
 	"time"
 
 	"filippo.io/age"
-	sopsage "github.com/getsops/sops/v3/age"
 	sopsaes "github.com/getsops/sops/v3/aes"
+	sopsage "github.com/getsops/sops/v3/age"
 	"github.com/getsops/sops/v3/config"
 	sopslogging "github.com/getsops/sops/v3/logging"
 	yamlstore "github.com/getsops/sops/v3/stores/yaml"
