@@ -201,16 +201,18 @@ import { hasMissingPathWarning } from '$lib/runs/flow';
 		}
 		// Pause state is supplementary; an auxiliary state failure must not turn
 		// an existing, valid backup into a not-found screen.
+		const epoch = runtimeState.epoch;
 		try {
 			const state = await api.getState();
-			runtimeState.syncFromState(state);
+			if (!runtimeState.syncFromState(state, { epoch })) return;
 			backupsPaused = Boolean(state.backups_paused);
 			gitopsOnly = Boolean(state.gitops_only);
 		} catch {
+			if (epoch !== runtimeState.epoch) return;
 			backupsPaused = false;
 			gitopsOnly = runtimeState.gitopsOnly;
 		} finally {
-			loading = false;
+			if (epoch === runtimeState.epoch) loading = false;
 		}
 	}
 

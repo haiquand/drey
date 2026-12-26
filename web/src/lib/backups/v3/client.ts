@@ -324,6 +324,7 @@ function mapBackup(backup: RealBackup, ctx: MappingContext): BackupRecord {
 		backup.sources?.[0] ??
 		'—';
 	const repoName = ctx.repositories.get(backup.repo_id ?? '')?.name ?? backup.repo_id ?? '—';
+	const inlineAgentId = typeof backup.agent_id === 'string' ? backup.agent_id.trim() : '';
 	return {
 		id: backup.id,
 		name: backup.name,
@@ -331,6 +332,7 @@ function mapBackup(backup: RealBackup, ctx: MappingContext): BackupRecord {
 		source_name: sourceName,
 		repo_id: backup.repo_id ?? '',
 		repo_name: repoName,
+		...(inlineAgentId ? { agent_id: inlineAgentId } : {}),
 		managed_by: backup.managed_by || 'ui',
 		tags: backup.tags ?? [],
 		retention: mapRetention(backup.retention),

@@ -132,7 +132,15 @@
 	const selectedRepository = $derived(
 		repositories.find((item) => item.id === draft.repo_id) ?? null
 	);
-	const remoteAgent = $derived(resolveBackupRemoteAgent(selectedSource, agents));
+	const remoteAgent = $derived(
+		resolveBackupRemoteAgent(
+			selectedSource,
+			agents,
+			mode === 'config' && loadedBackup && draft.source_id === loadedBackup.source_id
+				? loadedBackup.agent_id
+				: undefined
+		)
+	);
 	const grantCheck = $derived(
 		resolveGrantCheckState({
 			agentId: remoteAgent.agentId,
@@ -262,9 +270,10 @@
 		loading = true;
 		loadError = null;
 		notFound = false;
+		const epoch = runtimeState.epoch;
 		try {
 			const state = await api.getState();
-			runtimeState.syncFromState(state);
+			if (!runtimeState.syncFromState(state, { epoch })) return;
 			gitopsOnly = Boolean(state.gitops_only);
 			if (gitopsOnly) {
 				return;
@@ -285,12 +294,14 @@
 						api.getBackup(backupId),
 						agentsPromise
 					]);
+					if (epoch !== runtimeState.epoch) return;
 					loadedBackup = record;
 					agents = agentsResult.list;
 					agentsLoadError = agentsResult.failed;
 					draft = draftFromBackup(record, state.default_timezone);
 					initial = cloneDraft(draft);
 				} catch {
+					if (epoch !== runtimeState.epoch) return;
 					notFound = true;
 					return;
 				}
@@ -302,6 +313,7 @@
 						.catch(() => null),
 					agentsPromise
 				]);
+				if (epoch !== runtimeState.epoch) return;
 				overlapPolicy = defaultOverlapFromSettings(settingsResult);
 				agents = agentsResult.list;
 				agentsLoadError = agentsResult.failed;
@@ -314,9 +326,10 @@
 				initial = cloneDraft(draft);
 			}
 		} catch {
+			if (epoch !== runtimeState.epoch) return;
 			loadError = i18n.t('backups.list.error.load');
 		} finally {
-			loading = false;
+			if (epoch === runtimeState.epoch) loading = false;
 		}
 	}
 
@@ -809,7 +822,9 @@
 										<span
 											class="shrink-0 rounded-full border border-border bg-card px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
 										>
-											{i18n.t('backups.config.remote.executedByReadOnly')}
+											{remoteAgent.origin === 'backup'
+												? i18n.t('backups.config.remote.executedByInline')
+												: i18n.t('backups.config.remote.executedByReadOnly')}
 										</span>
 									</div>
 									<div class="flex shrink-0 items-center gap-2 text-[11px]">

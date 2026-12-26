@@ -240,6 +240,7 @@ export const zhCN: Record<MessageKey, string> = {
 	'backups.config.noRepositories': '暂无可用仓库。',
 	'backups.config.remote.executedBy': '由 Agent {name} 执行',
 	'backups.config.remote.executedByReadOnly': '继承自 Source',
+	'backups.config.remote.executedByInline': '备份内联绑定',
 	'backups.config.remote.offlineHint':
 		'Agent「{name}」当前离线。仍可保存此备份；重新上线前运行时预检会失败。',
 	'backups.config.remote.waitingHint':
@@ -593,6 +594,7 @@ export const zhCN: Record<MessageKey, string> = {
 	'snapshots.detail.restoreStarted': '已启动还原任务：#{id} → {target}',
 	'snapshots.detail.retentionLabel': '保留策略：',
 	'snapshots.detail.retentionTooltip': '快照不可手动删除，将按所属备份的保留策略自动清理。',
+	'snapshots.detail.retentionLockedTip': 'DREY_GITOPS_ONLY 模式下已锁定，请通过 GitOps 修改保留策略。',
 	'snapshots.detail.retentionUnavailable': '该快照没有可跳转的关联备份配置。',
 	'snapshots.detail.tabFiles': '文件浏览',
 	'snapshots.detail.tabLog': '执行日志',

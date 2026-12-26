@@ -15,29 +15,37 @@ export interface ResolvedBackupRemoteAgent {
 	agent: Agent | null;
 	agentName: string;
 	status: RemoteAgentState;
+	origin?: 'source' | 'backup';
 }
 
 /**
- * Resolves the read-only execution host inherited by a Backup from its selected
- * Source. Local sources (`agent_id` empty) return `{ agentId: '', status: 'none' }`.
+ * Resolves the read-only execution host for a Backup. Prefers the selected
+ * Source's `agent_id` and falls back to a legacy inline `backup.agent_id` when
+ * the Source does not specify one. Returns `{ agentId: '', status: 'none' }`
+ * when neither binds an Agent.
  */
 export function resolveBackupRemoteAgent(
 	source: Pick<SourceOption, 'agent_id'> | null | undefined,
-	agents: readonly Agent[]
+	agents: readonly Agent[],
+	fallbackAgentId?: string | null
 ): ResolvedBackupRemoteAgent {
-	const agentId = (source?.agent_id ?? '').trim();
+	const sourceAgentId = (source?.agent_id ?? '').trim();
+	const backupAgentId = (fallbackAgentId ?? '').trim();
+	const agentId = sourceAgentId || backupAgentId;
 	if (!agentId) {
 		return { agentId: '', agent: null, agentName: '', status: 'none' };
 	}
+	const origin: 'source' | 'backup' = sourceAgentId ? 'source' : 'backup';
 	const agent = agents.find((item) => item.id === agentId) ?? null;
 	if (!agent) {
-		return { agentId, agent: null, agentName: agentId, status: 'unknown' };
+		return { agentId, agent: null, agentName: agentId, status: 'unknown', origin };
 	}
 	return {
 		agentId,
 		agent,
 		agentName: agent.name.trim() || agentId,
-		status: agentStatusKind(agent)
+		status: agentStatusKind(agent),
+		origin
 	};
 }
 

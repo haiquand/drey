@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { untrack } from 'svelte';
+	import { onMount, untrack } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { toast } from 'svelte-sonner';
@@ -11,6 +11,7 @@
 	import FileTextIcon from '@lucide/svelte/icons/file-text';
 	import FolderIcon from '@lucide/svelte/icons/folder';
 	import Loader2Icon from '@lucide/svelte/icons/loader-2';
+	import LockIcon from '@lucide/svelte/icons/lock';
 	import RefreshCwIcon from '@lucide/svelte/icons/refresh-cw';
 	import RotateCcwIcon from '@lucide/svelte/icons/rotate-ccw';
 	import WifiOffIcon from '@lucide/svelte/icons/wifi-off';
@@ -24,6 +25,7 @@
 	import { copyTextToClipboard } from '$lib/components/clipboard';
 	import { i18n } from '$lib/i18n/index.svelte';
 	import { preferences } from '$lib/preferences.svelte';
+	import { runtimeState } from '$lib/runtime-state.svelte';
 	import {
 		formatBytes,
 		formatNumber
@@ -120,7 +122,12 @@
 	const hasParent = $derived(treePath !== '/');
 	const backupConfigHref = $derived(snapshot ? snapshotBackupConfigHref(snapshot) : null);
 	const retentionVisible = $derived(snapshot ? snapshotRetentionVisible(snapshot) : false);
+	const gitopsOnly = $derived(runtimeState.gitopsOnly);
 	const showTabs = $derived(snapshot ? !isExternalSnapshot(snapshot) : false);
+
+	onMount(() => {
+		void runtimeState.ensureLoaded();
+	});
 
 	$effect(() => {
 		const key = `${repoId}:${snapId}`;
@@ -313,7 +320,7 @@
 	}
 
 	async function openRetention(): Promise<void> {
-		if (!snapshot) return;
+		if (!snapshot || gitopsOnly) return;
 		if (backupConfigHref) {
 			await goto(backupConfigHref);
 			return;
@@ -396,24 +403,49 @@
 
 			<div class="flex flex-wrap items-center gap-2 self-start">
 				{#if retentionVisible}
-					<Tooltip.Root>
-						<Tooltip.Trigger>
-							{#snippet child({ props })}
-								<Button
-									{...props}
-									variant="outline"
-									size="sm"
-									class="rounded-full"
-									onclick={() => void openRetention()}
-								>
-									<ClockIcon class="size-3.5" aria-hidden="true" />
-									{i18n.t('snapshots.detail.retentionLabel')}
-									<strong class="font-medium">{snapshot?.retention_summary ?? ''}</strong>
-								</Button>
-							{/snippet}
-						</Tooltip.Trigger>
-						<Tooltip.Content>{i18n.t('snapshots.detail.retentionTooltip')}</Tooltip.Content>
-					</Tooltip.Root>
+					{#if gitopsOnly}
+						{@const lockedTip = i18n.t('snapshots.detail.retentionLockedTip')}
+						<Tooltip.Root>
+							<Tooltip.Trigger>
+								{#snippet child({ props })}
+									<span {...props} class="inline-flex" title={lockedTip}>
+										<Button
+											variant="outline"
+											size="sm"
+											class="rounded-full"
+											disabled={true}
+											aria-disabled="true"
+											aria-label={lockedTip}
+										>
+											<LockIcon class="size-3.5" aria-hidden="true" />
+											{i18n.t('snapshots.detail.retentionLabel')}
+											<strong class="font-medium">{snapshot?.retention_summary ?? ''}</strong>
+										</Button>
+									</span>
+								{/snippet}
+							</Tooltip.Trigger>
+							<Tooltip.Content>{lockedTip}</Tooltip.Content>
+						</Tooltip.Root>
+					{:else}
+						<Tooltip.Root>
+							<Tooltip.Trigger>
+								{#snippet child({ props })}
+									<Button
+										{...props}
+										variant="outline"
+										size="sm"
+										class="rounded-full"
+										onclick={() => void openRetention()}
+									>
+										<ClockIcon class="size-3.5" aria-hidden="true" />
+										{i18n.t('snapshots.detail.retentionLabel')}
+										<strong class="font-medium">{snapshot?.retention_summary ?? ''}</strong>
+									</Button>
+								{/snippet}
+							</Tooltip.Trigger>
+							<Tooltip.Content>{i18n.t('snapshots.detail.retentionTooltip')}</Tooltip.Content>
+						</Tooltip.Root>
+					{/if}
 				{/if}
 				<Button
 					variant="outline"

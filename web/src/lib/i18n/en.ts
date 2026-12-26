@@ -241,6 +241,7 @@ export const en = {
 	'backups.config.noRepositories': 'No repositories available.',
 	'backups.config.remote.executedBy': 'Executed by Agent {name}',
 	'backups.config.remote.executedByReadOnly': 'Inherited from Source',
+	'backups.config.remote.executedByInline': 'Legacy backup binding',
 	'backups.config.remote.offlineHint':
 		'Agent "{name}" is currently offline. You can still save this backup; runs will fail preflight until it reconnects.',
 	'backups.config.remote.waitingHint':
@@ -599,6 +600,7 @@ export const en = {
 	'snapshots.detail.restoreStarted': 'Restore started: #{id} → {target}',
 	'snapshots.detail.retentionLabel': 'Retention:',
 	'snapshots.detail.retentionTooltip': 'Snapshots cannot be manually deleted and are automatically pruned by the backup retention policy.',
+	'snapshots.detail.retentionLockedTip': 'Locked in DREY_GITOPS_ONLY mode — manage retention policies through GitOps.',
 	'snapshots.detail.retentionUnavailable': 'No linked backup configuration is available for this snapshot.',
 	'snapshots.detail.tabFiles': 'Files',
 	'snapshots.detail.tabLog': 'Backup Log',
