@@ -252,3 +252,84 @@ type StepRunnerFunc func(ctx context.Context, inv StepInvocation) (StepResult, e
 func (f StepRunnerFunc) RunStep(ctx context.Context, inv StepInvocation) (StepResult, error) {
 	return f(ctx, inv)
 }
+
+func TestEngineRealCancelRunsContinueOnAlwaysAndCanceled(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name           string
+		continueOn     []ContinueCondition
+		wantUnmountRun bool
+	}{
+		{"always runs cleanup on real cancel", []ContinueCondition{ContinueOnAlways}, true},
+		{"canceled runs cleanup on real cancel", []ContinueCondition{ContinueOnCanceled}, true},
+		{"no continue_on skips cleanup on real cancel", nil, false},
+		{"failure only skips cleanup on real cancel", []ContinueCondition{ContinueOnFailure}, false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+
+			var (
+				mu                  sync.Mutex
+				ran                 []string
+				unmountCtxActive    bool
+				unmountHasDeadline  bool
+			)
+			runner := StepRunnerFunc(func(stepCtx context.Context, inv StepInvocation) (StepResult, error) {
+				mu.Lock()
+				ran = append(ran, inv.StepID)
+				mu.Unlock()
+				switch inv.StepID {
+				case "mount":
+					return StepResult{Status: StepCompleted}, nil
+				case "copy":
+					cancel()
+					<-stepCtx.Done()
+					return StepResult{Status: StepCanceled, Error: "run canceled"}, stepCtx.Err()
+				case "unmount":
+					_, hasDeadline := stepCtx.Deadline()
+					mu.Lock()
+					unmountCtxActive = stepCtx.Err() == nil
+					unmountHasDeadline = hasDeadline
+					mu.Unlock()
+					return StepResult{Status: StepCompleted}, nil
+				default:
+					return StepResult{Status: StepCompleted}, nil
+				}
+			})
+
+			eng := NewEngine(EngineConfig{Runner: runner})
+			res, err := eng.Run(ctx, RunRequest{
+				RunID:   "real-cancel-" + tc.name,
+				JobName: "cold-cancel",
+				Mode:    ModeGraph,
+				Definition: Definition{
+					Steps: []Step{
+						{ID: "mount", Action: ActionHTTP, Params: map[string]any{"http": map[string]any{"url": "http://127.0.0.1/mount", "method": "POST"}}},
+						{ID: "copy", Action: ActionCopy, Depends: []string{"mount"}, Params: map[string]any{"from_repo_id": "r1", "to_repo_id": "r2"}},
+						{ID: "unmount", Action: ActionHTTP, Depends: []string{"copy"}, ContinueOn: tc.continueOn, Params: map[string]any{"http": map[string]any{"url": "http://127.0.0.1/unmount", "method": "POST"}}},
+					},
+				},
+			})
+			if err != nil && !errors.Is(err, context.Canceled) {
+				t.Fatalf("Engine.Run() unexpected error = %v", err)
+			}
+			if res.Status != RunCanceled {
+				t.Fatalf("job status = %s, want canceled (steps=%+v)", res.Status, res.Steps)
+			}
+			mu.Lock()
+			didUnmount := slices.Contains(ran, "unmount")
+			active := unmountCtxActive
+			deadline := unmountHasDeadline
+			mu.Unlock()
+			if didUnmount != tc.wantUnmountRun {
+				t.Fatalf("unmount executed = %v, want %v (ran=%v)", didUnmount, tc.wantUnmountRun, ran)
+			}
+			if tc.wantUnmountRun && (!active || !deadline) {
+				t.Fatalf("cleanup unmount context invalid: active=%v hasDeadline=%v", active, deadline)
+			}
+		})
+	}
+}
