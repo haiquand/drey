@@ -58,6 +58,14 @@ func TestDispatchToBackupOptionsAndHostPrecedence(t *testing.T) {
 	}
 }
 
+func TestAgentHelloAdvertisesBackupOptionsCapability(t *testing.T) {
+	t.Parallel()
+	caps := agentCapabilities()
+	if !slices.Contains(caps, agentproto.CapBackupOptionsV1) {
+		t.Fatalf("agentCapabilities() = %v, missing %q", caps, agentproto.CapBackupOptionsV1)
+	}
+}
+
 func TestClassifyBackupOutcomeIncludesSkippedNoChanges(t *testing.T) {
 	t.Parallel()
 	status, exitCode, snapID, summary, errMsg := classifyBackupOutcome(

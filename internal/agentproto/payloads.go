@@ -12,6 +12,15 @@ import (
 
 var resticSizePattern = regexp.MustCompile(`^[0-9]+(?:[kKmMgGtT](?:i?[bB]?)?|[bB])?$`)
 
+// CapBackupOptionsV1 advertises support for v0.1.4 RunDispatchPayload fields
+// (iexcludes, exclude_files, exclude_caches, exclude_if_present,
+// exclude_larger_than, one_file_system, host, compression, skip_if_unchanged,
+// limit_upload, limit_download, read_concurrency). Servers must omit those
+// fields when dispatching to agents that do not advertise this capability so
+// older agents using strict JSON decoding (DisallowUnknownFields) still accept
+// run.dispatch frames.
+const CapBackupOptionsV1 = "backup.options.v1"
+
 // HelloPayload is sent by an Agent as the first frame after connecting.
 type HelloPayload struct {
 	Hostname     string   `json:"hostname"`

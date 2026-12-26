@@ -172,6 +172,25 @@ snapshot 5a340ff7 saved`)
 		time.Sleep(15 * time.Millisecond)
 		fmt.Println(`snapshot abcd1234 saved`)
 		return 0
+	case "rest:https://echo.example.com/repo":
+		restPass := os.Getenv("RESTIC_REST_PASSWORD")
+		fromRestPass := os.Getenv("RESTIC_FROM_REST_PASSWORD")
+		if op == "backup" {
+			fmt.Printf(`{"message_type":"error","error":{"message":"echo dest=%s"}}`+"\n", restPass)
+			fmt.Fprintf(os.Stderr, "backup stderr dest=%s\n", restPass)
+			return 1
+		}
+		if op == "init" {
+			fmt.Printf("init stdout dest=%s from=%s\n", restPass, fromRestPass)
+			fmt.Fprintf(os.Stderr, "init stderr dest=%s from=%s\n", restPass, fromRestPass)
+			return 1
+		}
+		if op == "copy" {
+			fmt.Printf("copy stdout dest=%s from=%s\n", restPass, fromRestPass)
+			fmt.Fprintf(os.Stderr, "copy stderr dest=%s from=%s\n", restPass, fromRestPass)
+			return 1
+		}
+		return 44
 	default:
 		fmt.Fprintf(os.Stderr, "unexpected repo %s\n", repo)
 		return 50
@@ -635,5 +654,117 @@ func TestResticCopyAndSkipIfUnchangedIntegration(t *testing.T) {
 	}
 	if c3.Status != StatusCompleted || c3.Summary == nil || c3.Summary.CopiedSnapshots != 1 || len(c3.Summary.SnapshotIDs) != 1 {
 		t.Fatalf("Copy(3) = %+v, summary = %+v, want 1 snapshot", c3.CommandResult, c3.Summary)
+	}
+}
+
+func TestTargetURLCredentialsRedactedAcrossBackupInitCopy(t *testing.T) {
+	t.Parallel()
+	const (
+		destURLPass = "nb2-dest-url-secret-pass"
+		srcURLPass  = "nb2-src-url-secret-pass"
+	)
+	runner := newV014Runner(t, nil)
+	ctx := testContext(t)
+	sub := runner.EventBus().SubscribeBuffer(ctx, 64)
+	defer sub.Close()
+
+	destRepo := Repository{
+		Location: "rest:https://dest-user:" + destURLPass + "@echo.example.com/repo",
+		Password: fakeV014DestPass,
+	}
+	srcRepo := Repository{
+		Location: "rest:https://src-user:" + srcURLPass + "@src-echo.example.com/repo",
+		Password: fakeV014SrcPass,
+	}
+
+	checkNoLeak := func(label string, cmdResult CommandResult, runErr error) {
+		t.Helper()
+		for _, secret := range []string{destURLPass, srcURLPass, fakeV014DestPass, fakeV014SrcPass} {
+			if strings.Contains(cmdResult.Output, secret) {
+				t.Fatalf("%s Output leaked %q: %s", label, secret, cmdResult.Output)
+			}
+			if runErr != nil && strings.Contains(runErr.Error(), secret) {
+				t.Fatalf("%s Error leaked %q: %v", label, secret, runErr)
+			}
+			for _, w := range cmdResult.Warnings {
+				if strings.Contains(w.Message, secret) || strings.Contains(w.Item, secret) || strings.Contains(w.During, secret) {
+					t.Fatalf("%s Warning leaked %q: %+v", label, secret, w)
+				}
+			}
+		}
+		if !strings.Contains(cmdResult.Output, "***") {
+			t.Fatalf("%s Output missing redaction marker: %s", label, cmdResult.Output)
+		}
+	}
+
+	bRes, bErr := runner.Backup(ctx, destRepo, BackupOptions{Paths: []string{"/data"}})
+	checkNoLeak("Backup", bRes.CommandResult, bErr)
+
+	iRes, iErr := runner.Init(ctx, destRepo, InitOptions{CopyChunkerParamsFrom: &srcRepo})
+	checkNoLeak("Init", iRes.CommandResult, iErr)
+
+	cRes, cErr := runner.Copy(ctx, CopyOptions{From: srcRepo, To: destRepo})
+	checkNoLeak("Copy", cRes.CommandResult, cErr)
+
+	for {
+		select {
+		case ev := <-sub.Events():
+			raw, _ := json.Marshal(ev)
+			for _, secret := range []string{destURLPass, srcURLPass, fakeV014DestPass, fakeV014SrcPass} {
+				if strings.Contains(string(raw), secret) {
+					t.Fatalf("event %s leaked %q: %s", ev.Type, secret, raw)
+				}
+			}
+		default:
+			return
+		}
+	}
+}
+
+func TestBuildResticEnvNoDuplicates(t *testing.T) {
+	t.Parallel()
+	base := []string{
+		"PATH=/usr/bin",
+		"RESTIC_REST_USERNAME=base-user",
+		"RESTIC_REST_PASSWORD=base-pass",
+		"RESTIC_PASSWORD=base-repo-pass",
+		"RESTIC_REPOSITORY=base-repo",
+		"RESTIC_FROM_REST_PASSWORD=base-from-pass",
+	}
+	extras := []string{
+		"RESTIC_REST_USERNAME=extra-user",
+		"RESTIC_REST_PASSWORD=extra-pass",
+		"CUSTOM=one",
+		"CUSTOM=two",
+	}
+	forced := []string{
+		"RESTIC_REST_USERNAME=forced-user",
+		"RESTIC_REST_PASSWORD=forced-pass",
+		"RESTIC_FROM_REST_PASSWORD=forced-from-pass",
+		"RESTIC_FROM_REST_PASSWORD=forced-from-pass-final",
+	}
+	env := buildResticEnv(base, extras, Repository{
+		Location: "rest:https://example.com/repo",
+		Password: "repo-final-pass",
+	}, forced)
+
+	seen := map[string]string{}
+	for _, entry := range env {
+		k, v, ok := strings.Cut(entry, "=")
+		if !ok {
+			continue
+		}
+		if prev, dup := seen[k]; dup {
+			t.Fatalf("duplicate env key %q: %q and %q", k, prev, v)
+		}
+		seen[k] = v
+	}
+	if seen["RESTIC_REST_USERNAME"] != "forced-user" ||
+		seen["RESTIC_REST_PASSWORD"] != "forced-pass" ||
+		seen["RESTIC_FROM_REST_PASSWORD"] != "forced-from-pass-final" ||
+		seen["RESTIC_REPOSITORY"] != "rest:https://example.com/repo" ||
+		seen["RESTIC_PASSWORD"] != "repo-final-pass" ||
+		seen["CUSTOM"] != "two" {
+		t.Fatalf("unexpected merged env values: %+v", seen)
 	}
 }

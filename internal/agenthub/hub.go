@@ -208,6 +208,7 @@ type connection struct {
 	hub       *Hub
 	agentID   string
 	agentName string
+	caps      map[string]struct{}
 	ws        *websocket.Conn
 	ctx       context.Context
 	cancel    context.CancelFunc
@@ -221,6 +222,27 @@ type connection struct {
 
 	reasonMu sync.Mutex
 	reason   string
+}
+
+func (c *connection) hasCapability(name string) bool {
+	if c == nil || len(c.caps) == 0 {
+		return false
+	}
+	_, ok := c.caps[name]
+	return ok
+}
+
+func capabilitySet(values []string) map[string]struct{} {
+	if len(values) == 0 {
+		return nil
+	}
+	out := make(map[string]struct{}, len(values))
+	for _, value := range values {
+		if trimmed := strings.TrimSpace(value); trimmed != "" {
+			out[trimmed] = struct{}{}
+		}
+	}
+	return out
 }
 
 type pendingListDir struct {
@@ -346,6 +368,7 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 		Arch:     strings.TrimSpace(hello.Arch),
 		Version:  strings.TrimSpace(hello.Version),
 	}
+	conn.caps = capabilitySet(hello.Capabilities)
 	if err := h.updateAgentHello(agent.ID, meta); err != nil {
 		conn.cleanup("agent no longer registered")
 		return
@@ -1024,30 +1047,36 @@ func (h *Hub) RunBackup(ctx context.Context, req RunRequest) (RunOutcome, error)
 	}
 
 	payload := agentproto.RunDispatchPayload{
-		RunID:             req.RunID,
-		BackupID:          strings.TrimSpace(req.BackupID),
-		BackupName:        strings.TrimSpace(req.BackupName),
-		Operation:         req.Operation,
-		RepoURL:           repoURL,
-		RepoAuth:          repoAuth,
-		RestUsername:      restUsername,
-		RestPassword:      string(restPassword),
-		ResticPassword:    passwordString,
-		Sources:           append([]string(nil), req.Sources...),
-		Excludes:          append([]string(nil), req.Excludes...),
-		IExcludes:         append([]string(nil), req.IExcludes...),
-		ExcludeFiles:      append([]string(nil), req.ExcludeFiles...),
-		ExcludeCaches:     req.ExcludeCaches,
-		ExcludeIfPresent:  append([]string(nil), req.ExcludeIfPresent...),
-		ExcludeLargerThan: strings.TrimSpace(req.ExcludeLargerThan),
-		OneFileSystem:     req.OneFileSystem,
-		Host:              strings.TrimSpace(req.Host),
-		Compression:       strings.TrimSpace(req.Compression),
-		SkipIfUnchanged:   req.SkipIfUnchanged,
-		LimitUpload:       req.LimitUpload,
-		LimitDownload:     req.LimitDownload,
-		ReadConcurrency:   req.ReadConcurrency,
-		Tags:              append([]string(nil), req.Tags...),
+		RunID:          req.RunID,
+		BackupID:       strings.TrimSpace(req.BackupID),
+		BackupName:     strings.TrimSpace(req.BackupName),
+		Operation:      req.Operation,
+		RepoURL:        repoURL,
+		RepoAuth:       repoAuth,
+		RestUsername:   restUsername,
+		RestPassword:   string(restPassword),
+		ResticPassword: passwordString,
+		Sources:        append([]string(nil), req.Sources...),
+		Excludes:       append([]string(nil), req.Excludes...),
+		Tags:           append([]string(nil), req.Tags...),
+	}
+	// Only send v0.1.4 backup option fields (including Host and non-empty
+	// default Compression="auto") when the connected Agent advertises
+	// CapBackupOptionsV1. Older agents decode run.dispatch with
+	// DisallowUnknownFields and would otherwise silently drop the frame.
+	if conn.hasCapability(agentproto.CapBackupOptionsV1) {
+		payload.IExcludes = append([]string(nil), req.IExcludes...)
+		payload.ExcludeFiles = append([]string(nil), req.ExcludeFiles...)
+		payload.ExcludeCaches = req.ExcludeCaches
+		payload.ExcludeIfPresent = append([]string(nil), req.ExcludeIfPresent...)
+		payload.ExcludeLargerThan = strings.TrimSpace(req.ExcludeLargerThan)
+		payload.OneFileSystem = req.OneFileSystem
+		payload.Host = strings.TrimSpace(req.Host)
+		payload.Compression = strings.TrimSpace(req.Compression)
+		payload.SkipIfUnchanged = req.SkipIfUnchanged
+		payload.LimitUpload = req.LimitUpload
+		payload.LimitDownload = req.LimitDownload
+		payload.ReadConcurrency = req.ReadConcurrency
 	}
 	if err := payload.Validate(); err != nil {
 		if repoAuth != nil {

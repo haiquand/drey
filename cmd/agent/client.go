@@ -216,6 +216,10 @@ func (c *agentClient) run(ctx context.Context) error {
 	}
 }
 
+func agentCapabilities() []string {
+	return []string{"restic.backup", "fs.list_dir", agentproto.CapBackupOptionsV1}
+}
+
 func (c *agentClient) connectAndServe(ctx context.Context) (connected bool, healthyFor time.Duration, authRejected bool, err error) {
 	conn, authRejected, err := c.dial(ctx)
 	if err != nil {
@@ -238,7 +242,7 @@ func (c *agentClient) connectAndServe(ctx context.Context) (connected bool, heal
 		OS:           runtime.GOOS,
 		Arch:         runtime.GOARCH,
 		Version:      version,
-		Capabilities: []string{"restic.backup", "fs.list_dir"},
+		Capabilities: agentCapabilities(),
 	})
 	if err != nil {
 		return false, 0, false, errors.New("failed to encode hello frame")

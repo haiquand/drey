@@ -859,6 +859,26 @@ func hasEnvKey(entries []string, key string) bool {
 }
 
 func buildResticEnv(base, extras []string, repo Repository, forcedEnv []string) []string {
+	dedupForced := make([]string, 0, len(forcedEnv))
+	forcedKeys := make(map[string]struct{}, len(forcedEnv)+2)
+	// Keep the last entry for each key in forcedEnv so duplicate keys can never
+	// appear in the child environment.
+	for i := len(forcedEnv) - 1; i >= 0; i-- {
+		entry := forcedEnv[i]
+		key := envKey(entry)
+		if key == "RESTIC_REPOSITORY" || key == "RESTIC_PASSWORD" {
+			continue
+		}
+		if _, seen := forcedKeys[key]; seen {
+			continue
+		}
+		forcedKeys[key] = struct{}{}
+		dedupForced = append(dedupForced, entry)
+	}
+	for i, j := 0, len(dedupForced)-1; i < j; i, j = i+1, j-1 {
+		dedupForced[i], dedupForced[j] = dedupForced[j], dedupForced[i]
+	}
+
 	extraKeys := make(map[string]struct{}, len(extras))
 	filteredExtras := make([]string, 0, len(extras))
 	for _, entry := range extras {
@@ -866,11 +886,30 @@ func buildResticEnv(base, extras []string, repo Repository, forcedEnv []string) 
 		if _, protected := protectedResticEnv[key]; protected {
 			continue
 		}
+		if _, overriddenByForced := forcedKeys[key]; overriddenByForced {
+			continue
+		}
 		extraKeys[key] = struct{}{}
 		filteredExtras = append(filteredExtras, entry)
 	}
 
-	out := make([]string, 0, len(base)+len(filteredExtras)+len(forcedEnv)+2)
+	// Deduplicate extras keeping the last occurrence per key as well.
+	dedupExtras := make([]string, 0, len(filteredExtras))
+	seenExtra := make(map[string]struct{}, len(filteredExtras))
+	for i := len(filteredExtras) - 1; i >= 0; i-- {
+		entry := filteredExtras[i]
+		key := envKey(entry)
+		if _, dup := seenExtra[key]; dup {
+			continue
+		}
+		seenExtra[key] = struct{}{}
+		dedupExtras = append(dedupExtras, entry)
+	}
+	for i, j := 0, len(dedupExtras)-1; i < j; i, j = i+1, j-1 {
+		dedupExtras[i], dedupExtras[j] = dedupExtras[j], dedupExtras[i]
+	}
+
+	out := make([]string, 0, len(base)+len(dedupExtras)+len(dedupForced)+2)
 	for _, entry := range base {
 		key := envKey(entry)
 		if _, protected := protectedResticEnv[key]; protected {
@@ -879,10 +918,13 @@ func buildResticEnv(base, extras []string, repo Repository, forcedEnv []string) 
 		if _, overridden := extraKeys[key]; overridden {
 			continue
 		}
+		if _, overridden := forcedKeys[key]; overridden {
+			continue
+		}
 		out = append(out, entry)
 	}
-	out = append(out, filteredExtras...)
-	out = append(out, forcedEnv...)
+	out = append(out, dedupExtras...)
+	out = append(out, dedupForced...)
 	out = append(out,
 		"RESTIC_REPOSITORY="+repo.Location,
 		"RESTIC_PASSWORD="+repo.Password,
@@ -1286,7 +1328,8 @@ func parseCopySummary(output string, secrets ...string) *CopySummary {
 }
 
 func repositorySecretValues(repo Repository) []string {
-	return collectSecretValues(repo.Password, repo.Env)
+	_, _, urlPass := splitRepoLocationCredentials(repo.Location)
+	return mergeSecrets(collectSecretValues(repo.Password, repo.Env), []string{urlPass})
 }
 
 func (r *Runner) secretValues(repo Repository) []string {
@@ -1295,7 +1338,8 @@ func (r *Runner) secretValues(repo Repository) []string {
 		env = append(env, r.env...)
 	}
 	env = append(env, repo.Env...)
-	return collectSecretValues(repo.Password, env)
+	_, _, urlPass := splitRepoLocationCredentials(repo.Location)
+	return mergeSecrets(collectSecretValues(repo.Password, env), []string{urlPass})
 }
 
 func sanitizeError(err error, secrets ...string) error {
