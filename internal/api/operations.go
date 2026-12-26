@@ -743,6 +743,40 @@ func (s *Server) createBackup(ctx context.Context, in *createBackupInput) (*back
 	if err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
 	}
+	iexcludes, err := core.ValidateBackupPatternList("iexcludes", in.Body.IExcludes)
+	if err != nil {
+		return nil, huma.Error400BadRequest(err.Error())
+	}
+	excludeFiles, err := core.ValidateBackupPatternList("exclude_files", in.Body.ExcludeFiles)
+	if err != nil {
+		return nil, huma.Error400BadRequest(err.Error())
+	}
+	excludeIfPresent, err := core.ValidateBackupPatternList("exclude_if_present", in.Body.ExcludeIfPresent)
+	if err != nil {
+		return nil, huma.Error400BadRequest(err.Error())
+	}
+	host := strings.TrimSpace(in.Body.Host)
+	if hasControlChars(host) {
+		return nil, huma.Error400BadRequest("host must not contain control characters")
+	}
+	compression, err := core.NormalizeCompression(in.Body.Compression)
+	if err != nil {
+		return nil, huma.Error400BadRequest(strings.TrimPrefix(err.Error(), "backup: "))
+	}
+	excludeLargerThan, err := core.NormalizeExcludeLargerThan(in.Body.ExcludeLargerThan)
+	if err != nil {
+		return nil, huma.Error400BadRequest(strings.TrimPrefix(err.Error(), "backup: "))
+	}
+	if err := core.ValidateBackupOptions(core.BackupOptions{
+		ExcludeLargerThan: excludeLargerThan,
+		Host:              host,
+		Compression:       compression,
+		LimitUpload:       in.Body.LimitUpload,
+		LimitDownload:     in.Body.LimitDownload,
+		ReadConcurrency:   in.Body.ReadConcurrency,
+	}); err != nil {
+		return nil, huma.Error400BadRequest(strings.TrimPrefix(err.Error(), "backup: "))
+	}
 	if agentID != "" {
 		if _, err := s.store.GetAgentByID(ctx, agentID); err != nil {
 			return nil, apiError(err)
@@ -758,17 +792,28 @@ func (s *Server) createBackup(ctx context.Context, in *createBackupInput) (*back
 		}
 	}
 	backup, err := s.store.CreateBackup(ctx, store.CreateBackupParams{
-		Name:            name,
-		RepoID:          repoID,
-		SourceID:        sourceID,
-		AgentID:         agentID,
-		ManagedBy:       managedBy,
-		Sources:         sources,
-		Excludes:        excludes,
-		SkipIfUnchanged: in.Body.SkipIfUnchanged,
-		Tags:            in.Body.Tags,
-		Retention:       in.Body.Retention,
-		Schedule:        schedule,
+		Name:              name,
+		RepoID:            repoID,
+		SourceID:          sourceID,
+		AgentID:           agentID,
+		ManagedBy:         managedBy,
+		Sources:           sources,
+		Excludes:          excludes,
+		IExcludes:         iexcludes,
+		ExcludeFiles:      excludeFiles,
+		ExcludeCaches:     in.Body.ExcludeCaches,
+		ExcludeIfPresent:  excludeIfPresent,
+		ExcludeLargerThan: excludeLargerThan,
+		OneFileSystem:     in.Body.OneFileSystem,
+		Host:              host,
+		Compression:       compression,
+		SkipIfUnchanged:   in.Body.SkipIfUnchanged,
+		LimitUpload:       in.Body.LimitUpload,
+		LimitDownload:     in.Body.LimitDownload,
+		ReadConcurrency:   in.Body.ReadConcurrency,
+		Tags:              in.Body.Tags,
+		Retention:         in.Body.Retention,
+		Schedule:          schedule,
 	})
 	if err != nil {
 		return nil, apiError(err)
@@ -862,6 +907,72 @@ func (s *Server) updateBackup(ctx context.Context, in *updateBackupInput) (*back
 			return nil, huma.Error400BadRequest(err.Error())
 		}
 		params.Excludes = &excludes
+	}
+	if in.Body.IExcludes != nil {
+		iexcludes, err := core.ValidateBackupPatternList("iexcludes", *in.Body.IExcludes)
+		if err != nil {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
+		params.IExcludes = &iexcludes
+	}
+	if in.Body.ExcludeFiles != nil {
+		excludeFiles, err := core.ValidateBackupPatternList("exclude_files", *in.Body.ExcludeFiles)
+		if err != nil {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
+		params.ExcludeFiles = &excludeFiles
+	}
+	if in.Body.ExcludeCaches != nil {
+		params.ExcludeCaches = in.Body.ExcludeCaches
+	}
+	if in.Body.ExcludeIfPresent != nil {
+		excludeIfPresent, err := core.ValidateBackupPatternList("exclude_if_present", *in.Body.ExcludeIfPresent)
+		if err != nil {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
+		params.ExcludeIfPresent = &excludeIfPresent
+	}
+	if in.Body.ExcludeLargerThan != nil {
+		excludeLargerThan, err := core.NormalizeExcludeLargerThan(*in.Body.ExcludeLargerThan)
+		if err != nil {
+			return nil, huma.Error400BadRequest(strings.TrimPrefix(err.Error(), "backup: "))
+		}
+		params.ExcludeLargerThan = &excludeLargerThan
+	}
+	if in.Body.OneFileSystem != nil {
+		params.OneFileSystem = in.Body.OneFileSystem
+	}
+	if in.Body.Host != nil {
+		host := strings.TrimSpace(*in.Body.Host)
+		if hasControlChars(host) {
+			return nil, huma.Error400BadRequest("host must not contain control characters")
+		}
+		params.Host = &host
+	}
+	if in.Body.Compression != nil {
+		compression, err := core.NormalizeCompression(*in.Body.Compression)
+		if err != nil {
+			return nil, huma.Error400BadRequest(strings.TrimPrefix(err.Error(), "backup: "))
+		}
+		params.Compression = &compression
+	}
+	if in.Body.LimitUpload != nil {
+		if err := core.ValidateBackupOptions(core.BackupOptions{LimitUpload: *in.Body.LimitUpload}); err != nil {
+			return nil, huma.Error400BadRequest(strings.TrimPrefix(err.Error(), "backup: "))
+		}
+		params.LimitUpload = in.Body.LimitUpload
+	}
+	if in.Body.LimitDownload != nil {
+		if err := core.ValidateBackupOptions(core.BackupOptions{LimitDownload: *in.Body.LimitDownload}); err != nil {
+			return nil, huma.Error400BadRequest(strings.TrimPrefix(err.Error(), "backup: "))
+		}
+		params.LimitDownload = in.Body.LimitDownload
+	}
+	if in.Body.ReadConcurrency != nil {
+		if err := core.ValidateBackupOptions(core.BackupOptions{ReadConcurrency: *in.Body.ReadConcurrency}); err != nil {
+			return nil, huma.Error400BadRequest(strings.TrimPrefix(err.Error(), "backup: "))
+		}
+		params.ReadConcurrency = in.Body.ReadConcurrency
 	}
 	if in.Body.SourceID != nil && effectiveSource != nil {
 		sources, err := validateBackupSourcesForAgent(effectiveSource.Paths, effectiveAgentID)

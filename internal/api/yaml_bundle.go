@@ -356,11 +356,9 @@ func (s *Server) validateBundleForPlanApply(ctx context.Context, bundle *declara
 			explicitAgentID = agent.ID
 		}
 		var (
-			sourceAgentID  string
-			backupPaths    []string
-			backupExcludes []string
+			sourceAgentID string
+			backupPaths   []string
 		)
-		backupExcludes = spec.Excludes
 		if name := strings.TrimSpace(spec.SourceName); name != "" {
 			if paths, ok := sourcePathsByName[name]; ok {
 				backupPaths = paths
@@ -406,7 +404,6 @@ func (s *Server) validateBundleForPlanApply(ctx context.Context, bundle *declara
 			}
 			continue
 		}
-		_ = backupExcludes
 		if strings.TrimSpace(spec.SourceName) == "" && len(spec.Paths) > 0 {
 			paths, err := validateBackupSourcesMode(spec.Paths, false)
 			if err != nil {

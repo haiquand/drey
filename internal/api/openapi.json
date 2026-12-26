@@ -913,8 +913,35 @@
           "agent_id": {
             "type": "string"
           },
+          "compression": {
+            "type": "string"
+          },
           "created_at": {
             "format": "date-time",
+            "type": "string"
+          },
+          "exclude_caches": {
+            "type": "boolean"
+          },
+          "exclude_files": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "exclude_if_present": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "exclude_larger_than": {
             "type": "string"
           },
           "excludes": {
@@ -926,8 +953,20 @@
               "null"
             ]
           },
+          "host": {
+            "type": "string"
+          },
           "id": {
             "type": "string"
+          },
+          "iexcludes": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "last_run_at": {
             "format": "date-time",
@@ -946,14 +985,29 @@
             "format": "int64",
             "type": "integer"
           },
+          "limit_download": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "limit_upload": {
+            "format": "int64",
+            "type": "integer"
+          },
           "managed_by": {
             "type": "string"
           },
           "name": {
             "type": "string"
           },
+          "one_file_system": {
+            "type": "boolean"
+          },
           "parent_job_run": {
             "$ref": "#/components/schemas/ParentJobRunResponse"
+          },
+          "read_concurrency": {
+            "format": "int64",
+            "type": "integer"
           },
           "repo_id": {
             "type": "string"
@@ -1000,7 +1054,18 @@
           "managed_by",
           "sources",
           "excludes",
+          "iexcludes",
+          "exclude_files",
+          "exclude_caches",
+          "exclude_if_present",
+          "exclude_larger_than",
+          "one_file_system",
+          "host",
+          "compression",
           "skip_if_unchanged",
+          "limit_upload",
+          "limit_download",
+          "read_concurrency",
           "tags",
           "retention",
           "last_run_status",
@@ -1281,6 +1346,33 @@
           "agent_id": {
             "type": "string"
           },
+          "compression": {
+            "type": "string"
+          },
+          "exclude_caches": {
+            "type": "boolean"
+          },
+          "exclude_files": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "exclude_if_present": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "exclude_larger_than": {
+            "type": "string"
+          },
           "excludes": {
             "items": {
               "type": "string"
@@ -1290,11 +1382,38 @@
               "null"
             ]
           },
+          "host": {
+            "type": "string"
+          },
+          "iexcludes": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "limit_download": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "limit_upload": {
+            "format": "int64",
+            "type": "integer"
+          },
           "managed_by": {
             "type": "string"
           },
           "name": {
             "type": "string"
+          },
+          "one_file_system": {
+            "type": "boolean"
+          },
+          "read_concurrency": {
+            "format": "int64",
+            "type": "integer"
           },
           "repo_id": {
             "type": "string"
@@ -4412,17 +4531,62 @@
           "agent_id": {
             "type": "string"
           },
+          "compression": {
+            "type": "string"
+          },
+          "exclude_caches": {
+            "type": "boolean"
+          },
+          "exclude_files": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "exclude_if_present": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "exclude_larger_than": {
+            "type": "string"
+          },
           "excludes": {
             "items": {
               "type": "string"
             },
             "type": "array"
           },
+          "host": {
+            "type": "string"
+          },
+          "iexcludes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "limit_download": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "limit_upload": {
+            "format": "int64",
+            "type": "integer"
+          },
           "managed_by": {
             "type": "string"
           },
           "name": {
             "type": "string"
+          },
+          "one_file_system": {
+            "type": "boolean"
+          },
+          "read_concurrency": {
+            "format": "int64",
+            "type": "integer"
           },
           "repo_id": {
             "type": "string"

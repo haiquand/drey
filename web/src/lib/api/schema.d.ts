@@ -1692,10 +1692,17 @@ export interface components {
              */
             readonly $schema?: string;
             agent_id?: string;
+            compression: string;
             /** Format: date-time */
             created_at: string;
+            exclude_caches: boolean;
+            exclude_files: string[] | null;
+            exclude_if_present: string[] | null;
+            exclude_larger_than: string;
             excludes: string[] | null;
+            host: string;
             id: string;
+            iexcludes: string[] | null;
             /** Format: date-time */
             last_run_at?: string;
             last_run_id?: string;
@@ -1703,9 +1710,16 @@ export interface components {
             last_snapshot_id: string;
             /** Format: int64 */
             last_snapshot_size: number;
+            /** Format: int64 */
+            limit_download: number;
+            /** Format: int64 */
+            limit_upload: number;
             managed_by: string;
             name: string;
+            one_file_system: boolean;
             parent_job_run?: components["schemas"]["ParentJobRunResponse"];
+            /** Format: int64 */
+            read_concurrency: number;
             repo_id?: string;
             retention: {
                 [key: string]: unknown;
@@ -1825,9 +1839,23 @@ export interface components {
              */
             readonly $schema?: string;
             agent_id?: string;
+            compression?: string;
+            exclude_caches?: boolean;
+            exclude_files?: string[] | null;
+            exclude_if_present?: string[] | null;
+            exclude_larger_than?: string;
             excludes?: string[] | null;
+            host?: string;
+            iexcludes?: string[] | null;
+            /** Format: int64 */
+            limit_download?: number;
+            /** Format: int64 */
+            limit_upload?: number;
             managed_by?: string;
             name: string;
+            one_file_system?: boolean;
+            /** Format: int64 */
+            read_concurrency?: number;
             repo_id?: string;
             retention?: {
                 [key: string]: unknown;
@@ -2927,9 +2955,23 @@ export interface components {
              */
             readonly $schema?: string;
             agent_id?: string;
+            compression?: string;
+            exclude_caches?: boolean;
+            exclude_files?: string[];
+            exclude_if_present?: string[];
+            exclude_larger_than?: string;
             excludes?: string[];
+            host?: string;
+            iexcludes?: string[];
+            /** Format: int64 */
+            limit_download?: number;
+            /** Format: int64 */
+            limit_upload?: number;
             managed_by?: string;
             name?: string;
+            one_file_system?: boolean;
+            /** Format: int64 */
+            read_concurrency?: number;
             repo_id?: string;
             retention?: {
                 [key: string]: unknown;
