@@ -6,13 +6,6 @@ import {
 	createLatestRequestGuard,
 	type LatestRequestGuard
 } from '$lib/async/latest-request';
-import {
-	buildScheduleRequest,
-	emptyScheduleForm,
-	scheduleToForm,
-	type ScheduleFormValues,
-	type ScheduleRequest
-} from '$lib/schedule';
 
 export type Job = components['schemas']['JobResponse'];
 export type JobRun = components['schemas']['JobRunResponse'];
@@ -22,35 +15,9 @@ export type JobYAMLResponse = components['schemas']['JobYAMLResponse'];
 export type JobRunWarning = components['schemas']['JobRunWarning'];
 export type JobRunLog = components['schemas']['RunLogResponse'];
 export type JobRunListResponse = components['schemas']['JobRunListResponse'];
-export type JobYamlResponse = components['schemas']['JobYAMLResponse'];
-
-export type JobMode = 'graph' | 'stages';
-export type StepAction = 'plan' | 'backup' | 'check' | 'forget' | 'approval';
-
-export const JOB_MODES: { value: JobMode; label: string; hint: string }[] = [
-	{ value: 'graph', label: 'graph', hint: 'Steps with explicit dependencies (depends).' },
-	{ value: 'stages', label: 'stages', hint: 'Ordered stages; every stage waits for the previous one.' }
-];
-
-export const STEP_ACTIONS: StepAction[] = ['plan', 'backup', 'check', 'forget', 'approval'];
 
 export const HOOK_TRIGGERS = ['on_start', 'on_success', 'on_failure'] as const;
 export type HookTrigger = (typeof HOOK_TRIGGERS)[number];
-
-export interface HookSelection {
-	on_start: string[];
-	on_success: string[];
-	on_failure: string[];
-}
-
-export interface JobFormValues {
-	name: string;
-	mode: JobMode;
-	/** Pretty-printed JSON definition (steps for graph, stages for stages). */
-	definition: string;
-	hooks: HookSelection;
-	schedule: ScheduleFormValues;
-}
 
 export interface JobRunQuery {
 	jobId?: string;
@@ -85,13 +52,6 @@ export interface JobsState {
 	notice: string | null;
 }
 
-export interface JobYamlState {
-	loading: boolean;
-	error: string | null;
-	yaml: string;
-	jobId: string | null;
-}
-
 export interface JobRunState {
 	loading: boolean;
 	error: string | null;
@@ -115,15 +75,6 @@ export function createJobsState(): JobsState {
 	};
 }
 
-export function createJobYamlState(): JobYamlState {
-	return {
-		loading: false,
-		error: null,
-		yaml: '',
-		jobId: null
-	};
-}
-
 export function createJobRunState(): JobRunState {
 	return {
 		loading: false,
@@ -142,45 +93,6 @@ export function describeError(error: unknown): string {
 	if (typeof error === 'string' && error.trim() !== '') return error;
 	if (error instanceof Error && error.message.trim() !== '') return error.message;
 	return 'The request failed. Check the connection and try again.';
-}
-
-export function jobTemplate(mode: JobMode): string {
-	const definition =
-		mode === 'stages'
-			? {
-					stages: [
-						{ name: 'backup', steps: [{ id: 'backup', action: 'backup' }] },
-						{ name: 'verify', steps: [{ id: 'check', action: 'check' }] }
-					]
-				}
-			: {
-					steps: [
-						{ id: 'backup', action: 'backup' },
-						{ id: 'check', action: 'check', depends: ['backup'] }
-					]
-				};
-	return JSON.stringify(definition, null, 2);
-}
-
-export function jobYamlTemplate(): string {
-	return `version: 1
-name: nightly-verify
-on:
-  cron: "0 3 * * *"
-  timezone: UTC
-  overlap: skip
-steps:
-  - id: approve
-    uses: approval
-    with:
-      timeout: 24h
-      message: Start nightly verification
-  - id: verify
-    uses: check
-    with:
-      repo_name: main-repo
-      read_data_subset: 10%
-`;
 }
 
 export const JOB_POLL_INTERVAL_MS = 2000;
@@ -262,230 +174,6 @@ export function createJobRunPoller(options: JobRunPollerOptions): JobRunPoller {
 		},
 		pollNow
 	};
-}
-
-export function emptyHookSelection(): HookSelection {
-	return { on_start: [], on_success: [], on_failure: [] };
-}
-
-export function emptyJobForm(mode: JobMode = 'graph'): JobFormValues {
-	return {
-		name: '',
-		mode,
-		definition: jobTemplate(mode),
-		hooks: emptyHookSelection(),
-		schedule: emptyScheduleForm()
-	};
-}
-
-/** Normalizes the stored hooks map into the form's per-trigger id lists. */
-export function hooksFromJob(hooks: Record<string, unknown> | null | undefined): HookSelection {
-	const selection = emptyHookSelection();
-	if (!hooks) return selection;
-	for (const trigger of HOOK_TRIGGERS) {
-		const value = hooks[trigger];
-		const ids: string[] = [];
-		if (Array.isArray(value)) {
-			for (const entry of value) {
-				if (typeof entry === 'string' && entry.trim() !== '') ids.push(entry.trim());
-			}
-		} else if (typeof value === 'string' && value.trim() !== '') {
-			ids.push(value.trim());
-		}
-		selection[trigger] = [...new Set(ids)];
-	}
-	return selection;
-}
-
-/** Produces the hooks map persisted on the job (always all triggers). */
-export function buildHooksMap(selection: HookSelection): Record<string, string[]> {
-	const hooks: Record<string, string[]> = {};
-	for (const trigger of HOOK_TRIGGERS) {
-		hooks[trigger] = [...new Set((selection[trigger] ?? []).map((id) => id.trim()).filter(Boolean))];
-	}
-	return hooks;
-}
-
-export function jobToForm(job: Job): JobFormValues {
-	const mode: JobMode = job.mode === 'stages' ? 'stages' : 'graph';
-	return {
-		name: job.name,
-		mode,
-		definition: JSON.stringify(job.definition ?? jobTemplate(mode), null, 2),
-		hooks: hooksFromJob(job.hooks),
-		schedule: scheduleToForm(job.schedule)
-	};
-}
-
-export type DefinitionParse =
-	| { ok: true; definition: Record<string, unknown> }
-	| { ok: false; error: string };
-
-const STEP_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
-const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
-
-function validateStep(raw: unknown, index: number, seen: Set<string>): string | null {
-	if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-		return `Step ${index + 1} must be a JSON object.`;
-	}
-	const step = raw as Record<string, unknown>;
-	const id = typeof step.id === 'string' ? step.id.trim() : '';
-	if (!id) return `Step ${index + 1} is missing a non-empty "id".`;
-	if (CONTROL_CHARS.test(id)) return `Step "${id}" contains control characters.`;
-	if (!STEP_ID_PATTERN.test(id)) {
-		return `Step id "${id}" must start with a letter or number and contain only letters, numbers, ".", "_" or "-".`;
-	}
-	if (seen.has(id)) return `Duplicate step id "${id}".`;
-	seen.add(id);
-	const action = typeof step.action === 'string' ? step.action.trim() : '';
-	if (!STEP_ACTIONS.includes(action as StepAction)) {
-		return `Step "${id}" has invalid action "${action}"; expected ${STEP_ACTIONS.join(', ')}.`;
-	}
-	if (step.depends !== undefined) {
-		const depends = step.depends;
-		const entries = Array.isArray(depends) ? depends : [depends];
-		for (const entry of entries) {
-			if (typeof entry !== 'string' || !STEP_ID_PATTERN.test(entry.trim())) {
-				return `Step "${id}" has an invalid dependency; use a step id string or array of ids.`;
-			}
-		}
-	}
-	return null;
-}
-
-function normalizeStageSteps(raw: unknown): unknown[] | null {
-	if (Array.isArray(raw)) return raw;
-	if (raw && typeof raw === 'object' && Array.isArray((raw as Record<string, unknown>).steps)) {
-		return (raw as Record<string, unknown>).steps as unknown[];
-	}
-	return null;
-}
-
-/**
- * Parses and validates a job definition document. The API compiles the
- * definition again, but the form must catch malformed JSON and obvious shape
- * mistakes before submitting.
- */
-export function parseJobDefinition(raw: string, mode: JobMode): DefinitionParse {
-	let parsed: unknown;
-	try {
-		parsed = JSON.parse(raw);
-	} catch (error) {
-		return {
-			ok: false,
-			error: `Definition is not valid JSON: ${error instanceof Error ? error.message : 'parse error'}`
-		};
-	}
-	if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-		return { ok: false, error: 'Definition must be a JSON object.' };
-	}
-	const definition = parsed as Record<string, unknown>;
-	const seen = new Set<string>();
-
-	if (mode === 'stages') {
-		const stages = definition.stages;
-		if (!Array.isArray(stages) || stages.length === 0) {
-			return { ok: false, error: 'Stages mode needs a non-empty "stages" array.' };
-		}
-		for (const [stageIndex, stage] of stages.entries()) {
-			const steps = normalizeStageSteps(stage);
-			if (!steps || steps.length === 0) {
-				return { ok: false, error: `Stage ${stageIndex + 1} needs a non-empty "steps" array.` };
-			}
-			for (const [stepIndex, step] of steps.entries()) {
-				const problem = validateStep(step, stepIndex, seen);
-				if (problem) return { ok: false, error: `Stage ${stageIndex + 1}: ${problem}` };
-			}
-		}
-		return { ok: true, definition };
-	}
-
-	const steps = definition.steps;
-	if (!Array.isArray(steps) || steps.length === 0) {
-		return { ok: false, error: 'Graph mode needs a non-empty "steps" array.' };
-	}
-	for (const [index, step] of steps.entries()) {
-		const problem = validateStep(step, index, seen);
-		if (problem) return { ok: false, error: problem };
-	}
-	for (const step of steps as Record<string, unknown>[]) {
-		const depends = step.depends;
-		if (depends === undefined || depends === null) continue;
-		const entries = Array.isArray(depends) ? depends : [depends];
-		for (const entry of entries) {
-			if (!seen.has(String(entry))) {
-				return { ok: false, error: `Step "${String(step.id)}" depends on unknown step "${String(entry)}".` };
-			}
-		}
-	}
-	return { ok: true, definition };
-}
-
-export interface CreateJobPayload {
-	name: string;
-	mode: JobMode;
-	definition: Record<string, unknown>;
-	hooks: Record<string, unknown>;
-	schedule?: ScheduleRequest;
-}
-
-export type JobPayloadResult =
-	| { ok: true; payload: CreateJobPayload }
-	| { ok: false; error: string };
-
-export function buildJobPayload(values: JobFormValues): JobPayloadResult {
-	const name = values.name.trim();
-	if (!name) return { ok: false, error: 'Job name is required.' };
-	if (CONTROL_CHARS.test(name)) return { ok: false, error: 'Job name contains control characters.' };
-	if (values.mode !== 'graph' && values.mode !== 'stages') {
-		return { ok: false, error: 'Choose the graph or stages mode.' };
-	}
-	const parsed = parseJobDefinition(values.definition, values.mode);
-	if (!parsed.ok) return parsed;
-	const schedule = buildScheduleRequest(values.schedule);
-	if (!schedule.ok) return { ok: false, error: schedule.error };
-	return {
-		ok: true,
-		payload: {
-			name,
-			mode: values.mode,
-			definition: parsed.definition,
-			hooks: buildHooksMap(values.hooks),
-			schedule: schedule.payload
-		}
-	};
-}
-
-/** Update requests accept the same fields as create, all optional on the wire. */
-export function toUpdateJobRequest(payload: CreateJobPayload): Partial<CreateJobPayload> {
-	return {
-		name: payload.name,
-		mode: payload.mode,
-		definition: payload.definition,
-		hooks: payload.hooks,
-		schedule: payload.schedule
-	};
-}
-
-export function jobSteps(job: Job): number {
-	const definition = job.definition ?? {};
-	if (job.mode === 'stages' && Array.isArray(definition.stages)) {
-		return definition.stages.reduce<number>((total, stage) => {
-			return total + (normalizeStageSteps(stage)?.length ?? 0);
-		}, 0);
-	}
-	return Array.isArray(definition.steps) ? definition.steps.length : 0;
-}
-
-export function jobHookCount(job: Job): number {
-	const selection = hooksFromJob(job.hooks);
-	return HOOK_TRIGGERS.reduce((total, trigger) => total + selection[trigger].length, 0);
-}
-
-export function jobSummary(job: Job): string {
-	const steps = jobSteps(job);
-	const hooks = jobHookCount(job);
-	return `${steps} step${steps === 1 ? '' : 's'} · ${hooks} hook${hooks === 1 ? '' : 's'}`;
 }
 
 export type StatusTone = 'default' | 'success' | 'warning' | 'muted' | 'danger';
@@ -644,47 +332,6 @@ export async function fetchJobYaml(api: JobApi, id: string): Promise<string> {
 	return yamlLoader(api)(id);
 }
 
-const jobYamlGuards = new WeakMap<JobYamlState, LatestRequestGuard>();
-
-function jobYamlGuard(state: JobYamlState): LatestRequestGuard {
-	let guard = jobYamlGuards.get(state);
-	if (!guard) {
-		guard = createLatestRequestGuard();
-		jobYamlGuards.set(state, guard);
-	}
-	return guard;
-}
-
-export async function loadJobYaml(
-	state: JobYamlState,
-	api: JobApi,
-	id: string
-): Promise<string | null> {
-	const guard = jobYamlGuard(state);
-	const { token } = guard.next();
-	const isCurrent = () => state.jobId === id && guard.isLatest(token);
-	if (state.jobId !== id) {
-		state.yaml = '';
-		state.jobId = id;
-	}
-	state.loading = true;
-	state.error = null;
-	try {
-		const yaml = await yamlLoader(api)(id);
-		if (!isCurrent()) return null;
-		state.yaml = yaml;
-		return yaml;
-	} catch (error) {
-		if (isCurrent()) {
-			state.yaml = '';
-			state.error = describeError(error);
-		}
-		return null;
-	} finally {
-		if (isCurrent()) state.loading = false;
-	}
-}
-
 const jobRunGuards = new WeakMap<JobRunState, LatestRequestGuard>();
 
 function jobRunGuard(state: JobRunState): LatestRequestGuard {
@@ -834,10 +481,6 @@ export async function rejectJobStep(
 		state.decidingStepId = null;
 	}
 }
-
-// Acronym-friendly aliases kept for callers that spell YAML in upper case.
-export const loadJobYAML = loadJobYaml;
-export const fetchJobYAML = fetchJobYaml;
 
 // ---------------------------------------------------------------------------
 // Jobs Wave 3 helpers: read-only list/detail presentation, DAG layout, hooks,
