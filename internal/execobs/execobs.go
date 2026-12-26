@@ -1,7 +1,8 @@
 // Package execobs records sanitized DEBUG-level traces for external commands
-// (restic, git, sops). It never logs process environments, stdout/stderr or
-// unredacted credentials. Callers must still use explicit argument slices with
-// exec.CommandContext; this package only observes start/completion timing.
+// (currently only restic; Git HTTPS/PAT and SOPS+age run in-process). It never
+// logs process environments, stdout/stderr or unredacted credentials. Callers
+// must still use explicit argument slices with exec.CommandContext; this
+// package only observes start/completion timing.
 package execobs
 
 import (
