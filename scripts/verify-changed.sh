@@ -67,6 +67,11 @@ classify_files() {
         need_smoke=1
         need_go=1
         ;;
+      test/dockersmoke/*)
+        need_go=1
+        need_docker=1
+        need_docker_smoke=1
+        ;;
       web/e2e/*|web/playwright.config.ts)
         need_web=1
         need_e2e=1

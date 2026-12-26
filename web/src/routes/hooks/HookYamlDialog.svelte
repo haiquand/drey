@@ -79,9 +79,41 @@
 	let saving = $state(false);
 	let allowInitNonemptyDir = $state<boolean | null>(null);
 
+	const BLOCKING_CONFIRMATION_FALLBACK =
+		'Non-empty directory requires explicit repository name confirmation.';
 	const busy = $derived(loading || formatting || planning || saving);
+	const warningRequiresConfirmation = $derived(Boolean(warning?.requiresConfirmation));
+	const blockingWarningMessages = $derived.by(() => {
+		if (!warning || !warning.requiresConfirmation) return [] as string[];
+		const items = warning.items ?? [];
+		if (items.length === 0) return warning.message ? [warning.message] : [];
+		return [
+			...new Set(
+				items
+					.filter((item) => Boolean(item.requires_confirmation))
+					.map((item) => item.message.trim())
+					.filter(Boolean)
+			)
+		];
+	});
+	const nonBlockingWarningMessages = $derived.by(() => {
+		if (!warning) return [] as string[];
+		const items = warning.items ?? [];
+		if (items.length > 0) {
+			return [
+				...new Set(
+					items
+						.filter((item) => !item.requires_confirmation)
+						.map((item) => item.message.trim())
+						.filter(Boolean)
+				)
+			];
+		}
+		return !warning.requiresConfirmation && warning.message ? [warning.message] : [];
+	});
 	const confirmationReady = $derived(
 		!warning ||
+			!warning.requiresConfirmation ||
 			warning.repoNames.length === 0 ||
 			confirmationsSatisfied(warning.repoNames, confirmations)
 	);
@@ -595,11 +627,38 @@
 						</div>
 					{/if}
 
-					{#if warning}
+					{#if nonBlockingWarningMessages.length > 0}
+						<Alert.Root
+							class={semanticAlertClass.warning}
+							data-testid="yaml-non-blocking-warnings"
+						>
+							<Alert.Title>Plan warnings</Alert.Title>
+							<Alert.Description>
+								<ul class="list-disc space-y-1 pl-4">
+									{#each nonBlockingWarningMessages as message (message)}
+										<li>{message}</li>
+									{/each}
+								</ul>
+								<p class="mt-2 text-xs">
+									These warnings are informational and do not block apply.
+								</p>
+							</Alert.Description>
+						</Alert.Root>
+					{/if}
+
+					{#if warning && warningRequiresConfirmation}
 						<Alert.Root class={semanticAlertClass.warning}>
 							<Alert.Title>Non-empty directory confirmation required</Alert.Title>
 							<Alert.Description>
-								<p>{warning.message}</p>
+								{#if blockingWarningMessages.length > 1}
+									<ul class="list-disc space-y-1 pl-4">
+										{#each blockingWarningMessages as message (message)}
+											<li>{message}</li>
+										{/each}
+									</ul>
+								{:else}
+									<p>{blockingWarningMessages[0] ?? BLOCKING_CONFIRMATION_FALLBACK}</p>
+								{/if}
 								<p class="mt-2 text-xs">
 									Server <span class="font-mono">allow_init_nonempty_dir</span> is
 									<span class="font-semibold"

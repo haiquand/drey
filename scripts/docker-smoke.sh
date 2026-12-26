@@ -1,10 +1,14 @@
 #!/usr/bin/env bash
 # Black-box Docker smoke test for drey-server and drey-agent images.
 #
-# Builds both images for the local architecture (override with PLATFORM), starts
-# a real server container with an isolated data volume and random published
-# port, verifies the image HEALTHCHECK and pinned tools, then checks the minimal
-# agent image. All containers, volumes and temporary files are cleaned up.
+# Builds both images for the local architecture (override with PLATFORM), reports
+# image sizes (warning if drey-server exceeds SERVER_SIZE_LIMIT_MIB, default
+# 120 MiB), starts a real server container
+# with an isolated data volume and random published port, verifies HEALTHCHECK,
+# pinned restic version, and absence of sops/age/age-keygen/git, runs an offline
+# in-container HTTPS + PAT GitOps sync smoke test against SOPS+age encrypted
+# YAML (including wrong-key sanitized failure), then checks the minimal agent
+# image. All containers, volumes and temporary files are cleaned up.
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -20,6 +24,8 @@ need() {
 }
 
 need docker
+need go
+need git
 need sed
 need awk
 need grep
@@ -41,6 +47,8 @@ VERSION="${VERSION:-0.0.0-smoke}"
 COMMIT="${COMMIT:-$(git rev-parse --short HEAD 2>/dev/null || echo smoke)}"
 SERVER_IMAGE="${SERVER_IMAGE:-drey-server:smoke}"
 AGENT_IMAGE="${AGENT_IMAGE:-drey-agent:smoke}"
+SERVER_SIZE_LIMIT_MIB="${SERVER_SIZE_LIMIT_MIB:-120}"
+AGENT_SIZE_SOFT_LIMIT_MIB="${AGENT_SIZE_SOFT_LIMIT_MIB:-80}"
 
 read_dockerfile_arg() {
   local file="$1" name="$2"
@@ -48,13 +56,9 @@ read_dockerfile_arg() {
 }
 
 RESTIC_VERSION="$(read_dockerfile_arg Dockerfile.server RESTIC_VERSION)"
-SOPS_VERSION="$(read_dockerfile_arg Dockerfile.server SOPS_VERSION)"
-AGE_VERSION="$(read_dockerfile_arg Dockerfile.server AGE_VERSION)"
 AGENT_RESTIC_VERSION="$(read_dockerfile_arg Dockerfile.agent RESTIC_VERSION)"
 
 [ -n "$RESTIC_VERSION" ] || fail "could not read RESTIC_VERSION from Dockerfile.server"
-[ -n "$SOPS_VERSION" ] || fail "could not read SOPS_VERSION from Dockerfile.server"
-[ -n "$AGE_VERSION" ] || fail "could not read AGE_VERSION from Dockerfile.server"
 [ -n "$AGENT_RESTIC_VERSION" ] || fail "could not read RESTIC_VERSION from Dockerfile.agent"
 [ "$RESTIC_VERSION" = "$AGENT_RESTIC_VERSION" ] || \
   fail "restic version mismatch: Dockerfile.server=$RESTIC_VERSION Dockerfile.agent=$AGENT_RESTIC_VERSION"
@@ -63,12 +67,18 @@ suffix="$$"
 server_container="drey-smoke-server-${suffix}"
 data_volume="drey-smoke-data-${suffix}"
 tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/drey-docker-smoke.XXXXXX")"
+dockersmoke_bin="${tmp_dir}/dockersmoke"
+smoke_started=0
 
 cleanup() {
   status=$?
   if [ "$status" -ne 0 ] && docker container inspect "$server_container" >/dev/null 2>&1; then
-    echo "=== drey-server container logs (failure diagnostics) ===" >&2
-    docker logs "$server_container" >&2 || true
+    if [ "$smoke_started" -eq 0 ]; then
+      echo "=== drey-server container logs (failure diagnostics) ===" >&2
+      docker logs "$server_container" >&2 || true
+    else
+      echo "docker-smoke: skipping container log dump for post-bundle failure to avoid echoing potential secret leaks" >&2
+    fi
   fi
   docker rm -f "$server_container" >/dev/null 2>&1 || true
   docker volume rm "$data_volume" >/dev/null 2>&1 || true
@@ -140,9 +150,9 @@ server_size_bytes="$(image_size_bytes "$SERVER_IMAGE")"
 agent_size_bytes="$(image_size_bytes "$AGENT_IMAGE")"
 server_size="$(format_mib "$server_size_bytes")"
 agent_size="$(format_mib "$agent_size_bytes")"
-echo "==> Image sizes: ${SERVER_IMAGE}=${server_size}, ${AGENT_IMAGE}=${agent_size}"
-warn_if_oversized "$SERVER_IMAGE" "$server_size_bytes" 220
-warn_if_oversized "$AGENT_IMAGE" "$agent_size_bytes" 80
+echo "==> Image sizes: ${SERVER_IMAGE}=${server_size} (soft limit <= ${SERVER_SIZE_LIMIT_MIB} MiB), ${AGENT_IMAGE}=${agent_size} (soft limit <= ${AGENT_SIZE_SOFT_LIMIT_MIB} MiB)"
+warn_if_oversized "$SERVER_IMAGE" "$server_size_bytes" "$SERVER_SIZE_LIMIT_MIB"
+warn_if_oversized "$AGENT_IMAGE" "$agent_size_bytes" "$AGENT_SIZE_SOFT_LIMIT_MIB"
 
 assert_image_env "$SERVER_IMAGE" "DREY_LISTEN_ADDR=:8000"
 assert_image_env "$SERVER_IMAGE" "DREY_DATA_DIR=/data"
@@ -156,13 +166,20 @@ fi
 printf '%s\n' "$bad_key_out" | grep -Fq "invalid master key" || \
   fail "unexpected error for invalid DREY_MASTER_KEY placeholder: $bad_key_out"
 
+echo "==> Building dockersmoke helper and generating ephemeral CA"
+go build -o "$dockersmoke_bin" ./test/dockersmoke
+"$dockersmoke_bin" -init-ca "${tmp_dir}/ca"
+
 docker volume create "$data_volume" >/dev/null
 docker run -d \
   --name "$server_container" \
   --platform "$PLATFORM" \
+  --add-host host.docker.internal:host-gateway \
   -p 127.0.0.1::8000 \
   -v "${data_volume}:/data" \
   -v "${tmp_dir}/master_key:/run/secrets/drey_master_key:ro" \
+  -v "${tmp_dir}/ca/ca.crt:/etc/ssl/certs/drey-smoke-ca.crt:ro" \
+  -e SSL_CERT_FILE=/etc/ssl/certs/drey-smoke-ca.crt \
   -e DREY_LISTEN_ADDR=:8000 \
   -e DREY_DATA_DIR=/data \
   -e DREY_LOG_LEVEL=info \
@@ -207,33 +224,32 @@ done
 [ "$health_status" = "healthy" ] || fail "container healthcheck did not become healthy (last status: ${health_status:-none})"
 echo "==> Container HEALTHCHECK status: healthy"
 
-echo "==> Verifying drey-server runtime tools"
+echo "==> Verifying drey-server runtime tools (positive + negative assertions)"
 server_version_out="$(docker exec "$server_container" drey-server --version)"
 [ "$server_version_out" = "drey-server ${VERSION}" ] || \
   fail "drey-server --version = '${server_version_out}', want 'drey-server ${VERSION}'"
 restic_out="$(docker exec "$server_container" restic version)"
-sops_out="$(docker exec "$server_container" sops --version 2>/dev/null)"
-age_out="$(docker exec "$server_container" age --version)"
-git_out="$(docker exec "$server_container" git --version)"
-docker exec "$server_container" sh -c \
-  'if command -v age-keygen >/dev/null 2>&1; then
-     echo "unexpected binary in server image: age-keygen" >&2
-     exit 1
-   fi' || fail "server image unexpectedly contains age-keygen"
-
 printf '%s\n' "$restic_out" | grep -Fq "restic ${RESTIC_VERSION}" || \
   fail "restic version mismatch: want ${RESTIC_VERSION}, got: $restic_out"
-printf '%s\n' "$sops_out" | grep -Fq "${SOPS_VERSION}" || \
-  fail "sops version mismatch: want ${SOPS_VERSION}, got: $sops_out"
-printf '%s\n' "$age_out" | grep -Fq "${AGE_VERSION}" || \
-  fail "age version mismatch: want ${AGE_VERSION}, got: $age_out"
-case "$git_out" in
-  "git version "*) ;;
-  *) fail "git is not runnable: $git_out" ;;
-esac
-printf '  %s\n' "$server_version_out" "$restic_out" "$sops_out" "$age_out" "$git_out"
+docker exec "$server_container" sh -c \
+  'for bin in sops age age-keygen git; do
+     if command -v "$bin" >/dev/null 2>&1; then
+       echo "unexpected binary in server image: $bin" >&2
+       exit 1
+     fi
+   done' || fail "server image contains forbidden tools (sops/age/age-keygen/git)"
+printf '  %s\n' "$server_version_out" "$restic_out"
+echo "  negative check OK: sops, age, age-keygen, git absent"
 
-echo "==> Verifying drey-agent image"
+echo "==> Running in-container HTTPS + PAT encrypted SOPS+age bundle smoke"
+smoke_started=1
+"$dockersmoke_bin" -run \
+  -base-url "http://${published}" \
+  -container "$server_container" \
+  -ca-dir "${tmp_dir}/ca" \
+  -testdata "test/smoke/testdata"
+
+echo "==> Verifying drey-agent image (positive + negative assertions)"
 agent_version_out="$(docker run --rm --platform "$PLATFORM" "$AGENT_IMAGE" --version)"
 [ "$agent_version_out" = "drey-agent ${VERSION}" ] || \
   fail "drey-agent --version = '${agent_version_out}', want 'drey-agent ${VERSION}'"
@@ -241,12 +257,13 @@ agent_restic_out="$(docker run --rm --platform "$PLATFORM" --entrypoint restic "
 printf '%s\n' "$agent_restic_out" | grep -Fq "restic ${RESTIC_VERSION}" || \
   fail "agent restic version mismatch: want ${RESTIC_VERSION}, got: $agent_restic_out"
 docker run --rm --platform "$PLATFORM" --entrypoint sh "$AGENT_IMAGE" -c \
-  'for bin in git sops age; do
+  'for bin in git sops age age-keygen; do
      if command -v "$bin" >/dev/null 2>&1; then
        echo "unexpected binary in agent image: $bin" >&2
        exit 1
      fi
-   done' || fail "agent image contains forbidden tools (git/sops/age)"
+   done' || fail "agent image contains forbidden tools (git/sops/age/age-keygen)"
 printf '  %s\n' "$agent_version_out" "$agent_restic_out"
+echo "  negative check OK: git, sops, age, age-keygen absent"
 
-echo "docker-smoke: PASS (platform=${PLATFORM}, server=${server_size}, agent=${agent_size}, build=${server_build_s}s+${agent_build_s}s, restic=${RESTIC_VERSION}, sops=${SOPS_VERSION}, age=${AGE_VERSION})"
+echo "docker-smoke: PASS (platform=${PLATFORM}, server=${server_size}, server_soft_limit=${SERVER_SIZE_LIMIT_MIB} MiB, agent=${agent_size}, build=${server_build_s}s+${agent_build_s}s, restic=${RESTIC_VERSION})"

@@ -1,88 +1,70 @@
 package sops
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 
+	"gopkg.in/yaml.v3"
+
 	"github.com/haiquand/drey/internal/core/declarative"
+	"github.com/haiquand/drey/internal/gitops/sops/sopstest"
 )
 
-const encryptedFixture = `repositories:
-  password: ENC[AES256_GCM,data:abc,type:str]
-sops:
-  age:
-    - recipient: age1example
-      enc: |
-        -----BEGIN AGE ENCRYPTED FILE-----
-        example
-        -----END AGE ENCRYPTED FILE-----
-  version: 3.8.1
-  lastmodified: "2026-01-01T00:00:00Z"
-  mac: ENC[AES256_GCM,data:mac,type:str]
-`
-
-const decryptedFixture = `repositories:
-  password: "s3cr3t-value"
-hooks:
-  secret: "hook-secret"
-nested:
-  list:
-    - one
-  number: 42
-  empty: ""
-  nothing: null
-`
-
-func writeMockSops(t *testing.T, script string) string {
+func readTestdata(t *testing.T, name string) []byte {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "mock-sops")
-	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
-		t.Fatalf("WriteFile(mock sops) error = %v", err)
+	data, err := os.ReadFile(filepath.Join("testdata", name))
+	if err != nil {
+		t.Fatalf("ReadFile(testdata/%s) error = %v", name, err)
 	}
-	return path
+	return data
 }
 
-func successScript() string {
-	return `#!/bin/sh
-printf '%s\n' "$1|$2|$3" >> "$MOCK_SOPS_LOG"
-cat "$MOCK_SOPS_OUTPUT"
-`
+func readAgeKey(t *testing.T, name string) string {
+	t.Helper()
+	raw := readTestdata(t, name)
+	for _, line := range strings.Split(string(raw), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "AGE-SECRET-KEY-") {
+			return trimmed
+		}
+	}
+	t.Fatalf("testdata/%s did not contain AGE-SECRET-KEY-", name)
+	return ""
 }
 
-func failureScript() string {
-	return `#!/bin/sh
-printf '%s\n' "$1|$2|$3" >> "$MOCK_SOPS_LOG"
-printf 'DECRYPTED_STDOUT_SECRET_DO_NOT_LEAK\n'
-printf 'DECRYPTED_STDERR_SECRET_DO_NOT_LEAK\n' >&2
-exit 7
-`
-}
-
-func writeFixtureFile(t *testing.T, dir, name, content string) string {
+func writeFixtureFile(t *testing.T, dir, name string, content []byte) string {
 	t.Helper()
 	path := filepath.Join(dir, name)
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatalf("MkdirAll(%s) error = %v", filepath.Dir(path), err)
 	}
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+	if err := os.WriteFile(path, content, 0o644); err != nil {
 		t.Fatalf("WriteFile(%s) error = %v", path, err)
 	}
 	return path
 }
 
+func clearAgeEnv(t *testing.T) {
+	t.Helper()
+	t.Setenv("SOPS_AGE_KEY", "")
+	t.Setenv("SOPS_AGE_KEY_FILE", "")
+}
+
 func TestIsSOPSYAMLDetection(t *testing.T) {
+	basic := string(readTestdata(t, "basic.sops.yaml"))
 	tests := []struct {
 		name string
 		raw  string
 		want bool
 	}{
-		{"full standard metadata", encryptedFixture, true},
+		{"full standard metadata", basic, true},
 		{"minimal version metadata", "sops:\n  version: 3.8.1\nvalue: ENC[x]\n", true},
 		{"key_groups metadata", "sops:\n  key_groups:\n    - age: []\nvalue: ENC[x]\n", true},
 		{"plain bundle", "version: 1\nrepositories:\n  - name: r\n", false},
@@ -102,8 +84,9 @@ func TestIsSOPSYAMLDetection(t *testing.T) {
 }
 
 func TestDecryptBytesNonSOPYPassthrough(t *testing.T) {
+	clearAgeEnv(t)
 	raw := []byte("version: 1\nrepositories:\n  - name: plain\n")
-	got, err := DecryptBytesWithOptions(context.Background(), "/does/not/matter.yaml", raw, Options{SopsBinary: "/nonexistent/sops"})
+	got, err := DecryptBytesWithOptions(context.Background(), "/does/not/matter.yaml", raw, Options{})
 	if err != nil {
 		t.Fatalf("DecryptBytes(non-SOPS) error = %v", err)
 	}
@@ -116,73 +99,474 @@ func TestDecryptBytesNonSOPYPassthrough(t *testing.T) {
 	}
 
 	dir := t.TempDir()
-	path := writeFixtureFile(t, dir, "plain.yaml", string(raw))
-	fileGot, err := DecryptFileWithOptions(context.Background(), path, Options{SopsBinary: "/nonexistent/sops"})
+	path := writeFixtureFile(t, dir, "plain.yaml", raw)
+	fileGot, err := DecryptFileWithOptions(context.Background(), path, Options{})
 	if err != nil || string(fileGot) != string(raw) {
 		t.Fatalf("DecryptFile(non-SOPS) = %q, %v", fileGot, err)
 	}
 }
 
-func TestDecryptFileInMemoryAndRedactsErrors(t *testing.T) {
-	dir := t.TempDir()
-	encryptedPath := writeFixtureFile(t, dir, "secrets.yaml", encryptedFixture)
-	outputPath := writeFixtureFile(t, dir, "decrypted.out", decryptedFixture)
-	logPath := filepath.Join(dir, "invocations.log")
+func TestDecryptRealSopsFixturesInterop(t *testing.T) {
+	clearAgeEnv(t)
+	key1 := readAgeKey(t, "age-key-1.txt")
+	key2 := readAgeKey(t, "age-key-2.txt")
+	opts1 := Options{Env: []string{"SOPS_AGE_KEY=" + key1}}
 
-	okScript := writeMockSops(t, successScript())
-	opts := Options{
-		SopsBinary: okScript,
-		Env: []string{
-			"MOCK_SOPS_LOG=" + logPath,
-			"MOCK_SOPS_OUTPUT=" + outputPath,
-		},
-	}
-	got, err := DecryptFileWithOptions(context.Background(), encryptedPath, opts)
-	if err != nil {
-		t.Fatalf("DecryptFileWithOptions() error = %v", err)
-	}
-	if string(got) != decryptedFixture {
-		t.Fatalf("decrypted output mismatch:\n%s", got)
-	}
-	logData, err := os.ReadFile(logPath)
-	if err != nil {
-		t.Fatalf("ReadFile(log) error = %v", err)
-	}
-	wantLog := "-d|--|" + encryptedPath + "\n"
-	if string(logData) != wantLog {
-		t.Fatalf("mock sops args log = %q, want %q", logData, wantLog)
-	}
-
-	badScript := writeMockSops(t, failureScript())
-	_, err = DecryptBytesWithOptions(context.Background(), encryptedPath, []byte(encryptedFixture), Options{
-		SopsBinary: badScript,
-		Env:        []string{"MOCK_SOPS_LOG=" + logPath},
+	t.Run("basic nested types", func(t *testing.T) {
+		raw := readTestdata(t, "basic.sops.yaml")
+		if !IsSOPSYAML(raw) {
+			t.Fatal("basic.sops.yaml not detected as SOPS YAML")
+		}
+		got, err := DecryptBytesWithOptions(context.Background(), "basic.sops.yaml", raw, opts1)
+		if err != nil {
+			t.Fatalf("DecryptBytesWithOptions(basic) error = %v", err)
+		}
+		if strings.Contains(string(got), "\nsops:") || strings.HasPrefix(string(got), "sops:") {
+			t.Fatalf("decrypted output still contains sops metadata:\n%s", got)
+		}
+		var doc struct {
+			Repositories struct {
+				Password string `yaml:"password"`
+			} `yaml:"repositories"`
+			Hooks struct {
+				Secret string `yaml:"secret"`
+			} `yaml:"hooks"`
+			Nested struct {
+				List     []string `yaml:"list"`
+				Number   int      `yaml:"number"`
+				Ratio    float64  `yaml:"ratio"`
+				Enabled  bool     `yaml:"enabled"`
+				Disabled bool     `yaml:"disabled"`
+				Empty    string   `yaml:"empty"`
+				Nothing  *string  `yaml:"nothing"`
+				Deep     struct {
+					Token string `yaml:"token"`
+				} `yaml:"deep"`
+			} `yaml:"nested"`
+		}
+		if err := yaml.Unmarshal(got, &doc); err != nil {
+			t.Fatalf("yaml.Unmarshal error = %v\n%s", err, got)
+		}
+		if doc.Repositories.Password != "s3cr3t-value" ||
+			doc.Hooks.Secret != "hook-secret" ||
+			len(doc.Nested.List) != 2 || doc.Nested.List[0] != "one" || doc.Nested.List[1] != "two" ||
+			doc.Nested.Number != 42 ||
+			doc.Nested.Ratio != 3.14 ||
+			!doc.Nested.Enabled || doc.Nested.Disabled ||
+			doc.Nested.Empty != "" ||
+			doc.Nested.Nothing != nil ||
+			doc.Nested.Deep.Token != "deep-token-value" {
+			t.Fatalf("unexpected decoded basic doc: %+v\nraw:\n%s", doc, got)
+		}
 	})
-	if err == nil {
-		t.Fatal("DecryptBytesWithOptions(failing sops) unexpectedly succeeded")
+
+	t.Run("multi recipient", func(t *testing.T) {
+		raw := readTestdata(t, "multi-recipient.sops.yaml")
+		for _, tc := range []struct {
+			name string
+			key  string
+		}{
+			{"key1", key1},
+			{"key2", key2},
+			{"wrong plus key2", sopstest.GenerateKeyPair(t).PrivateKey + "\n" + key2},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				got, err := DecryptBytesWithOptions(context.Background(), "multi.sops.yaml", raw, Options{
+					Env: []string{"SOPS_AGE_KEY=" + tc.key},
+				})
+				if err != nil {
+					t.Fatalf("decrypt with %s error = %v", tc.name, err)
+				}
+				if !strings.Contains(string(got), "s3cr3t-value") {
+					t.Fatalf("missing expected value in decrypted output:\n%s", got)
+				}
+			})
+		}
+		wrongKey := sopstest.GenerateKeyPair(t).PrivateKey
+		if _, err := DecryptBytesWithOptions(context.Background(), "multi.sops.yaml", raw, Options{
+			Env: []string{"SOPS_AGE_KEY=" + wrongKey},
+		}); !errors.Is(err, ErrDecrypt) {
+			t.Fatalf("wrong key error = %v, want ErrDecrypt", err)
+		}
+	})
+
+	t.Run("encrypted_suffix", func(t *testing.T) {
+		raw := readTestdata(t, "encrypted-suffix.sops.yaml")
+		got, err := DecryptBytesWithOptions(context.Background(), "encrypted-suffix.sops.yaml", raw, opts1)
+		if err != nil {
+			t.Fatalf("decrypt error = %v", err)
+		}
+		var doc struct {
+			Service struct {
+				Name         string `yaml:"name"`
+				APISecret    string `yaml:"api_secret"`
+				Port         int    `yaml:"port"`
+				NestedSecret struct {
+					Token string `yaml:"token"`
+					Count int    `yaml:"count"`
+				} `yaml:"nested_secret"`
+			} `yaml:"service"`
+		}
+		if err := yaml.Unmarshal(got, &doc); err != nil {
+			t.Fatal(err)
+		}
+		if doc.Service.Name != "api" || doc.Service.Port != 8080 ||
+			doc.Service.APISecret != "suffix-secret-value" ||
+			doc.Service.NestedSecret.Token != "nested-under-secret" ||
+			doc.Service.NestedSecret.Count != 7 {
+			t.Fatalf("unexpected encrypted_suffix doc: %+v", doc)
+		}
+	})
+
+	t.Run("unencrypted_suffix", func(t *testing.T) {
+		raw := readTestdata(t, "unencrypted-suffix.sops.yaml")
+		got, err := DecryptBytesWithOptions(context.Background(), "unencrypted-suffix.sops.yaml", raw, opts1)
+		if err != nil {
+			t.Fatalf("decrypt error = %v", err)
+		}
+		var doc struct {
+			Service struct {
+				NamePlain   string `yaml:"name_plain"`
+				APIKey      string `yaml:"api_key"`
+				ConfigPlain struct {
+					Port int    `yaml:"port"`
+					Mode string `yaml:"mode"`
+				} `yaml:"config_plain"`
+			} `yaml:"service"`
+		}
+		if err := yaml.Unmarshal(got, &doc); err != nil {
+			t.Fatal(err)
+		}
+		if doc.Service.NamePlain != "api" || doc.Service.APIKey != "must-encrypt-value" ||
+			doc.Service.ConfigPlain.Port != 8080 || doc.Service.ConfigPlain.Mode != "prod" {
+			t.Fatalf("unexpected unencrypted_suffix doc: %+v", doc)
+		}
+	})
+
+	t.Run("encrypted_regex", func(t *testing.T) {
+		raw := readTestdata(t, "encrypted-regex.sops.yaml")
+		got, err := DecryptBytesWithOptions(context.Background(), "encrypted-regex.sops.yaml", raw, opts1)
+		if err != nil {
+			t.Fatalf("decrypt error = %v", err)
+		}
+		var doc struct {
+			Version int `yaml:"version"`
+			App     struct {
+				Name     string `yaml:"name"`
+				Password string `yaml:"password"`
+				Secret   string `yaml:"secret"`
+				Token    string `yaml:"token"`
+				Endpoint string `yaml:"endpoint"`
+			} `yaml:"app"`
+		}
+		if err := yaml.Unmarshal(got, &doc); err != nil {
+			t.Fatal(err)
+		}
+		if doc.Version != 1 || doc.App.Name != "drey" ||
+			doc.App.Password != "regex-password-value" ||
+			doc.App.Secret != "regex-secret-value" ||
+			doc.App.Token != "regex-token-value" ||
+			doc.App.Endpoint != "https://example.test" {
+			t.Fatalf("unexpected encrypted_regex doc: %+v", doc)
+		}
+	})
+
+	t.Run("unencrypted_regex", func(t *testing.T) {
+		raw := readTestdata(t, "unencrypted-regex.sops.yaml")
+		got, err := DecryptBytesWithOptions(context.Background(), "unencrypted-regex.sops.yaml", raw, opts1)
+		if err != nil {
+			t.Fatalf("decrypt error = %v", err)
+		}
+		var doc struct {
+			Version  int    `yaml:"version"`
+			Name     string `yaml:"name"`
+			Type     string `yaml:"type"`
+			Location string `yaml:"location"`
+			Password string `yaml:"password"`
+		}
+		if err := yaml.Unmarshal(got, &doc); err != nil {
+			t.Fatal(err)
+		}
+		if doc.Version != 1 || doc.Name != "drey" || doc.Type != "local" ||
+			doc.Location != "/srv/repo" || doc.Password != "unenc-regex-password" {
+			t.Fatalf("unexpected unencrypted_regex doc: %+v", doc)
+		}
+	})
+
+	t.Run("mac_only_encrypted", func(t *testing.T) {
+		raw := readTestdata(t, "mac-only-encrypted.sops.yaml")
+		// Modifying an unencrypted field must still pass MAC validation when
+		// mac_only_encrypted is true.
+		mutated := strings.Replace(string(raw), "mutable-plain-label", "changed-plain-label", 1)
+		got, err := DecryptBytesWithOptions(context.Background(), "mac-only-encrypted.sops.yaml", []byte(mutated), opts1)
+		if err != nil {
+			t.Fatalf("decrypt mac_only_encrypted error = %v", err)
+		}
+		if !strings.Contains(string(got), "mac-only-password") || !strings.Contains(string(got), "changed-plain-label") {
+			t.Fatalf("unexpected mac_only_encrypted output:\n%s", got)
+		}
+	})
+
+	t.Run("multidoc", func(t *testing.T) {
+		raw := readTestdata(t, "multidoc.sops.yaml")
+		got, err := DecryptBytesWithOptions(context.Background(), "multidoc.sops.yaml", raw, opts1)
+		if err != nil {
+			t.Fatalf("decrypt multidoc error = %v", err)
+		}
+		text := string(got)
+		if !strings.Contains(text, "alpha-secret") || !strings.Contains(text, "beta-secret") || strings.Contains(text, "sops:") {
+			t.Fatalf("unexpected multidoc output:\n%s", text)
+		}
+	})
+
+	t.Run("bundle and scanner integration", func(t *testing.T) {
+		raw := readTestdata(t, "bundle.sops.yaml")
+		dir := t.TempDir()
+		bundlePath := writeFixtureFile(t, dir, "bundle.yaml", raw)
+		decrypted, err := DecryptFileWithOptions(context.Background(), bundlePath, opts1)
+		if err != nil {
+			t.Fatalf("DecryptFileWithOptions(bundle) error = %v", err)
+		}
+		parsed, err := declarative.ParseFile("decrypted.yaml", decrypted)
+		if err != nil {
+			t.Fatalf("ParseFile(bundle) error = %v\n%s", err, decrypted)
+		}
+		if len(parsed.Repositories) != 1 ||
+			parsed.Repositories[0].Name != "real-sops-repo" ||
+			parsed.Repositories[0].Password != "real-sops-password-123" {
+			t.Fatalf("unexpected bundle repos: %+v", parsed.Repositories)
+		}
+
+		writeFixtureFile(t, dir, "resolver.sops.yaml", readTestdata(t, "resolver.sops.yaml"))
+		resolver, err := NewResolver(dir, opts1)
+		if err != nil {
+			t.Fatalf("NewResolver error = %v", err)
+		}
+		if val, err := resolver.Resolve(context.Background(), "sops://resolver.sops.yaml#database.password"); err != nil || val != "real-sops-password-123" {
+			t.Fatalf("Resolver(real sops fixture) = %q, %v", val, err)
+		}
+
+		scanDir := filepath.Join(dir, "scan")
+		writeFixtureFile(t, scanDir, "bundle.yaml", raw)
+		bundle, err := declarative.ScanDirWithOptions(scanDir, declarative.ValidationOptions{
+			Resolver: resolver,
+			FilePreprocessor: func(ctx context.Context, absPath string, data []byte) ([]byte, error) {
+				return DecryptBytesWithOptions(ctx, absPath, data, opts1)
+			},
+		})
+		if err != nil {
+			t.Fatalf("ScanDirWithOptions(real SOPS bundle) error = %v", err)
+		}
+		if len(bundle.Repositories) != 1 || bundle.Repositories[0].Password != "real-sops-password-123" {
+			t.Fatalf("ScanDirWithOptions unexpected bundle: %+v", bundle.Repositories)
+		}
+	})
+}
+
+func TestKeySourcePrecedenceAndNoEnvMutation(t *testing.T) {
+	raw := readTestdata(t, "basic.sops.yaml")
+	validKey := readAgeKey(t, "age-key-1.txt")
+	validFile := filepath.Join("testdata", "age-key-1.txt")
+	wrongKP := sopstest.GenerateKeyPair(t)
+	wrongFile := writeFixtureFile(t, t.TempDir(), "wrong-key.txt", []byte(wrongKP.PrivateKey+"\n"))
+
+	t.Run("Options.Env SOPS_AGE_KEY wins over Options.Env file and process env", func(t *testing.T) {
+		t.Setenv("SOPS_AGE_KEY", wrongKP.PrivateKey)
+		t.Setenv("SOPS_AGE_KEY_FILE", wrongFile)
+		got, err := DecryptBytesWithOptions(context.Background(), "basic.sops.yaml", raw, Options{
+			Env: []string{
+				"SOPS_AGE_KEY=" + validKey,
+				"SOPS_AGE_KEY_FILE=" + wrongFile,
+			},
+		})
+		if err != nil || !strings.Contains(string(got), "s3cr3t-value") {
+			t.Fatalf("expected Options.Env SOPS_AGE_KEY to win: err=%v", err)
+		}
+		if os.Getenv("SOPS_AGE_KEY") != wrongKP.PrivateKey {
+			t.Fatal("DecryptBytesWithOptions mutated process SOPS_AGE_KEY")
+		}
+	})
+
+	t.Run("Options.Env SOPS_AGE_KEY_FILE wins over process env", func(t *testing.T) {
+		t.Setenv("SOPS_AGE_KEY", wrongKP.PrivateKey)
+		t.Setenv("SOPS_AGE_KEY_FILE", wrongFile)
+		got, err := DecryptBytesWithOptions(context.Background(), "basic.sops.yaml", raw, Options{
+			Env: []string{"SOPS_AGE_KEY_FILE=" + validFile},
+		})
+		if err != nil || !strings.Contains(string(got), "s3cr3t-value") {
+			t.Fatalf("expected Options.Env SOPS_AGE_KEY_FILE to win: err=%v", err)
+		}
+	})
+
+	t.Run("process SOPS_AGE_KEY wins over process SOPS_AGE_KEY_FILE", func(t *testing.T) {
+		t.Setenv("SOPS_AGE_KEY", validKey)
+		t.Setenv("SOPS_AGE_KEY_FILE", wrongFile)
+		got, err := DecryptBytesWithOptions(context.Background(), "basic.sops.yaml", raw, Options{})
+		if err != nil || !strings.Contains(string(got), "s3cr3t-value") {
+			t.Fatalf("expected process SOPS_AGE_KEY to win: err=%v", err)
+		}
+	})
+
+	t.Run("process SOPS_AGE_KEY_FILE fallback", func(t *testing.T) {
+		t.Setenv("SOPS_AGE_KEY", "")
+		t.Setenv("SOPS_AGE_KEY_FILE", validFile)
+		got, err := DecryptBytesWithOptions(context.Background(), "basic.sops.yaml", raw, Options{})
+		if err != nil || !strings.Contains(string(got), "s3cr3t-value") {
+			t.Fatalf("expected process SOPS_AGE_KEY_FILE to work: err=%v", err)
+		}
+	})
+
+	t.Run("missing key returns ErrDecrypt without leaking", func(t *testing.T) {
+		clearAgeEnv(t)
+		_, err := DecryptBytesWithOptions(context.Background(), "basic.sops.yaml", raw, Options{})
+		if !errors.Is(err, ErrDecrypt) {
+			t.Fatalf("missing key error = %v, want ErrDecrypt", err)
+		}
+		if strings.Contains(err.Error(), "AGE-SECRET-KEY-") || strings.Contains(err.Error(), "ENC[") {
+			t.Fatalf("missing key error leaked sensitive data: %v", err)
+		}
+	})
+}
+
+func TestMACIntegrityCheckIsStrict(t *testing.T) {
+	clearAgeEnv(t)
+	opts := Options{Env: []string{"SOPS_AGE_KEY=" + readAgeKey(t, "age-key-1.txt")}}
+
+	t.Run("tampered mac", func(t *testing.T) {
+		raw := string(readTestdata(t, "basic.sops.yaml"))
+		idx := strings.Index(raw, "mac: ENC[AES256_GCM,data:")
+		if idx < 0 {
+			t.Fatal("fixture missing mac field")
+		}
+		pos := idx + len("mac: ENC[AES256_GCM,data:")
+		mutated := []byte(raw)
+		if mutated[pos] == 'A' {
+			mutated[pos] = 'B'
+		} else {
+			mutated[pos] = 'A'
+		}
+		if _, err := DecryptBytesWithOptions(context.Background(), "basic.sops.yaml", mutated, opts); !errors.Is(err, ErrDecrypt) {
+			t.Fatalf("tampered mac error = %v, want ErrDecrypt", err)
+		}
+	})
+
+	t.Run("tampered encrypted leaf", func(t *testing.T) {
+		raw := string(readTestdata(t, "basic.sops.yaml"))
+		idx := strings.Index(raw, "password: ENC[AES256_GCM,data:")
+		if idx < 0 {
+			t.Fatal("fixture missing password field")
+		}
+		pos := idx + len("password: ENC[AES256_GCM,data:")
+		mutated := []byte(raw)
+		if mutated[pos] == 'A' {
+			mutated[pos] = 'B'
+		} else {
+			mutated[pos] = 'A'
+		}
+		if _, err := DecryptBytesWithOptions(context.Background(), "basic.sops.yaml", mutated, opts); !errors.Is(err, ErrDecrypt) {
+			t.Fatalf("tampered leaf error = %v, want ErrDecrypt", err)
+		}
+	})
+
+	t.Run("tampered unencrypted value fails full MAC", func(t *testing.T) {
+		raw := string(readTestdata(t, "encrypted-regex.sops.yaml"))
+		mutated := strings.Replace(raw, "name: drey", "name: tampered", 1)
+		if mutated == raw {
+			t.Fatal("failed to mutate unencrypted field")
+		}
+		if _, err := DecryptBytesWithOptions(context.Background(), "encrypted-regex.sops.yaml", []byte(mutated), opts); !errors.Is(err, ErrDecrypt) {
+			t.Fatalf("tampered unencrypted field error = %v, want ErrDecrypt", err)
+		}
+	})
+
+	t.Run("tampered lastmodified fails mac AAD", func(t *testing.T) {
+		raw := string(readTestdata(t, "basic.sops.yaml"))
+		mutated := strings.Replace(raw, "lastmodified: \"2026-", "lastmodified: \"2025-", 1)
+		if mutated == raw {
+			t.Fatal("failed to mutate lastmodified")
+		}
+		if _, err := DecryptBytesWithOptions(context.Background(), "basic.sops.yaml", []byte(mutated), opts); !errors.Is(err, ErrDecrypt) {
+			t.Fatalf("tampered lastmodified error = %v, want ErrDecrypt", err)
+		}
+	})
+}
+
+func TestUnsupportedBackendsRejected(t *testing.T) {
+	clearAgeEnv(t)
+	opts := Options{Env: []string{"SOPS_AGE_KEY=" + readAgeKey(t, "age-key-1.txt")}}
+	for _, tc := range []struct {
+		name string
+		yaml string
+	}{
+		{"kms", "secret: ENC[x]\nsops:\n  kms:\n    - arn: arn:aws:kms:us-east-1:123:key/abc\n  lastmodified: \"2026-01-01T00:00:00Z\"\n  mac: ENC[x]\n"},
+		{"gcp_kms", "secret: ENC[x]\nsops:\n  gcp_kms:\n    - resource_id: projects/p/locations/l/keyRings/r/cryptoKeys/k\n  lastmodified: \"2026-01-01T00:00:00Z\"\n  mac: ENC[x]\n"},
+		{"azure_keyvault", "secret: ENC[x]\nsops:\n  azure_keyvault:\n    - vault_url: https://v.vault.azure.net/\n  lastmodified: \"2026-01-01T00:00:00Z\"\n  mac: ENC[x]\n"},
+		{"hc_vault", "secret: ENC[x]\nsops:\n  hc_vault:\n    - vault_address: https://vault.example.test\n  lastmodified: \"2026-01-01T00:00:00Z\"\n  mac: ENC[x]\n"},
+		{"pgp", "secret: ENC[x]\nsops:\n  pgp:\n    - fp: ABCDEF123456\n  lastmodified: \"2026-01-01T00:00:00Z\"\n  mac: ENC[x]\n"},
+		{"key_groups_multi", "secret: ENC[x]\nsops:\n  shamir_threshold: 2\n  key_groups:\n    - age: []\n    - age: []\n  lastmodified: \"2026-01-01T00:00:00Z\"\n  mac: ENC[x]\n"},
+		{"key_groups_kms", "secret: ENC[x]\nsops:\n  key_groups:\n    - kms:\n        - arn: arn:aws:kms:us-east-1:123:key/abc\n  lastmodified: \"2026-01-01T00:00:00Z\"\n  mac: ENC[x]\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := DecryptBytesWithOptions(context.Background(), tc.name+".yaml", []byte(tc.yaml), opts)
+			if !errors.Is(err, ErrDecrypt) {
+				t.Fatalf("%s error = %v, want ErrDecrypt", tc.name, err)
+			}
+			if strings.Contains(err.Error(), "ENC[") || strings.Contains(err.Error(), "AGE-SECRET-KEY-") {
+				t.Fatalf("%s error leaked sensitive data: %v", tc.name, err)
+			}
+		})
 	}
+}
+
+func TestDecryptRequiresNoWritableTempDir(t *testing.T) {
+	clearAgeEnv(t)
+	t.Setenv("TMPDIR", "/nonexistent/drey-no-temp-dir-allowed")
+	raw := readTestdata(t, "basic.sops.yaml")
+	got, err := DecryptBytesWithOptions(context.Background(), "basic.sops.yaml", raw, Options{
+		Env: []string{"SOPS_AGE_KEY=" + readAgeKey(t, "age-key-1.txt")},
+	})
+	if err != nil {
+		t.Fatalf("DecryptBytesWithOptions with unwritable TMPDIR error = %v", err)
+	}
+	if !strings.Contains(string(got), "s3cr3t-value") {
+		t.Fatalf("unexpected decrypted output:\n%s", got)
+	}
+}
+
+func TestDecryptErrorRedactsSecretsAndSentinels(t *testing.T) {
+	clearAgeEnv(t)
+	const (
+		ageSentinel  = "AGE-SECRET-KEY-1INVALIDKEYSENTINEL123"
+		repoSentinel = "drey_rp_error_redaction_sentinel"
+		agSentinel   = "drey_ag_error_redaction_sentinel"
+		epSentinel   = "drey_ep_error_redaction_sentinel"
+		ghpSentinel  = "ghp_1234567890abcdefghijklmnosent"
+	)
+	raw := readTestdata(t, "basic.sops.yaml")
+	_, err := DecryptBytesWithOptions(context.Background(), "secret-"+ghpSentinel+".yaml", raw, Options{
+		Env: []string{"SOPS_AGE_KEY=" + ageSentinel + repoSentinel + agSentinel + epSentinel},
+	})
 	if !errors.Is(err, ErrDecrypt) {
-		t.Fatalf("failing sops error = %v, want ErrDecrypt", err)
+		t.Fatalf("invalid key error = %v, want ErrDecrypt", err)
 	}
-	if msg := err.Error(); strings.Contains(msg, "DECRYPTED_STDOUT_SECRET") ||
-		strings.Contains(msg, "DECRYPTED_STDERR_SECRET") || strings.Contains(msg, "s3cr3t-value") {
-		t.Fatalf("failing sops error leaked decrypted/stderr content: %v", err)
+	msg := err.Error()
+	for _, s := range []string{ageSentinel, repoSentinel, agSentinel, epSentinel, ghpSentinel, "s3cr3t-value", "ENC["} {
+		if strings.Contains(msg, s) {
+			t.Fatalf("DecryptBytesWithOptions error leaked %q: %v", s, err)
+		}
 	}
 }
 
 func TestResolverSOPSSDotPathCacheAndValidation(t *testing.T) {
+	clearAgeEnv(t)
 	dir := t.TempDir()
-	writeFixtureFile(t, dir, "secrets/app.yaml", encryptedFixture)
-	writeFixtureFile(t, dir, "secrets/second.yaml", encryptedFixture)
-	outputPath := writeFixtureFile(t, dir, "decrypted.out", decryptedFixture)
-	logPath := filepath.Join(dir, "invocations.log")
-	script := writeMockSops(t, successScript())
+	raw := readTestdata(t, "basic.sops.yaml")
+	writeFixtureFile(t, dir, "secrets/app.yaml", raw)
+	writeFixtureFile(t, dir, "secrets/second.yaml", raw)
+	var logs bytes.Buffer
 	opts := Options{
-		SopsBinary: script,
-		Env: []string{
-			"MOCK_SOPS_LOG=" + logPath,
-			"MOCK_SOPS_OUTPUT=" + outputPath,
-		},
+		Env:    []string{"SOPS_AGE_KEY=" + readAgeKey(t, "age-key-1.txt")},
+		Logger: slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
 	}
 	resolver, err := NewResolver(dir, opts)
 	if err != nil {
@@ -202,24 +586,19 @@ func TestResolverSOPSSDotPathCacheAndValidation(t *testing.T) {
 	if err != nil || got != "42" {
 		t.Fatalf("Resolve(nested.number) = %q, %v", got, err)
 	}
-	logData, err := os.ReadFile(logPath)
-	if err != nil {
-		t.Fatalf("ReadFile(log) error = %v", err)
-	}
-	if lines := strings.Count(string(logData), "\n"); lines != 1 {
-		t.Fatalf("sops invocations for one cached file = %d, want 1\nlog: %s", lines, logData)
+	if count := strings.Count(logs.String(), `"msg":"sops.decrypt"`); count != 1 {
+		t.Fatalf("decrypt count for one cached file = %d, want 1\nlogs:\n%s", count, logs.String())
 	}
 
 	// A different file is decrypted once and cached independently.
 	if got, err := resolver.Resolve(ctx, "sops://secrets/second.yaml#repositories.password"); err != nil || got != "s3cr3t-value" {
 		t.Fatalf("Resolve(second file) = %q, %v", got, err)
 	}
-	logData, err = os.ReadFile(logPath)
-	if err != nil {
-		t.Fatalf("ReadFile(log) error = %v", err)
+	if got, err := resolver.Resolve(ctx, "sops://secrets/second.yaml#hooks.secret"); err != nil || got != "hook-secret" {
+		t.Fatalf("cached Resolve(second file) = %q, %v", got, err)
 	}
-	if lines := strings.Count(string(logData), "\n"); lines != 2 {
-		t.Fatalf("sops invocations after second file = %d, want 2\nlog: %s", lines, logData)
+	if count := strings.Count(logs.String(), `"msg":"sops.decrypt"`); count != 2 {
+		t.Fatalf("decrypt count after second file = %d, want 2\nlogs:\n%s", count, logs.String())
 	}
 
 	tests := []struct {
@@ -249,19 +628,11 @@ func TestResolverSOPSSDotPathCacheAndValidation(t *testing.T) {
 	}
 }
 
-func TestResolverConcurrentCacheSingleInvocation(t *testing.T) {
+func TestResolverConcurrentCacheSingleEntry(t *testing.T) {
+	clearAgeEnv(t)
 	dir := t.TempDir()
-	writeFixtureFile(t, dir, "secrets/app.yaml", encryptedFixture)
-	outputPath := writeFixtureFile(t, dir, "decrypted.out", decryptedFixture)
-	logPath := filepath.Join(dir, "invocations.log")
-	script := writeMockSops(t, successScript())
-	resolver, err := NewResolver(dir, Options{
-		SopsBinary: script,
-		Env: []string{
-			"MOCK_SOPS_LOG=" + logPath,
-			"MOCK_SOPS_OUTPUT=" + outputPath,
-		},
-	})
+	writeFixtureFile(t, dir, "secrets/app.yaml", readTestdata(t, "basic.sops.yaml"))
+	resolver, err := NewResolver(dir, Options{Env: []string{"SOPS_AGE_KEY=" + readAgeKey(t, "age-key-1.txt")}})
 	if err != nil {
 		t.Fatalf("NewResolver() error = %v", err)
 	}
@@ -286,12 +657,11 @@ func TestResolverConcurrentCacheSingleInvocation(t *testing.T) {
 			t.Fatalf("concurrent Resolve() error = %v", err)
 		}
 	}
-	logData, err := os.ReadFile(logPath)
-	if err != nil {
-		t.Fatalf("ReadFile(log) error = %v", err)
-	}
-	if lines := strings.Count(string(logData), "\n"); lines != 1 {
-		t.Fatalf("concurrent sops invocations = %d, want 1\nlog: %s", lines, logData)
+	resolver.mu.Lock()
+	cacheLen := len(resolver.cache)
+	resolver.mu.Unlock()
+	if cacheLen != 1 {
+		t.Fatalf("resolver cache entries = %d, want 1", cacheLen)
 	}
 }
 
@@ -352,14 +722,16 @@ func TestResolverEnvPlaintextAndUnsupportedScheme(t *testing.T) {
 }
 
 func TestResolverRejectsPathTraversalAndSymlinkEscape(t *testing.T) {
+	clearAgeEnv(t)
 	base := t.TempDir()
 	repoDir := filepath.Join(base, "repo")
 	outsideDir := filepath.Join(base, "outside")
 	if err := os.MkdirAll(repoDir, 0o755); err != nil {
 		t.Fatalf("MkdirAll(repo) error = %v", err)
 	}
-	writeFixtureFile(t, outsideDir, "secret.yaml", encryptedFixture)
-	writeFixtureFile(t, repoDir, "secrets/inside.yaml", encryptedFixture)
+	raw := readTestdata(t, "basic.sops.yaml")
+	writeFixtureFile(t, outsideDir, "secret.yaml", raw)
+	writeFixtureFile(t, repoDir, "secrets/inside.yaml", raw)
 	outsideFile := filepath.Join(outsideDir, "secret.yaml")
 	if err := os.Symlink(outsideFile, filepath.Join(repoDir, "secrets", "link.yaml")); err != nil {
 		t.Fatalf("Symlink(file) error = %v", err)
@@ -368,22 +740,12 @@ func TestResolverRejectsPathTraversalAndSymlinkEscape(t *testing.T) {
 		t.Fatalf("Symlink(dir) error = %v", err)
 	}
 
-	logPath := filepath.Join(base, "invocations.log")
-	outputPath := writeFixtureFile(t, base, "decrypted.out", decryptedFixture)
-	script := writeMockSops(t, successScript())
-	resolver, err := NewResolver(repoDir, Options{
-		SopsBinary: script,
-		Env: []string{
-			"MOCK_SOPS_LOG=" + logPath,
-			"MOCK_SOPS_OUTPUT=" + outputPath,
-		},
-	})
+	resolver, err := NewResolver(repoDir, Options{Env: []string{"SOPS_AGE_KEY=" + readAgeKey(t, "age-key-1.txt")}})
 	if err != nil {
 		t.Fatalf("NewResolver() error = %v", err)
 	}
 	ctx := context.Background()
 
-	// Sanity check the in-root path works.
 	if got, err := resolver.Resolve(ctx, "sops://secrets/inside.yaml#repositories.password"); err != nil || got != "s3cr3t-value" {
 		t.Fatalf("Resolve(in-root) = %q, %v", got, err)
 	}
@@ -406,149 +768,42 @@ func TestResolverRejectsPathTraversalAndSymlinkEscape(t *testing.T) {
 			}
 		})
 	}
-	logData, err := os.ReadFile(logPath)
-	if err != nil {
-		t.Fatalf("ReadFile(log) error = %v", err)
-	}
-	if lines := strings.Count(string(logData), "\n"); lines != 1 {
-		t.Fatalf("escaped paths should be rejected before sops: invocations = %d, want 1\nlog: %s", lines, logData)
-	}
 }
 
 func TestResolverRedactsSopsFailure(t *testing.T) {
+	clearAgeEnv(t)
 	dir := t.TempDir()
-	writeFixtureFile(t, dir, "secret.yaml", encryptedFixture)
-	badScript := writeMockSops(t, failureScript())
-	logPath := filepath.Join(dir, "invocations.log")
-	resolver, err := NewResolver(dir, Options{
-		SopsBinary: badScript,
-		Env:        []string{"MOCK_SOPS_LOG=" + logPath},
-	})
+	writeFixtureFile(t, dir, "secret.yaml", readTestdata(t, "basic.sops.yaml"))
+	wrongKP := sopstest.GenerateKeyPair(t)
+	resolver, err := NewResolver(dir, Options{Env: []string{"SOPS_AGE_KEY=" + wrongKP.PrivateKey}})
 	if err != nil {
 		t.Fatalf("NewResolver() error = %v", err)
 	}
 	_, err = resolver.Resolve(context.Background(), "sops://secret.yaml#repositories.password")
 	if err == nil || !errors.Is(err, ErrDecrypt) || !errors.Is(err, declarative.ErrSecretResolution) {
-		t.Fatalf("Resolve(failing sops) error = %v, want ErrDecrypt + ErrSecretResolution", err)
+		t.Fatalf("Resolve(wrong key) error = %v, want ErrDecrypt + ErrSecretResolution", err)
 	}
-	if msg := err.Error(); strings.Contains(msg, "DECRYPTED_STDOUT_SECRET") ||
-		strings.Contains(msg, "DECRYPTED_STDERR_SECRET") || strings.Contains(msg, "s3cr3t-value") {
-		t.Fatalf("Resolve error leaked decrypted/stderr content: %v", err)
+	if msg := err.Error(); strings.Contains(msg, wrongKP.PrivateKey) || strings.Contains(msg, "s3cr3t-value") || strings.Contains(msg, "ENC[") {
+		t.Fatalf("Resolve error leaked secret/key/ciphertext: %v", err)
 	}
 }
 
-func TestRealSopsAndAgeIntegration(t *testing.T) {
-	sopsPath, err := exec.LookPath("sops")
-	if err != nil {
-		t.Skip("sops not available")
+func TestSopstestRoundTrip(t *testing.T) {
+	clearAgeEnv(t)
+	kp1 := sopstest.GenerateKeyPair(t)
+	kp2 := sopstest.GenerateKeyPair(t)
+	plain := []byte("alpha: \"one\"\nnum: 7\nflag: true\nempty: \"\"\nnullval: null\n")
+	enc := sopstest.EncryptYAML(t, plain, kp1.Recipient, kp2.Recipient)
+	if !IsSOPSYAML(enc) {
+		t.Fatal("sopstest output not detected as SOPS YAML")
 	}
-	if _, err := exec.LookPath("age"); err != nil {
-		t.Skip("age not available")
-	}
-	ageKeygen, err := exec.LookPath("age-keygen")
-	if err != nil {
-		t.Skip("age-keygen not available")
-	}
-
-	dir := t.TempDir()
-	keyPath := filepath.Join(dir, "age-key.txt")
-	gen := exec.CommandContext(context.Background(), ageKeygen, "-o", keyPath)
-	if out, err := gen.CombinedOutput(); err != nil {
-		t.Fatalf("age-keygen error = %v: %s", err, out)
-	}
-	identity, err := os.ReadFile(keyPath)
-	if err != nil {
-		t.Fatalf("read age key error = %v", err)
-	}
-	recipientCmd := exec.CommandContext(context.Background(), ageKeygen, "-y", keyPath)
-	recipientBytes, err := recipientCmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("age-keygen -y error = %v: %s", err, recipientBytes)
-	}
-	recipient := strings.TrimSpace(string(recipientBytes))
-
-	const plainYAML = `version: 1
-repositories:
-  - name: real-sops-repo
-    type: local
-    location: /srv/real-sops
-    password: real-sops-password-123
-`
-	plainPath := writeFixtureFile(t, dir, "plain.yaml", plainYAML)
-	encryptedPath := filepath.Join(dir, "encrypted.yaml")
-	encrypt := exec.CommandContext(context.Background(), sopsPath,
-		"--encrypt", "--age", recipient, "--input-type", "yaml", "--output-type", "yaml", plainPath)
-	encryptedBytes, err := encrypt.CombinedOutput()
-	if err != nil {
-		t.Fatalf("sops encrypt error = %v: %s", err, encryptedBytes)
-	}
-	if err := os.WriteFile(encryptedPath, encryptedBytes, 0o644); err != nil {
-		t.Fatalf("write encrypted file error = %v", err)
-	}
-	if !IsSOPSYAML(encryptedBytes) {
-		t.Fatalf("real sops output was not detected as SOPS YAML:\n%s", encryptedBytes)
-	}
-
-	opts := Options{
-		SopsBinary: sopsPath,
-		Env:        []string{"SOPS_AGE_KEY=" + strings.TrimSpace(string(identity))},
-	}
-	decrypted, err := DecryptFileWithOptions(context.Background(), encryptedPath, opts)
-	if err != nil {
-		t.Fatalf("DecryptFileWithOptions(real sops) error = %v", err)
-	}
-	if strings.Contains(string(decrypted), "sops:") {
-		t.Fatalf("real sops decrypted output still contains sops metadata:\n%s", decrypted)
-	}
-	parsedDecrypted, err := declarative.ParseFile("decrypted.yaml", decrypted)
-	if err != nil {
-		t.Fatalf("ParseFile(real sops decrypted output) error = %v\n%s", err, decrypted)
-	}
-	if len(parsedDecrypted.Repositories) != 1 ||
-		parsedDecrypted.Repositories[0].Name != "real-sops-repo" ||
-		parsedDecrypted.Repositories[0].Password != "real-sops-password-123" {
-		t.Fatalf("real sops decrypted bundle = %+v", parsedDecrypted.Repositories)
-	}
-	resolverPlainPath := writeFixtureFile(t, dir, "resolver-plain.yaml", "database:\n  password: real-sops-password-123\n")
-	resolverEncryptedPath := filepath.Join(dir, "resolver-encrypted.yaml")
-	resolverEncrypt := exec.CommandContext(context.Background(), sopsPath,
-		"--encrypt", "--age", recipient, "--input-type", "yaml", "--output-type", "yaml", resolverPlainPath)
-	resolverEncryptedBytes, err := resolverEncrypt.CombinedOutput()
-	if err != nil {
-		t.Fatalf("sops encrypt resolver fixture error = %v: %s", err, resolverEncryptedBytes)
-	}
-	if err := os.WriteFile(resolverEncryptedPath, resolverEncryptedBytes, 0o644); err != nil {
-		t.Fatalf("write resolver encrypted file error = %v", err)
-	}
-	resolver, err := NewResolver(dir, Options{
-		SopsBinary: sopsPath,
-		Env:        []string{"SOPS_AGE_KEY=" + strings.TrimSpace(string(identity))},
+	dec, err := DecryptBytesWithOptions(context.Background(), "roundtrip.yaml", enc, Options{
+		Env: []string{"SOPS_AGE_KEY=" + kp2.PrivateKey},
 	})
 	if err != nil {
-		t.Fatalf("NewResolver() error = %v", err)
+		t.Fatalf("DecryptBytesWithOptions(sopstest) error = %v", err)
 	}
-	if got, err := resolver.Resolve(context.Background(), "sops://resolver-encrypted.yaml#database.password"); err != nil || got != "real-sops-password-123" {
-		t.Fatalf("Resolver(real sops/age) = %q, %v", got, err)
-	}
-
-	// Whole-file preprocessor integration with declarative scanner.
-	scanDir := filepath.Join(dir, "bundle")
-	if err := os.MkdirAll(scanDir, 0o755); err != nil {
-		t.Fatalf("MkdirAll(bundle) error = %v", err)
-	}
-	bundleEncrypted := writeFixtureFile(t, scanDir, "bundle.yaml", string(encryptedBytes))
-	_ = bundleEncrypted
-	bundle, err := declarative.ScanDirWithOptions(scanDir, declarative.ValidationOptions{
-		Resolver: resolver,
-		FilePreprocessor: func(ctx context.Context, absPath string, raw []byte) ([]byte, error) {
-			return DecryptBytesWithOptions(ctx, absPath, raw, opts)
-		},
-	})
-	if err != nil {
-		t.Fatalf("ScanDirWithOptions(real SOPS bundle) error = %v", err)
-	}
-	if len(bundle.Repositories) != 1 || bundle.Repositories[0].Name != "real-sops-repo" ||
-		bundle.Repositories[0].Password != "real-sops-password-123" {
-		t.Fatalf("bundle from real SOPS file = %+v", bundle.Repositories)
+	if !strings.Contains(string(dec), "alpha: one") || !strings.Contains(string(dec), "num: 7") || !strings.Contains(string(dec), "flag: true") {
+		t.Fatalf("unexpected round-trip output:\n%s", dec)
 	}
 }

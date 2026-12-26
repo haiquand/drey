@@ -11,6 +11,7 @@ import sourceEditorSource from '../src/routes/sources/SourceEditor.svelte?raw';
 import agentsListSource from '../src/routes/agents/+page.svelte?raw';
 import agentDetailSource from '../src/routes/agents/[id]/+page.svelte?raw';
 import overviewPageSource from '../src/routes/+page.svelte?raw';
+import snapshotDetailSource from '../src/routes/snapshots/[repoId]/[snapId]/+page.svelte?raw';
 import { isAgentUpdateAvailable, type Agent, type AgentGrant } from '../src/lib/agents/flow';
 import { resolveBackupRemoteAgent, resolveGrantCheckState } from '../src/lib/backups/v3/remote';
 import { en } from '../src/lib/i18n/en';
@@ -109,7 +110,30 @@ describe('v0.1.2 Wave 2B: backups remote inheritance & grant check', () => {
 			agentId: 'a-missing',
 			agentName: 'a-missing',
 			status: 'unknown',
-			agent: null
+			agent: null,
+			origin: 'source'
+		});
+
+		// Legacy inline backup.agent_id fallback when source has no agent_id.
+		expect(resolveBackupRemoteAgent(null, agents, 'a-online')).toMatchObject({
+			agentId: 'a-online',
+			agentName: 'vm-online',
+			status: 'online',
+			origin: 'backup'
+		});
+		expect(resolveBackupRemoteAgent({ agent_id: '   ' }, agents, 'a-missing')).toMatchObject({
+			agentId: 'a-missing',
+			agentName: 'a-missing',
+			status: 'unknown',
+			agent: null,
+			origin: 'backup'
+		});
+		// Source binding takes precedence over legacy inline backup.agent_id.
+		expect(resolveBackupRemoteAgent({ agent_id: 'a-online' }, agents, 'a-offline')).toMatchObject({
+			agentId: 'a-online',
+			agentName: 'vm-online',
+			status: 'online',
+			origin: 'source'
 		});
 	});
 
@@ -221,6 +245,8 @@ describe('v0.1.2 Wave 2B: backups remote inheritance & grant check', () => {
 		expect(backupEditorSource).toContain('backup-agent-offline-hint');
 		expect(backupEditorSource).toContain('backup-agent-revoked-warning');
 		expect(backupEditorSource).toContain('href={`/agents/${encodeURIComponent(remoteAgent.agentId)}`}');
+		expect(backupEditorSource).toContain('loadedBackup.agent_id');
+		expect(backupEditorSource).toContain('backups.config.remote.executedByInline');
 		// Saving must not be gated by offline, revoked, or unauthorized grant state.
 		expect(backupEditorSource).toContain(
 			'const canSubmit = $derived(\n\t\teditable && validation.valid && !cronInvalid && !submitting\n\t);'
@@ -359,6 +385,69 @@ describe('v0.1.2 Wave 2B: runtimeState store & backups v3 state mapping', () => 
 		expect(runtimeState.serverVersion).toBe('0.2.0');
 	});
 
+	it('rejects stale external syncFromState writes when session epoch changed after reset', async () => {
+		const deferred = <T,>() => {
+			let resolve!: (value: T) => void;
+			const promise = new Promise<T>((res) => {
+				resolve = res;
+			});
+			return { promise, resolve };
+		};
+		const { runtimeState } = await import('../src/lib/runtime-state.svelte');
+		runtimeState.reset();
+
+		// 1. In-flight external request before reset() must not write back after reset().
+		const initialEpoch = runtimeState.epoch;
+		const inFlight = deferred<{ gitops_only: boolean; version: { version: string } }>();
+		const pendingApply = inFlight.promise.then((state) =>
+			runtimeState.syncFromState(state, { epoch: initialEpoch })
+		);
+		runtimeState.reset();
+		expect(runtimeState.epoch).toBe(initialEpoch + 1);
+		inFlight.resolve({ gitops_only: true, version: { version: 'stale-9.9.9' } });
+		await expect(pendingApply).resolves.toBe(false);
+		expect(runtimeState.gitopsOnly).toBe(false);
+		expect(runtimeState.serverVersion).toBe('');
+		expect(runtimeState.loaded).toBe(false);
+
+		// 2. Same-session sync succeeds, then subsequent reset() clears state and bumps epoch.
+		const sessionEpoch = runtimeState.epoch;
+		expect(
+			runtimeState.syncFromState(
+				{ gitops_only: true, version: { version: '0.1.3' } },
+				{ epoch: sessionEpoch }
+			)
+		).toBe(true);
+		expect(runtimeState.gitopsOnly).toBe(true);
+		expect(runtimeState.serverVersion).toBe('0.1.3');
+		expect(runtimeState.loaded).toBe(true);
+
+		runtimeState.reset();
+		expect(runtimeState.epoch).toBe(sessionEpoch + 1);
+		expect(runtimeState.gitopsOnly).toBe(false);
+		expect(runtimeState.serverVersion).toBe('');
+		expect(runtimeState.loaded).toBe(false);
+
+		// 3. After logout reset(), load() refreshes cleanly in the new session.
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(
+				async () =>
+					new Response(
+						JSON.stringify({
+							gitops_only: false,
+							version: { component: 'drey-server', version: '0.1.4', go_version: 'go1.27' }
+						}),
+						{ status: 200, headers: { 'content-type': 'application/json' } }
+					)
+			)
+		);
+		await runtimeState.load();
+		expect(runtimeState.loaded).toBe(true);
+		expect(runtimeState.gitopsOnly).toBe(false);
+		expect(runtimeState.serverVersion).toBe('0.1.4');
+	});
+
 	it('maps source.agent_id and gitops_only in backups v3 client getState()', async () => {
 		const routes: Record<string, unknown> = {
 			'GET /api/v1/state': {
@@ -426,12 +515,30 @@ describe('v0.1.2 Wave 2B: gitops_only UI guards across declarative resources', (
 		}
 		expect(overviewPageSource).toContain('gitopsOnly.overviewEmptyHint');
 		expect(overviewPageSource).toContain('if gitopsOnly');
+		expect(overviewPageSource).toContain('GitOpsOnlyBadge');
+		expect(overviewPageSource).toContain('const gitopsOnly = $derived(runtimeState.gitopsOnly);');
+		expect(overviewPageSource).toContain('runtimeState.ensureLoaded()');
+		expect(overviewPageSource).toContain('runtimeState.syncFromState(overview.stats.state, { epoch })');
+
+		expect(backupsListSource).toContain('const gitopsOnly = $derived(runtimeState.gitopsOnly);');
+		expect(backupsListSource).toContain('runtimeState.ensureLoaded()');
+		expect(backupsListSource).toContain('runtimeState.syncFromState(state, { epoch })');
+
+		expect(backupDetailSource).toContain('runtimeState.syncFromState(state, { epoch })');
+		expect(backupEditorSource).toContain('runtimeState.syncFromState(state, { epoch })');
+
+		expect(snapshotDetailSource).toContain('runtimeState.ensureLoaded()');
+		expect(snapshotDetailSource).toContain('const gitopsOnly = $derived(runtimeState.gitopsOnly);');
+		expect(snapshotDetailSource).toContain('if (!snapshot || gitopsOnly) return;');
+		expect(snapshotDetailSource).toContain('snapshots.detail.retentionLockedTip');
 	});
 
 	it('defines matching zh-CN and en keys for all Wave 2B strings', () => {
 		const wave2bKeys = [
 			'backups.config.remote.executedBy',
 			'backups.config.remote.executedByReadOnly',
+			'backups.config.remote.executedByInline',
+			'snapshots.detail.retentionLockedTip',
 			'backups.config.remote.offlineHint',
 			'backups.config.remote.waitingHint',
 			'backups.config.remote.revokedTitle',

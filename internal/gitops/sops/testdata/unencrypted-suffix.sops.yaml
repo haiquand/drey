@@ -1,0 +1,21 @@
+service:
+    name_plain: api
+    api_key: ENC[AES256_GCM,data:fvim/MmhzyeYKtBLfXMtMVzu,iv:UUsKSswFzP0xS7gzF/LmwjIts1Z3HQLkeFsh4kflAd0=,tag:pEL+QhAuPBJ/ajfzDBrTLA==,type:str]
+    config_plain:
+        port: 8080
+        mode: prod
+sops:
+    age:
+        - enc: |
+            -----BEGIN AGE ENCRYPTED FILE-----
+            YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IFgyNTUxOSBwbHgwUEVjQ0RpS3ZjKzNT
+            UUMrSWRjUC9iSC9ERDlRMk1sbklJQkpDSVdNCnJKbHpRdFZtSWZjc3dOMmpJTlh5
+            dG93NXROcG04U2hSODE5clFFb3NncTgKLS0tIDBlQ0Rjb2dldXI4TW94N2hmRVZ5
+            Ti9PUGYzZU9MQUY0dy9rYUk0YmhqbDQKPzH8gmoPKybV6zYcIDcMqd2OsAIbp1w7
+            1YKvnWPYT6mA5mqVotuwL3UzIfrAAC9OKzcRvgLR6Nm1xzMfnuXAHQ==
+            -----END AGE ENCRYPTED FILE-----
+          recipient: age1ux3gm6cl72r3f7c0s6fxc00mgxd95j6442psge9m3c6x077dx32qzp0x64
+    lastmodified: "2026-12-26T06:02:35Z"
+    mac: ENC[AES256_GCM,data:0qPszAfzfXEZNu/j8mUpC5KHZq+ZYsSkdGB1MmsvxjKYL4ejRyZFO84fhlVjXvEKZZtA1nStbj4bJEniaK/HO1nL5cjqMZhY0EP7G2GXNCvA8o0ImYIivEo7KraHGviyTmH+572E0/Vx6lj+PocxaFM+LKeAa4OOEAiyQgcgIDc=,iv:BvJwBLIO/nW4WC3bfL9978jyAPHdMYABNcSBogHGk7k=,tag:X6bYapWzhCi3tdbJCJ/Jww==,type:str]
+    unencrypted_suffix: _plain
+    version: 3.13.3

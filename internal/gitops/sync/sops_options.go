@@ -12,8 +12,8 @@ import (
 // sopsOptionsForPlan resolves SOPS environment options at plan time. Process
 // env (SOPS_AGE_KEY_FILE / SOPS_AGE_KEY) or explicit test Options.Env take
 // precedence; otherwise the sealed UI-stored age key is decrypted in memory and
-// injected as SOPS_AGE_KEY for the sops child process. The key never reaches
-// argv or logs and is registered with the redactor.
+// passed via Options.Env as SOPS_AGE_KEY for in-process decryption. The key
+// never touches disk or logs and is registered with the redactor.
 func (e *Engine) sopsOptionsForPlan(ctx context.Context, red *redactor) (sops.Options, bool, error) {
 	opts := e.sopsOptions
 	if opts.Logger == nil {

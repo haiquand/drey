@@ -3,6 +3,7 @@ package sync
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"strings"
 	"testing"
@@ -42,31 +43,36 @@ func TestEngineWithLoggerInjectsSanitizedExecLogs(t *testing.T) {
 			t.Fatalf("sync DEBUG exec logs leaked %q:\n%s", secret, all)
 		}
 	}
-	var sawStart, sawDone bool
+	var sawClone, sawReset bool
 	for _, line := range strings.Split(strings.TrimSpace(all), "\n") {
 		var entry map[string]any
 		if err := json.Unmarshal([]byte(line), &entry); err != nil {
 			t.Fatalf("invalid JSON log line %q: %v", line, err)
 		}
 		switch entry["msg"] {
-		case "exec.start":
-			if entry["bin"] == "git" {
-				sawStart = true
+		case "git.clone":
+			sawClone = true
+			if entry["branch"] != "main" {
+				t.Fatalf("git.clone branch = %v, want main", entry["branch"])
 			}
-		case "exec.done":
-			if entry["bin"] == "git" {
-				sawDone = true
-				if _, ok := entry["duration_ms"]; !ok {
-					t.Fatalf("exec.done missing duration_ms: %v", entry)
-				}
-				if _, ok := entry["exit_code"]; !ok {
-					t.Fatalf("exec.done missing exit_code: %v", entry)
-				}
+			if _, ok := entry["duration_ms"]; !ok {
+				t.Fatalf("git.clone missing duration_ms: %v", entry)
+			}
+			if entry["ok"] != true {
+				t.Fatalf("git.clone ok = %v, want true", entry["ok"])
+			}
+		case "git.reset":
+			sawReset = true
+			if _, ok := entry["duration_ms"]; !ok {
+				t.Fatalf("git.reset missing duration_ms: %v", entry)
+			}
+			if entry["ok"] != true {
+				t.Fatalf("git.reset ok = %v, want true", entry["ok"])
 			}
 		}
 	}
-	if !sawStart || !sawDone {
-		t.Fatalf("sync default puller did not emit git exec logs:\n%s", all)
+	if !sawClone || !sawReset {
+		t.Fatalf("sync default puller did not emit git.clone/git.reset logs:\n%s", all)
 	}
 }
 
@@ -75,7 +81,7 @@ func TestEngineSopsOptionsInheritLogger(t *testing.T) {
 	logger := slog.New(slog.NewJSONHandler(&bytes.Buffer{}, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	engine := &Engine{
 		logger:      logger,
-		sopsOptions: sops.Options{SopsBinary: "sops"},
+		sopsOptions: sops.Options{},
 	}
 	opts, hasKey, err := engine.sopsOptionsForPlan(t.Context(), nil)
 	if err != nil {
@@ -97,4 +103,112 @@ func TestEngineSopsOptionsInheritLogger(t *testing.T) {
 	if opts.Logger != explicitLogger {
 		t.Fatal("explicit sops logger was overwritten")
 	}
+}
+
+func TestEngineLogsExactlyOneRedactedErrorAcrossAllFailurePaths(t *testing.T) {
+	countErrors := func(t *testing.T, raw string) []map[string]any {
+		t.Helper()
+		var out []map[string]any
+		for _, line := range strings.Split(strings.TrimSpace(raw), "\n") {
+			if strings.TrimSpace(line) == "" {
+				continue
+			}
+			var entry map[string]any
+			if err := json.Unmarshal([]byte(line), &entry); err != nil {
+				t.Fatalf("invalid JSON log line %q: %v", line, err)
+			}
+			if entry["level"] == "ERROR" {
+				out = append(out, entry)
+			}
+		}
+		return out
+	}
+
+	t.Run("plan loadSync error logs once", func(t *testing.T) {
+		env := newSyncEnv(t)
+		var logs bytes.Buffer
+		logger := slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
+		engine := env.newEngine(WithLogger(logger))
+		if _, err := engine.PlanWithRequest(env.ctx, PlanRequest{SyncID: "missing-sync-id", Trigger: store.AuditTriggerPoll}); err == nil {
+			t.Fatal("expected error for missing sync")
+		}
+		errs := countErrors(t, logs.String())
+		if len(errs) != 1 || errs[0]["msg"] != "gitops plan failed" {
+			t.Fatalf("error logs = %+v, want exactly 1 gitops plan failed", errs)
+		}
+	})
+
+	t.Run("apply commit mismatch logs once", func(t *testing.T) {
+		env := newSyncEnv(t)
+		env.gitRepo.commit(t, map[string]string{"bundle.yaml": "version: 1\n"})
+		cfg := env.createSync("mismatch-log", nil)
+		var logs bytes.Buffer
+		logger := slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
+		engine := env.newEngine(WithLogger(logger))
+		if _, err := engine.Apply(env.ctx, ApplyRequest{SyncID: cfg.ID, ExpectedCommitSHA: "deadbeef", Trigger: store.AuditTriggerPoll}); err == nil {
+			t.Fatal("expected commit mismatch error")
+		}
+		errs := countErrors(t, logs.String())
+		if len(errs) != 1 || errs[0]["msg"] != "gitops apply failed" {
+			t.Fatalf("error logs = %+v, want exactly 1 gitops apply failed", errs)
+		}
+	})
+
+	t.Run("apply validation failure logs once without leaking secret", func(t *testing.T) {
+		const secret = "ghp_super_secret_token_apply_err_247"
+		env := newSyncEnv(t)
+		env.gitRepo.commit(t, map[string]string{"bundle.yaml": "version: 1\ninvalid_key: " + secret + "\n"})
+		cfg := env.createSync("secret-err-log", func(p *store.CreateGitSyncParams) {
+			p.AuthType = store.GitSyncAuthToken
+			p.AuthSecret = []byte(secret)
+		})
+		var logs bytes.Buffer
+		logger := slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
+		engine := env.newEngine(WithLogger(logger))
+		if _, err := engine.Apply(env.ctx, ApplyRequest{SyncID: cfg.ID, Trigger: store.AuditTriggerPoll}); err == nil {
+			t.Fatal("expected validation error")
+		}
+		if strings.Contains(logs.String(), secret) {
+			t.Fatalf("logs leaked secret:\n%s", logs.String())
+		}
+		errs := countErrors(t, logs.String())
+		if len(errs) != 1 || errs[0]["msg"] != "gitops apply failed" {
+			t.Fatalf("error logs = %+v, want exactly 1 gitops apply failed", errs)
+		}
+	})
+
+	t.Run("apply loadSync error logs once", func(t *testing.T) {
+		env := newSyncEnv(t)
+		var logs bytes.Buffer
+		logger := slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
+		engine := env.newEngine(WithLogger(logger))
+		if _, err := engine.Apply(env.ctx, ApplyRequest{SyncID: "missing-apply-sync", Trigger: store.AuditTriggerPoll}); err == nil {
+			t.Fatal("expected error for missing sync")
+		}
+		errs := countErrors(t, logs.String())
+		if len(errs) != 1 || errs[0]["msg"] != "gitops apply failed" {
+			t.Fatalf("error logs = %+v, want exactly 1 gitops apply failed", errs)
+		}
+	})
+
+	t.Run("concurrent apply returning ErrApplyInProgress logs zero errors", func(t *testing.T) {
+		env := newSyncEnv(t)
+		env.gitRepo.commit(t, map[string]string{"bundle.yaml": "version: 1\n"})
+		cfg := env.createSync("busy-apply-log", nil)
+		var logs bytes.Buffer
+		logger := slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+		engine := env.newEngine(WithLogger(logger))
+		if err := engine.beginApply(cfg.ID, false); err != nil {
+			t.Fatalf("beginApply() error = %v", err)
+		}
+		defer engine.endApply(cfg.ID)
+
+		_, err := engine.Apply(env.ctx, ApplyRequest{SyncID: cfg.ID, Trigger: store.AuditTriggerWebhook})
+		if !errors.Is(err, ErrApplyInProgress) {
+			t.Fatalf("Apply() error = %v, want ErrApplyInProgress", err)
+		}
+		if errs := countErrors(t, logs.String()); len(errs) != 0 {
+			t.Fatalf("error logs = %+v, want 0 errors for ErrApplyInProgress", errs)
+		}
+	})
 }

@@ -375,7 +375,13 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	conn.markReady()
+	if !h.tryMarkReady(conn) {
+		conn.cleanup("agent disconnected during handshake")
+		if old != nil && old != conn {
+			old.cleanup("replaced by new connection")
+		}
+		return
+	}
 	h.cfg.Logger.Info("agent online",
 		"agent_id", agent.ID,
 		"agent_name", agent.Name,
@@ -591,6 +597,19 @@ func (c *connection) cleanup(reason string) {
 		c.shutdown(reason)
 		c.hub.cleanupConnection(c, reason)
 	})
+}
+
+func (h *Hub) tryMarkReady(conn *connection) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed || h.conns[conn.agentID] != conn {
+		return false
+	}
+	if _, blocked := h.disconnecting[conn.agentID]; blocked {
+		return false
+	}
+	conn.markReady()
+	return true
 }
 
 func (h *Hub) registerConnection(conn *connection, meta AgentMetadata) (*connection, bool) {
@@ -1276,6 +1295,14 @@ func (h *Hub) completeRun(run *activeRun, outcome RunOutcome) RunOutcome {
 		if strings.TrimSpace(logContent) == "" {
 			logContent = ""
 		}
+		// Invalidate cached snapshots before committing the terminal run state so
+		// DB polling observers that see the terminal row cannot read stale cache.
+		if outcome.Status == store.RunStatusCompleted || outcome.Status == store.RunStatusCompletedWithWarnings {
+			if h.cfg.SnapshotInvalidator != nil && run.repoID != "" {
+				h.cfg.SnapshotInvalidator(run.repoID)
+			}
+		}
+
 		ctx, cancel := context.WithTimeout(context.Background(), defaultPersistTimeout)
 		_, err := h.cfg.Store.FinishRunWithLog(ctx, run.runID, store.FinishRunParams{
 			Status:     outcome.Status,
@@ -1302,12 +1329,6 @@ func (h *Hub) completeRun(run *activeRun, outcome RunOutcome) RunOutcome {
 				"run_id", run.runID,
 				"backup_id", run.backupID,
 				"bytes", size)
-		}
-
-		if outcome.Status == store.RunStatusCompleted || outcome.Status == store.RunStatusCompletedWithWarnings {
-			if h.cfg.SnapshotInvalidator != nil && run.repoID != "" {
-				h.cfg.SnapshotInvalidator(run.repoID)
-			}
 		}
 
 		h.publishTerminal(run, outcome)

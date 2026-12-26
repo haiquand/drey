@@ -96,6 +96,16 @@ func WithGitOpsOnly(enabled bool) Option {
 	return func(e *Engine) { e.gitopsOnly = enabled }
 }
 
+// AutoApplyEnabled reports whether automated Apply is active for cfg, either
+// because the sync explicitly enables auto_apply or because strict gitops_only
+// mode is enabled. A nil cfg returns false.
+func AutoApplyEnabled(cfg *store.GitSync, gitopsOnly bool) bool {
+	if cfg == nil {
+		return false
+	}
+	return cfg.AutoApply || gitopsOnly
+}
+
 // WithSopsOptions configures sops execution and environment lookup.
 func WithSopsOptions(opts sops.Options) Option {
 	return func(e *Engine) { e.sopsOptions = opts }

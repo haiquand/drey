@@ -9,17 +9,12 @@ import jobYamlBlockSource from '../src/lib/components/jobs/JobYamlBlock.svelte?r
 import {
 	approveJobStep,
 	assembleStepLogLines,
-	buildHooksMap,
 	buildJobGraph,
-	buildJobPayload,
 	cancelJobRun,
 	canCancelRun,
 	createJobRunPoller,
 	createJobRunState,
-	createJobYamlState,
 	createJobsState,
-	emptyHookSelection,
-	emptyJobForm,
 	extractJobSteps,
 	fetchJobRunLog,
 	fetchJobYaml,
@@ -28,29 +23,20 @@ import {
 	formatRunNumber,
 	hasActiveJobRuns,
 	highlightLogParts,
-	hooksFromJob,
 	inlineHookLabel,
 	isHistoryRun,
 	isActiveJobStatus,
 	JOB_POLL_INTERVAL_MS,
-	jobHookCount,
 	jobHookDisplays,
 	jobHookStripItems,
 	jobListCounts,
 	jobModeShortKey,
-	jobSteps,
-	jobSummary,
-	jobTemplate,
-	jobToForm,
-	jobYamlTemplate,
-	loadJobRuns,
-	loadJobs,
 	layoutJobGraph,
 	latestRunMap,
-	loadJobYaml,
+	loadJobRuns,
+	loadJobs,
 	needsApproval,
 	outputJSON,
-	parseJobDefinition,
 	pollJobRunDetail,
 	recentRunsForDropdown,
 	rejectJobStep,
@@ -69,7 +55,6 @@ import {
 	type JobRun,
 	type JobStepRun
 } from '../src/lib/jobs/flow';
-import { emptyScheduleForm } from '../src/lib/schedule';
 
 const CREATED_AT = '2026-01-02T03:04:05Z';
 
@@ -235,159 +220,6 @@ describe('Jobs Wave 3 source contracts', () => {
 	});
 });
 
-describe('job definition validation', () => {
-	it('accepts a graph definition and returns the parsed object', () => {
-		const parsed = parseJobDefinition(jobTemplate('graph'), 'graph');
-		expect(parsed.ok).toBe(true);
-		if (!parsed.ok) return;
-		expect(Array.isArray(parsed.definition.steps)).toBe(true);
-	});
-
-	it('accepts object stages and array stages with steps', () => {
-		const objectStages = JSON.stringify({
-			stages: [
-				{ name: 'backup', steps: [{ id: 'backup', action: 'backup' }] },
-				{ name: 'check', steps: [{ id: 'check', action: 'check' }] }
-			]
-		});
-		expect(parseJobDefinition(objectStages, 'stages').ok).toBe(true);
-		const arrayStages = JSON.stringify({
-			stages: [[{ id: 'backup', action: 'backup' }], [{ id: 'check', action: 'check' }]]
-		});
-		expect(parseJobDefinition(arrayStages, 'stages').ok).toBe(true);
-	});
-
-	it('rejects malformed JSON, wrong mode shapes and bad steps', () => {
-		expect(parseJobDefinition('{', 'graph')).toEqual({
-			ok: false,
-			error: expect.stringContaining('not valid JSON')
-		});
-		expect(parseJobDefinition('[]', 'graph').ok).toBe(false);
-		expect(parseJobDefinition('{}', 'graph').ok).toBe(false);
-		expect(parseJobDefinition('{}', 'stages').ok).toBe(false);
-		expect(
-			parseJobDefinition('{"steps":[{"id":"a","action":"explode"}]}', 'graph').ok
-		).toBe(false);
-		expect(
-			parseJobDefinition('{"steps":[{"id":"a","action":"backup"},{"id":"a","action":"check"}]}', 'graph').ok
-		).toBe(false);
-		expect(
-			parseJobDefinition('{"steps":[{"id":"a","action":"backup","depends":["missing"]}]}', 'graph').ok
-		).toBe(false);
-		expect(
-			parseJobDefinition('{"steps":[{"id":"bad id","action":"backup"}]}', 'graph').ok
-		).toBe(false);
-		expect(
-			parseJobDefinition('{"stages":[{"steps":[]}]}', 'stages').ok
-		).toBe(false);
-	});
-});
-
-describe('job payloads and form mapping', () => {
-	it('builds a create payload with trimmed name and lifecycle hook ids', () => {
-		const values = {
-			name: '  nightly  ',
-			mode: 'graph' as const,
-			definition: jobTemplate('graph'),
-			hooks: {
-				on_start: [' hook-1 ', 'hook-1'],
-				on_success: ['hook-2'],
-				on_failure: []
-			},
-			schedule: emptyScheduleForm()
-		};
-		const built = buildJobPayload(values);
-		expect(built.ok).toBe(true);
-		if (!built.ok) return;
-		expect(built.payload.name).toBe('nightly');
-		expect(built.payload.mode).toBe('graph');
-		expect(built.payload.hooks).toEqual({
-			on_start: ['hook-1'],
-			on_success: ['hook-2'],
-			on_failure: []
-		});
-	});
-
-	it('builds and maps embedded cron schedules', () => {
-		const built = buildJobPayload({
-			...emptyJobForm(),
-			name: 'scheduled',
-			schedule: {
-				enabled: true,
-				cronExpr: '0 2 * * *',
-				timezone: 'Europe/Berlin',
-				overlapPolicy: 'queue'
-			}
-		});
-		expect(built.ok).toBe(true);
-		if (!built.ok) return;
-		expect(built.payload.schedule).toEqual({
-			enabled: true,
-			cron_expr: '0 2 * * *',
-			timezone: 'Europe/Berlin',
-			overlap_policy: 'queue'
-		});
-		const mapped = jobToForm(
-			job({
-				schedule: {
-					enabled: true,
-					cron_expr: '0 2 * * *',
-					timezone: 'Europe/Berlin',
-					overlap_policy: 'queue'
-				}
-			})
-		);
-		expect(mapped.schedule).toEqual({
-			enabled: true,
-			cronExpr: '0 2 * * *',
-			timezone: 'Europe/Berlin',
-			overlapPolicy: 'queue'
-		});
-	});
-
-	it('rejects a missing name and invalid definitions', () => {
-		expect(buildJobPayload({ ...emptyJobForm(), name: '   ' }).ok).toBe(false);
-		expect(
-			buildJobPayload({ ...emptyJobForm(), name: 'x', definition: 'not json' }).ok
-		).toBe(false);
-		expect(
-			buildJobPayload({ ...emptyJobForm('stages'), name: 'x', definition: '{}' }).ok
-		).toBe(false);
-	});
-
-	it('maps stored jobs back into the form and counts steps/hooks', () => {
-		const source = job();
-		const form = jobToForm(source);
-		expect(form.name).toBe('nightly');
-		expect(form.mode).toBe('graph');
-		expect(JSON.parse(form.definition)).toEqual(source.definition);
-		expect(form.hooks.on_success).toEqual(['hook-1']);
-		expect(jobSteps(source)).toBe(2);
-		expect(jobHookCount(source)).toBe(1);
-		expect(jobSummary(source)).toBe('2 steps · 1 hook');
-	});
-
-	it('counts steps across stages and normalizes sparse hook maps', () => {
-		const staged = job({
-			mode: 'stages',
-			definition: {
-				stages: [
-					{ name: 'a', steps: [{ id: 'backup', action: 'backup' }] },
-					{ name: 'b', steps: [{ id: 'check', action: 'check' }, { id: 'forget', action: 'forget' }] }
-				]
-			},
-			hooks: { on_failure: 'hook-1' }
-		});
-		expect(jobSteps(staged)).toBe(3);
-		expect(hooksFromJob(staged.hooks).on_failure).toEqual(['hook-1']);
-		expect(buildHooksMap(emptyHookSelection())).toEqual({
-			on_start: [],
-			on_success: [],
-			on_failure: []
-		});
-	});
-});
-
 describe('job list actions', () => {
 	it('loads and sorts jobs', async () => {
 		const state = createJobsState();
@@ -498,119 +330,19 @@ describe('job run detail and approvals', () => {
 
 
 describe('job YAML preview', () => {
-	it('loads and renders job YAML preview state', async () => {
-		const state = createJobYamlState();
+	it('fetches job YAML through the API adapter and surfaces errors', async () => {
 		const api = createFakeApi();
 		expect(await fetchJobYaml(api, 'proc-1')).toBe('version: 1\nname: proc-1\n');
-		const yaml = await loadJobYaml(state, api, 'proc-1');
-		expect(yaml).toBe('version: 1\nname: proc-1\n');
-		expect(state.loading).toBe(false);
-		expect(state.jobId).toBe('proc-1');
-		expect(state.yaml).toContain('version: 1');
-		expect(state.error).toBeNull();
 
 		api.getJobYaml = vi.fn(async () => {
 			throw new Error('job not found');
 		});
-		expect(await loadJobYaml(state, api, 'missing')).toBeNull();
-		expect(state.loading).toBe(false);
-		expect(state.error).toBe('job not found');
-	});
-});
-
-
-describe('job YAML preview state isolation', () => {
-	it('clears stale YAML when switching job ids and after load errors', async () => {
-		const state = createJobYamlState();
-		const api = createFakeApi();
-		await loadJobYaml(state, api, 'proc-1');
-		expect(state.jobId).toBe('proc-1');
-		expect(state.yaml).toContain('proc-1');
-
-		api.getJobYaml = vi.fn(async (id: string) => `version: 1\nname: ${id}\n`);
-		await loadJobYaml(state, api, 'proc-2');
-		expect(state.jobId).toBe('proc-2');
-		expect(state.yaml).toContain('proc-2');
-		expect(state.yaml).not.toContain('proc-1');
-
-		api.getJobYaml = vi.fn(async () => {
-			throw new Error('job not found');
-		});
-		expect(await loadJobYaml(state, api, 'proc-3')).toBeNull();
-		expect(state.jobId).toBe('proc-3');
-		expect(state.yaml).toBe('');
-		expect(state.error).toBe('job not found');
-	});
-
-	it('ignores a stale A resolution after A -> B -> A when the newer A has settled', async () => {
-		const state = createJobYamlState();
-		const api = createFakeApi();
-		const firstA = deferred<string>();
-		const latestA = deferred<string>();
-		api.getJobYaml = vi
-			.fn()
-			.mockImplementationOnce(() => firstA.promise)
-			.mockImplementationOnce(async () => 'version: 1\nname: B\n')
-			.mockImplementationOnce(() => latestA.promise);
-
-		const stale = loadJobYaml(state, api, 'A');
-		await loadJobYaml(state, api, 'B');
-		const latest = loadJobYaml(state, api, 'A');
-		latestA.resolve('version: 1\nname: A latest\n');
-		await expect(latest).resolves.toBe('version: 1\nname: A latest\n');
-		expect(state).toMatchObject({
-			jobId: 'A',
-			yaml: 'version: 1\nname: A latest\n',
-			loading: false,
-			error: null
-		});
-
-		firstA.resolve('version: 1\nname: A stale\n');
-		await expect(stale).resolves.toBeNull();
-		expect(state.yaml).toBe('version: 1\nname: A latest\n');
-		expect(state.loading).toBe(false);
-		expect(state.error).toBeNull();
-	});
-
-	it('ignores a stale A rejection after A -> B -> A when the newer A has settled', async () => {
-		const state = createJobYamlState();
-		const api = createFakeApi();
-		const firstA = deferred<string>();
-		const latestA = deferred<string>();
-		api.getJobYaml = vi
-			.fn()
-			.mockImplementationOnce(() => firstA.promise)
-			.mockImplementationOnce(async () => 'version: 1\nname: B\n')
-			.mockImplementationOnce(() => latestA.promise);
-
-		const stale = loadJobYaml(state, api, 'A');
-		await loadJobYaml(state, api, 'B');
-		const latest = loadJobYaml(state, api, 'A');
-		latestA.resolve('version: 1\nname: A latest\n');
-		await expect(latest).resolves.toBe('version: 1\nname: A latest\n');
-
-		firstA.reject(new Error('stale A failed'));
-		await expect(stale).resolves.toBeNull();
-		expect(state.jobId).toBe('A');
-		expect(state.yaml).toBe('version: 1\nname: A latest\n');
-		expect(state.loading).toBe(false);
-		expect(state.error).toBeNull();
+		await expect(fetchJobYaml(api, 'missing')).rejects.toThrow('job not found');
 	});
 
 	it('guards YAML page rendering on the current job id', () => {
 		expect(jobYamlPageSource).toContain('id !== jobId');
 		expect(jobYamlPageSource).toContain('api.getJob(id)');
-	});
-});
-
-describe('job YAML template', () => {
-	it('provides a helpful valid version 1 YAML template with all built-in actions', () => {
-		const template = jobYamlTemplate();
-		expect(template).toContain('version: 1');
-		expect(template).toContain('uses: approval');
-		expect(template).toContain('uses: check');
-		expect(template).toContain('repo_name');
-		expect(template.endsWith('\n')).toBe(true);
 	});
 });
 

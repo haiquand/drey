@@ -92,6 +92,8 @@ export interface BackupRecord {
 	source_name: string;
 	repo_id: string;
 	repo_name: string;
+	/** Legacy inline Agent binding on the backup row when source.agent_id is unset. */
+	agent_id?: string;
 	managed_by: string;
 	tags: string[];
 	retention: RetentionPolicy;

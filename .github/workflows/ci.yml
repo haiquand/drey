@@ -21,10 +21,6 @@ permissions:
 env:
   # renovate: datasource=github-releases depName=restic/restic
   RESTIC_VERSION: "0.18.1"
-  # renovate: datasource=github-releases depName=getsops/sops
-  SOPS_VERSION: "3.13.3"
-  # renovate: datasource=github-releases depName=FiloSottile/age
-  AGE_VERSION: "1.4.0"
 
 jobs:
   # Domain-aware path filter & safe deduplication (issue #226).
@@ -113,6 +109,11 @@ jobs:
                 test/smoke/*)
                   go=true
                   smoke=true
+                  ;;
+                test/dockersmoke/*)
+                  go=true
+                  docker=true
+                  docker_smoke=true
                   ;;
                 web/e2e/*|web/playwright.config.ts)
                   web=true

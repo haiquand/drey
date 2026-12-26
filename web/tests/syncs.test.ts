@@ -611,7 +611,7 @@ describe('sync form mapping and validation', () => {
 
 	it('validates repo URLs consistently with backend schemes and local paths', () => {
 		expect(validateSyncRepoUrl('https://github.com/org/repo.git')).toBeNull();
-		expect(validateSyncRepoUrl('ssh://git@github.com/org/repo.git')).toBeNull();
+		expect(validateSyncRepoUrl('ssh://git@github.com/org/repo.git')).toContain('SSH');
 		expect(validateSyncRepoUrl('git://host/repo')).toBeNull();
 		expect(validateSyncRepoUrl('/srv/git/infra')).toBeNull();
 		expect(validateSyncRepoUrl('file:///srv/git/infra')).toBeNull();

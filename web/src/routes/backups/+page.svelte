@@ -46,7 +46,7 @@
 	let error = $state<string | null>(null);
 	let backups = $state<BackupRecord[]>([]);
 	let backupsPaused = $state(false);
-	let gitopsOnly = $state(false);
+	const gitopsOnly = $derived(runtimeState.gitopsOnly);
 	function initialFilter(): FilterId {
 		const raw = page.url.searchParams.get('status');
 		if (
@@ -130,21 +130,23 @@
 	);
 
 	async function refresh(): Promise<void> {
+		const epoch = runtimeState.epoch;
 		try {
 			const state = await api.getState();
-			runtimeState.syncFromState(state);
+			if (!runtimeState.syncFromState(state, { epoch })) return;
 			backupsPaused = state.backups_paused;
-			gitopsOnly = Boolean(state.gitops_only);
 			backups = state.backups;
 			error = null;
 		} catch {
+			if (epoch !== runtimeState.epoch) return;
 			error = i18n.t('backups.list.error.load');
 		} finally {
-			loading = false;
+			if (epoch === runtimeState.epoch) loading = false;
 		}
 	}
 
 	onMount(() => {
+		void runtimeState.ensureLoaded();
 		void refresh();
 		const unsubscribe = api.subscribe?.(() => {
 			void refresh();

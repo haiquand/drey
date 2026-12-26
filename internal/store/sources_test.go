@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -334,5 +335,172 @@ func TestSourceAgentIDValidationSyncAndDeleteProtection(t *testing.T) {
 	}
 	if _, err := s.UpdateBackup(ctx, inheritedBk.ID, UpdateBackupParams{AgentID: &agentD.ID}); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("UpdateBackup(conflicting agent_id) error = %v, want ErrInvalid", err)
+	}
+}
+
+func TestUpdateSourceProtectsGitOpsManagedBackupAgent(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := openTestStore(t)
+
+	repo, err := s.CreateRepository(ctx, CreateRepositoryParams{
+		Name: "gitops-guard-repo", Type: RepoTypeLocal, Location: "/srv/restic/guard", Origin: RepoOriginInit, Password: []byte("pw"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	agentA, _, err := s.CreateAgent(ctx, CreateAgentParams{Name: "guard-agent-a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	agentB, _, err := s.CreateAgent(ctx, CreateAgentParams{Name: "guard-agent-b"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	src, err := s.CreateSource(ctx, CreateSourceParams{
+		Name: "ui-shared-src", Paths: []string{"/data"}, AgentID: agentA.ID, ManagedBy: DefaultManagedBy,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gitBackup, err := s.CreateBackup(ctx, CreateBackupParams{
+		Name: "git-bound-bk", RepoID: repo.ID, SourceID: src.ID, AgentID: agentA.ID,
+		Sources: src.Paths, ManagedBy: "git:prod",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	uiBackup, err := s.CreateBackup(ctx, CreateBackupParams{
+		Name: "ui-bound-bk", RepoID: repo.ID, SourceID: src.ID, AgentID: agentA.ID,
+		Sources: src.Paths, ManagedBy: DefaultManagedBy,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. UI source + GitOps-managed backup: changing agent_id returns ErrConflict
+	// and leaves both source and backups unchanged.
+	if _, err := s.UpdateSource(ctx, src.ID, UpdateSourceParams{AgentID: &agentB.ID}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("UpdateSource(agent change with gitops backup) error = %v, want ErrConflict", err)
+	}
+	if got, err := s.GetSource(ctx, src.ID); err != nil || got.AgentID != agentA.ID {
+		t.Fatalf("source AgentID after conflict = %q (%v), want %q", got.AgentID, err, agentA.ID)
+	}
+	if got, err := s.GetBackup(ctx, gitBackup.ID); err != nil || got.AgentID != agentA.ID {
+		t.Fatalf("git backup AgentID after conflict = %q (%v), want %q", got.AgentID, err, agentA.ID)
+	}
+	if got, err := s.GetBackup(ctx, uiBackup.ID); err != nil || got.AgentID != agentA.ID {
+		t.Fatalf("ui backup AgentID after conflict = %q (%v), want %q", got.AgentID, err, agentA.ID)
+	}
+
+	// 2. UI source + GitOps backup: changing paths/name without changing agent_id is allowed.
+	renamed := "ui-shared-src-renamed"
+	newPaths := []string{"/data-v2"}
+	if _, err := s.UpdateSource(ctx, src.ID, UpdateSourceParams{
+		Name: &renamed, Paths: &newPaths, AgentID: &agentA.ID,
+	}); err != nil {
+		t.Fatalf("UpdateSource(same agent, rename/paths) error = %v", err)
+	}
+	if got, err := s.GetBackup(ctx, gitBackup.ID); err != nil || len(got.Sources) != 1 || got.Sources[0] != "/data-v2" {
+		t.Fatalf("git backup sources mirror = %v (%v), want [/data-v2]", got.Sources, err)
+	}
+
+	// 3. UI source + only UI-managed backups: changing agent_id is allowed and propagates.
+	uiOnlySrc, err := s.CreateSource(ctx, CreateSourceParams{
+		Name: "ui-only-src", Paths: []string{"/only-ui"}, AgentID: agentA.ID, ManagedBy: DefaultManagedBy,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	uiOnlyBk, err := s.CreateBackup(ctx, CreateBackupParams{
+		Name: "ui-only-bk", RepoID: repo.ID, SourceID: uiOnlySrc.ID, AgentID: agentA.ID,
+		Sources: uiOnlySrc.Paths, ManagedBy: DefaultManagedBy,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UpdateSource(ctx, uiOnlySrc.ID, UpdateSourceParams{AgentID: &agentB.ID}); err != nil {
+		t.Fatalf("UpdateSource(ui-only agent change) error = %v", err)
+	}
+	if got, err := s.GetBackup(ctx, uiOnlyBk.ID); err != nil || got.AgentID != agentB.ID {
+		t.Fatalf("ui-only backup AgentID = %q (%v), want %q", got.AgentID, err, agentB.ID)
+	}
+
+	// 4. Cross-GitOps source (git:A) + foreign GitOps backup (git:B): changing
+	//    agent_id returns ErrConflict naming the conflicting backup and owner,
+	//    with zero writes; same-owner (git:A) and UI-bound backups remain allowed
+	//    when no foreign GitOps backup exists.
+	gitASrc, err := s.CreateSource(ctx, CreateSourceParams{
+		Name: "git-a-src", Paths: []string{"/git-a"}, AgentID: agentA.ID, ManagedBy: "git:A",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gitABk, err := s.CreateBackup(ctx, CreateBackupParams{
+		Name: "git-a-bk", RepoID: repo.ID, SourceID: gitASrc.ID, AgentID: agentA.ID,
+		Sources: gitASrc.Paths, ManagedBy: "git:A",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gitBBk, err := s.CreateBackup(ctx, CreateBackupParams{
+		Name: "git-b-bk", RepoID: repo.ID, SourceID: gitASrc.ID, AgentID: agentA.ID,
+		Sources: gitASrc.Paths, ManagedBy: "git:B",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UpdateSource(ctx, gitASrc.ID, UpdateSourceParams{AgentID: &agentB.ID}); !errors.Is(err, ErrConflict) ||
+		!strings.Contains(err.Error(), "git-b-bk") || !strings.Contains(err.Error(), "git:B") {
+		t.Fatalf("UpdateSource(git:A -> git:B conflict) error = %v, want ErrConflict naming git-b-bk (git:B)", err)
+	}
+	if got, err := s.GetSource(ctx, gitASrc.ID); err != nil || got.AgentID != agentA.ID {
+		t.Fatalf("git:A source AgentID after conflict = %q (%v), want %q", got.AgentID, err, agentA.ID)
+	}
+	if got, err := s.GetBackup(ctx, gitABk.ID); err != nil || got.AgentID != agentA.ID {
+		t.Fatalf("git:A backup AgentID after conflict = %q (%v), want %q", got.AgentID, err, agentA.ID)
+	}
+	if got, err := s.GetBackup(ctx, gitBBk.ID); err != nil || got.AgentID != agentA.ID {
+		t.Fatalf("git:B backup AgentID after conflict = %q (%v), want %q", got.AgentID, err, agentA.ID)
+	}
+	// Updating paths on git:A source without changing agent_id still succeeds.
+	gitAPaths := []string{"/git-a-v2"}
+	if _, err := s.UpdateSource(ctx, gitASrc.ID, UpdateSourceParams{Paths: &gitAPaths, AgentID: &agentA.ID}); err != nil {
+		t.Fatalf("UpdateSource(git:A same agent, paths) error = %v", err)
+	}
+	// Removing the foreign git:B backup allows git:A source to propagate agent_id to git:A backup.
+	if err := s.DeleteBackup(ctx, gitBBk.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UpdateSource(ctx, gitASrc.ID, UpdateSourceParams{AgentID: &agentB.ID}); err != nil {
+		t.Fatalf("UpdateSource(git:A same owner agent change) error = %v", err)
+	}
+	if got, err := s.GetBackup(ctx, gitABk.ID); err != nil || got.AgentID != agentB.ID {
+		t.Fatalf("git:A backup AgentID = %q (%v), want %q", got.AgentID, err, agentB.ID)
+	}
+
+	// 5. GitOps source (git:A) + UI-managed backup: changing agent_id is allowed
+	//    and propagates to the UI backup (only foreign non-UI backups are blocked).
+	gitAWithUISrc, err := s.CreateSource(ctx, CreateSourceParams{
+		Name: "git-a-ui-bk-src", Paths: []string{"/git-a-ui"}, AgentID: agentA.ID, ManagedBy: "git:A",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	uiOnGitABk, err := s.CreateBackup(ctx, CreateBackupParams{
+		Name: "ui-on-git-a-bk", RepoID: repo.ID, SourceID: gitAWithUISrc.ID, AgentID: agentA.ID,
+		Sources: gitAWithUISrc.Paths, ManagedBy: DefaultManagedBy,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UpdateSource(ctx, gitAWithUISrc.ID, UpdateSourceParams{AgentID: &agentB.ID}); err != nil {
+		t.Fatalf("UpdateSource(git:A source with ui backup agent change) error = %v", err)
+	}
+	if got, err := s.GetSource(ctx, gitAWithUISrc.ID); err != nil || got.AgentID != agentB.ID {
+		t.Fatalf("git:A source AgentID = %q (%v), want %q", got.AgentID, err, agentB.ID)
+	}
+	if got, err := s.GetBackup(ctx, uiOnGitABk.ID); err != nil || got.AgentID != agentB.ID {
+		t.Fatalf("ui backup on git:A source AgentID = %q (%v), want %q", got.AgentID, err, agentB.ID)
 	}
 }

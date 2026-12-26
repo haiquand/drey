@@ -102,6 +102,7 @@ describe('Backups V3 real OpenAPI adapter', () => {
 						id: 'b2',
 						name: 'm5-backup',
 						source_id: '',
+						agent_id: '  ag-legacy-1  ',
 						managed_by: 'git:config-sync',
 						tags: ['m5'],
 						schedule: { enabled: false, cron_expr: '', timezone: 'UTC', overlap_policy: 'skip' }
@@ -156,6 +157,7 @@ describe('Backups V3 real OpenAPI adapter', () => {
 		expect(ui.source_name).toBe('Core');
 		expect(ui.repo_name).toBe('restic-rest-server');
 		expect(ui.managed_by).toBe('ui');
+		expect(ui.agent_id).toBeUndefined();
 		expect(ui.tags).toEqual(['docs', 'daily']);
 		expect(ui.retention).toEqual({ keep_last: 3, keep_daily: 7 });
 		expect(ui.schedule).toMatchObject({
@@ -192,6 +194,7 @@ describe('Backups V3 real OpenAPI adapter', () => {
 		expect(ui.snapshots.map((snapshot) => snapshot.id)).toEqual(['snap-full-1']);
 
 		const gitops = state.backups.find((backup) => backup.id === 'b2')!;
+		expect(gitops.agent_id).toBe('ag-legacy-1');
 		expect(gitops.managed_by).toBe('git:config-sync');
 		expect(gitops.schedule.enabled).toBe(false);
 		expect(gitops.status).toBe('paused');

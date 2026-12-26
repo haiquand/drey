@@ -339,11 +339,11 @@ func (p *SyncPoller) pollOnce(loopCtx context.Context, syncID string) {
 		if ctx.Err() != nil {
 			return
 		}
-		p.logger.Error("sync poller: plan failed",
+		p.logger.Debug("sync poller: plan failed",
 			"sync_id", cfg.ID, "sync_name", cfg.Name, "error", err)
 		return
 	}
-	if !cfg.AutoApply && !p.gitopsOnly {
+	if !gitopssync.AutoApplyEnabled(cfg, p.gitopsOnly) {
 		return
 	}
 	if _, err := p.engine.Apply(ctx, gitopssync.ApplyRequest{
@@ -355,7 +355,7 @@ func (p *SyncPoller) pollOnce(loopCtx context.Context, syncID string) {
 		if ctx.Err() != nil {
 			return
 		}
-		p.logger.Error("sync poller: apply failed",
+		p.logger.Debug("sync poller: apply failed",
 			"sync_id", cfg.ID, "sync_name", cfg.Name, "error", err)
 	}
 }

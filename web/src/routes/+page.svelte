@@ -16,6 +16,7 @@
 	import * as Alert from '$lib/components/ui/alert';
 	import { Button } from '$lib/components/ui/button';
 	import GitOpsBadge from '$lib/components/backups/GitOpsBadge.svelte';
+	import GitOpsOnlyBadge from '$lib/components/GitOpsOnlyBadge.svelte';
 	import { i18n } from '$lib/i18n/index.svelte';
 	import { preferences } from '$lib/preferences.svelte';
 	import { runtimeState } from '$lib/runtime-state.svelte';
@@ -38,12 +39,17 @@
 
 	const data = $derived(overview.stats.state);
 	const stats = $derived(overview.stats);
-	const gitopsOnly = $derived(Boolean(data?.gitops_only));
+	const gitopsOnly = $derived(runtimeState.gitopsOnly);
 	const empty = $derived(data !== null && (data.backups?.length ?? 0) === 0);
 
-	$effect(() => {
-		if (data) runtimeState.syncFromState(data);
-	});
+	async function refreshOverview(): Promise<void> {
+		const epoch = runtimeState.epoch;
+		await loadOverview(overview, api);
+		if (destroyed || epoch !== runtimeState.epoch) return;
+		if (overview.stats.state) {
+			runtimeState.syncFromState(overview.stats.state, { epoch });
+		}
+	}
 	const failedBackupNames = $derived(stats.failedBackupNames);
 	const failedBackupCount = $derived(stats.backupHealth.failed);
 	const showFailureBanner = $derived(failedBackupCount > 0);
@@ -67,7 +73,8 @@
 	});
 
 	onMount(() => {
-		void loadOverview(overview, api);
+		void runtimeState.ensureLoaded();
+		void refreshOverview();
 		const clock = setInterval(() => {
 			now = Date.now();
 		}, 1_000);
@@ -83,7 +90,7 @@
 		try {
 			await api.resumeAll();
 			toast.success(i18n.t('overview.toast.resumed'));
-			if (!destroyed) await loadOverview(overview, api);
+			if (!destroyed) await refreshOverview();
 		} catch {
 			toast.error(i18n.t('overview.toast.resumeFailed'));
 		} finally {
@@ -106,7 +113,12 @@
 
 <div class="space-y-5">
 	<div class="flex flex-wrap items-start justify-between gap-4">
-		<h1 class="text-2xl font-semibold tracking-tight">{i18n.t('overview.title')}</h1>
+		<div class="flex flex-wrap items-center gap-2.5">
+			<h1 class="text-2xl font-semibold tracking-tight">{i18n.t('overview.title')}</h1>
+			{#if gitopsOnly}
+				<GitOpsOnlyBadge />
+			{/if}
+		</div>
 	</div>
 
 	{#if overview.error}
@@ -114,7 +126,7 @@
 			<Alert.Title>{i18n.t('overview.error.title')}</Alert.Title>
 			<Alert.Description>{overview.error}</Alert.Description>
 			<Alert.Action>
-				<Button variant="outline" size="sm" onclick={() => void loadOverview(overview, api)}>
+				<Button variant="outline" size="sm" onclick={() => void refreshOverview()}>
 					{i18n.t('common.retry')}
 				</Button>
 			</Alert.Action>

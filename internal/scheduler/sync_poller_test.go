@@ -1,8 +1,10 @@
 package scheduler
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"strings"
 	"sync"
 	"testing"
@@ -443,5 +445,53 @@ func TestSyncPollerGitOpsOnlyAutoAppliesWhenSyncAutoApplyFalse(t *testing.T) {
 	_, applyReq := engine.requests("sync-strict")
 	if !applyReq.AutoApply || applyReq.Trigger != store.AuditTriggerPoll || applyReq.Actor != "scheduler" {
 		t.Fatalf("sync-strict apply request = %+v, want AutoApply=true poll scheduler", applyReq)
+	}
+}
+
+type syncLogBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncLogBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncLogBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func TestSyncPollerDoesNotDuplicateEngineErrorLogsAndContinues(t *testing.T) {
+	t.Parallel()
+	st := &pollerFakeStore{}
+	engine := newPollerFakeEngine()
+	engine.err = errors.New("boom")
+	st.set(store.GitSync{ID: "sync-err", Name: "err", Enabled: true, PollIntervalSec: 60, AutoApply: true})
+
+	var buf syncLogBuffer
+	logger := slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	poller, err := NewSyncPoller(st, engine,
+		WithSyncPollerIntervalUnit(2*time.Millisecond),
+		WithSyncPollerLogger(logger),
+	)
+	if err != nil {
+		t.Fatalf("NewSyncPoller() error = %v", err)
+	}
+	if err := poller.Start(context.Background()); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	defer func() { _ = poller.Stop(context.Background()) }()
+
+	// Poller continues attempting polls even when PlanWithRequest fails.
+	waitForPoller(t, 3*time.Second, func() bool {
+		plans, _ := engine.snapshot()
+		return plans["sync-err"] >= 2
+	})
+	if logs := buf.String(); strings.Contains(logs, `"level":"ERROR"`) {
+		t.Fatalf("sync poller emitted duplicate ERROR log:\n%s", logs)
 	}
 }

@@ -38,20 +38,12 @@ ARG TARGETARCH
 ARG RESTIC_VERSION=0.18.1
 ARG RESTIC_SHA256_AMD64=680838f19d67151adba227e1570cdd8af12c19cf1735783ed1ba928bc41f363d
 ARG RESTIC_SHA256_ARM64=87f53fddde38764095e9c058a3b31834052c37e5826d2acf34e18923c006bd45
-# renovate: datasource=github-releases depName=getsops/sops
-ARG SOPS_VERSION=3.13.3
-ARG SOPS_SHA256_AMD64=e5bec3346a873ae91d871550f3e698c1aad962aff462a080e40f25fde17fef6b
-ARG SOPS_SHA256_ARM64=53b0abacd38ef1b12a66d6c100956691b9cefce018d91f81e73ddf7438b94d77
-# renovate: datasource=github-releases depName=FiloSottile/age
-ARG AGE_VERSION=1.4.0
-ARG AGE_SHA256_AMD64=63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd
-ARG AGE_SHA256_ARM64=2d6f8a8c3eb30f365103993601a71fce71e57eeccf6a4c43c42192f899eab436
 
 RUN set -eu; \
     arch="${TARGETARCH:-amd64}"; \
     case "$arch" in \
-      amd64) restic_sha="$RESTIC_SHA256_AMD64"; sops_sha="$SOPS_SHA256_AMD64"; age_sha="$AGE_SHA256_AMD64" ;; \
-      arm64) restic_sha="$RESTIC_SHA256_ARM64"; sops_sha="$SOPS_SHA256_ARM64"; age_sha="$AGE_SHA256_ARM64" ;; \
+      amd64) restic_sha="$RESTIC_SHA256_AMD64" ;; \
+      arm64) restic_sha="$RESTIC_SHA256_ARM64" ;; \
       *) echo "unsupported TARGETARCH: $arch" >&2; exit 1 ;; \
     esac; \
     verify_sha256() { \
@@ -62,7 +54,7 @@ RUN set -eu; \
         exit 1; \
       fi; \
     }; \
-    apk add --no-cache git tzdata ca-certificates; \
+    apk add --no-cache tzdata ca-certificates; \
     apk add --no-cache --virtual .fetch-deps curl bzip2; \
     tmp="$(mktemp -d)"; \
     trap 'rm -rf "$tmp"' EXIT; \
@@ -71,15 +63,6 @@ RUN set -eu; \
     verify_sha256 "$tmp/restic.bz2" "$restic_sha"; \
     bunzip2 -c "$tmp/restic.bz2" > /usr/local/bin/restic; \
     chmod 0755 /usr/local/bin/restic; \
-    curl -fsSL -o "$tmp/sops" \
-      "https://github.com/getsops/sops/releases/download/v${SOPS_VERSION}/sops-v${SOPS_VERSION}.linux.${arch}"; \
-    verify_sha256 "$tmp/sops" "$sops_sha"; \
-    install -m 0755 "$tmp/sops" /usr/local/bin/sops; \
-    curl -fsSL -o "$tmp/age.tar.gz" \
-      "https://github.com/FiloSottile/age/releases/download/v${AGE_VERSION}/age-v${AGE_VERSION}-linux-${arch}.tar.gz"; \
-    verify_sha256 "$tmp/age.tar.gz" "$age_sha"; \
-    tar -xzf "$tmp/age.tar.gz" -C "$tmp" age/age; \
-    install -m 0755 "$tmp/age/age" /usr/local/bin/age; \
     apk del .fetch-deps; \
     rm -rf "$tmp"
 

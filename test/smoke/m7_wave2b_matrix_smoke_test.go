@@ -4,14 +4,19 @@ package smoke
 
 import (
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
+	"io/fs"
 	"net/http"
+	"net/http/cgi"
+	"net/http/httptest"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -413,56 +418,68 @@ steps:
 
 // TestM7GitOpsQueuedWebhook202Smoke proves that a signed webhook arriving while
 // an apply is in flight is accepted and queued with HTTP 202 instead of racing
-// the apply lock. A PATH git wrapper deterministically blocks the apply fetch
-// until the webhook has been delivered, so the test never sleeps on timing.
+// the apply lock. A local HTTPS git smart-HTTP server (git http-backend behind
+// httptest.NewTLSServer) deterministically blocks the apply fetch until the
+// webhook has been delivered, while also verifying in-process PAT hygiene (PAT
+// sent via HTTP BasicAuth in memory and never persisted to .git/config, the
+// worktree, server logs, or API responses).
 func TestM7GitOpsQueuedWebhook202Smoke(t *testing.T) {
 	resticBin := requireRestic(t)
-	realGit, err := exec.LookPath("git")
-	if err != nil {
-		t.Fatalf("git binary not found in PATH: %v", err)
-	}
-	if abs, absErr := filepath.Abs(realGit); absErr == nil {
-		realGit = abs
-	}
+	backendPath := requireGitHTTPBackend(t)
 
-	wrapperDir := t.TempDir()
-	startDir := filepath.Join(wrapperDir, "started")
-	if err := os.MkdirAll(startDir, 0o750); err != nil {
-		t.Fatalf("create git wrapper start dir: %v", err)
+	gitRepo := newGitopsSmokeGitRepo(t)
+	gitRepo.run(gitRepo.bare, "config", "http.uploadpack", "true")
+
+	const smokePAT = "ghp_m7_queued_smoke_pat_20261226"
+	var (
+		blockFetch  atomic.Bool
+		fetchPaused atomic.Bool
+		authSeen    atomic.Bool
+		releaseCh   = make(chan struct{})
+	)
+	var releaseOnce atomic.Bool
+	release := func() {
+		if releaseOnce.CompareAndSwap(false, true) {
+			close(releaseCh)
+		}
 	}
-	blockPath := filepath.Join(wrapperDir, "block")
-	releasePath := filepath.Join(wrapperDir, "release")
-	wrapperPath := filepath.Join(wrapperDir, "git")
-	script := `#!/bin/sh
-blocked=0
-for arg in "$@"; do
-  case "$arg" in
-    fetch|clone) blocked=1 ;;
-  esac
-done
-if [ "$blocked" = "1" ] && [ -f "$DREY_SMOKE_GIT_BLOCK" ]; then
-  : > "$DREY_SMOKE_GIT_START_DIR/started.$$"
-  while [ ! -f "$DREY_SMOKE_GIT_RELEASE" ]; do
-    sleep 0.05
-  done
-fi
-exec "$DREY_SMOKE_REAL_GIT" "$@"
-`
-	writeFile(t, wrapperPath, script)
-	if err := os.Chmod(wrapperPath, 0o755); err != nil {
-		t.Fatalf("make git wrapper executable: %v", err)
-	}
-	t.Cleanup(func() {
-		_ = os.Remove(blockPath)
-		_ = os.WriteFile(releasePath, []byte("release"), 0o600)
-	})
+	t.Cleanup(release)
+
+	gitHTTPS := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		user, pass, ok := r.BasicAuth()
+		if !ok || user != "x-access-token" || pass != smokePAT {
+			w.Header().Set("WWW-Authenticate", `Basic realm="git"`)
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		authSeen.Store(true)
+		if blockFetch.Load() {
+			fetchPaused.Store(true)
+			select {
+			case <-releaseCh:
+			case <-r.Context().Done():
+				return
+			}
+		}
+		cgiHandler := &cgi.Handler{
+			Path: backendPath,
+			Dir:  gitRepo.root,
+			Env: []string{
+				"GIT_PROJECT_ROOT=" + gitRepo.root,
+				"GIT_HTTP_EXPORT_ALL=1",
+			},
+		}
+		cgiHandler.ServeHTTP(w, r)
+	}))
+	t.Cleanup(gitHTTPS.Close)
+
+	caFile := filepath.Join(t.TempDir(), "git-ca.pem")
+	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: gitHTTPS.Certificate().Raw})
+	writeFile(t, caFile, string(caPEM))
 
 	server := startDreyServerWithEnv(t, resticBin,
-		"PATH="+wrapperDir+string(os.PathListSeparator)+os.Getenv("PATH"),
-		"DREY_SMOKE_REAL_GIT="+realGit,
-		"DREY_SMOKE_GIT_BLOCK="+blockPath,
-		"DREY_SMOKE_GIT_START_DIR="+startDir,
-		"DREY_SMOKE_GIT_RELEASE="+releasePath,
+		"SSL_CERT_FILE="+caFile,
+		"DREY_LOG_LEVEL=debug",
 	)
 
 	sourceDirA := filepath.Join(t.TempDir(), "m7-queue-source-a")
@@ -475,7 +492,6 @@ exec "$DREY_SMOKE_REAL_GIT" "$@"
 	writeFile(t, filepath.Join(sourceDirA, "a.txt"), "commit one payload\n")
 	writeFile(t, filepath.Join(sourceDirB, "b.txt"), "commit two payload\n")
 
-	gitRepo := newGitopsSmokeGitRepo(t)
 	bundleFor := func(paths ...string) string {
 		var quoted []string
 		for _, path := range paths {
@@ -487,14 +503,18 @@ exec "$DREY_SMOKE_REAL_GIT" "$@"
 	commit1 := gitRepo.commit(map[string]string{"bundle/base.yaml": bundleFor(sourceDirA)})
 
 	createRes := server.api(t, http.MethodPost, "/api/v1/syncs", map[string]any{
-		"name":       "m7-queue-sync",
-		"repo_url":   gitRepo.bare,
-		"branch":     "main",
-		"scan_paths": []string{"bundle"},
-		"auth_type":  "none",
-		"auto_apply": true,
+		"name":        "m7-queue-sync",
+		"repo_url":    gitHTTPS.URL + "/repo.git",
+		"branch":      "main",
+		"scan_paths":  []string{"bundle"},
+		"auth_type":   "token",
+		"auth_secret": smokePAT,
+		"auto_apply":  true,
 	})
 	requireStatus(t, createRes, http.StatusCreated)
+	if strings.Contains(string(createRes.Body), smokePAT) {
+		t.Fatal("sync create response leaked PAT")
+	}
 	var syncInfo gitopsSmokeSync
 	createRes.decode(t, &syncInfo)
 	if syncInfo.ID == "" || syncInfo.WebhookSecret == "" {
@@ -509,6 +529,9 @@ exec "$DREY_SMOKE_REAL_GIT" "$@"
 	if initialPlan.CommitSHA != commit1 {
 		t.Fatalf("initial plan commit = %q, want %q", initialPlan.CommitSHA, commit1)
 	}
+	if !authSeen.Load() {
+		t.Fatal("HTTPS git server did not receive in-process BasicAuth PAT")
+	}
 	applyRes := server.api(t, http.MethodPost, "/api/v1/syncs/"+url.PathEscape(syncInfo.ID)+"/apply", map[string]any{
 		"expected_commit_sha": commit1,
 	})
@@ -519,12 +542,10 @@ exec "$DREY_SMOKE_REAL_GIT" "$@"
 		t.Fatalf("initial apply status = %q, want succeeded", initialApplied.Status)
 	}
 
-	// Commit 2 adds a second source path; block the apply's git fetch so the
+	// Commit 2 adds a second source path; block the apply's HTTPS fetch so the
 	// webhook below deterministically lands while Applying is true.
 	commit2 := gitRepo.commit(map[string]string{"bundle/base.yaml": bundleFor(sourceDirA, sourceDirB)})
-	if err := os.WriteFile(blockPath, []byte("block"), 0o600); err != nil {
-		t.Fatalf("create git block marker: %v", err)
-	}
+	blockFetch.Store(true)
 
 	cookie := smokeSessionCookie(t, server)
 	type applyOutcome struct {
@@ -546,7 +567,6 @@ exec "$DREY_SMOKE_REAL_GIT" "$@"
 	}()
 
 	deadline := time.Now().Add(asyncTimeout)
-	started := false
 	for time.Now().Before(deadline) {
 		select {
 		case outcome := <-applyCh:
@@ -554,15 +574,13 @@ exec "$DREY_SMOKE_REAL_GIT" "$@"
 				outcome.status, outcome.err, truncateBody(outcome.body))
 		default:
 		}
-		entries, readErr := os.ReadDir(startDir)
-		if readErr == nil && len(entries) > 0 {
-			started = true
+		if fetchPaused.Load() {
 			break
 		}
 		time.Sleep(pollInterval)
 	}
-	if !started {
-		t.Fatalf("git fetch did not block within %s", asyncTimeout)
+	if !fetchPaused.Load() {
+		t.Fatalf("HTTPS git fetch did not block within %s", asyncTimeout)
 	}
 
 	stateRes := server.api(t, http.MethodGet, "/api/v1/syncs/"+url.PathEscape(syncInfo.ID), nil)
@@ -606,12 +624,8 @@ exec "$DREY_SMOKE_REAL_GIT" "$@"
 		t.Fatalf("sync queued_webhooks = %d, want >= 1", applyState.QueuedWebhooks)
 	}
 
-	if err := os.Remove(blockPath); err != nil && !os.IsNotExist(err) {
-		t.Fatalf("remove git block marker: %v", err)
-	}
-	if err := os.WriteFile(releasePath, []byte("release"), 0o600); err != nil {
-		t.Fatalf("create git release marker: %v", err)
-	}
+	blockFetch.Store(false)
+	release()
 	select {
 	case outcome := <-applyCh:
 		if outcome.err != nil {
@@ -671,4 +685,64 @@ exec "$DREY_SMOKE_REAL_GIT" "$@"
 		queueSource.Paths[0] != sourceDirA || queueSource.Paths[1] != sourceDirB {
 		t.Fatalf("converged source = %+v, want both commit-2 paths", queueSource)
 	}
+
+	// Credential hygiene assertions for in-process go-git: neither the
+	// plaintext PAT nor its BasicAuth base64 encoding may appear in .git/config,
+	// .git metadata files (FETCH_HEAD, packed-refs, logs/**; skipping objects/),
+	// any worktree file, DEBUG server logs, or API responses.
+	smokePATBasic := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + smokePAT))
+	assertNoPAT := func(label string, data []byte) {
+		t.Helper()
+		text := string(data)
+		if strings.Contains(text, smokePAT) || strings.Contains(text, smokePATBasic) {
+			t.Fatalf("%s leaked GitOps PAT or BasicAuth encoding", label)
+		}
+	}
+	assertNoPAT("sync create response", createRes.Body)
+	assertNoPAT("sync plan response", planRes.Body)
+	assertNoPAT("sync apply response", applyRes.Body)
+	assertNoPAT("sync state response", stateRes.Body)
+	assertNoPAT("sync queued response", queuedRes.Body)
+	assertNoPAT("sync webhook response", webhookRes.Body)
+	assertNoPAT("sources response", sourcesRes.Body)
+
+	workDir := filepath.Join(server.dataDir, "gitops", syncInfo.ID)
+	gitObjectsDir := filepath.Join(workDir, ".git", "objects")
+	cfgBytes, err := os.ReadFile(filepath.Join(workDir, ".git", "config"))
+	if err != nil {
+		t.Fatalf("read sync .git/config: %v", err)
+	}
+	assertNoPAT("sync .git/config", cfgBytes)
+	lowerCfg := strings.ToLower(string(cfgBytes))
+	if strings.Contains(lowerCfg, "extraheader") || strings.Contains(lowerCfg, "authorization") {
+		t.Fatalf("sync .git/config persisted auth header:\n%s", string(cfgBytes))
+	}
+	for _, meta := range []string{"config", "FETCH_HEAD", "packed-refs"} {
+		metaPath := filepath.Join(workDir, ".git", meta)
+		if data, readErr := os.ReadFile(metaPath); readErr == nil {
+			assertNoPAT(".git/"+meta, data)
+		} else if !os.IsNotExist(readErr) {
+			t.Fatalf("read %s: %v", metaPath, readErr)
+		}
+	}
+	if err := filepath.WalkDir(workDir, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if path == gitObjectsDir && d.IsDir() {
+			return filepath.SkipDir
+		}
+		if d.IsDir() {
+			return nil
+		}
+		data, readErr := os.ReadFile(path)
+		if readErr != nil {
+			return readErr
+		}
+		assertNoPAT("workspace file "+path, data)
+		return nil
+	}); err != nil {
+		t.Fatalf("scan sync workspace: %v", err)
+	}
+	assertNoPAT("server DEBUG logs", []byte(server.logs.String()))
 }

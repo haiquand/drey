@@ -3,10 +3,19 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
+
+	"github.com/haiquand/drey/internal/agentproto"
 	"github.com/haiquand/drey/internal/core"
 )
 
@@ -81,5 +90,124 @@ func TestSessionWaitRunsUsesIdleChannelWithoutLeakingWaiter(t *testing.T) {
 	s.removeRun("run-1", handle)
 	if !s.waitRuns(20 * time.Millisecond) {
 		t.Fatal("waitRuns() = false after run finished")
+	}
+}
+
+func TestSessionDispatchListDirBoundsConcurrency(t *testing.T) {
+	responses := make(chan agentproto.ListDirResponsePayload, maxConcurrentListDir+4)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.CloseNow() }()
+		for {
+			_, data, err := conn.Read(r.Context())
+			if err != nil {
+				return
+			}
+			frame, err := agentproto.Decode(data)
+			if err != nil {
+				return
+			}
+			resp, err := agentproto.DecodePayload[agentproto.ListDirResponsePayload](frame)
+			if err != nil {
+				return
+			}
+			responses <- resp
+		}
+	}))
+	defer srv.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+	conn, _, err := websocket.Dial(context.Background(), wsURL, nil)
+	if err != nil {
+		t.Fatalf("dial ws: %v", err)
+	}
+	defer func() { _ = conn.CloseNow() }()
+
+	sctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	entered := make(chan string, maxConcurrentListDir+2)
+	release := make(chan struct{})
+	var inFlight atomic.Int64
+	var maxSeen atomic.Int64
+
+	s := &session{
+		client: &agentClient{
+			logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+			opts:   agentOptions{WriteTimeout: time.Second, CloseTimeout: time.Second},
+		},
+		conn:       conn,
+		ctx:        sctx,
+		cancel:     cancel,
+		listDirSem: make(chan struct{}, maxConcurrentListDir),
+		listDirFn: func(ctx context.Context, req agentproto.ListDirRequestPayload) agentproto.ListDirResponsePayload {
+			cur := inFlight.Add(1)
+			defer inFlight.Add(-1)
+			for {
+				prev := maxSeen.Load()
+				if cur <= prev || maxSeen.CompareAndSwap(prev, cur) {
+					break
+				}
+			}
+			entered <- req.ReqID
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+			return agentproto.ListDirResponsePayload{ReqID: req.ReqID, Path: req.Path}
+		},
+	}
+
+	// Fill all concurrency slots.
+	for i := 0; i < maxConcurrentListDir; i++ {
+		s.dispatchListDir(agentproto.ListDirRequestPayload{ReqID: fmt.Sprintf("slot-%d", i), Path: "/"})
+	}
+	for i := 0; i < maxConcurrentListDir; i++ {
+		select {
+		case <-entered:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("timed out waiting for slot %d to enter listDir", i)
+		}
+	}
+
+	// Dispatch two extra requests while all slots are occupied; both must return busy immediately.
+	s.dispatchListDir(agentproto.ListDirRequestPayload{ReqID: "overflow-1", Path: "/"})
+	s.dispatchListDir(agentproto.ListDirRequestPayload{ReqID: "overflow-2", Path: "/"})
+	busySeen := map[string]bool{}
+	for i := 0; i < 2; i++ {
+		select {
+		case resp := <-responses:
+			if resp.ErrorCode != "busy" {
+				t.Fatalf("overflow response = %+v, want error_code=busy", resp)
+			}
+			busySeen[resp.ReqID] = true
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for busy response")
+		}
+	}
+	if !busySeen["overflow-1"] || !busySeen["overflow-2"] {
+		t.Fatalf("busy responses = %v, want overflow-1 and overflow-2", busySeen)
+	}
+
+	// Release blocked workers and confirm all slots complete and drain cleanly.
+	close(release)
+	if !s.waitListDir(2 * time.Second) {
+		t.Fatal("waitListDir timed out")
+	}
+	if got := maxSeen.Load(); got != maxConcurrentListDir {
+		t.Fatalf("max concurrent listDir = %d, want %d", got, maxConcurrentListDir)
+	}
+	for i := 0; i < maxConcurrentListDir; i++ {
+		select {
+		case resp := <-responses:
+			if resp.ErrorCode != "" {
+				t.Fatalf("slot response error = %+v", resp)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("timed out waiting for slot response %d", i)
+		}
 	}
 }

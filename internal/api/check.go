@@ -100,6 +100,9 @@ func (s *Server) checkRepository(ctx context.Context, in *checkRepositoryInput) 
 	}
 	s.persistRunLog(run.ID, "", logContent, password, restSecret)
 	params := checkFinishParams(ctx, result, runErr, password, restSecret)
+	// Invalidate snapshots before persisting the terminal status so observers
+	// that see the completed run cannot read a stale cached snapshot list.
+	s.invalidateSnapshots(repository.ID)
 	finished, err := s.finishRun(context.Background(), run.ID, params)
 	if err != nil {
 		return nil, apiError(err)
@@ -129,7 +132,6 @@ func (s *Server) checkRepository(ctx context.Context, in *checkRepositoryInput) 
 			})
 		}
 	}
-	s.invalidateSnapshots(repository.ID)
 	s.logger.Log(context.Background(), runOutcomeLevel(finished.Status), "check finished",
 		"run_id", run.ID,
 		"repo_id", repository.ID,

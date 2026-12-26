@@ -24,11 +24,11 @@ func TestLoadConfigDefaultSourceDir(t *testing.T) {
 	}
 
 	for raw, want := range map[string]string{
-		"":         "/",
-		"   ":      "/",
-		"/":        "/",
-		"/sources": "/sources",
-		"/sources/": "/sources",
+		"":             "/",
+		"   ":          "/",
+		"/":            "/",
+		"/sources":     "/sources",
+		"/sources/":    "/sources",
 		" /data/src/ ": "/data/src",
 	} {
 		cfg, err = loadConfig(nil, envMap(map[string]string{"DREY_DEFAULT_SOURCE_DIR": raw}))

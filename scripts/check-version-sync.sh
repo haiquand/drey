@@ -33,21 +33,13 @@ done
 
 mise_restic="$(read_mise_version)"
 srv_restic="$(read_dockerfile_arg "$SERVER_DOCKERFILE" RESTIC_VERSION)"
-srv_sops="$(read_dockerfile_arg "$SERVER_DOCKERFILE" SOPS_VERSION)"
-srv_age="$(read_dockerfile_arg "$SERVER_DOCKERFILE" AGE_VERSION)"
 agt_restic="$(read_dockerfile_arg "$AGENT_DOCKERFILE" RESTIC_VERSION)"
 ci_restic="$(read_ci_env RESTIC_VERSION)"
-ci_sops="$(read_ci_env SOPS_VERSION)"
-ci_age="$(read_ci_env AGE_VERSION)"
 
 [ -n "$mise_restic" ] || fail "could not parse restic from $MISE_FILE"
 [ -n "$srv_restic" ] || fail "could not parse RESTIC_VERSION from $SERVER_DOCKERFILE"
-[ -n "$srv_sops" ] || fail "could not parse SOPS_VERSION from $SERVER_DOCKERFILE"
-[ -n "$srv_age" ] || fail "could not parse AGE_VERSION from $SERVER_DOCKERFILE"
 [ -n "$agt_restic" ] || fail "could not parse RESTIC_VERSION from $AGENT_DOCKERFILE"
 [ -n "$ci_restic" ] || fail "could not parse RESTIC_VERSION from $CI_WORKFLOW"
-[ -n "$ci_sops" ] || fail "could not parse SOPS_VERSION from $CI_WORKFLOW"
-[ -n "$ci_age" ] || fail "could not parse AGE_VERSION from $CI_WORKFLOW"
 
 status=0
 assert_eq() {
@@ -61,12 +53,10 @@ assert_eq() {
 assert_eq "Dockerfile.server RESTIC_VERSION vs mise.toml" "$srv_restic" "$mise_restic"
 assert_eq "Dockerfile.agent RESTIC_VERSION vs mise.toml" "$agt_restic" "$mise_restic"
 assert_eq "ci.yml RESTIC_VERSION vs mise.toml" "$ci_restic" "$mise_restic"
-assert_eq "ci.yml SOPS_VERSION vs Dockerfile.server" "$ci_sops" "$srv_sops"
-assert_eq "ci.yml AGE_VERSION vs Dockerfile.server" "$ci_age" "$srv_age"
 
 if [ "$status" -ne 0 ]; then
   echo "check-version-sync: update versions together (and Dockerfile SHA-256 pins)." >&2
   exit 1
 fi
 
-echo "check-version-sync: OK (restic=$mise_restic, sops=$srv_sops, age=$srv_age)"
+echo "check-version-sync: OK (restic=$mise_restic)"

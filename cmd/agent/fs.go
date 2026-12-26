@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -15,6 +16,8 @@ import (
 const (
 	// maxListDirEntries aligns with the server's /api/v1/fs/tree entry cap.
 	maxListDirEntries = 500
+	// listDirBatchSize bounds how many raw directory names are fetched per Readdirnames call.
+	listDirBatchSize = 256
 	// defaultListDirTimeout bounds a single remote directory listing request.
 	defaultListDirTimeout = 10 * time.Second
 	// maxListDirPathLen rejects oversized path inputs.
@@ -61,53 +64,95 @@ func listDir(ctx context.Context, req agentproto.ListDirRequestPayload) agentpro
 		resp.Error = "path is not a directory"
 		return resp
 	}
-	entries, err := os.ReadDir(realPath)
+	handle, err := os.Open(realPath)
 	if err != nil {
 		code, msg := classifyListDirError(ctx, err)
 		resp.ErrorCode = code
 		resp.Error = msg
 		return resp
 	}
+	defer func() { _ = handle.Close() }()
 
-	out := make([]agentproto.DirEntry, 0, len(entries))
-	for _, entry := range entries {
+	// Stream directory names in bounded batches so very large directories do not
+	// allocate unbounded slices or block past ctx deadline before truncation.
+	// When more than maxListDirEntries matching entries exist, only the first
+	// maxListDirEntries collected entries are sorted and returned with Truncated=true.
+	out := make([]agentproto.DirEntry, 0, min(maxListDirEntries, listDirBatchSize))
+	truncated := false
+	done := false
+	for !done {
 		if ctx != nil && ctx.Err() != nil {
 			resp.Entries = nil
 			resp.ErrorCode = "timeout"
 			resp.Error = "directory listing timed out"
 			return resp
 		}
-		// Never follow symlinks inside listings: skipping prevents escapes and
-		// symlink loops without probing external targets.
-		if entry.Type()&os.ModeSymlink != 0 {
-			continue
+		names, readErr := handle.Readdirnames(listDirBatchSize)
+		if ctx != nil && ctx.Err() != nil {
+			resp.Entries = nil
+			resp.ErrorCode = "timeout"
+			resp.Error = "directory listing timed out"
+			return resp
 		}
-		name := entry.Name()
-		isDir := entry.IsDir()
-		if !isDir && !req.IncludeFiles {
-			continue
-		}
-		childDisplay := filepath.Join(clean, name)
-		childReal := filepath.Join(realPath, name)
-		hasChildren := false
-		var size *int64
-		if isDir {
-			hasChildren = agentDirHasChildren(childReal)
-		} else {
-			entryInfo, infoErr := entry.Info()
-			if infoErr != nil || !entryInfo.Mode().IsRegular() {
+		for _, name := range names {
+			if ctx != nil && ctx.Err() != nil {
+				resp.Entries = nil
+				resp.ErrorCode = "timeout"
+				resp.Error = "directory listing timed out"
+				return resp
+			}
+			childReal := filepath.Join(realPath, name)
+			entryInfo, infoErr := os.Lstat(childReal)
+			if infoErr != nil {
 				continue
 			}
-			fileSize := entryInfo.Size()
-			size = &fileSize
+			// Never follow symlinks inside listings: skipping prevents escapes and
+			// symlink loops without probing external targets.
+			if entryInfo.Mode()&os.ModeSymlink != 0 {
+				continue
+			}
+			isDir := entryInfo.IsDir()
+			if !isDir && !req.IncludeFiles {
+				continue
+			}
+			if !isDir && !entryInfo.Mode().IsRegular() {
+				continue
+			}
+			if len(out) >= maxListDirEntries {
+				truncated = true
+				done = true
+				break
+			}
+			childDisplay := filepath.Join(clean, name)
+			hasChildren := false
+			var size *int64
+			if isDir {
+				hasChildren = agentDirHasChildren(childReal)
+			} else {
+				fileSize := entryInfo.Size()
+				size = &fileSize
+			}
+			out = append(out, agentproto.DirEntry{
+				Name:        name,
+				Path:        childDisplay,
+				IsDir:       isDir,
+				HasChildren: hasChildren,
+				Size:        size,
+			})
 		}
-		out = append(out, agentproto.DirEntry{
-			Name:        name,
-			Path:        childDisplay,
-			IsDir:       isDir,
-			HasChildren: hasChildren,
-			Size:        size,
-		})
+		if done {
+			break
+		}
+		if readErr != nil {
+			if errors.Is(readErr, io.EOF) {
+				break
+			}
+			code, msg := classifyListDirError(ctx, readErr)
+			resp.Entries = nil
+			resp.ErrorCode = code
+			resp.Error = msg
+			return resp
+		}
 	}
 
 	sort.Slice(out, func(i, j int) bool {
@@ -121,11 +166,6 @@ func listDir(ctx context.Context, req agentproto.ListDirRequestPayload) agentpro
 		return out[i].Name < out[j].Name
 	})
 
-	truncated := false
-	if len(out) > maxListDirEntries {
-		out = out[:maxListDirEntries]
-		truncated = true
-	}
 	resp.Path = clean
 	resp.Entries = out
 	resp.Truncated = truncated

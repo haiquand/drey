@@ -119,6 +119,9 @@ func (s *Server) runBackup(ctx context.Context, cancel context.CancelFunc, runID
 	}
 	s.persistRunLog(runID, backup.ID, logContent, password, restSecret)
 	params := finishParams(ctx, result, runErr, password, restSecret)
+	// Invalidate snapshots before persisting the terminal status so observers
+	// that see the completed run cannot read a stale cached snapshot list.
+	s.invalidateSnapshots(repository.ID)
 	if _, err := s.finishRun(context.Background(), runID, params); err != nil {
 		// The error carries no secret (store messages name columns only).
 		s.logger.Error("persist run result", "run_id", runID, "error", err)
@@ -132,7 +135,6 @@ func (s *Server) runBackup(ctx context.Context, cancel context.CancelFunc, runID
 		"snapshot_id", params.SnapshotID,
 		"remote", false,
 	)
-	s.invalidateSnapshots(repository.ID)
 }
 
 // runRemoteBackup dispatches a backup run to its bound remote Agent. The Hub

@@ -143,7 +143,7 @@ func (r *Resolver) resolveEnv(name string) (string, error) {
 
 func (r *Resolver) loadDocument(ctx context.Context, canonicalPath string) (*yaml.Node, error) {
 	// Hold the mutex across decryption so concurrent Resolve calls for the same
-	// file share a single sops invocation and cache entry.
+	// file share a single decryption pass and cache entry.
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if doc, ok := r.cache[canonicalPath]; ok {

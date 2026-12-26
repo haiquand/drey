@@ -269,6 +269,20 @@ func TestGitOpsSyncSourceAgentNameLayeredValidation(t *testing.T) {
 	if replan.Counts.Create != 0 || replan.Counts.Update != 0 || replan.Counts.Warning != 1 || replan.Counts.Unchanged != 2 {
 		t.Fatalf("replan counts = %+v, want unchanged=2 warning=1", replan.Counts)
 	}
+	storedAfterReplan, err := env.st.GetGitSyncByID(env.ctx, cfg.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if storedAfterReplan.LastStatus != store.GitSyncStatusNoop {
+		t.Fatalf("sync LastStatus after non-blocking-warning replan = %q, want noop", storedAfterReplan.LastStatus)
+	}
+	planAudits, err := env.st.ListAudits(env.ctx, store.AuditFilter{Action: "sync.plan", ResourceID: cfg.ID, Limit: 5})
+	if err != nil || len(planAudits) == 0 {
+		t.Fatalf("ListAudits(sync.plan) error=%v len=%d", err, len(planAudits))
+	}
+	if planAudits[0].Status != store.AuditStatusNoop {
+		t.Fatalf("plan audit status after non-blocking-warning replan = %q, want noop", planAudits[0].Status)
+	}
 	noopApplied, err := engine.Apply(env.ctx, ApplyRequest{SyncID: cfg.ID, ExpectedCommitSHA: sha1})
 	if err != nil {
 		t.Fatalf("noop apply error = %v", err)

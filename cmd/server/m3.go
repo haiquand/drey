@@ -361,6 +361,13 @@ func (r *remoteJobStepRunner) RunStep(ctx context.Context, invocation job.StepIn
 			"run_id", legacyRun.ID, "error", outcome.ErrorMsg)
 		return job.StepResult{Status: job.StepFailed, Error: message, Err: persistErr, Output: output}, persistErr
 	}
+	// Invalidate snapshots before invoking onRunFinalized as a server-side
+	// safeguard alongside the Hub's pre-terminal invalidation.
+	if outcome.Status == store.RunStatusCompleted || outcome.Status == store.RunStatusCompletedWithWarnings {
+		if r.snapshotCache != nil {
+			r.snapshotCache.Delete(backup.RepoID)
+		}
+	}
 	if r.onRunFinalized != nil {
 		if stored, err := r.st.GetRun(ctx, legacyRun.ID); err == nil {
 			r.onRunFinalized(stored)
@@ -372,14 +379,8 @@ func (r *remoteJobStepRunner) RunStep(ctx context.Context, invocation job.StepIn
 	}
 	switch outcome.Status {
 	case store.RunStatusCompleted:
-		if r.snapshotCache != nil {
-			r.snapshotCache.Delete(backup.RepoID)
-		}
 		return job.StepResult{Status: job.StepCompleted, Output: output}, nil
 	case store.RunStatusCompletedWithWarnings:
-		if r.snapshotCache != nil {
-			r.snapshotCache.Delete(backup.RepoID)
-		}
 		return job.StepResult{Status: job.StepCompletedWithWarnings, Output: output}, nil
 	case store.RunStatusCanceled:
 		return job.StepResult{Status: job.StepCanceled, Error: message, Output: output}, nil
@@ -1406,12 +1407,15 @@ func (r *jobStepRunner) finishLegacyRun(ctx context.Context, runID, repoID strin
 	} else {
 		params.Status = completedStatus
 	}
+	// Invalidate snapshots before persisting the terminal status so observers
+	// that see the completed run (including onRunFinalized) cannot read a stale
+	// cached snapshot list.
+	if invalidateSnapshots && r.snapshotCache != nil && repoID != "" {
+		r.snapshotCache.Delete(repoID)
+	}
 	storedRun, finishErr := r.st.FinishRun(context.WithoutCancel(ctx), runID, params)
 	if finishErr == nil && storedRun != nil && r.onRunFinalized != nil {
 		r.onRunFinalized(storedRun)
-	}
-	if invalidateSnapshots && r.snapshotCache != nil && repoID != "" {
-		r.snapshotCache.Delete(repoID)
 	}
 }
 

@@ -181,7 +181,7 @@ func (c *agentClient) run(ctx context.Context) error {
 		if authRejected {
 			attempt = authAttempt
 		}
-		c.logger.Info("agent reconnect backoff",
+		c.logger.Debug("agent reconnect backoff",
 			"attempt", attempt,
 			"auth_rejected", authRejected,
 			"retry_in_ms", delay.Milliseconds(),

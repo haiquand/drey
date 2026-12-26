@@ -45,7 +45,7 @@ The repository ships an out-of-the-box [`docker-compose.yml`](./docker-compose.y
    docker compose logs -f server
    ```
 
-   The server image includes its own `HEALTHCHECK` using `drey-server healthcheck`, and prints its build version via `drey-server --version` (without requiring `DREY_MASTER_KEY` or other config). Neither image installs the `curl` or `wget` packages (`curl` is installed temporarily during the build and removed with `apk del`); `alpine:3.21` ships BusyBox, whose built-in `wget` applet may still appear in `PATH`, but `HEALTHCHECK` does not depend on `curl` or `wget`. At build time, `restic`, `sops`, and `age` (binary only, without `age-keygen`) are pinned to explicit versions and verified by SHA-256; `git` is installed from Alpine `apk` repositories without a pinned version.
+   The server image includes its own `HEALTHCHECK` using `drey-server healthcheck`, and prints its build version via `drey-server --version` (without requiring `DREY_MASTER_KEY` or other config). Neither image installs the `curl` or `wget` packages (`curl` is installed temporarily during the build and removed with `apk del`); `alpine:3.21` ships BusyBox, whose built-in `wget` applet may still appear in `PATH`, but `HEALTHCHECK` does not depend on `curl` or `wget`. Both images contain only the Drey binary, pinned `restic` (verified by SHA-256), `tzdata`, and `ca-certificates` — `sops`, `age`, and `git` are **not** installed. SOPS+age decryption runs in-process in pure Go (`filippo.io/age`), and GitOps HTTPS/PAT pulls run in-process via `go-git/v5`.
 
 ## Configuration Reference
 
@@ -58,7 +58,7 @@ The repository ships an out-of-the-box [`docker-compose.yml`](./docker-compose.y
 | `DREY_LISTEN_ADDR` | `:8000` | HTTP listen address. Precedence: `--listen` > `DREY_LISTEN_ADDR` > legacy `DREY_LISTEN` > `:8000`. |
 | `DREY_DATA_DIR` | `/var/lib/drey` | Root directory for Drey-owned state (`data/drey.db`, `restic-repos/`, `gitops/`). The server image sets `/data`. Self-backups overlapping this directory are rejected for local sources. |
 | `DREY_DB_PATH` | `<DREY_DATA_DIR>/data/drey.db` | Optional explicit SQLite database path. |
-| `DREY_LOG_LEVEL` | `info` | `error`, `warn`, `info`, `debug`, or `trace` (alias `verb`, mapped to `slog.LevelDebug - 4`). Default `info` logs only key business and lifecycle events (no normal `2xx`/`3xx` HTTP or `/healthz` spam). `debug` adds routine HTTP requests (`/api/v1/*`, `/hooks/*`, `/rest/*`, doc routes) and sanitized `exec.start`/`exec.done` metadata for `restic`/`git`/`sops`. `trace` (`verb`) adds `/healthz`, static/SPA assets, WSS ping/pong heartbeats, and SSE broadcast details. |
+| `DREY_LOG_LEVEL` | `info` | `error`, `warn`, `info`, `debug`, or `trace` (alias `verb`, mapped to `slog.LevelDebug - 4`). Default `info` logs only key business and lifecycle events (no normal `2xx`/`3xx` HTTP or `/healthz` spam). `debug` adds routine HTTP requests (`/api/v1/*`, `/hooks/*`, `/rest/*`, doc routes), sanitized `exec.start`/`exec.done` metadata for `restic`, and structured `git.clone`/`git.fetch`/`git.reset` and `sops.decrypt` events. `trace` (`verb`) adds `/healthz`, static/SPA assets, WSS ping/pong heartbeats, and SSE broadcast details. |
 | `DREY_LOG_FORMAT` | `text` | Log output format: `text` (`slog.NewTextHandler`, default) or `json` (`slog.NewJSONHandler`). |
 | `TZ` | Host/container local timezone | Default timezone for schedules and UI display. The image ships `tzdata`; the compose example sets `Asia/Shanghai`. |
 | `DREY_SETUP_TOKEN` | empty (disabled) | Optional first-run setup gate. Must be at least 16 characters. While the owner does not exist, non-public API routes require this token; the value is never logged. |
@@ -71,7 +71,7 @@ The repository ships an out-of-the-box [`docker-compose.yml`](./docker-compose.y
 | `DREY_PUBLIC_URL` | empty | Optional `http://` or `https://` base URL advertised to remote Agents for built-in REST repositories and webhook URLs. |
 | `DREY_TRUSTED_PROXIES` | loopback only | Comma-separated IPs/CIDRs allowed to assert `X-Forwarded-Proto` (for Secure cookies behind a reverse proxy). |
 | `DREY_HOOK_ALLOWED_HOSTS` | `external` | Hook egress policy: `external` blocks private/loopback/link-local targets; `loopback` additionally permits loopback targets. Metadata/link-local addresses are always blocked. |
-| `DREY_GITOPS_ALLOW_LOCAL_REPOS` | disabled | Set to exactly `true` to allow local filesystem/`file://` GitOps repository URLs. Keep disabled in production. |
+| `DREY_GITOPS_ALLOW_LOCAL_REPOS` | disabled | Set to exactly `true` to allow local filesystem/`file://` GitOps repository URLs. Keep disabled in production. Local/`file://` pulls rely on host `git-upload-pack` and are therefore unavailable inside container images (which do not include `git`); `https://` + PAT is pure Go. |
 | `DREY_ALLOW_INIT_NONEMPTY_DIR` | `false` | When `true`, declarative restic initialization in a non-empty directory is allowed only after exact repository-name confirmation (`confirm_repo_name`). Remains enforced in both default and `DREY_GITOPS_ONLY=true` modes. |
 | `DREY_RESTIC_PATH` | `restic` | Path or name of the `restic` executable on the server host. |
 | `SOPS_AGE_KEY_FILE` | empty | Path to an age private key file for GitOps SOPS decryption. |
@@ -217,6 +217,12 @@ ExecStart=/usr/local/bin/drey-server
 
 Make sure the `drey` user still owns its state directory (for `drey-server`, `DREY_DATA_DIR`). For `drey-agent`, keep its token file readable only by `drey` (`chmod 600` and `chown drey:drey`).
 
+### GitOps Transport & v0.1.3 Migration Note
+
+- **`ssh://` removed**: Existing `v0.1.2` GitOps Sync configurations using `ssh://` URLs are no longer supported and fail fast during validation. Migrate them to `https://` with a Personal Access Token (`auth_type: "token"`).
+- **Local paths / `file://`**: When `DREY_GITOPS_ALLOW_LOCAL_REPOS=true` is enabled (disabled by default), `go-git/v5`'s `file` transport invokes host `git-upload-pack` (explicit argument slice, no shell interpolation). Because the official `drey-server` container image omits `git`, local path / `file://` GitOps syncs are only usable on bare-metal hosts where `git` is installed; `https://` + PAT is pure Go and works in-container without `git`.
+- **In-process SOPS+age**: SOPS+age YAML decryption runs purely in memory via `filippo.io/age` and the Go standard library without spawning `sops` or `age` binaries.
+
 ### GitOps Strict Mode (`DREY_GITOPS_ONLY=true`)
 
 - **Default (`DREY_GITOPS_ONLY=false`)**: Co-existence mode. Manage resources directly in the UI/API, or mix GitOps-managed (read-only locked) and UI-managed resources and use `Copy YAML` to move changes into Git.
@@ -274,10 +280,10 @@ make web-check        # svelte-check + TypeScript + Svelte guards
 make web-build        # Build the static SPA into internal/assets/dist
 make smoke-test       # Black-box Go smoke suite against bin/drey-server + real restic
 make e2e-test         # Playwright E2E suite against temporary servers
-make docker-smoke     # Build both Docker images and run real container tool/health checks
+make docker-smoke     # Build both Docker images, enforce size/tool gates, and run HTTPS+SOPS smoke
 ```
 
-`make smoke-test` and `make e2e-test` build the web assets and server binary first, launch ephemeral servers with temporary data directories and random loopback ports, and use throw-away test credentials only. `make docker-smoke` verifies the pinned `restic`/`git`/`sops`/`age` versions in the server image, the agent image's minimal tool set, and the built-in `drey-server healthcheck` subcommand.
+`make smoke-test` and `make e2e-test` build the web assets and server binary first, launch ephemeral servers with temporary data directories and random loopback ports, and use throw-away test credentials only. The `internal/gitops/git` and `internal/gitops/sync` unit-test fixtures require host `git` (and their HTTPS test fixtures, along with GitOps `smoke-test`/`docker-smoke` fixtures, also require host `git-http-backend`); `internal/gitops/sops` does not require `git`. CI runners provide both binaries, affected unit and smoke tests call `t.Skip` when they are absent, and the runtime container images do **not** include `git` because the HTTPS+PAT production path runs in pure Go. `make docker-smoke` builds both images, prints image sizes and warns if `drey-server` exceeds its soft threshold (default `120 MiB`, overridable via `SERVER_SIZE_LIMIT_MIB`), asserts that neither image ships `sops`, `age`, `age-keygen`, or `git`, verifies the pinned `restic` version and built-in `drey-server healthcheck`, and runs an offline in-container HTTPS + PAT GitOps sync smoke test against SOPS+age encrypted YAML (both wrong-key sanitized failure and valid-key decrypt/apply plus `restic check` verification without leaking secrets).
 
 ## License
 

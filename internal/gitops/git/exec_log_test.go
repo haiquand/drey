@@ -4,126 +4,176 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 )
 
-func TestPullerDebugExecLogsAreSanitized(t *testing.T) {
+func TestPullerDebugLogsAreSanitized(t *testing.T) {
 	const (
 		pat        = "ghp_1234567890abcdefghijklmnopgit"
-		urlSecret  = "https://user:giturlpass214@example.com/org/repo.git"
+		urlSecret  = "https://user:giturlpass214@example.com/org/repo.git?token=querysecret214"
 		agentToken = "drey_ag_git_debug_secret_214"
+		repoToken  = "drey_rp_git_debug_secret_214"
 		ephemeral  = "drey_ep_git_debug_secret_214"
 		restPass   = "git-restic-secret-password-214"
 		ageKey     = "AGE-SECRET-KEY-1GITDEBUGSECRET214"
 	)
-	t.Setenv("DREY_AGENT_TOKEN", agentToken)
-	t.Setenv("SOPS_AGE_KEY", ageKey)
-	t.Setenv("RESTIC_PASSWORD", restPass)
+	sentinels := []string{pat, "giturlpass214", "querysecret214", agentToken, repoToken, ephemeral, restPass, ageKey, basicAuthEncoded(pat)}
 
-	dir := t.TempDir()
-	script := filepath.Join(dir, "git-fake.sh")
-	if err := os.WriteFile(script, []byte("#!/bin/sh\necho ok\n"), 0o755); err != nil {
-		t.Fatal(err)
+	// Direct sanitizeLogURL and logOp redaction check.
+	if got := sanitizeLogURL(urlSecret, pat); got != "https://example.com/org/repo.git" {
+		t.Fatalf("sanitizeLogURL() = %q, want %q", got, "https://example.com/org/repo.git")
 	}
+
 	var logs bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	dir := t.TempDir()
 	puller := NewPuller(dir, WithLogger(logger))
-	puller.GitBin = script
-	env := puller.buildEnv(pat)
-	env = append(env, "GIT_CONFIG_VALUE_0=Authorization: Bearer "+pat)
 
-	if _, err := puller.run(context.Background(), dir, env, pat,
-		"clone", "--depth=1", "--", urlSecret, filepath.Join(dir, "work")); err != nil {
-		t.Fatalf("puller.run() error = %v", err)
+	puller.logOp(context.Background(), "git.clone", urlSecret, "main", pat, 0,
+		errors.New("failed auth="+pat+" basic="+basicAuthEncoded(pat)+" agent="+agentToken+" repo="+repoToken+" ep="+ephemeral+" RESTIC_PASSWORD="+restPass+" age="+ageKey))
+
+	directLog := logs.String()
+	for _, secret := range sentinels {
+		if strings.Contains(directLog, secret) {
+			t.Fatalf("logOp leaked %q:\n%s", secret, directLog)
+		}
+	}
+	var directEntry map[string]any
+	if err := json.Unmarshal([]byte(strings.TrimSpace(directLog)), &directEntry); err != nil {
+		t.Fatalf("invalid JSON log line %q: %v", directLog, err)
+	}
+	if directEntry["msg"] != "git.clone" ||
+		directEntry["url"] != "https://example.com/org/repo.git" ||
+		directEntry["branch"] != "main" ||
+		directEntry["ok"] != false {
+		t.Fatalf("unexpected git.clone log entry: %v", directEntry)
+	}
+	if _, ok := directEntry["duration_ms"]; !ok {
+		t.Fatalf("git.clone log missing duration_ms: %v", directEntry)
+	}
+
+	// End-to-end clone + fetch + reset over HTTPS with PAT.
+	repo := newTestRepo(t)
+	repo.commit(t, map[string]string{"bundle.yaml": "version: 1\n"})
+	ts := startHTTPSGitServer(t, repo, pat, nil, nil)
+
+	logs.Reset()
+	repoURL := ts.URL + "/repo.git"
+	if _, err := puller.Sync(context.Background(), PullRequest{
+		SyncID:  "logged-sync",
+		RepoURL: repoURL,
+		Branch:  "main",
+		PAT:     pat,
+	}); err != nil {
+		t.Fatalf("Sync(clone) error = %v", err)
+	}
+	repo.commit(t, map[string]string{"bundle.yaml": "version: 2\n"})
+	if _, err := puller.Sync(context.Background(), PullRequest{
+		SyncID:  "logged-sync",
+		RepoURL: repoURL,
+		Branch:  "main",
+		PAT:     pat,
+	}); err != nil {
+		t.Fatalf("Sync(fetch) error = %v", err)
 	}
 
 	all := logs.String()
-	for _, secret := range []string{pat, "giturlpass214", agentToken, ephemeral, restPass, ageKey} {
+	for _, secret := range sentinels {
 		if strings.Contains(all, secret) {
-			t.Fatalf("git DEBUG exec logs leaked %q:\n%s", secret, all)
+			t.Fatalf("git DEBUG logs leaked %q:\n%s", secret, all)
 		}
 	}
-	var sawStart, sawDone bool
+	var sawClone, sawFetch, sawReset bool
 	for _, line := range strings.Split(strings.TrimSpace(all), "\n") {
 		var entry map[string]any
 		if err := json.Unmarshal([]byte(line), &entry); err != nil {
 			t.Fatalf("invalid JSON log line %q: %v", line, err)
 		}
+		if entry["url"] != repoURL {
+			t.Fatalf("log entry url = %v, want %q", entry["url"], repoURL)
+		}
+		if entry["branch"] != "main" {
+			t.Fatalf("log entry branch = %v, want main", entry["branch"])
+		}
+		if _, ok := entry["duration_ms"]; !ok {
+			t.Fatalf("log entry missing duration_ms: %v", entry)
+		}
 		switch entry["msg"] {
-		case "exec.start":
-			sawStart = true
-			if entry["bin"] != script {
-				t.Fatalf("exec.start bin = %v, want %s", entry["bin"], script)
+		case "git.clone":
+			sawClone = true
+			if entry["ok"] != true {
+				t.Fatalf("git.clone ok = %v, want true", entry["ok"])
 			}
-			if entry["dir"] != dir {
-				t.Fatalf("exec.start dir = %v, want %s", entry["dir"], dir)
+		case "git.fetch":
+			sawFetch = true
+			if entry["ok"] != true {
+				t.Fatalf("git.fetch ok = %v, want true", entry["ok"])
 			}
-			args, _ := entry["args"].([]any)
-			joined := ""
-			for _, item := range args {
-				if text, ok := item.(string); ok {
-					joined += text + " "
-				}
-			}
-			if !strings.Contains(joined, "https://***@example.com/org/repo.git") {
-				t.Fatalf("exec.start args missing redacted URL: %s", joined)
-			}
-		case "exec.done":
-			sawDone = true
-			if entry["bin"] != script {
-				t.Fatalf("exec.done bin = %v, want %s", entry["bin"], script)
-			}
-			if _, ok := entry["duration_ms"]; !ok {
-				t.Fatalf("exec.done missing duration_ms: %v", entry)
-			}
-			if code, ok := entry["exit_code"].(float64); !ok || int(code) != 0 {
-				t.Fatalf("exec.done exit_code = %v, want 0", entry["exit_code"])
+		case "git.reset":
+			sawReset = true
+			if entry["ok"] != true {
+				t.Fatalf("git.reset ok = %v, want true", entry["ok"])
 			}
 		}
 	}
-	if !sawStart || !sawDone {
-		t.Fatalf("git DEBUG logs missing exec.start/exec.done:\n%s", all)
+	if !sawClone || !sawFetch || !sawReset {
+		t.Fatalf("git DEBUG logs missing clone/fetch/reset events:\n%s", all)
 	}
 
-	// Failure exit code is reflected in exec.done.
-	if err := os.WriteFile(script, []byte("#!/bin/sh\nexit 7\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	// Failing fetch with wrong PAT logs ok=false without leaking PAT.
 	logs.Reset()
-	if _, err := puller.run(context.Background(), dir, env, pat, "clone", "--", urlSecret, "dst"); err == nil {
-		t.Fatal("puller.run(failing script) error = nil, want error")
+	const wrongPAT = "ghp_wrong_secret_log_test_214"
+	if _, err := puller.Sync(context.Background(), PullRequest{
+		SyncID:  "logged-sync-fail",
+		RepoURL: repoURL,
+		Branch:  "main",
+		PAT:     wrongPAT,
+	}); err == nil {
+		t.Fatal("Sync(wrong PAT) succeeded, want error")
 	}
-	foundExit := false
-	for _, line := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
+	failLogs := logs.String()
+	for _, secret := range []string{pat, wrongPAT, basicAuthEncoded(wrongPAT), basicAuthEncoded(pat)} {
+		if strings.Contains(failLogs, secret) {
+			t.Fatalf("failing git DEBUG log leaked secret:\n%s", failLogs)
+		}
+	}
+	sawFail := false
+	for _, line := range strings.Split(strings.TrimSpace(failLogs), "\n") {
 		var entry map[string]any
 		if err := json.Unmarshal([]byte(line), &entry); err != nil {
 			t.Fatal(err)
 		}
-		if entry["msg"] == "exec.done" {
-			if code, ok := entry["exit_code"].(float64); ok && int(code) == 7 {
-				foundExit = true
-			}
+		if entry["msg"] == "git.clone" && entry["ok"] == false {
+			sawFail = true
 		}
 	}
-	if !foundExit {
-		t.Fatalf("exec.done did not record exit code 7:\n%s", logs.String())
+	if !sawFail {
+		t.Fatalf("failing clone did not log ok=false:\n%s", failLogs)
 	}
 
-	// INFO logger must stay quiet about exec.
+	// INFO logger and nil logger stay quiet.
 	logs.Reset()
 	infoPuller := NewPuller(dir, WithLogger(slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelInfo}))))
-	infoPuller.GitBin = script
-	if err := os.WriteFile(script, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
-		t.Fatal(err)
+	if _, err := infoPuller.Sync(context.Background(), PullRequest{
+		SyncID:  "info-sync",
+		RepoURL: repo.bare,
+		Branch:  "main",
+	}); err != nil {
+		t.Fatalf("info puller Sync error = %v", err)
 	}
-	if _, err := infoPuller.run(context.Background(), dir, env, pat, "rev-parse", "HEAD"); err != nil {
-		t.Fatalf("info puller.run() error = %v", err)
+	if logs.Len() != 0 {
+		t.Fatalf("INFO logger emitted git debug logs:\n%s", logs.String())
 	}
-	if strings.Contains(logs.String(), "exec.start") || strings.Contains(logs.String(), "exec.done") {
-		t.Fatalf("INFO logger emitted git exec logs:\n%s", logs.String())
+
+	nilPuller := NewPuller(dir, WithLogger(nil))
+	if _, err := nilPuller.Sync(context.Background(), PullRequest{
+		SyncID:  "nil-sync",
+		RepoURL: repo.bare,
+		Branch:  "main",
+	}); err != nil {
+		t.Fatalf("nil logger puller Sync error = %v", err)
 	}
 }

@@ -49,6 +49,10 @@ export interface NonEmptyDirectoryWarning {
 	message: string;
 	repoNames: string[];
 	requiresConfirmation: boolean;
+	/** True when every warning is informational/non-blocking and does not gate Apply. */
+	nonBlocking?: boolean;
+	/** Raw plan warnings so dialogs can distinguish blocking vs non-blocking notices. */
+	items?: YamlPlanWarning[];
 }
 
 export type YamlMutationResult =
@@ -139,27 +143,28 @@ export function planRequiresConfirmation(plan: YamlPlanResponse | null | undefin
 	if (!plan) return false;
 	if (plan.requires_confirmation) return true;
 	if (requiredRepoNamesFromPlan(plan).length > 0) return true;
-	return (plan.warnings ?? []).some(
-		(warning) => warning.kind === 'non_empty_directory' && warning.requires_confirmation
-	);
+	return (plan.warnings ?? []).some((warning) => Boolean(warning.requires_confirmation));
 }
 
 export function warningFromPlan(
 	plan: YamlPlanResponse | null | undefined
 ): NonEmptyDirectoryWarning | null {
 	if (!plan) return null;
-	const warnings = (plan.warnings ?? []).filter(
-		(warning) => warning.kind === 'non_empty_directory' || warning.requires_confirmation
-	);
+	const warnings = plan.warnings ?? [];
 	const repoNames = requiredRepoNamesFromPlan(plan);
 	if (warnings.length === 0 && !plan.requires_confirmation && repoNames.length === 0) return null;
-	const messages = warnings.map((warning) => warning.message.trim()).filter(Boolean);
+	const messages = [...new Set(warnings.map((warning) => warning.message.trim()).filter(Boolean))];
+	const requiresConfirmation =
+		Boolean(plan.requires_confirmation) ||
+		repoNames.length > 0 ||
+		warnings.some((warning) => Boolean(warning.requires_confirmation));
 	return {
 		message:
 			messages.join(' ') || 'Non-empty directory requires explicit repository name confirmation.',
 		repoNames,
-		requiresConfirmation:
-			plan.requires_confirmation || repoNames.length > 0 || warnings.some((w) => w.requires_confirmation)
+		requiresConfirmation,
+		nonBlocking: !requiresConfirmation,
+		items: warnings
 	};
 }
 

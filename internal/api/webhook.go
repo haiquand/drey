@@ -406,7 +406,7 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 		Triggered: true,
 		Plan:      plan,
 	}
-	if cfg.AutoApply || s.gitopsOnly {
+	if gitopssync.AutoApplyEnabled(cfg, s.gitopsOnly) {
 		result, applyErr := s.gitSyncs.Apply(r.Context(), gitopssync.ApplyRequest{
 			SyncID:    cfg.ID,
 			Trigger:   trigger,
