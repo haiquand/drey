@@ -833,9 +833,29 @@ func (r *Runner) newCommandWithEnv(ctx context.Context, repo Repository, args []
 	extras := make([]string, 0, len(r.env)+len(repo.Env))
 	extras = append(extras, r.env...)
 	extras = append(extras, repo.Env...)
-	cmd.Env = buildResticEnv(os.Environ(), extras, repo, extraProtectedEnv)
+	cleanRepo, urlUser, urlPass := splitRepoLocationCredentials(repo.Location)
+	if cleanRepo != "" {
+		repo.Location = cleanRepo
+	}
+	forced := append([]string(nil), extraProtectedEnv...)
+	if urlUser != "" && !hasEnvKey(extras, "RESTIC_REST_USERNAME") && !hasEnvKey(forced, "RESTIC_REST_USERNAME") {
+		forced = append(forced, "RESTIC_REST_USERNAME="+urlUser)
+	}
+	if urlPass != "" && !hasEnvKey(extras, "RESTIC_REST_PASSWORD") && !hasEnvKey(forced, "RESTIC_REST_PASSWORD") {
+		forced = append(forced, "RESTIC_REST_PASSWORD="+urlPass)
+	}
+	cmd.Env = buildResticEnv(os.Environ(), extras, repo, forced)
 	trace := execobs.Begin(ctx, r.logger, r.resticPath, full, "")
 	return cmd, trace
+}
+
+func hasEnvKey(entries []string, key string) bool {
+	for _, entry := range entries {
+		if envKey(entry) == key {
+			return true
+		}
+	}
+	return false
 }
 
 func buildResticEnv(base, extras []string, repo Repository, forcedEnv []string) []string {
@@ -1172,11 +1192,19 @@ func prepareFromRepository(src Repository) (cleanLocation string, fromEnv []stri
 	return cleanLocation, fromEnv, secrets
 }
 
-var copySnapshotTextPattern = regexp.MustCompile(`copied\s+(?:as|to)\s+([0-9a-fA-F]{8,64})`)
+var (
+	// Real restic 0.18.1 `copy --json` emits plain-text lines such as
+	// "snapshot 3e4162a0 saved" and optionally
+	// "old snapshot 767f74c5 saved as a new snapshot 3e4162a0".
+	copyOldSavedNewPattern = regexp.MustCompile(`(?i)old\s+snapshot\s+[0-9a-f]{8,64}\s+saved\s+as\s+a?\s*new\s+snapshot\s+([0-9a-f]{8,64})\b`)
+	copySnapshotSavedRe    = regexp.MustCompile(`(?i)^snapshot\s+([0-9a-f]{8,64})\s+saved\b`)
+	copySnapshotTextPattern = regexp.MustCompile(`(?i)copied\s+(?:as|to)\s+([0-9a-f]{8,64})\b`)
+)
 
 // parseCopySummary extracts copied snapshot counts/IDs from `restic copy --json`
-// output, tolerating mixed JSON and plain-text status lines across restic
-// versions.
+// output. Restic 0.18.1 emits plain text ("snapshot <id> saved", progress lines)
+// even with --json, while older/future builds may emit JSON summary/event lines;
+// both are handled cleanly without double counting or counting skipped snapshots.
 func parseCopySummary(output string, secrets ...string) *CopySummary {
 	summary := &CopySummary{}
 	seen := make(map[string]struct{})
@@ -1192,7 +1220,9 @@ func parseCopySummary(output string, secrets ...string) *CopySummary {
 		summary.SnapshotIDs = append(summary.SnapshotIDs, clean)
 	}
 
-	scanner := bufio.NewScanner(strings.NewReader(output))
+	normalized := strings.ReplaceAll(output, "\r\n", "\n")
+	normalized = strings.ReplaceAll(normalized, "\r", "\n")
+	scanner := bufio.NewScanner(strings.NewReader(normalized))
 	scanner.Buffer(make([]byte, 64*1024), maxJSONLineBytes)
 	explicitCount := -1
 	for scanner.Scan() {
@@ -1225,11 +1255,23 @@ func parseCopySummary(output string, secrets ...string) *CopySummary {
 					addID(msg.NewSnapshotID)
 				} else if msg.ToID != "" {
 					addID(msg.ToID)
-				} else if msg.SnapshotID != "" && msg.MessageType != "status" {
+				} else if msg.SnapshotID != "" && msg.MessageType != "status" && msg.MessageType != "skipped" {
 					addID(msg.SnapshotID)
 				}
 				continue
 			}
+		}
+		lower := strings.ToLower(line)
+		if strings.Contains(lower, "skip") || strings.Contains(lower, "already exist") || strings.Contains(lower, "cached") {
+			continue
+		}
+		if m := copyOldSavedNewPattern.FindStringSubmatch(line); len(m) == 2 {
+			addID(m[1])
+			continue
+		}
+		if m := copySnapshotSavedRe.FindStringSubmatch(line); len(m) == 2 {
+			addID(m[1])
+			continue
 		}
 		if m := copySnapshotTextPattern.FindStringSubmatch(line); len(m) == 2 {
 			addID(m[1])

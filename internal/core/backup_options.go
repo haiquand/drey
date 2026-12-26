@@ -124,20 +124,26 @@ func fileExists(path string) bool {
 }
 
 // splitRepoLocationCredentials removes any embedded URL userinfo from a
-// repository location so credentials never appear in restic argv. Extracted
-// username/password values are returned solely for env injection and secret
-// redaction.
+// repository location (including Drey's canonical "rest:http(s)://..." form)
+// so credentials never appear in restic argv. Extracted username/password
+// values are returned solely for env injection and secret redaction.
 func splitRepoLocationCredentials(raw string) (cleanLocation, user, pass string) {
 	trimmed := strings.TrimSpace(raw)
-	if !strings.Contains(trimmed, "://") {
+	prefix := ""
+	target := trimmed
+	if len(trimmed) >= len("rest:") && strings.EqualFold(trimmed[:len("rest:")], "rest:") {
+		prefix = trimmed[:len("rest:")]
+		target = trimmed[len("rest:"):]
+	}
+	if !strings.Contains(target, "://") {
 		return trimmed, "", ""
 	}
-	parsed, err := url.Parse(trimmed)
+	parsed, err := url.Parse(target)
 	if err != nil || parsed.User == nil {
 		return trimmed, "", ""
 	}
 	user = parsed.User.Username()
 	pass, _ = parsed.User.Password()
 	parsed.User = nil
-	return parsed.String(), user, pass
+	return prefix + parsed.String(), user, pass
 }

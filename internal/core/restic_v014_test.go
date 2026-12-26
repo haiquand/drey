@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -94,46 +96,81 @@ func fakeV014Main(args []string) int {
 			fmt.Fprintln(os.Stderr, "missing chunker flags")
 			return 44
 		}
+		fromIdx := slices.Index(args, "--from-repo")
+		if fromIdx < 0 || fromIdx+1 >= len(args) || args[fromIdx+1] != "rest:https://src.example.com/restic" {
+			fmt.Fprintf(os.Stderr, "unexpected --from-repo argv: %v\n", args)
+			return 46
+		}
 		if os.Getenv("RESTIC_PASSWORD") != fakeV014DestPass ||
 			os.Getenv("RESTIC_FROM_PASSWORD") != fakeV014SrcPass ||
 			os.Getenv("RESTIC_FROM_REST_USERNAME") != "src-user" ||
-			os.Getenv("RESTIC_FROM_REST_PASSWORD") != fakeV014SrcRESTPass {
+			os.Getenv("RESTIC_FROM_REST_PASSWORD") != fakeV014URLPass {
 			fmt.Fprintln(os.Stderr, "missing expected RESTIC_FROM_* / RESTIC_PASSWORD env")
 			return 45
 		}
 		fmt.Fprintf(os.Stdout, `{"message_type":"initialized","id":"repo-chunker-id","note":"%s %s %s"}`+"\n",
-			fakeV014DestPass, fakeV014SrcPass, fakeV014SrcRESTPass)
+			fakeV014DestPass, fakeV014SrcPass, fakeV014URLPass)
 		return 0
 	case "fake://v014-copy-ok":
 		if op != "copy" {
 			return 44
+		}
+		fromIdx := slices.Index(args, "--from-repo")
+		if fromIdx < 0 || fromIdx+1 >= len(args) || args[fromIdx+1] != "rest:https://src.example.com/repo" {
+			fmt.Fprintf(os.Stderr, "unexpected --from-repo argv: %v\n", args)
+			return 46
 		}
 		if os.Getenv("RESTIC_PASSWORD") != fakeV014DestPass ||
 			os.Getenv("RESTIC_FROM_PASSWORD") != fakeV014SrcPass ||
 			os.Getenv("RESTIC_REST_USERNAME") != "dest-user" ||
 			os.Getenv("RESTIC_REST_PASSWORD") != fakeV014DestRESTPass ||
 			os.Getenv("RESTIC_FROM_REST_USERNAME") != "src-user" ||
-			os.Getenv("RESTIC_FROM_REST_PASSWORD") != fakeV014SrcRESTPass {
+			os.Getenv("RESTIC_FROM_REST_PASSWORD") != fakeV014URLPass {
 			fmt.Fprintln(os.Stderr, "copy env mismatch")
 			return 45
 		}
-		fmt.Println(`snapshot a1b2c3d4 copied as deadbeef01234567`)
-		fmt.Println(`{"message_type":"summary","copied_snapshots":2,"snapshot_ids":["deadbeef01234567","cafebabe01234567"]}`)
+		// Match real restic 0.18.1 `copy --json` plain-text stdout format.
+		fmt.Println(`
+snapshot 767f74c5 of [/src_data] at 2026-12-27 01:22:04.047591835 +0800 CST by dhq@sandbox
+  copy started, this may take a while...
+[0:00] 100.00%  2 / 2 packs copied
+
+snapshot 3e4162a0 saved
+
+snapshot eecd284c of [/src_data] at 2026-12-27 01:22:04.752008359 +0800 CST by dhq@sandbox
+  copy started, this may take a while...
+[0:00] 100.00%  2 / 2 packs copied
+
+snapshot 5a340ff7 saved`)
 		return 0
 	case "fake://v014-copy-exit3":
 		if op != "copy" {
 			return 44
 		}
-		fmt.Println(`snapshot a1b2c3d4 copied to 1234567890abcdef`)
+		fmt.Println(`snapshot 1234567890abcdef saved`)
 		fmt.Fprintf(os.Stderr, "warning: partial issue dest=%s src=%s src_rest=%s dest_rest=%s\n",
-			fakeV014DestPass, fakeV014SrcPass, fakeV014SrcRESTPass, fakeV014DestRESTPass)
+			fakeV014DestPass, fakeV014SrcPass, fakeV014URLPass, fakeV014DestRESTPass)
 		return 3
+	case "rest:https://dest.example.com/target":
+		if op != "copy" {
+			return 44
+		}
+		if os.Getenv("RESTIC_REPOSITORY") != "rest:https://dest.example.com/target" ||
+			os.Getenv("RESTIC_REST_USERNAME") != "dest-user" ||
+			os.Getenv("RESTIC_REST_PASSWORD") != fakeV014DestRESTPass ||
+			os.Getenv("RESTIC_FROM_REST_USERNAME") != "src-user" ||
+			os.Getenv("RESTIC_FROM_REST_PASSWORD") != fakeV014URLPass {
+			fmt.Fprintln(os.Stderr, "target rest: env mismatch")
+			return 45
+		}
+		fmt.Println(`snapshot deadbeef saved`)
+		return 0
 	case "fake://v014-copy-a", "fake://v014-copy-b":
 		if op != "copy" {
 			return 44
 		}
 		time.Sleep(15 * time.Millisecond)
-		fmt.Println(`{"message_type":"summary","copied_snapshots":1,"snapshot_ids":["abcd1234"]}`)
+		fmt.Println(`snapshot abcd1234 saved`)
 		return 0
 	default:
 		fmt.Fprintf(os.Stderr, "unexpected repo %s\n", repo)
@@ -298,13 +335,12 @@ func TestRunnerInitCopyChunkerParamsAndDebugLogs(t *testing.T) {
 		Location: "fake://v014-init-chunker",
 		Password: fakeV014DestPass,
 	}
+	// Use Drey's canonical rest:https://user:pass@host/path format WITHOUT
+	// explicit RESTIC_REST_* env to verify splitRepoLocationCredentials strips
+	// userinfo from argv and injects RESTIC_FROM_REST_* via env.
 	src := Repository{
-		Location: "https://src-user:" + fakeV014URLPass + "@src.example.com/restic",
+		Location: "rest:https://src-user:" + fakeV014URLPass + "@src.example.com/restic",
 		Password: fakeV014SrcPass,
-		Env: []string{
-			"RESTIC_REST_USERNAME=src-user",
-			"RESTIC_REST_PASSWORD=" + fakeV014SrcRESTPass,
-		},
 	}
 
 	res, err := runner.Init(testContext(t), dest, InitOptions{
@@ -318,7 +354,7 @@ func TestRunnerInitCopyChunkerParamsAndDebugLogs(t *testing.T) {
 		t.Fatalf("Init() = %+v", res)
 	}
 
-	for _, secret := range []string{fakeV014DestPass, fakeV014SrcPass, fakeV014SrcRESTPass, fakeV014URLPass} {
+	for _, secret := range []string{fakeV014DestPass, fakeV014SrcPass, fakeV014URLPass, "src-user:"} {
 		if strings.Contains(res.Output, secret) {
 			t.Fatalf("Init output leaked %q: %s", secret, res.Output)
 		}
@@ -327,7 +363,7 @@ func TestRunnerInitCopyChunkerParamsAndDebugLogs(t *testing.T) {
 		}
 	}
 	all := logs.String()
-	for _, want := range []string{"--from-repo", "https://src.example.com/restic", "--copy-chunker-params"} {
+	for _, want := range []string{"--from-repo", "rest:https://src.example.com/restic", "--copy-chunker-params"} {
 		if !strings.Contains(all, want) {
 			t.Fatalf("Init DEBUG logs missing %q:\n%s", want, all)
 		}
@@ -341,12 +377,8 @@ func TestRunnerCopyFiltersExit3RedactionAndConcurrency(t *testing.T) {
 	runner := newV014Runner(t, logger)
 
 	from := Repository{
-		Location: "https://src-user:" + fakeV014URLPass + "@src.example.com/repo",
+		Location: "rest:https://src-user:" + fakeV014URLPass + "@src.example.com/repo",
 		Password: fakeV014SrcPass,
-		Env: []string{
-			"RESTIC_REST_USERNAME=src-user",
-			"RESTIC_REST_PASSWORD=" + fakeV014SrcRESTPass,
-		},
 	}
 	to := Repository{
 		Location: "fake://v014-copy-ok",
@@ -377,20 +409,34 @@ func TestRunnerCopyFiltersExit3RedactionAndConcurrency(t *testing.T) {
 	if res.Operation != OperationCopy || res.Status != StatusCompleted {
 		t.Fatalf("Copy() = %+v", res)
 	}
-	if res.Summary == nil || res.Summary.CopiedSnapshots != 2 || len(res.Summary.SnapshotIDs) != 2 {
-		t.Fatalf("Copy() summary = %+v, want 2 snapshots", res.Summary)
+	if res.Summary == nil || res.Summary.CopiedSnapshots != 2 || !slices.Equal(res.Summary.SnapshotIDs, []string{"3e4162a0", "5a340ff7"}) {
+		t.Fatalf("Copy() summary = %+v, want 2 snapshots [3e4162a0 5a340ff7]", res.Summary)
 	}
 
 	all := logs.String()
-	for _, secret := range []string{fakeV014DestPass, fakeV014SrcPass, fakeV014DestRESTPass, fakeV014SrcRESTPass, fakeV014URLPass} {
+	for _, secret := range []string{fakeV014DestPass, fakeV014SrcPass, fakeV014DestRESTPass, fakeV014URLPass, "src-user:"} {
 		if strings.Contains(all, secret) {
 			t.Fatalf("Copy DEBUG logs leaked %q:\n%s", secret, all)
 		}
 	}
-	for _, want := range []string{"copy", "--from-repo", "https://src.example.com/repo", "--host", "nas-01", "--tag", "nightly", "--path", "/data", "a1b2c3d4"} {
+	for _, want := range []string{"copy", "--from-repo", "rest:https://src.example.com/repo", "--host", "nas-01", "--tag", "nightly", "--path", "/data", "a1b2c3d4"} {
 		if !strings.Contains(all, want) {
 			t.Fatalf("Copy DEBUG logs missing %q:\n%s", want, all)
 		}
+	}
+
+	// Target repository using rest:https://user:pass@host also strips userinfo
+	// and injects RESTIC_REST_USERNAME / RESTIC_REST_PASSWORD.
+	restTarget := Repository{
+		Location: "rest:https://dest-user:" + fakeV014DestRESTPass + "@dest.example.com/target",
+		Password: fakeV014DestPass,
+	}
+	targetRes, err := runner.Copy(testContext(t), CopyOptions{From: from, To: restTarget})
+	if err != nil {
+		t.Fatalf("Copy(rest: target) error = %v", err)
+	}
+	if targetRes.Summary == nil || targetRes.Summary.CopiedSnapshots != 1 || targetRes.Summary.SnapshotIDs[0] != "deadbeef" {
+		t.Fatalf("Copy(rest: target) summary = %+v", targetRes.Summary)
 	}
 
 	// Exit code 3 is handled explicitly as completed_with_warnings and redacts all secrets.
@@ -414,7 +460,7 @@ func TestRunnerCopyFiltersExit3RedactionAndConcurrency(t *testing.T) {
 	if warnRes.Summary == nil || warnRes.Summary.CopiedSnapshots != 1 || warnRes.Summary.SnapshotIDs[0] != "1234567890abcdef" {
 		t.Fatalf("Copy(exit3) summary = %+v", warnRes.Summary)
 	}
-	for _, secret := range []string{fakeV014DestPass, fakeV014SrcPass, fakeV014DestRESTPass, fakeV014SrcRESTPass, fakeV014URLPass} {
+	for _, secret := range []string{fakeV014DestPass, fakeV014SrcPass, fakeV014DestRESTPass, fakeV014URLPass} {
 		if strings.Contains(warnRes.Output, secret) {
 			t.Fatalf("Copy(exit3) output leaked %q: %s", secret, warnRes.Output)
 		}
@@ -444,4 +490,150 @@ func TestRunnerCopyFiltersExit3RedactionAndConcurrency(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+}
+
+func TestParseCopySummaryRealRestic0181Fixtures(t *testing.T) {
+	t.Parallel()
+	const firstCopy = `
+snapshot 767f74c5 of [/tmp/tmp.n6ijThBuju/src_data] at 2026-12-27 01:22:04.047591835 +0800 CST by dhq@sandbox
+  copy started, this may take a while...
+[0:00] 100.00%  2 / 2 packs copied
+
+snapshot 3e4162a0 saved
+snapshot 3e4162a0 saved
+
+snapshot eecd284c of [/tmp/tmp.n6ijThBuju/src_data] at 2026-12-27 01:22:04.752008359 +0800 CST by dhq@sandbox
+  copy started, this may take a while...
+[0:00] 50.00%  1 / 2 packs copied` + "\r" + `[0:00] 100.00%  2 / 2 packs copied
+
+snapshot 5a340ff7 saved
+snapshot 1111aaaa skipped: already exists in target repository
+snapshot 2222bbbb cached
+old snapshot 3333cccc saved as a new snapshot 4444dddd
+`
+	got := parseCopySummary(firstCopy)
+	wantIDs := []string{"3e4162a0", "5a340ff7", "4444dddd"}
+	if got.CopiedSnapshots != 3 || !slices.Equal(got.SnapshotIDs, wantIDs) {
+		t.Fatalf("parseCopySummary(real 0.18.1) = %+v, want count=3 ids=%v", got, wantIDs)
+	}
+
+	// Second copy when everything already exists in target emits empty stdout.
+	empty := parseCopySummary("")
+	if empty.CopiedSnapshots != 0 || len(empty.SnapshotIDs) != 0 {
+		t.Fatalf("parseCopySummary(empty) = %+v, want 0 snapshots", empty)
+	}
+}
+
+func TestResticCopyAndSkipIfUnchangedIntegration(t *testing.T) {
+	resticBin, err := exec.LookPath("restic")
+	if err != nil {
+		t.Skip("restic not installed")
+	}
+	srcDir := t.TempDir()
+	srcRepoDir := filepath.Join(t.TempDir(), "src-repo")
+	dstRepoDir := filepath.Join(t.TempDir(), "dst-repo")
+	if err := os.WriteFile(filepath.Join(srcDir, "one.txt"), []byte("hello one\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Back up "." from inside srcDir so unrelated parent directory mtime churn
+	// (e.g. /tmp updates by other tests) never causes spurious dirs_changed.
+	t.Chdir(srcDir)
+
+	runner := NewRunner(RunnerConfig{ResticPath: resticBin})
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+
+	srcRepo := Repository{Location: srcRepoDir, Password: "src-int-password-1"}
+	dstRepo := Repository{Location: dstRepoDir, Password: "dst-int-password-2"}
+
+	if _, err := runner.Init(ctx, srcRepo, InitOptions{}); err != nil {
+		t.Fatalf("Init(src) error = %v", err)
+	}
+	if _, err := runner.Init(ctx, dstRepo, InitOptions{CopyChunkerParamsFrom: &srcRepo}); err != nil {
+		t.Fatalf("Init(dst --copy-chunker-params) error = %v", err)
+	}
+
+	// First backup creates snapshot 1.
+	b1, err := runner.Backup(ctx, srcRepo, BackupOptions{
+		Paths:           []string{"."},
+		Tags:            []string{"t1"},
+		Host:            "int-host",
+		SkipIfUnchanged: true,
+	})
+	if err != nil {
+		t.Fatalf("Backup(1) error = %v", err)
+	}
+	if b1.Status != StatusCompleted || b1.SkippedNoChanges || b1.SnapshotID == "" {
+		t.Fatalf("Backup(1) = %+v, want created snapshot", b1)
+	}
+
+	// Repeat backup with no changes => SkippedNoChanges=true and StatusCompleted.
+	bSkip, err := runner.Backup(ctx, srcRepo, BackupOptions{
+		Paths:           []string{"."},
+		Tags:            []string{"t1"},
+		Host:            "int-host",
+		SkipIfUnchanged: true,
+	})
+	if err != nil {
+		t.Fatalf("Backup(skip) error = %v", err)
+	}
+	if bSkip.Status != StatusCompleted || !bSkip.SkippedNoChanges || bSkip.SnapshotID != "" {
+		t.Fatalf("Backup(skip) = %+v, want completed + SkippedNoChanges=true", bSkip)
+	}
+
+	// Second changed backup creates snapshot 2.
+	if err := os.WriteFile(filepath.Join(srcDir, "two.txt"), []byte("hello two\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runner.Backup(ctx, srcRepo, BackupOptions{
+		Paths: []string{"."},
+		Tags:  []string{"t2"},
+		Host:  "int-host",
+	}); err != nil {
+		t.Fatalf("Backup(2) error = %v", err)
+	}
+
+	// First copy transfers 2 snapshots.
+	c1, err := runner.Copy(ctx, CopyOptions{From: srcRepo, To: dstRepo})
+	if err != nil {
+		t.Fatalf("Copy(1) error = %v", err)
+	}
+	if c1.Status != StatusCompleted || c1.Summary == nil || c1.Summary.CopiedSnapshots != 2 || len(c1.Summary.SnapshotIDs) != 2 {
+		t.Fatalf("Copy(1) = %+v, summary = %+v, want 2 snapshots", c1.CommandResult, c1.Summary)
+	}
+	dstSnaps, err := runner.Snapshots(ctx, dstRepo, SnapshotsOptions{})
+	if err != nil {
+		t.Fatalf("Snapshots(dst) error = %v", err)
+	}
+	if len(dstSnaps.Snapshots) != 2 {
+		t.Fatalf("dst snapshot count = %d, want 2", len(dstSnaps.Snapshots))
+	}
+
+	// Second copy skips all snapshots => 0 copied.
+	c2, err := runner.Copy(ctx, CopyOptions{From: srcRepo, To: dstRepo})
+	if err != nil {
+		t.Fatalf("Copy(2) error = %v", err)
+	}
+	if c2.Status != StatusCompleted || c2.Summary == nil || c2.Summary.CopiedSnapshots != 0 || len(c2.Summary.SnapshotIDs) != 0 {
+		t.Fatalf("Copy(2) = %+v, summary = %+v, want 0 snapshots", c2.CommandResult, c2.Summary)
+	}
+
+	// Third backup + incremental copy => 1 copied.
+	if err := os.WriteFile(filepath.Join(srcDir, "three.txt"), []byte("hello three\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runner.Backup(ctx, srcRepo, BackupOptions{
+		Paths: []string{"."},
+		Tags:  []string{"t3"},
+		Host:  "int-host",
+	}); err != nil {
+		t.Fatalf("Backup(3) error = %v", err)
+	}
+	c3, err := runner.Copy(ctx, CopyOptions{From: srcRepo, To: dstRepo})
+	if err != nil {
+		t.Fatalf("Copy(3) error = %v", err)
+	}
+	if c3.Status != StatusCompleted || c3.Summary == nil || c3.Summary.CopiedSnapshots != 1 || len(c3.Summary.SnapshotIDs) != 1 {
+		t.Fatalf("Copy(3) = %+v, summary = %+v, want 1 snapshot", c3.CommandResult, c3.Summary)
+	}
 }

@@ -104,12 +104,15 @@ func TestResolveHostPrecedence(t *testing.T) {
 func TestSplitRepoLocationCredentials(t *testing.T) {
 	t.Parallel()
 	clean, u, p := splitRepoLocationCredentials("rest:https://user:s3cr3t@rest.example.com/repo")
-	// Note: Go's url.Parse treats "rest:" as scheme with opaque path when nested.
-	if clean == "" {
-		t.Fatal("expected non-empty clean location")
+	if clean != "rest:https://rest.example.com/repo" || u != "user" || p != "s3cr3t" {
+		t.Fatalf("rest:https got (%q, %q, %q), want (%q, %q, %q)",
+			clean, u, p, "rest:https://rest.example.com/repo", "user", "s3cr3t")
 	}
-	_ = u
-	_ = p
+
+	clean, u, p = splitRepoLocationCredentials("rest:http://drey:ephem_tok@127.0.0.1:8000/rest/main")
+	if clean != "rest:http://127.0.0.1:8000/rest/main" || u != "drey" || p != "ephem_tok" {
+		t.Fatalf("rest:http got (%q, %q, %q)", clean, u, p)
+	}
 
 	clean, u, p = splitRepoLocationCredentials("https://alice:hunter2@rest.example.com/repo")
 	if clean != "https://rest.example.com/repo" || u != "alice" || p != "hunter2" {
@@ -121,8 +124,8 @@ func TestSplitRepoLocationCredentials(t *testing.T) {
 		t.Fatalf("local path got (%q, %q, %q)", clean, u, p)
 	}
 
-	clean, u, p = splitRepoLocationCredentials("https://rest.example.com/repo")
-	if clean != "https://rest.example.com/repo" || u != "" || p != "" {
-		t.Fatalf("clean URL got (%q, %q, %q)", clean, u, p)
+	clean, u, p = splitRepoLocationCredentials("rest:https://rest.example.com/repo")
+	if clean != "rest:https://rest.example.com/repo" || u != "" || p != "" {
+		t.Fatalf("clean rest: URL got (%q, %q, %q)", clean, u, p)
 	}
 }
