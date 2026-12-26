@@ -105,6 +105,8 @@ func TestListDirRejectsInvalidAndMapsErrorsWithoutPathLeak(t *testing.T) {
 
 func TestListDirCapsAt500Entries(t *testing.T) {
 	t.Parallel()
+	// Directory with 505 valid files exceeds maxListDirEntries: response is
+	// capped at 500, marked truncated, and sorted across the collected subset.
 	root := t.TempDir()
 	for i := 0; i < 505; i++ {
 		if err := os.WriteFile(filepath.Join(root, fmt.Sprintf("f-%04d", i)), nil, 0o600); err != nil {
@@ -119,5 +121,49 @@ func TestListDirCapsAt500Entries(t *testing.T) {
 	}
 	if len(resp.Entries) != maxListDirEntries || !resp.Truncated {
 		t.Fatalf("len=%d truncated=%v, want %d and true", len(resp.Entries), resp.Truncated, maxListDirEntries)
+	}
+	for i := 1; i < len(resp.Entries); i++ {
+		if strings.ToLower(resp.Entries[i-1].Name) > strings.ToLower(resp.Entries[i].Name) {
+			t.Fatalf("entries not sorted at %d: %q > %q", i, resp.Entries[i-1].Name, resp.Entries[i].Name)
+		}
+	}
+}
+
+func TestListDirExactCapNotTruncatedWithFilteredEntries(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	for i := 0; i < maxListDirEntries; i++ {
+		if err := os.Mkdir(filepath.Join(root, fmt.Sprintf("d-%04d", i)), 0o750); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Extra symlinks and files must not trigger Truncated when IncludeFiles is false.
+	if err := os.WriteFile(filepath.Join(root, "ignored.txt"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(root, filepath.Join(root, "loop-link")); err != nil {
+		t.Fatal(err)
+	}
+
+	exact := listDir(context.Background(), agentproto.ListDirRequestPayload{
+		ReqID: "req-exact", Path: root, IncludeFiles: false,
+	})
+	if exact.Error != "" {
+		t.Fatalf("unexpected error: %+v", exact)
+	}
+	if len(exact.Entries) != maxListDirEntries || exact.Truncated {
+		t.Fatalf("exact cap: len=%d truncated=%v, want %d and false", len(exact.Entries), exact.Truncated, maxListDirEntries)
+	}
+
+	// Adding one more matching entry (the regular file when IncludeFiles=true)
+	// must flip Truncated to true while keeping length at maxListDirEntries.
+	over := listDir(context.Background(), agentproto.ListDirRequestPayload{
+		ReqID: "req-over", Path: root, IncludeFiles: true,
+	})
+	if over.Error != "" {
+		t.Fatalf("unexpected error: %+v", over)
+	}
+	if len(over.Entries) != maxListDirEntries || !over.Truncated {
+		t.Fatalf("over cap: len=%d truncated=%v, want %d and true", len(over.Entries), over.Truncated, maxListDirEntries)
 	}
 }

@@ -42,6 +42,10 @@ func (h *activeRunHandle) getReason() string {
 	return h.reason
 }
 
+// maxConcurrentListDir bounds concurrent fs.list_dir scans per agent session so
+// slow or flooded directory listings cannot exhaust memory, FDs, or goroutines.
+const maxConcurrentListDir = 4
+
 type session struct {
 	client    *agentClient
 	conn      *websocket.Conn
@@ -63,6 +67,12 @@ type session struct {
 	active       map[string]*activeRunHandle
 	runsIdle     chan struct{}
 	shuttingDown bool
+
+	listDirSem    chan struct{}
+	listDirMu     sync.Mutex
+	listDirClosed bool
+	listDirWG     sync.WaitGroup
+	listDirFn     func(context.Context, agentproto.ListDirRequestPayload) agentproto.ListDirResponsePayload
 }
 
 func (c *agentClient) serveSession(parent context.Context, conn *websocket.Conn, heartbeat time.Duration) error {
@@ -71,13 +81,14 @@ func (c *agentClient) serveSession(parent context.Context, conn *websocket.Conn,
 	}
 	sctx, cancel := context.WithCancel(context.Background())
 	s := &session{
-		client:    c,
-		conn:      conn,
-		ctx:       sctx,
-		cancel:    cancel,
-		heartbeat: heartbeat,
-		pingStop:  make(chan struct{}),
-		active:    make(map[string]*activeRunHandle),
+		client:     c,
+		conn:       conn,
+		ctx:        sctx,
+		cancel:     cancel,
+		heartbeat:  heartbeat,
+		pingStop:   make(chan struct{}),
+		active:     make(map[string]*activeRunHandle),
+		listDirSem: make(chan struct{}, maxConcurrentListDir),
 	}
 
 	readDone := make(chan error, 1)
@@ -118,6 +129,7 @@ func (c *agentClient) serveSession(parent context.Context, conn *websocket.Conn,
 	case <-pingDone:
 	case <-time.After(c.opts.CloseTimeout):
 	}
+	s.waitListDir(c.opts.CloseTimeout)
 	_ = s.conn.CloseNow()
 	return serveErr
 }
@@ -250,7 +262,7 @@ func (s *session) readLoop() error {
 					"error", redactSecrets(err.Error(), s.client.cfg.Token))
 				continue
 			}
-			go s.handleListDir(payload)
+			s.dispatchListDir(payload)
 		default:
 			// Ignore duplicate or unexpected server frames without tearing down
 			// an otherwise healthy control connection.
@@ -258,10 +270,84 @@ func (s *session) readLoop() error {
 	}
 }
 
+func (s *session) dispatchListDir(req agentproto.ListDirRequestPayload) {
+	if s.listDirSem == nil {
+		s.sendListDirBusy(req.ReqID)
+		return
+	}
+	select {
+	case s.listDirSem <- struct{}{}:
+	default:
+		// Reject immediately instead of blocking readLoop or spawning unbounded goroutines.
+		s.sendListDirBusy(req.ReqID)
+		return
+	}
+	s.listDirMu.Lock()
+	if s.listDirClosed {
+		s.listDirMu.Unlock()
+		<-s.listDirSem
+		return
+	}
+	s.listDirWG.Add(1)
+	s.listDirMu.Unlock()
+	go func() {
+		defer s.listDirWG.Done()
+		defer func() { <-s.listDirSem }()
+		s.handleListDir(req)
+	}()
+}
+
+func (s *session) sendListDirBusy(reqID string) {
+	if s.ctx.Err() != nil {
+		return
+	}
+	resp := agentproto.ListDirResponsePayload{
+		ReqID:     reqID,
+		ErrorCode: "busy",
+		Error:     "too many concurrent directory listings",
+	}
+	frame, err := agentproto.NewFrame(agentproto.FrameListDirResponse, resp)
+	if err != nil {
+		s.client.logger.Warn("failed to encode fs.list_dir.result busy frame", "req_id", reqID)
+		return
+	}
+	if err := s.writeFrame(frame); err != nil && s.ctx.Err() == nil {
+		s.client.logger.Warn("failed to send fs.list_dir.result busy frame", "req_id", reqID,
+			"error", redactSecrets(err.Error(), s.client.cfg.Token))
+	}
+}
+
+func (s *session) waitListDir(timeout time.Duration) bool {
+	if timeout <= 0 {
+		timeout = defaultCloseTO
+	}
+	s.listDirMu.Lock()
+	s.listDirClosed = true
+	s.listDirMu.Unlock()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.listDirWG.Wait()
+	}()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return true
+	case <-timer.C:
+		return false
+	}
+}
+
 func (s *session) handleListDir(req agentproto.ListDirRequestPayload) {
 	ctx, cancel := context.WithTimeout(s.ctx, defaultListDirTimeout)
 	defer cancel()
-	resp := listDir(ctx, req)
+	fn := s.listDirFn
+	if fn == nil {
+		fn = listDir
+	}
+	resp := fn(ctx, req)
 	if s.ctx.Err() != nil {
 		return
 	}
