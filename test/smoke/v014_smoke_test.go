@@ -16,7 +16,13 @@ import (
 
 func TestV014CopyChunkerCopyContinueOnAndSkipIfUnchangedSmoke(t *testing.T) {
 	resticBin := requireRestic(t)
-	server := startDreyServer(t, resticBin)
+	// Isolate restic's temp directory into a sibling of the server workDir so
+	// restic-temp-pack-* writes do not bump /tmp's mtime between the two
+	// skip_if_unchanged backups (which would otherwise report dirs_changed: 1).
+	isolatedTmp := t.TempDir()
+	server := startDreyServerWithOptionsSession(t, resticBin, serverStartOptions{
+		extraEnv: []string{"TMPDIR=" + isolatedTmp},
+	})
 
 	// 1. Create primary repo and back up a small directory.
 	srcDataDir := filepath.Join(server.browseRoot, "v014-data")
@@ -56,6 +62,28 @@ func TestV014CopyChunkerCopyContinueOnAndSkipIfUnchangedSmoke(t *testing.T) {
 	requireStatus(t, coldRes, http.StatusCreated)
 	var coldRepo repository
 	coldRes.decode(t, &coldRepo)
+
+	// Verify chunker_polynomial matches between primary and cold via real `restic cat config`.
+	primaryCfgRaw, err := runResticCLI(t, resticBin, srcRepoDir, []string{"RESTIC_PASSWORD=" + srcPass}, "--no-cache", "cat", "config")
+	if err != nil {
+		t.Fatalf("primary cat config error = %v\n%s", err, primaryCfgRaw)
+	}
+	coldCfgRaw, err := runResticCLI(t, resticBin, dstRepoDir, []string{"RESTIC_PASSWORD=" + dstPass}, "--no-cache", "cat", "config")
+	if err != nil {
+		t.Fatalf("cold cat config error = %v\n%s", err, coldCfgRaw)
+	}
+	var primaryCfg, coldCfg struct {
+		ChunkerPolynomial string `json:"chunker_polynomial"`
+	}
+	if err := json.Unmarshal([]byte(primaryCfgRaw), &primaryCfg); err != nil {
+		t.Fatalf("decode primary config: %v\n%s", err, primaryCfgRaw)
+	}
+	if err := json.Unmarshal([]byte(coldCfgRaw), &coldCfg); err != nil {
+		t.Fatalf("decode cold config: %v\n%s", err, coldCfgRaw)
+	}
+	if primaryCfg.ChunkerPolynomial == "" || primaryCfg.ChunkerPolynomial != coldCfg.ChunkerPolynomial {
+		t.Fatalf("chunker_polynomial mismatch: primary=%q cold=%q", primaryCfg.ChunkerPolynomial, coldCfg.ChunkerPolynomial)
+	}
 
 	// 3. Create backup + run real restic backup (creates 1 snapshot).
 	bakRes := server.api(t, http.MethodPost, "/api/v1/backups", map[string]any{
@@ -215,39 +243,76 @@ steps:
 	if stepStatuses["mount"] != "completed" || stepStatuses["copy"] != "failed" || stepStatuses["unmount"] != "completed" {
 		t.Fatalf("unexpected fallback DAG step statuses: %+v", stepStatuses)
 	}
+	if jr.Status != "failed" {
+		t.Fatalf("fallback DAG job_run status = %q, want failed (steps=%+v)", jr.Status, stepStatuses)
+	}
 
-	// 6. Verify real restic --skip-if-unchanged creates no new snapshot on unchanged dir.
-	t.Chdir(srcDataDir)
-	if out, err := runResticCLI(t, resticBin, srcRepoDir, []string{"RESTIC_PASSWORD=" + srcPass}, "--no-cache", "backup", "--skip-if-unchanged", "--host", "smoke-skip", "."); err != nil {
-		t.Fatalf("smoke-skip initial backup failed: %v\n%s", err, out)
-	}
-	afterSnapsRaw, err := runResticCLI(t, resticBin, srcRepoDir, []string{"RESTIC_PASSWORD=" + srcPass}, "--no-cache", "snapshots", "--host", "smoke-skip", "--json")
-	if err != nil {
-		t.Fatalf("smoke-skip snapshots error = %v\n%s", err, afterSnapsRaw)
-	}
-	var afterSnaps []map[string]any
-	if err := json.Unmarshal([]byte(afterSnapsRaw), &afterSnaps); err != nil {
+	// 6. Verify --skip-if-unchanged through the real Drey API + Run summary + restic CLI.
+	skipDataDir := filepath.Join(server.browseRoot, "v014-skip-data")
+	if err := os.MkdirAll(skipDataDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if len(afterSnaps) != 1 {
-		t.Fatalf("smoke-skip initial snapshot count = %d, want 1", len(afterSnaps))
-	}
-	skipOut, err := runResticCLI(t, resticBin, srcRepoDir, []string{"RESTIC_PASSWORD=" + srcPass}, "--no-cache", "backup", "--json", "--skip-if-unchanged", "--host", "smoke-skip", ".")
-	if err != nil {
-		t.Fatalf("smoke-skip repeat backup failed: %v\n%s", err, skipOut)
-	}
-	if strings.Contains(skipOut, `"snapshot_id"`) {
-		t.Fatalf("expected skip-if-unchanged summary without snapshot_id, got: %s", skipOut)
-	}
-	afterSkipRaw, err := runResticCLI(t, resticBin, srcRepoDir, []string{"RESTIC_PASSWORD=" + srcPass}, "--no-cache", "snapshots", "--host", "smoke-skip", "--json")
-	if err != nil {
-		t.Fatalf("smoke-skip snapshots after skip error = %v\n%s", err, afterSkipRaw)
-	}
-	var afterSkipSnaps []map[string]any
-	if err := json.Unmarshal([]byte(afterSkipRaw), &afterSkipSnaps); err != nil {
+	if err := os.WriteFile(filepath.Join(skipDataDir, "stable.txt"), []byte("unchanged\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if len(afterSkipSnaps) != len(afterSnaps) {
-		t.Fatalf("skip-if-unchanged created unexpected snapshot: before=%d after=%d", len(afterSnaps), len(afterSkipSnaps))
+	skipBakRes := server.api(t, http.MethodPost, "/api/v1/backups", map[string]any{
+		"name":              "v014-skip-bak",
+		"repo_id":           primaryRepo.ID,
+		"sources":           []string{skipDataDir},
+		"tags":              []string{"smoke-skip-api"},
+		"skip_if_unchanged": true,
+	})
+	requireStatus(t, skipBakRes, http.StatusCreated)
+	var skipBak backup
+	skipBakRes.decode(t, &skipBak)
+
+	skipStart1 := server.api(t, http.MethodPost, "/api/v1/backups/"+skipBak.ID+"/backup", nil)
+	requireStatus(t, skipStart1, http.StatusAccepted)
+	var skipRun1 run
+	skipStart1.decode(t, &skipRun1)
+	skipDone1 := waitForRunTerminal(t, server, skipRun1.ID)
+	if skipDone1.Status != "completed" || skipDone1.SnapshotID == "" {
+		t.Fatalf("skip-if-unchanged run 1 = %+v, want completed with snapshot_id", skipDone1)
+	}
+	snapsAfter1Raw, err := runResticCLI(t, resticBin, srcRepoDir, []string{"RESTIC_PASSWORD=" + srcPass}, "--no-cache", "snapshots", "--tag", "smoke-skip-api", "--json")
+	if err != nil {
+		t.Fatalf("snapshots after run 1 error = %v\n%s", err, snapsAfter1Raw)
+	}
+	var snapsAfter1 []map[string]any
+	if err := json.Unmarshal([]byte(snapsAfter1Raw), &snapsAfter1); err != nil {
+		t.Fatal(err)
+	}
+	if len(snapsAfter1) != 1 {
+		t.Fatalf("snapshot count after run 1 = %d, want 1", len(snapsAfter1))
+	}
+
+	skipStart2 := server.api(t, http.MethodPost, "/api/v1/backups/"+skipBak.ID+"/backup", nil)
+	requireStatus(t, skipStart2, http.StatusAccepted)
+	var skipRun2 run
+	skipStart2.decode(t, &skipRun2)
+	skipDone2 := waitForRunTerminal(t, server, skipRun2.ID)
+	if skipDone2.Status != "completed" || skipDone2.SnapshotID != "" {
+		t.Fatalf("skip-if-unchanged run 2 = %+v, want completed with empty snapshot_id", skipDone2)
+	}
+	if skipDone2.ExitCode == nil || *skipDone2.ExitCode != 0 {
+		t.Fatalf("skip-if-unchanged run 2 exit_code = %v, want 0", skipDone2.ExitCode)
+	}
+	var summary2 map[string]any
+	if err := json.Unmarshal(skipDone2.Summary, &summary2); err != nil {
+		t.Fatalf("decode skip run 2 summary: %v (raw=%s)", err, skipDone2.Summary)
+	}
+	if skipped, ok := summary2["skipped_no_changes"].(bool); !ok || !skipped {
+		t.Fatalf("skip run 2 summary skipped_no_changes = %v, want true (raw=%s)", summary2["skipped_no_changes"], skipDone2.Summary)
+	}
+	snapsAfter2Raw, err := runResticCLI(t, resticBin, srcRepoDir, []string{"RESTIC_PASSWORD=" + srcPass}, "--no-cache", "snapshots", "--tag", "smoke-skip-api", "--json")
+	if err != nil {
+		t.Fatalf("snapshots after run 2 error = %v\n%s", err, snapsAfter2Raw)
+	}
+	var snapsAfter2 []map[string]any
+	if err := json.Unmarshal([]byte(snapsAfter2Raw), &snapsAfter2); err != nil {
+		t.Fatal(err)
+	}
+	if len(snapsAfter2) != 1 {
+		t.Fatalf("skip-if-unchanged created extra snapshot: count after run 2 = %d, want 1", len(snapsAfter2))
 	}
 }
