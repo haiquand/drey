@@ -361,6 +361,7 @@ func (s *Server) validateBundleForPlanApply(ctx context.Context, bundle *declara
 			backupPaths    []string
 			backupExcludes []string
 		)
+		backupExcludes = spec.Excludes
 		if name := strings.TrimSpace(spec.SourceName); name != "" {
 			if paths, ok := sourcePathsByName[name]; ok {
 				backupPaths = paths
@@ -371,13 +372,11 @@ func (s *Server) validateBundleForPlanApply(ctx context.Context, bundle *declara
 					return err
 				}
 				backupPaths = source.Paths
-				backupExcludes = source.Excludes
 			} else if !errors.Is(err, store.ErrNotFound) {
 				return apiError(err)
 			}
 		} else {
 			backupPaths = spec.Paths
-			backupExcludes = spec.Excludes
 		}
 		// Validate source-inherited vs explicit backup agent conflicts for BOTH
 		// plan and apply before any repository/source/hook mutations occur.

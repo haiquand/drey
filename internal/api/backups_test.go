@@ -151,10 +151,11 @@ func TestBackupUpdateCrossFieldInvariants(t *testing.T) {
 
 	verifyBoundMirror := func(t *testing.T, got backupResponse, fx backupFixture) {
 		t.Helper()
+		// Bound source is authoritative for paths only; excludes belong to the backup (v0.1.4).
 		if got.SourceID != fx.sourceA.ID ||
 			len(got.Sources) != len(fx.sourceA.Paths) || len(got.Sources) != 1 || got.Sources[0] != "/data/a" ||
-			len(got.Excludes) != 1 || got.Excludes[0] != "*.tmp" {
-			t.Fatalf("bound backup mirror = %+v, want source A paths/excludes", got)
+			len(got.Excludes) != 0 {
+			t.Fatalf("bound backup mirror = %+v, want source A paths and empty backup excludes", got)
 		}
 	}
 
@@ -176,13 +177,13 @@ func TestBackupUpdateCrossFieldInvariants(t *testing.T) {
 			},
 		},
 		{
-			name:       "bound patch excludes rejected",
+			name:       "bound patch excludes allowed",
 			payload:    func(backupFixture) map[string]any { return map[string]any{"excludes": []string{"manual"}} },
-			wantStatus: http.StatusBadRequest,
+			wantStatus: http.StatusOK,
 			verify: func(t *testing.T, got backupResponse, fx backupFixture) {
-				verifyBoundMirror(t, got, fx)
-				if !got.UpdatedAt.Equal(fx.backup.UpdatedAt) {
-					t.Fatalf("rejected excludes patch mutated backup: %+v", got)
+				if got.SourceID != fx.sourceA.ID || len(got.Sources) != 1 || got.Sources[0] != "/data/a" ||
+					len(got.Excludes) != 1 || got.Excludes[0] != "manual" {
+					t.Fatalf("bound excludes patch result = %+v, want source A paths and excludes [manual]", got)
 				}
 			},
 		},
@@ -216,14 +217,14 @@ func TestBackupUpdateCrossFieldInvariants(t *testing.T) {
 			},
 		},
 		{
-			name: "rebinding source_id mirrors new source",
+			name: "rebinding source_id mirrors new source paths without overwriting excludes",
 			payload: func(fx backupFixture) map[string]any {
 				return map[string]any{"source_id": fx.sourceB.ID}
 			},
 			wantStatus: http.StatusOK,
 			verify: func(t *testing.T, got backupResponse, fx backupFixture) {
 				if got.SourceID != fx.sourceB.ID || len(got.Sources) != 1 || got.Sources[0] != "/data/b" ||
-					len(got.Excludes) != 1 || got.Excludes[0] != "*.iso" {
+					len(got.Excludes) != 0 {
 					t.Fatalf("rebound backup = %+v", got)
 				}
 			},

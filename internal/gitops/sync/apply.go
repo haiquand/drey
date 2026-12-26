@@ -523,7 +523,7 @@ func (r *applyRunner) applyBackupWithOptions(ctx context.Context, spec declarati
 			return err
 		}
 		sources = normalizeStrings(source.Paths)
-		excludes = normalizeStrings(source.Excludes)
+		excludes = normalizeStrings(spec.Excludes)
 	} else {
 		sources = normalizeStrings(spec.Paths)
 		excludes = normalizeStrings(spec.Excludes)

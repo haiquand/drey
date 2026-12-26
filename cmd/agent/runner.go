@@ -617,13 +617,7 @@ func (c *agentClient) executeRun(runCtx context.Context, s *session, dispatch ag
 	}
 	resultCh := make(chan backupOutcome, 1)
 	go func() {
-		result, err := c.runner.Backup(runCtx, repo, core.BackupOptions{
-			RunID:    dispatch.RunID,
-			Paths:    append([]string(nil), dispatch.Sources...),
-			Excludes: append([]string(nil), dispatch.Excludes...),
-			Tags:     append([]string(nil), dispatch.Tags...),
-			Host:     core.ResolveHost("", c.getAgentName()),
-		})
+		result, err := c.runner.Backup(runCtx, repo, dispatchToBackupOptions(dispatch, c.getAgentName()))
 		resultCh <- backupOutcome{result: result, err: err}
 	}()
 
@@ -669,6 +663,27 @@ func (c *agentClient) executeRun(runCtx context.Context, s *session, dispatch ag
 	s.sendRunResult(dispatch.RunID, status, exitCode, snapshotID, summary, output, errMsg, secrets)
 }
 
+func dispatchToBackupOptions(dispatch agentproto.RunDispatchPayload, agentName string) core.BackupOptions {
+	return core.BackupOptions{
+		RunID:             dispatch.RunID,
+		Paths:             append([]string(nil), dispatch.Sources...),
+		Excludes:          append([]string(nil), dispatch.Excludes...),
+		IExcludes:         append([]string(nil), dispatch.IExcludes...),
+		ExcludeFiles:      append([]string(nil), dispatch.ExcludeFiles...),
+		ExcludeCaches:     dispatch.ExcludeCaches,
+		ExcludeIfPresent:  append([]string(nil), dispatch.ExcludeIfPresent...),
+		ExcludeLargerThan: dispatch.ExcludeLargerThan,
+		OneFileSystem:     dispatch.OneFileSystem,
+		Host:              core.ResolveHost(dispatch.Host, agentName),
+		Compression:       dispatch.Compression,
+		SkipIfUnchanged:   dispatch.SkipIfUnchanged,
+		LimitUpload:       dispatch.LimitUpload,
+		LimitDownload:     dispatch.LimitDownload,
+		ReadConcurrency:   dispatch.ReadConcurrency,
+		Tags:              append([]string(nil), dispatch.Tags...),
+	}
+}
+
 func classifyBackupOutcome(runCtx context.Context, result *core.BackupResult, runErr error, cancelReason string) (status string, exitCode int, snapshotID string, summary json.RawMessage, errMsg string) {
 	exitCode = -1
 	if result != nil {
@@ -679,6 +694,16 @@ func classifyBackupOutcome(runCtx context.Context, result *core.BackupResult, ru
 				snapshotID = result.Summary.SnapshotID
 			}
 			if data, err := json.Marshal(result.Summary); err == nil {
+				summary = data
+			}
+		}
+		if result.SkippedNoChanges {
+			doc := map[string]any{}
+			if len(summary) > 0 {
+				_ = json.Unmarshal(summary, &doc)
+			}
+			doc["skipped_no_changes"] = true
+			if data, err := json.Marshal(doc); err == nil {
 				summary = data
 			}
 		}

@@ -131,7 +131,59 @@ func TestStartBackupResolvesBoundSourcePaths(t *testing.T) {
 	if len(calls[0].Paths) != 1 || calls[0].Paths[0] != existing {
 		t.Fatalf("restic paths = %v, want source path %s", calls[0].Paths, existing)
 	}
-	if len(calls[0].Excludes) != 1 || calls[0].Excludes[0] != "*.tmp" {
-		t.Fatalf("restic excludes = %v, want source excludes", calls[0].Excludes)
+	// Backup excludes are authoritative (source.Excludes must not override them).
+	if len(calls[0].Excludes) != 1 || calls[0].Excludes[0] != "stale" {
+		t.Fatalf("restic excludes = %v, want backup excludes [stale]", calls[0].Excludes)
+	}
+}
+
+func TestTwoBackupsSharingSourceUseOwnExcludes(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	repository := env.createRepositoryViaStore("shared-src-repo", "/srv/restic/shared-src", "shared-pw")
+	existing := t.TempDir()
+	source, err := env.store.CreateSource(t.Context(), store.CreateSourceParams{
+		Name: "shared-src", Paths: []string{existing}, Excludes: []string{"*.ignored-source"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b1, err := env.store.CreateBackup(t.Context(), store.CreateBackupParams{
+		Name: "shared-b1", RepoID: repository.ID, SourceID: source.ID,
+		Sources: []string{existing}, Excludes: []string{"*.tmp"}, IExcludes: []string{"*.jpg"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b2, err := env.store.CreateBackup(t.Context(), store.CreateBackupParams{
+		Name: "shared-b2", RepoID: repository.ID, SourceID: source.ID,
+		Sources: []string{existing}, Excludes: []string{"*.log"}, ExcludeCaches: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, bak := range []*store.Backup{b1, b2} {
+		rec := env.request(http.MethodPost, "/api/v1/backups/"+bak.ID+"/backup", nil)
+		if rec.Code != http.StatusAccepted {
+			t.Fatalf("start %s status = %d: %s", bak.Name, rec.Code, rec.Body.String())
+		}
+		var accepted runResponse
+		decodeBody(t, rec, &accepted)
+		env.waitForRunStatus(accepted.ID, store.RunStatusCompleted, 5*time.Second)
+	}
+
+	env.restic.mu.Lock()
+	calls := append([]core.BackupOptions(nil), env.restic.backupCalls...)
+	env.restic.mu.Unlock()
+	if len(calls) != 2 {
+		t.Fatalf("backup calls = %d, want 2", len(calls))
+	}
+	if len(calls[0].Excludes) != 1 || calls[0].Excludes[0] != "*.tmp" ||
+		len(calls[0].IExcludes) != 1 || calls[0].IExcludes[0] != "*.jpg" {
+		t.Fatalf("backup 1 options = %+v", calls[0])
+	}
+	if len(calls[1].Excludes) != 1 || calls[1].Excludes[0] != "*.log" || !calls[1].ExcludeCaches {
+		t.Fatalf("backup 2 options = %+v", calls[1])
 	}
 }

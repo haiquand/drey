@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 )
+
+var resticSizePattern = regexp.MustCompile(`^[0-9]+(?:[kKmMgGtT](?:i?[bB]?)?|[bB])?$`)
 
 // HelloPayload is sent by an Agent as the first frame after connecting.
 type HelloPayload struct {
@@ -112,18 +115,30 @@ func (a RepoAuth) GoString() string { return a.String() }
 
 // RunDispatchPayload instructs an Agent to execute a run.
 type RunDispatchPayload struct {
-	RunID          string    `json:"run_id"`
-	BackupID       string    `json:"backup_id,omitempty"`
-	BackupName     string    `json:"backup_name,omitempty"`
-	Operation      string    `json:"operation"`
-	RepoURL        string    `json:"repo_url"`
-	RepoAuth       *RepoAuth `json:"repo_auth,omitempty"`
-	RestUsername   string    `json:"rest_username,omitempty"`
-	RestPassword   string    `json:"rest_password,omitempty"`
-	ResticPassword string    `json:"restic_password"`
-	Sources        []string  `json:"sources"`
-	Excludes       []string  `json:"excludes,omitempty"`
-	Tags           []string  `json:"tags,omitempty"`
+	RunID             string    `json:"run_id"`
+	BackupID          string    `json:"backup_id,omitempty"`
+	BackupName        string    `json:"backup_name,omitempty"`
+	Operation         string    `json:"operation"`
+	RepoURL           string    `json:"repo_url"`
+	RepoAuth          *RepoAuth `json:"repo_auth,omitempty"`
+	RestUsername      string    `json:"rest_username,omitempty"`
+	RestPassword      string    `json:"rest_password,omitempty"`
+	ResticPassword    string    `json:"restic_password"`
+	Sources           []string  `json:"sources"`
+	Excludes          []string  `json:"excludes,omitempty"`
+	IExcludes         []string  `json:"iexcludes,omitempty"`
+	ExcludeFiles      []string  `json:"exclude_files,omitempty"`
+	ExcludeCaches     bool      `json:"exclude_caches,omitempty"`
+	ExcludeIfPresent  []string  `json:"exclude_if_present,omitempty"`
+	ExcludeLargerThan string    `json:"exclude_larger_than,omitempty"`
+	OneFileSystem     bool      `json:"one_file_system,omitempty"`
+	Host              string    `json:"host,omitempty"`
+	Compression       string    `json:"compression,omitempty"`
+	SkipIfUnchanged   bool      `json:"skip_if_unchanged,omitempty"`
+	LimitUpload       int       `json:"limit_upload,omitempty"`
+	LimitDownload     int       `json:"limit_download,omitempty"`
+	ReadConcurrency   int       `json:"read_concurrency,omitempty"`
+	Tags              []string  `json:"tags,omitempty"`
 }
 
 // Validate rejects missing required dispatch fields without echoing secrets.
@@ -148,15 +163,39 @@ func (p RunDispatchPayload) Validate() error {
 			return errors.New("agentproto: run.dispatch sources must not contain empty entries")
 		}
 	}
-	for _, exclude := range p.Excludes {
-		if strings.TrimSpace(exclude) == "" {
-			return errors.New("agentproto: run.dispatch excludes must not contain empty entries")
+	for _, list := range []struct {
+		name   string
+		values []string
+	}{
+		{"excludes", p.Excludes},
+		{"iexcludes", p.IExcludes},
+		{"exclude_files", p.ExcludeFiles},
+		{"exclude_if_present", p.ExcludeIfPresent},
+		{"tags", p.Tags},
+	} {
+		for _, entry := range list.values {
+			if strings.TrimSpace(entry) == "" {
+				return fmt.Errorf("agentproto: run.dispatch %s must not contain empty entries", list.name)
+			}
 		}
 	}
-	for _, tag := range p.Tags {
-		if strings.TrimSpace(tag) == "" {
-			return errors.New("agentproto: run.dispatch tags must not contain empty entries")
-		}
+	if comp := strings.TrimSpace(p.Compression); comp != "" && comp != "auto" && comp != "off" && comp != "max" {
+		return errors.New("agentproto: run.dispatch compression must be one of auto, off, max")
+	}
+	if size := strings.TrimSpace(p.ExcludeLargerThan); size != "" && !resticSizePattern.MatchString(size) {
+		return errors.New("agentproto: run.dispatch exclude_larger_than must be a valid restic size")
+	}
+	if strings.ContainsAny(p.Host, "\r\n\x00") {
+		return errors.New("agentproto: run.dispatch host must not contain control characters")
+	}
+	if p.LimitUpload < 0 {
+		return errors.New("agentproto: run.dispatch limit_upload must be >= 0")
+	}
+	if p.LimitDownload < 0 {
+		return errors.New("agentproto: run.dispatch limit_download must be >= 0")
+	}
+	if p.ReadConcurrency < 0 || p.ReadConcurrency > 32 {
+		return errors.New("agentproto: run.dispatch read_concurrency must be 0 or between 1 and 32")
 	}
 	if p.RepoAuth != nil {
 		if err := p.RepoAuth.Validate(); err != nil {

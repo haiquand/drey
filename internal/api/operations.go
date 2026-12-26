@@ -707,9 +707,9 @@ func (s *Server) createBackup(ctx context.Context, in *createBackupInput) (*back
 		if err != nil {
 			return nil, apiError(err)
 		}
-		// A bound source is authoritative for paths, excludes and remote host.
+		// A bound source is authoritative for paths and remote host; exclusion
+		// rules belong to the backup so multiple backups can share one source.
 		requestedSources = source.Paths
-		requestedExcludes = source.Excludes
 		sourceAgentID = source.AgentID
 	}
 	agentID, err := resolveBackupAgentID(sourceAgentID, in.Body.AgentID)
@@ -768,8 +768,8 @@ func (s *Server) updateBackup(ctx context.Context, in *updateBackupInput) (*back
 	if err := rejectGitManaged("backup", current.Name, current.ManagedBy); err != nil {
 		return nil, err
 	}
-	if current.SourceID != "" && in.Body.SourceID == nil && (in.Body.Sources != nil || in.Body.Excludes != nil) {
-		return nil, huma.Error400BadRequest("backup sources and excludes are managed by the bound source; clear source_id to edit them manually")
+	if current.SourceID != "" && in.Body.SourceID == nil && in.Body.Sources != nil {
+		return nil, huma.Error400BadRequest("backup sources are managed by the bound source; clear source_id to edit them manually")
 	}
 	params := store.UpdateBackupParams{
 		Name:      trimmedPointer(in.Body.Name),
@@ -850,12 +850,7 @@ func (s *Server) updateBackup(ctx context.Context, in *updateBackupInput) (*back
 		if err != nil {
 			return nil, huma.Error400BadRequest("stored source has invalid paths: " + err.Error())
 		}
-		excludes, err := validateBackupExcludes(effectiveSource.Excludes)
-		if err != nil {
-			return nil, huma.Error400BadRequest("stored source has invalid excludes: " + err.Error())
-		}
 		params.Sources = &sources
-		params.Excludes = &excludes
 	}
 	if in.Body.Schedule != nil {
 		schedule, err := scheduleFromRequest("backup", mergeScheduleRequest(current.Schedule, in.Body.Schedule))
@@ -935,7 +930,6 @@ func (s *Server) StartBackup(ctx context.Context, backupID string) (*store.Run, 
 		}
 		sourceName = source.Name
 		rawSources = source.Paths
-		rawExcludes = source.Excludes
 		if strings.TrimSpace(source.AgentID) != "" {
 			agentID = strings.TrimSpace(source.AgentID)
 		}

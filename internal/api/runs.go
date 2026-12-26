@@ -161,15 +161,27 @@ func (s *Server) runRemoteBackup(ctx context.Context, cancel context.CancelFunc,
 		return
 	}
 	outcome, _ := s.agents.RunBackup(ctx, agenthub.RunRequest{
-		RunID:      runID,
-		BackupID:   backup.ID,
-		BackupName: backup.Name,
-		AgentID:    backup.AgentID,
-		RepoID:     backup.RepoID,
-		Operation:  string(core.OperationBackup),
-		Sources:    backup.Sources,
-		Excludes:   backup.Excludes,
-		Tags:       backup.Tags,
+		RunID:             runID,
+		BackupID:          backup.ID,
+		BackupName:        backup.Name,
+		AgentID:           backup.AgentID,
+		RepoID:            backup.RepoID,
+		Operation:         string(core.OperationBackup),
+		Sources:           backup.Sources,
+		Excludes:          backup.Excludes,
+		IExcludes:         backup.IExcludes,
+		ExcludeFiles:      backup.ExcludeFiles,
+		ExcludeCaches:     backup.ExcludeCaches,
+		ExcludeIfPresent:  backup.ExcludeIfPresent,
+		ExcludeLargerThan: backup.ExcludeLargerThan,
+		OneFileSystem:     backup.OneFileSystem,
+		Host:              backup.Host,
+		Compression:       backup.Compression,
+		SkipIfUnchanged:   backup.SkipIfUnchanged,
+		LimitUpload:       backup.LimitUpload,
+		LimitDownload:     backup.LimitDownload,
+		ReadConcurrency:   backup.ReadConcurrency,
+		Tags:              backup.Tags,
 	})
 	// The Hub already persisted the sanitized log atomically with the terminal
 	// run row (including the sanitized error fallback), so no post-return log
@@ -393,6 +405,9 @@ func backupSummary(result *core.BackupResult, secrets ...[]byte) json.RawMessage
 	}
 	if result.SnapshotID != "" {
 		doc["snapshot_id"] = result.SnapshotID
+	}
+	if result.SkippedNoChanges {
+		doc["skipped_no_changes"] = true
 	}
 	if len(result.Warnings) > 0 {
 		doc["warnings"] = result.Warnings

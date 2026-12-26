@@ -634,7 +634,7 @@ func (s *Server) backupParamsFromSpec(ctx context.Context, spec declarative.Back
 			return resolvedBackupParams{}, err
 		}
 		rawSources = source.Paths
-		rawExcludes = source.Excludes
+		rawExcludes = spec.Excludes
 		sourceBound = true
 	} else if len(spec.Paths) > 0 {
 		rawSources = spec.Paths

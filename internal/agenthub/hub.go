@@ -146,15 +146,27 @@ func (cfg *Config) applyDefaults() {
 
 // RunRequest describes a remote backup run bound to a pre-created run row.
 type RunRequest struct {
-	RunID      string
-	BackupID   string
-	BackupName string
-	AgentID    string
-	RepoID     string
-	Operation  string
-	Sources    []string
-	Excludes   []string
-	Tags       []string
+	RunID             string
+	BackupID          string
+	BackupName        string
+	AgentID           string
+	RepoID            string
+	Operation         string
+	Sources           []string
+	Excludes          []string
+	IExcludes         []string
+	ExcludeFiles      []string
+	ExcludeCaches     bool
+	ExcludeIfPresent  []string
+	ExcludeLargerThan string
+	OneFileSystem     bool
+	Host              string
+	Compression       string
+	SkipIfUnchanged   bool
+	LimitUpload       int
+	LimitDownload     int
+	ReadConcurrency   int
+	Tags              []string
 }
 
 // RunOutcome is the terminal state persisted for a remote run. Output carries
@@ -1012,18 +1024,30 @@ func (h *Hub) RunBackup(ctx context.Context, req RunRequest) (RunOutcome, error)
 	}
 
 	payload := agentproto.RunDispatchPayload{
-		RunID:          req.RunID,
-		BackupID:       strings.TrimSpace(req.BackupID),
-		BackupName:     strings.TrimSpace(req.BackupName),
-		Operation:      req.Operation,
-		RepoURL:        repoURL,
-		RepoAuth:       repoAuth,
-		RestUsername:   restUsername,
-		RestPassword:   string(restPassword),
-		ResticPassword: passwordString,
-		Sources:        append([]string(nil), req.Sources...),
-		Excludes:       append([]string(nil), req.Excludes...),
-		Tags:           append([]string(nil), req.Tags...),
+		RunID:             req.RunID,
+		BackupID:          strings.TrimSpace(req.BackupID),
+		BackupName:        strings.TrimSpace(req.BackupName),
+		Operation:         req.Operation,
+		RepoURL:           repoURL,
+		RepoAuth:          repoAuth,
+		RestUsername:      restUsername,
+		RestPassword:      string(restPassword),
+		ResticPassword:    passwordString,
+		Sources:           append([]string(nil), req.Sources...),
+		Excludes:          append([]string(nil), req.Excludes...),
+		IExcludes:         append([]string(nil), req.IExcludes...),
+		ExcludeFiles:      append([]string(nil), req.ExcludeFiles...),
+		ExcludeCaches:     req.ExcludeCaches,
+		ExcludeIfPresent:  append([]string(nil), req.ExcludeIfPresent...),
+		ExcludeLargerThan: strings.TrimSpace(req.ExcludeLargerThan),
+		OneFileSystem:     req.OneFileSystem,
+		Host:              strings.TrimSpace(req.Host),
+		Compression:       strings.TrimSpace(req.Compression),
+		SkipIfUnchanged:   req.SkipIfUnchanged,
+		LimitUpload:       req.LimitUpload,
+		LimitDownload:     req.LimitDownload,
+		ReadConcurrency:   req.ReadConcurrency,
+		Tags:              append([]string(nil), req.Tags...),
 	}
 	if err := payload.Validate(); err != nil {
 		if repoAuth != nil {

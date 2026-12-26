@@ -299,7 +299,6 @@ func (r *remoteJobStepRunner) RunStep(ctx context.Context, invocation job.StepIn
 		}
 		sourceName = source.Name
 		sources = source.Paths
-		excludes = source.Excludes
 		if strings.TrimSpace(source.AgentID) != "" {
 			agentID = strings.TrimSpace(source.AgentID)
 		}
@@ -329,15 +328,27 @@ func (r *remoteJobStepRunner) RunStep(ctx context.Context, invocation job.StepIn
 	}
 	linkJobStepLegacyRun(ctx, r.st, r.log(), invocation, legacyRun.ID)
 	outcome, runErr := r.hub.RunBackup(ctx, agenthub.RunRequest{
-		RunID:      legacyRun.ID,
-		BackupID:   backup.ID,
-		BackupName: backup.Name,
-		AgentID:    agentID,
-		RepoID:     backup.RepoID,
-		Operation:  string(core.OperationBackup),
-		Sources:    sources,
-		Excludes:   excludes,
-		Tags:       backup.Tags,
+		RunID:             legacyRun.ID,
+		BackupID:          backup.ID,
+		BackupName:        backup.Name,
+		AgentID:           agentID,
+		RepoID:            backup.RepoID,
+		Operation:         string(core.OperationBackup),
+		Sources:           sources,
+		Excludes:          excludes,
+		IExcludes:         backup.IExcludes,
+		ExcludeFiles:      backup.ExcludeFiles,
+		ExcludeCaches:     backup.ExcludeCaches,
+		ExcludeIfPresent:  backup.ExcludeIfPresent,
+		ExcludeLargerThan: backup.ExcludeLargerThan,
+		OneFileSystem:     backup.OneFileSystem,
+		Host:              backup.Host,
+		Compression:       backup.Compression,
+		SkipIfUnchanged:   backup.SkipIfUnchanged,
+		LimitUpload:       backup.LimitUpload,
+		LimitDownload:     backup.LimitDownload,
+		ReadConcurrency:   backup.ReadConcurrency,
+		Tags:              backup.Tags,
 	})
 	// The Hub persists the sanitized log atomically with the terminal run row
 	// (falling back to the sanitized terminal error for older agents), so no
@@ -1131,7 +1142,6 @@ func (r *jobStepRunner) RunStep(ctx context.Context, invocation job.StepInvocati
 				}
 				sourceName = source.Name
 				opts.Paths = source.Paths
-				opts.Excludes = source.Excludes
 			}
 		} else {
 			opts.Paths = paramStrings(params, "paths")
@@ -1379,6 +1389,9 @@ func (r *jobStepRunner) finishLegacyRun(ctx context.Context, runID, repoID strin
 			}
 			if typed.SnapshotID != "" {
 				summary["snapshot_id"] = typed.SnapshotID
+			}
+			if typed.SkippedNoChanges {
+				summary["skipped_no_changes"] = true
 			}
 			if len(typed.Warnings) > 0 {
 				summary["warnings"] = typed.Warnings
