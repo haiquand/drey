@@ -304,6 +304,9 @@ func dependencyBlockReason(node *Node, executions []*execution, plan *Plan) stri
 		if exec == nil {
 			return fmt.Sprintf("dependency %q has no result", dependency)
 		}
+		if containsContinue(node.Step.ContinueOn, ContinueOnAlways) {
+			continue
+		}
 		switch exec.status {
 		case StepCompleted, StepCompletedWithWarnings:
 			continue
@@ -312,6 +315,10 @@ func dependencyBlockReason(node *Node, executions []*execution, plan *Plan) stri
 				continue
 			}
 			if exec.errored && containsContinue(node.Step.ContinueOn, ContinueOnError) {
+				continue
+			}
+		case StepCanceled, StepInterrupted:
+			if containsContinue(node.Step.ContinueOn, ContinueOnCanceled) {
 				continue
 			}
 		case StepSkipped:
@@ -326,7 +333,8 @@ func dependencyBlockReason(node *Node, executions []*execution, plan *Plan) stri
 
 func containsContinue(values []ContinueCondition, want ContinueCondition) bool {
 	for _, value := range values {
-		if value == want {
+		canon, ok := NormalizeContinueCondition(string(value))
+		if ok && canon == want {
 			return true
 		}
 	}

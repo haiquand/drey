@@ -519,7 +519,7 @@ func (p *docParser) sequenceItems(node *yaml.Node, context string) ([]*yaml.Node
 
 func (p *docParser) parseRepository(item *yaml.Node, context string) (RepositorySpec, error) {
 	fields, _, err := p.mapping(item, context, "name", "type", "location", "password",
-		"rest_auth_enabled", "rest_username", "rest_password")
+		"copy_chunker_params_from", "rest_auth_enabled", "rest_username", "rest_password")
 	if err != nil {
 		return RepositorySpec{}, err
 	}
@@ -563,6 +563,16 @@ func (p *docParser) parseRepository(item *yaml.Node, context string) (Repository
 			return spec, err
 		}
 		spec.Password = password
+	}
+	if node, ok := fields["copy_chunker_params_from"]; ok {
+		from, err := p.nodeString(node, context+".copy_chunker_params_from")
+		if err != nil {
+			return spec, err
+		}
+		spec.CopyChunkerParamsFrom = strings.TrimSpace(from)
+		if spec.CopyChunkerParamsFrom == "" {
+			return spec, p.invalid(node, "%s.copy_chunker_params_from must not be empty", context)
+		}
 	}
 	if node, ok := fields["rest_auth_enabled"]; ok {
 		enabled, err := p.nodeBool(node, context+".rest_auth_enabled")
@@ -1221,8 +1231,8 @@ func (p *docParser) parseJobMapping(node *yaml.Node, context string, allowVersio
 				step.Retry = retry
 			}
 			if value, ok := stepFields["continue_on"]; ok {
-				if step.ContinueOn, err = p.nodeString(value, stepContext+".continue_on"); err != nil {
-					return nil, err
+				if step.ContinueOn, err = job.ParseContinueOnNode(value, stepContext+".continue_on"); err != nil {
+					return nil, p.invalidWrapped(value, err)
 				}
 			}
 			def.Steps = append(def.Steps, step)

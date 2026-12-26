@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sort"
+	"strings"
 	"time"
 )
 
@@ -28,11 +30,12 @@ const (
 	ActionForget   Action = "forget"
 	ActionApproval Action = "approval"
 	ActionHTTP     Action = "http"
+	ActionCopy     Action = "copy"
 )
 
 func (a Action) valid() bool {
 	switch a {
-	case ActionPlan, ActionBackup, ActionCheck, ActionForget, ActionApproval, ActionHTTP:
+	case ActionPlan, ActionBackup, ActionCheck, ActionForget, ActionApproval, ActionHTTP, ActionCopy:
 		return true
 	}
 	return false
@@ -114,13 +117,61 @@ const (
 type ContinueCondition string
 
 const (
-	ContinueOnFailure ContinueCondition = "failure"
-	ContinueOnError   ContinueCondition = "error"
-	ContinueOnSkipped ContinueCondition = "skipped"
+	ContinueOnFailure  ContinueCondition = "failure"
+	ContinueOnError    ContinueCondition = "error"
+	ContinueOnSkipped  ContinueCondition = "skipped"
+	ContinueOnCanceled ContinueCondition = "canceled"
+	ContinueOnAlways   ContinueCondition = "always"
 )
 
+// NormalizeContinueCondition maps accepted input aliases ("failed" -> "failure",
+// "cancelled" -> "canceled") to their canonical ContinueCondition value.
+func NormalizeContinueCondition(raw string) (ContinueCondition, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case string(ContinueOnFailure), "failed":
+		return ContinueOnFailure, true
+	case string(ContinueOnError):
+		return ContinueOnError, true
+	case string(ContinueOnSkipped):
+		return ContinueOnSkipped, true
+	case string(ContinueOnCanceled), "cancelled":
+		return ContinueOnCanceled, true
+	case string(ContinueOnAlways):
+		return ContinueOnAlways, true
+	default:
+		return "", false
+	}
+}
+
+// NormalizeContinueConditions canonicalizes, deduplicates, and sorts a slice
+// of continue_on conditions for deterministic storage and rendering.
+func NormalizeContinueConditions(values []ContinueCondition) ([]ContinueCondition, error) {
+	if len(values) == 0 {
+		return nil, nil
+	}
+	seen := make(map[ContinueCondition]struct{}, len(values))
+	out := make([]ContinueCondition, 0, len(values))
+	for _, raw := range values {
+		canon, ok := NormalizeContinueCondition(string(raw))
+		if !ok {
+			return nil, fmt.Errorf("%w: %q", ErrInvalidContinueOn, string(raw))
+		}
+		if _, dup := seen[canon]; dup {
+			continue
+		}
+		seen[canon] = struct{}{}
+		out = append(out, canon)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	return out, nil
+}
+
 func (c ContinueCondition) valid() bool {
-	return c == ContinueOnFailure || c == ContinueOnError || c == ContinueOnSkipped
+	switch c {
+	case ContinueOnFailure, ContinueOnError, ContinueOnSkipped, ContinueOnCanceled, ContinueOnAlways:
+		return true
+	}
+	return false
 }
 
 // RetryPolicy controls retries for a step. Limit is the number of retries after
@@ -267,13 +318,19 @@ func (s *Step) UnmarshalJSON(data []byte) error {
 	s.Params = wire.Params
 	s.ContinueOn = nil
 	if raw := bytes.TrimSpace(wire.ContinueOn); len(raw) > 0 && !bytes.Equal(raw, []byte("null")) {
-		if err := json.Unmarshal(raw, &s.ContinueOn); err != nil {
+		var list []ContinueCondition
+		if err := json.Unmarshal(raw, &list); err != nil {
 			var single ContinueCondition
 			if singleErr := json.Unmarshal(raw, &single); singleErr != nil {
 				return fmt.Errorf("job: decode continue_on: %v", err)
 			}
-			s.ContinueOn = []ContinueCondition{single}
+			list = []ContinueCondition{single}
 		}
+		normalized, err := NormalizeContinueConditions(list)
+		if err != nil {
+			return err
+		}
+		s.ContinueOn = normalized
 	}
 	if len(bytes.TrimSpace(wire.When)) > 0 {
 		var asString string

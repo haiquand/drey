@@ -322,7 +322,19 @@ func encodeRenderJob(model renderJob) ([]byte, error) {
 			addMapKey(stepNode, "retry", renderRetryNode(step.Retry))
 		}
 		if len(step.ContinueOn) > 0 {
-			addMapKey(stepNode, "continue_on", stringNode(string(step.ContinueOn[0])))
+			normalized, err := NormalizeContinueConditions(step.ContinueOn)
+			if err != nil {
+				return nil, err
+			}
+			if len(normalized) == 1 {
+				addMapKey(stepNode, "continue_on", stringNode(string(normalized[0])))
+			} else {
+				strs := make([]string, len(normalized))
+				for i, c := range normalized {
+					strs[i] = string(c)
+				}
+				addMapKey(stepNode, "continue_on", flowStringListNode(strs))
+			}
 		}
 		steps.Content = append(steps.Content, stepNode)
 	}

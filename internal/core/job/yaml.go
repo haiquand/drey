@@ -119,6 +119,74 @@ type YAMLRetry struct {
 	Backoff  string `yaml:"backoff,omitempty" json:"backoff,omitempty"`
 }
 
+// YAMLContinueOn accepts either a scalar string ("always") or a sequence of
+// strings (["failure", "canceled"]) in YAML and JSON.
+type YAMLContinueOn []string
+
+// ParseContinueOnNode parses a YAML scalar or sequence continue_on field.
+func ParseContinueOnNode(node *yaml.Node, field string) (YAMLContinueOn, error) {
+	if node == nil || node.Tag == "!!null" {
+		return nil, nil
+	}
+	if node.Kind == yaml.ScalarNode {
+		text, err := nodeString(node, field)
+		if err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(text) == "" {
+			return nil, nil
+		}
+		return YAMLContinueOn{text}, nil
+	}
+	if node.Kind == yaml.SequenceNode {
+		items, err := nodeStringList(node, field)
+		if err != nil {
+			return nil, err
+		}
+		return YAMLContinueOn(items), nil
+	}
+	return nil, fmt.Errorf("%w: %s must be a string or list of strings", ErrInvalidContinueOn, field)
+}
+
+func (c YAMLContinueOn) MarshalYAML() (any, error) {
+	if len(c) == 0 {
+		return nil, nil
+	}
+	if len(c) == 1 {
+		return c[0], nil
+	}
+	return []string(c), nil
+}
+
+func (c YAMLContinueOn) MarshalJSON() ([]byte, error) {
+	if len(c) == 0 {
+		return []byte("null"), nil
+	}
+	if len(c) == 1 {
+		return json.Marshal(c[0])
+	}
+	return json.Marshal([]string(c))
+}
+
+func (c *YAMLContinueOn) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		*c = nil
+		return nil
+	}
+	var list []string
+	if err := json.Unmarshal(trimmed, &list); err == nil {
+		*c = YAMLContinueOn(list)
+		return nil
+	}
+	var single string
+	if err := json.Unmarshal(trimmed, &single); err != nil {
+		return fmt.Errorf("%w: continue_on must be a string or list of strings", ErrInvalidContinueOn)
+	}
+	*c = YAMLContinueOn{single}
+	return nil
+}
+
 // YAMLStep is one step of a Job YAML document.
 type YAMLStep struct {
 	ID         string         `yaml:"id" json:"id"`
@@ -128,7 +196,7 @@ type YAMLStep struct {
 	With       map[string]any `yaml:"with,omitempty" json:"with,omitempty"`
 	Timeout    string         `yaml:"timeout,omitempty" json:"timeout,omitempty"`
 	Retry      *YAMLRetry     `yaml:"retry,omitempty" json:"retry,omitempty"`
-	ContinueOn string         `yaml:"continue_on,omitempty" json:"continue_on,omitempty"`
+	ContinueOn YAMLContinueOn `yaml:"continue_on,omitempty" json:"continue_on,omitempty"`
 }
 
 // JobYAML is the canonical version 1 Job YAML schema.
@@ -1012,7 +1080,7 @@ func ParseJobYAML(src []byte) (*JobYAML, error) {
 				step.Retry = retry
 			}
 			if value, ok := stepNode["continue_on"]; ok {
-				if step.ContinueOn, err = nodeString(value, context+".continue_on"); err != nil {
+				if step.ContinueOn, err = ParseContinueOnNode(value, context+".continue_on"); err != nil {
 					return nil, err
 				}
 			}
@@ -1252,13 +1320,21 @@ func validateJobYAML(job *JobYAML, registry *Registry) (*preparedJob, error) {
 			}
 			pstep.Retry = policy
 		}
-		if condition := strings.TrimSpace(step.ContinueOn); condition != "" {
-			value := ContinueCondition(condition)
-			if !value.valid() {
-				return nil, fmt.Errorf("%w: step %q continue_on %q must be failure, error or skipped",
-					ErrInvalidContinueOn, id, condition)
+		if len(step.ContinueOn) > 0 {
+			rawConds := make([]ContinueCondition, 0, len(step.ContinueOn))
+			for _, raw := range step.ContinueOn {
+				trimmed := strings.TrimSpace(raw)
+				if trimmed == "" {
+					return nil, fmt.Errorf("%w: step %q continue_on must not contain empty entries", ErrInvalidContinueOn, id)
+				}
+				rawConds = append(rawConds, ContinueCondition(trimmed))
 			}
-			pstep.ContinueOn = []ContinueCondition{value}
+			normalized, err := NormalizeContinueConditions(rawConds)
+			if err != nil {
+				return nil, fmt.Errorf("%w: step %q continue_on must be failure, error, skipped, canceled or always (aliases: failed, cancelled)",
+					ErrInvalidContinueOn, id)
+			}
+			pstep.ContinueOn = normalized
 		}
 		prepared.Steps = append(prepared.Steps, pstep)
 	}
