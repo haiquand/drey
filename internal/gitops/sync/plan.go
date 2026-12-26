@@ -184,7 +184,7 @@ func (e *Engine) Apply(ctx context.Context, req ApplyRequest) (*ApplyResult, err
 	}
 
 	plan := computed.plan
-	effectiveAutoApply := (cfg.AutoApply || e.gitopsOnly) && req.AutoApply
+	effectiveAutoApply := AutoApplyEnabled(cfg, e.gitopsOnly) && req.AutoApply
 	if expected := strings.TrimSpace(req.ExpectedCommitSHA); expected != "" && expected != plan.CommitSHA {
 		message := fmt.Sprintf("expected commit %s does not match current commit %s", expected, plan.CommitSHA)
 		auditErr := e.recordAudit(ctx, cfg, "sync.apply", trigger, req.Actor, store.AuditStatusFailed,

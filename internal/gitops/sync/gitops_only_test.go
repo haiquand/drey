@@ -10,6 +10,30 @@ import (
 	"github.com/haiquand/drey/internal/store"
 )
 
+func TestAutoApplyEnabled(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name       string
+		cfg        *store.GitSync
+		gitopsOnly bool
+		want       bool
+	}{
+		{name: "nil cfg normal", cfg: nil, gitopsOnly: false, want: false},
+		{name: "nil cfg strict", cfg: nil, gitopsOnly: true, want: false},
+		{name: "off normal", cfg: &store.GitSync{AutoApply: false}, gitopsOnly: false, want: false},
+		{name: "off strict", cfg: &store.GitSync{AutoApply: false}, gitopsOnly: true, want: true},
+		{name: "on normal", cfg: &store.GitSync{AutoApply: true}, gitopsOnly: false, want: true},
+		{name: "on strict", cfg: &store.GitSync{AutoApply: true}, gitopsOnly: true, want: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := AutoApplyEnabled(tc.cfg, tc.gitopsOnly); got != tc.want {
+				t.Fatalf("AutoApplyEnabled(%+v, %v) = %v, want %v", tc.cfg, tc.gitopsOnly, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestGitOpsOnlyAutoApplyWhenSyncAutoApplyFalse(t *testing.T) {
 	env := newSyncEnv(t)
 	bundle := "version: 1\n" +

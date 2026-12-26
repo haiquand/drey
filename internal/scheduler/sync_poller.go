@@ -343,7 +343,7 @@ func (p *SyncPoller) pollOnce(loopCtx context.Context, syncID string) {
 			"sync_id", cfg.ID, "sync_name", cfg.Name, "error", err)
 		return
 	}
-	if !cfg.AutoApply && !p.gitopsOnly {
+	if !gitopssync.AutoApplyEnabled(cfg, p.gitopsOnly) {
 		return
 	}
 	if _, err := p.engine.Apply(ctx, gitopssync.ApplyRequest{
