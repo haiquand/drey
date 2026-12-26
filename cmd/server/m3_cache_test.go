@@ -28,7 +28,15 @@ func TestJobStepRunnerFinishLegacyRunInvalidatesSnapshotCache(t *testing.T) {
 		t.Fatalf("CreateRepository() error = %v", err)
 	}
 	cache := core.NewSnapshotCache(time.Minute, time.Now)
-	runner := &jobStepRunner{st: st, snapshotCache: cache}
+	var sawCacheClearedOnFinalize bool
+	runner := &jobStepRunner{
+		st:            st,
+		snapshotCache: cache,
+		onRunFinalized: func(*store.Run) {
+			_, stillCached := cache.Get(repo.ID)
+			sawCacheClearedOnFinalize = !stillCached
+		},
+	}
 
 	cases := []struct {
 		name   string
@@ -56,7 +64,11 @@ func TestJobStepRunnerFinishLegacyRunInvalidatesSnapshotCache(t *testing.T) {
 			if _, ok := cache.Get(repo.ID); !ok {
 				t.Fatal("cache fixture was not stored")
 			}
+			sawCacheClearedOnFinalize = false
 			runner.finishLegacyRun(ctx, jobRun.ID, repo.ID, true, tc.result, nil)
+			if !sawCacheClearedOnFinalize {
+				t.Fatalf("snapshot cache was still populated when onRunFinalized fired for %s job step", tc.name)
+			}
 			if _, ok := cache.Get(repo.ID); ok {
 				t.Fatalf("snapshot cache still populated after %s job step", tc.name)
 			}

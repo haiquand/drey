@@ -1406,12 +1406,15 @@ func (r *jobStepRunner) finishLegacyRun(ctx context.Context, runID, repoID strin
 	} else {
 		params.Status = completedStatus
 	}
+	// Invalidate snapshots before persisting the terminal status so observers
+	// that see the completed run (including onRunFinalized) cannot read a stale
+	// cached snapshot list.
+	if invalidateSnapshots && r.snapshotCache != nil && repoID != "" {
+		r.snapshotCache.Delete(repoID)
+	}
 	storedRun, finishErr := r.st.FinishRun(context.WithoutCancel(ctx), runID, params)
 	if finishErr == nil && storedRun != nil && r.onRunFinalized != nil {
 		r.onRunFinalized(storedRun)
-	}
-	if invalidateSnapshots && r.snapshotCache != nil && repoID != "" {
-		r.snapshotCache.Delete(repoID)
 	}
 }
 

@@ -519,6 +519,12 @@ func (s *Server) browseAgentFilesystemTree(ctx context.Context, in *agentFSTreeI
 				Title:  "agent_timeout",
 				Detail: "directory listing timed out",
 			}
+		case "busy":
+			return nil, &huma.ErrorModel{
+				Status: http.StatusTooManyRequests,
+				Title:  "agent_busy",
+				Detail: "too many concurrent directory listings",
+			}
 		default:
 			return nil, &huma.ErrorModel{
 				Status: http.StatusBadGateway,

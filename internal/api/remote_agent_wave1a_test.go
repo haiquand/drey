@@ -352,6 +352,7 @@ func TestAgentFSTreeEndpoint(t *testing.T) {
 		{"permission_denied", http.StatusForbidden},
 		{"not_directory", http.StatusBadRequest},
 		{"timeout", http.StatusGatewayTimeout},
+		{"busy", http.StatusTooManyRequests},
 	}
 	for _, tc := range errCases {
 		done := make(chan struct{})
