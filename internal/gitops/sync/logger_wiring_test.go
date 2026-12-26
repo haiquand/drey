@@ -42,31 +42,36 @@ func TestEngineWithLoggerInjectsSanitizedExecLogs(t *testing.T) {
 			t.Fatalf("sync DEBUG exec logs leaked %q:\n%s", secret, all)
 		}
 	}
-	var sawStart, sawDone bool
+	var sawClone, sawReset bool
 	for _, line := range strings.Split(strings.TrimSpace(all), "\n") {
 		var entry map[string]any
 		if err := json.Unmarshal([]byte(line), &entry); err != nil {
 			t.Fatalf("invalid JSON log line %q: %v", line, err)
 		}
 		switch entry["msg"] {
-		case "exec.start":
-			if entry["bin"] == "git" {
-				sawStart = true
+		case "git.clone":
+			sawClone = true
+			if entry["branch"] != "main" {
+				t.Fatalf("git.clone branch = %v, want main", entry["branch"])
 			}
-		case "exec.done":
-			if entry["bin"] == "git" {
-				sawDone = true
-				if _, ok := entry["duration_ms"]; !ok {
-					t.Fatalf("exec.done missing duration_ms: %v", entry)
-				}
-				if _, ok := entry["exit_code"]; !ok {
-					t.Fatalf("exec.done missing exit_code: %v", entry)
-				}
+			if _, ok := entry["duration_ms"]; !ok {
+				t.Fatalf("git.clone missing duration_ms: %v", entry)
+			}
+			if entry["ok"] != true {
+				t.Fatalf("git.clone ok = %v, want true", entry["ok"])
+			}
+		case "git.reset":
+			sawReset = true
+			if _, ok := entry["duration_ms"]; !ok {
+				t.Fatalf("git.reset missing duration_ms: %v", entry)
+			}
+			if entry["ok"] != true {
+				t.Fatalf("git.reset ok = %v, want true", entry["ok"])
 			}
 		}
 	}
-	if !sawStart || !sawDone {
-		t.Fatalf("sync default puller did not emit git exec logs:\n%s", all)
+	if !sawClone || !sawReset {
+		t.Fatalf("sync default puller did not emit git.clone/git.reset logs:\n%s", all)
 	}
 }
 
