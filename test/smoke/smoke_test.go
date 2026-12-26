@@ -838,10 +838,36 @@ func TestDreySmoke(t *testing.T) {
 		var boundBackup backup
 		bound.decode(t, &boundBackup)
 		requireID(t, "bound backup", boundBackup.ID)
+		// v0.1.4: exclusion rules belong exclusively to Backup, not inherited from Source.
 		if boundBackup.SourceID != createdSource.ID ||
 			len(boundBackup.Sources) != 1 || boundBackup.Sources[0] != updatedPath ||
-			len(boundBackup.Excludes) != 1 || boundBackup.Excludes[0] != "*.iso" {
-			t.Fatalf("bound backup = %+v", boundBackup)
+			len(boundBackup.Excludes) != 0 {
+			t.Fatalf("bound backup = %+v, want empty excludes and updated source path", boundBackup)
+		}
+
+		// Two backups sharing the same Source can configure independent excludes without mutating the Source.
+		boundCustom := server.api(t, http.MethodPost, "/api/v1/backups", map[string]any{
+			"name":      "smoke-source-bound-backup-custom",
+			"repo_id":   repo.ID,
+			"source_id": createdSource.ID,
+			"excludes":  []string{"*.log"},
+		})
+		requireStatus(t, boundCustom, http.StatusCreated)
+		var boundCustomBackup backup
+		boundCustom.decode(t, &boundCustomBackup)
+		requireID(t, "bound custom backup", boundCustomBackup.ID)
+		if boundCustomBackup.SourceID != createdSource.ID ||
+			len(boundCustomBackup.Sources) != 1 || boundCustomBackup.Sources[0] != updatedPath ||
+			len(boundCustomBackup.Excludes) != 1 || boundCustomBackup.Excludes[0] != "*.log" {
+			t.Fatalf("bound custom backup = %+v, want excludes [*.log]", boundCustomBackup)
+		}
+
+		recheckedSourceRes := server.api(t, http.MethodGet, "/api/v1/sources/"+url.PathEscape(createdSource.ID), nil)
+		requireStatus(t, recheckedSourceRes, http.StatusOK)
+		var recheckedSource source
+		recheckedSourceRes.decode(t, &recheckedSource)
+		if len(recheckedSource.Excludes) != 1 || recheckedSource.Excludes[0] != "*.iso" {
+			t.Fatalf("source excludes mutated = %+v, want [*.iso]", recheckedSource.Excludes)
 		}
 
 		conflict := server.api(t, http.MethodDelete, "/api/v1/sources/"+url.PathEscape(createdSource.ID), nil)
@@ -854,6 +880,9 @@ func TestDreySmoke(t *testing.T) {
 
 		deletedBackup := server.api(t, http.MethodDelete, "/api/v1/backups/"+url.PathEscape(boundBackup.ID), nil)
 		requireStatus(t, deletedBackup, http.StatusNoContent)
+
+		deletedCustomBackup := server.api(t, http.MethodDelete, "/api/v1/backups/"+url.PathEscape(boundCustomBackup.ID), nil)
+		requireStatus(t, deletedCustomBackup, http.StatusNoContent)
 
 		deletedSource := server.api(t, http.MethodDelete, "/api/v1/sources/"+url.PathEscape(createdSource.ID), nil)
 		requireStatus(t, deletedSource, http.StatusNoContent)

@@ -587,7 +587,7 @@ func TestDreyAgentSmoke(t *testing.T) {
 		scriptPath := filepath.Join(wrapperDir, "restic-wrapper.sh")
 		script := `#!/bin/sh
 if [ "$1" = "backup" ]; then
-  printf '%s\n%s\n' "$$" "$RESTIC_REPOSITORY" > "$DREY_SMOKE_CAPTURE_FIFO"
+  printf '%s\n%s\n%s\n%s\n%s\n' "$$" "$RESTIC_REPOSITORY" "$RESTIC_REST_USERNAME" "$RESTIC_REST_PASSWORD" "$RESTIC_PASSWORD" > "$DREY_SMOKE_CAPTURE_FIFO"
   printf '%s\n' '{"message_type":"status","percent_done":0.1,"total_files":1,"files_done":0}'
   sleep 30
   exit 0
@@ -609,9 +609,16 @@ exec "$DREY_SMOKE_REAL_RESTIC" "$@"
 
 		captured := waitForWrapperCapture(t, captureCh, asyncTimeout, wrapperAgent)
 		wrapperPID = captured.pid
-		ephemeralToken := ephemeralTokenFromCapturedRepo(t, captured.repository)
+		assertRepoURLHasNoCredentials(t, captured.repository)
+		if captured.restUsername == "" {
+			t.Fatal("captured RESTIC_REST_USERNAME is empty")
+		}
+		ephemeralToken := captured.restPassword
 		if !strings.HasPrefix(ephemeralToken, "drey_ep_") {
-			t.Fatal("captured repository credential is not a drey_ep_ token")
+			t.Fatal("captured RESTIC_REST_PASSWORD is not a drey_ep_ token")
+		}
+		if captured.repoPassword != smokeRepoPassword {
+			t.Fatal("captured RESTIC_PASSWORD did not match repository password")
 		}
 
 		// Hard-kill the Agent while the wrapper still holds the run open, then
@@ -638,9 +645,12 @@ exec "$DREY_SMOKE_REAL_RESTIC" "$@"
 }
 
 type wrapperCapture struct {
-	pid        int
-	repository string
-	err        error
+	pid          int
+	repository   string
+	restUsername string
+	restPassword string
+	repoPassword string
+	err          error
 }
 
 func startWrapperCaptureReader(t *testing.T, fifoPath string) <-chan wrapperCapture {
@@ -653,24 +663,49 @@ func startWrapperCaptureReader(t *testing.T, fifoPath string) <-chan wrapperCapt
 	captureCh := make(chan wrapperCapture, 1)
 	go func() {
 		buffered := bufio.NewReader(reader)
-		pidLine, err := buffered.ReadString('\n')
+		readLine := func() (string, error) {
+			line, err := buffered.ReadString('\n')
+			if err != nil {
+				return "", err
+			}
+			return strings.TrimSpace(line), nil
+		}
+		pidLine, err := readLine()
 		if err != nil {
 			captureCh <- wrapperCapture{err: err}
 			return
 		}
-		repoLine, err := buffered.ReadString('\n')
+		repoLine, err := readLine()
 		if err != nil {
 			captureCh <- wrapperCapture{err: err}
 			return
 		}
-		pid, err := strconv.Atoi(strings.TrimSpace(pidLine))
+		restUserLine, err := readLine()
+		if err != nil {
+			captureCh <- wrapperCapture{err: err}
+			return
+		}
+		restPassLine, err := readLine()
+		if err != nil {
+			captureCh <- wrapperCapture{err: err}
+			return
+		}
+		repoPassLine, err := readLine()
+		if err != nil {
+			captureCh <- wrapperCapture{err: err}
+			return
+		}
+		pid, err := strconv.Atoi(pidLine)
 		if err != nil || pid <= 0 {
 			captureCh <- wrapperCapture{err: fmt.Errorf("invalid wrapper pid")}
 			return
 		}
 		captureCh <- wrapperCapture{
-			pid:        pid,
-			repository: strings.TrimSpace(repoLine),
+			pid:          pid,
+			repository:   repoLine,
+			restUsername: restUserLine,
+			restPassword: restPassLine,
+			repoPassword: repoPassLine,
 		}
 	}()
 	return captureCh
@@ -715,21 +750,16 @@ func killProcessGroup(pid int) {
 	_ = syscall.Kill(pid, syscall.SIGKILL)
 }
 
-func ephemeralTokenFromCapturedRepo(t *testing.T, raw string) string {
+func assertRepoURLHasNoCredentials(t *testing.T, raw string) {
 	t.Helper()
 	trimmed := strings.TrimPrefix(strings.TrimSpace(raw), "rest:")
 	parsed, err := url.Parse(trimmed)
 	if err != nil {
 		t.Fatal("captured repository URL is not a valid URL")
 	}
-	if parsed.User == nil {
-		t.Fatal("captured repository URL has no embedded credentials")
+	if parsed.User != nil || strings.Contains(parsed.Host, "@") {
+		t.Fatal("captured repository URL must not embed credentials")
 	}
-	token, ok := parsed.User.Password()
-	if !ok || token == "" {
-		t.Fatal("captured repository URL has no embedded token")
-	}
-	return token
 }
 
 func probeRestBasicAuth(t *testing.T, server *serverProcess, repoName, token string) int {
