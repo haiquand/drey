@@ -361,6 +361,13 @@ func (r *remoteJobStepRunner) RunStep(ctx context.Context, invocation job.StepIn
 			"run_id", legacyRun.ID, "error", outcome.ErrorMsg)
 		return job.StepResult{Status: job.StepFailed, Error: message, Err: persistErr, Output: output}, persistErr
 	}
+	// Invalidate snapshots before invoking onRunFinalized as a server-side
+	// safeguard alongside the Hub's pre-terminal invalidation.
+	if outcome.Status == store.RunStatusCompleted || outcome.Status == store.RunStatusCompletedWithWarnings {
+		if r.snapshotCache != nil {
+			r.snapshotCache.Delete(backup.RepoID)
+		}
+	}
 	if r.onRunFinalized != nil {
 		if stored, err := r.st.GetRun(ctx, legacyRun.ID); err == nil {
 			r.onRunFinalized(stored)
@@ -372,14 +379,8 @@ func (r *remoteJobStepRunner) RunStep(ctx context.Context, invocation job.StepIn
 	}
 	switch outcome.Status {
 	case store.RunStatusCompleted:
-		if r.snapshotCache != nil {
-			r.snapshotCache.Delete(backup.RepoID)
-		}
 		return job.StepResult{Status: job.StepCompleted, Output: output}, nil
 	case store.RunStatusCompletedWithWarnings:
-		if r.snapshotCache != nil {
-			r.snapshotCache.Delete(backup.RepoID)
-		}
 		return job.StepResult{Status: job.StepCompletedWithWarnings, Output: output}, nil
 	case store.RunStatusCanceled:
 		return job.StepResult{Status: job.StepCanceled, Error: message, Output: output}, nil

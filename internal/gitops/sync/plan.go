@@ -45,10 +45,32 @@ func (e *Engine) Plan(ctx context.Context, target any) (*SyncPlan, error) {
 }
 
 // PlanWithRequest is Plan with explicit trigger/actor attribution.
-func (e *Engine) PlanWithRequest(ctx context.Context, req PlanRequest) (*SyncPlan, error) {
+func (e *Engine) PlanWithRequest(ctx context.Context, req PlanRequest) (retPlan *SyncPlan, retErr error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	var (
+		loggedErr bool
+		logCfg    *store.GitSync
+		logRed    *redactor
+		logStart  = e.timestamp()
+		logTrig   = strings.TrimSpace(req.Trigger)
+	)
+	defer func() {
+		if retErr == nil || loggedErr || e.logger == nil {
+			return
+		}
+		attrs := []any{
+			"sync_id", strings.TrimSpace(req.SyncID),
+			"trigger", logTrig,
+			"duration_ms", e.timestamp().Sub(logStart).Milliseconds(),
+			"error", logRed.scrub(retErr.Error()),
+		}
+		if logCfg != nil {
+			attrs = append(attrs, "sync_name", logCfg.Name)
+		}
+		e.logger.Error("gitops plan failed", attrs...)
+	}()
 	id := strings.TrimSpace(req.SyncID)
 	if id == "" {
 		return nil, fmt.Errorf("%w: sync id must not be empty", ErrValidation)
@@ -57,6 +79,7 @@ func (e *Engine) PlanWithRequest(ctx context.Context, req PlanRequest) (*SyncPla
 	if err != nil {
 		return nil, err
 	}
+	logTrig = string(trigger)
 	lock := e.lockFor(id)
 	lock.Lock()
 	defer lock.Unlock()
@@ -66,7 +89,9 @@ func (e *Engine) PlanWithRequest(ctx context.Context, req PlanRequest) (*SyncPla
 	if err != nil {
 		return nil, err
 	}
+	logCfg = cfg
 	computed, red, planErr := e.computePlan(ctx, cfg)
+	logRed = red
 	now := e.timestamp()
 	duration := now.Sub(start).Milliseconds()
 	if planErr != nil {
@@ -79,6 +104,7 @@ func (e *Engine) PlanWithRequest(ctx context.Context, req PlanRequest) (*SyncPla
 		auditErr := e.recordAudit(ctx, cfg, "sync.plan", trigger, req.Actor, store.AuditStatusFailed,
 			map[string]any{"status": "failed"}, message, duration)
 		if e.logger != nil {
+			loggedErr = true
 			e.logger.Error("gitops plan failed",
 				"sync_id", cfg.ID,
 				"sync_name", cfg.Name,
@@ -130,10 +156,32 @@ func (e *Engine) PlanWithRequest(ctx context.Context, req PlanRequest) (*SyncPla
 
 // Apply pulls the current commit, re-computes the plan, verifies the expected
 // commit SHA and converges SQLite in topological order.
-func (e *Engine) Apply(ctx context.Context, req ApplyRequest) (*ApplyResult, error) {
+func (e *Engine) Apply(ctx context.Context, req ApplyRequest) (retRes *ApplyResult, retErr error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	var (
+		loggedErr bool
+		logCfg    *store.GitSync
+		logRed    *redactor
+		logStart  = e.timestamp()
+		logTrig   = strings.TrimSpace(req.Trigger)
+	)
+	defer func() {
+		if retErr == nil || loggedErr || e.logger == nil {
+			return
+		}
+		attrs := []any{
+			"sync_id", strings.TrimSpace(req.SyncID),
+			"trigger", logTrig,
+			"duration_ms", e.timestamp().Sub(logStart).Milliseconds(),
+			"error", logRed.scrub(retErr.Error()),
+		}
+		if logCfg != nil {
+			attrs = append(attrs, "sync_name", logCfg.Name)
+		}
+		e.logger.Error("gitops apply failed", attrs...)
+	}()
 	id := strings.TrimSpace(req.SyncID)
 	if id == "" {
 		return nil, fmt.Errorf("%w: sync id must not be empty", ErrValidation)
@@ -142,6 +190,7 @@ func (e *Engine) Apply(ctx context.Context, req ApplyRequest) (*ApplyResult, err
 	if err != nil {
 		return nil, err
 	}
+	logTrig = string(trigger)
 	if err := e.beginApply(id, req.clearQueuedOnStart); err != nil {
 		return nil, err
 	}
@@ -155,8 +204,10 @@ func (e *Engine) Apply(ctx context.Context, req ApplyRequest) (*ApplyResult, err
 	if err != nil {
 		return nil, err
 	}
+	logCfg = cfg
 	e.setApplyingCommit(id, cfg.LastCommitSHA)
 	computed, red, planErr := e.computePlan(ctx, cfg)
+	logRed = red
 	if computed != nil && computed.plan != nil {
 		e.setApplyingCommit(id, computed.plan.CommitSHA)
 	}
@@ -172,6 +223,7 @@ func (e *Engine) Apply(ctx context.Context, req ApplyRequest) (*ApplyResult, err
 		auditErr := e.recordAudit(ctx, cfg, "sync.apply", trigger, req.Actor, store.AuditStatusFailed,
 			map[string]any{"status": "failed"}, message, duration)
 		if e.logger != nil {
+			loggedErr = true
 			e.logger.Error("gitops apply failed",
 				"sync_id", cfg.ID,
 				"sync_name", cfg.Name,
@@ -247,6 +299,7 @@ func (e *Engine) Apply(ctx context.Context, req ApplyRequest) (*ApplyResult, err
 		}
 		auditErr := e.recordAudit(ctx, cfg, "sync.apply", trigger, req.Actor, auditStatus, detail, clean, e.timestamp().Sub(start).Milliseconds())
 		if e.logger != nil {
+			loggedErr = true
 			e.logger.Error("gitops apply failed",
 				"sync_id", cfg.ID,
 				"sync_name", cfg.Name,

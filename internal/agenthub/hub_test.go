@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -268,7 +269,24 @@ func TestWSAuthRejectsMissingInvalidAndRevokedTokens(t *testing.T) {
 
 func TestFakeAgentLifecycleDispatchEventsResult(t *testing.T) {
 	t.Parallel()
+	var (
+		activeRunID     atomic.Value
+		statusOnInval   atomic.Value
+		invalidatedRepo string
+		invalMu         sync.Mutex
+	)
 	env := newHubEnv(t)
+	env.hub.cfg.SnapshotInvalidator = func(repoID string) {
+		invalMu.Lock()
+		invalidatedRepo = repoID
+		env.invalidated = append(env.invalidated, repoID)
+		invalMu.Unlock()
+		if id, ok := activeRunID.Load().(string); ok && id != "" {
+			if stored, err := env.store.GetRun(context.Background(), id); err == nil && stored != nil {
+				statusOnInval.Store(string(stored.Status))
+			}
+		}
+	}
 	conn := env.connectAgent(env.token)
 	defer conn.CloseNow()
 
@@ -301,6 +319,7 @@ func TestFakeAgentLifecycleDispatchEventsResult(t *testing.T) {
 	defer sub.Close()
 
 	run := env.createRun(env.agent.ID)
+	activeRunID.Store(run.ID)
 	type result struct {
 		out RunOutcome
 		err error
@@ -395,6 +414,15 @@ func TestFakeAgentLifecycleDispatchEventsResult(t *testing.T) {
 	}
 	if len(env.invalidated) != 1 || env.invalidated[0] != env.repo.ID {
 		t.Fatalf("snapshot invalidations = %v", env.invalidated)
+	}
+	invalMu.Lock()
+	gotInvalRepo := invalidatedRepo
+	invalMu.Unlock()
+	if gotInvalRepo != env.repo.ID {
+		t.Fatalf("invalidated repo = %q, want %q", gotInvalRepo, env.repo.ID)
+	}
+	if gotStatus, _ := statusOnInval.Load().(string); gotStatus != string(store.RunStatusRunning) {
+		t.Fatalf("run status during SnapshotInvalidator = %q, want %q (must invalidate before committing terminal state)", gotStatus, store.RunStatusRunning)
 	}
 	// Repository lock must be released.
 	lockCtx, cancel := context.WithTimeout(context.Background(), time.Second)

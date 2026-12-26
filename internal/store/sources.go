@@ -147,16 +147,15 @@ func (s *Store) UpdateSource(ctx context.Context, id string, params UpdateSource
 				}
 			}
 			agentChanged = source.AgentID != nextAgentID
-			if agentChanged && strings.TrimSpace(source.ManagedBy) == DefaultManagedBy {
-				names, err := referencingBackupNames(ctx, tx,
-					`SELECT name FROM backups WHERE source_id = ? AND TRIM(managed_by) != '' AND TRIM(managed_by) != ? ORDER BY name`,
-					id, DefaultManagedBy)
+			if agentChanged {
+				sourceOwner := strings.TrimSpace(source.ManagedBy)
+				conflicts, err := foreignNonUIBackups(ctx, tx, id, sourceOwner)
 				if err != nil {
-					return fmt.Errorf("store: check gitops backups for source %q: %w", id, err)
+					return fmt.Errorf("store: check cross-manager backups for source %q: %w", id, err)
 				}
-				if len(names) > 0 {
-					return fmt.Errorf("%w: cannot change agent for source %q because it is referenced by GitOps-managed backups: %s",
-						ErrConflict, source.Name, strings.Join(names, ", "))
+				if len(conflicts) > 0 {
+					return fmt.Errorf("%w: cannot change agent for source %q (managed_by %q) because it is referenced by backups managed by another owner: %s",
+						ErrConflict, source.Name, sourceOwner, strings.Join(conflicts, ", "))
 				}
 			}
 			source.AgentID = nextAgentID
@@ -263,6 +262,35 @@ func ensureAgentExistsTx(ctx context.Context, tx *sql.Tx, agentID string) error 
 		return fmt.Errorf("store: load agent %q: %w", agentID, classifyError(err))
 	}
 	return nil
+}
+
+// foreignNonUIBackups returns formatted "name (managed_by)" entries for bound
+// backups whose managed_by is non-UI and differs from sourceOwner. UI-managed
+// backups bound to a GitOps source continue to inherit source agent updates
+// (see remote_source_test.go), while UI or foreign GitOps sources may never
+// implicitly rewrite another GitOps manager's backup.
+func foreignNonUIBackups(ctx context.Context, tx *sql.Tx, sourceID, sourceOwner string) ([]string, error) {
+	rows, err := tx.QueryContext(ctx,
+		`SELECT name, managed_by FROM backups
+		 WHERE source_id = ? AND TRIM(managed_by) != '' AND TRIM(managed_by) != ? AND TRIM(managed_by) != ?
+		 ORDER BY name`,
+		sourceID, DefaultManagedBy, sourceOwner)
+	if err != nil {
+		return nil, classifyError(err)
+	}
+	defer rows.Close()
+	var conflicts []string
+	for rows.Next() {
+		var name, owner string
+		if err := rows.Scan(&name, &owner); err != nil {
+			return nil, err
+		}
+		conflicts = append(conflicts, fmt.Sprintf("%s (%s)", name, strings.TrimSpace(owner)))
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return conflicts, nil
 }
 
 func scanSource(row scanner, id string) (*Source, error) {

@@ -103,3 +103,90 @@ func TestEngineSopsOptionsInheritLogger(t *testing.T) {
 		t.Fatal("explicit sops logger was overwritten")
 	}
 }
+
+func TestEngineLogsExactlyOneRedactedErrorAcrossAllFailurePaths(t *testing.T) {
+	countErrors := func(t *testing.T, raw string) []map[string]any {
+		t.Helper()
+		var out []map[string]any
+		for _, line := range strings.Split(strings.TrimSpace(raw), "\n") {
+			if strings.TrimSpace(line) == "" {
+				continue
+			}
+			var entry map[string]any
+			if err := json.Unmarshal([]byte(line), &entry); err != nil {
+				t.Fatalf("invalid JSON log line %q: %v", line, err)
+			}
+			if entry["level"] == "ERROR" {
+				out = append(out, entry)
+			}
+		}
+		return out
+	}
+
+	t.Run("plan loadSync error logs once", func(t *testing.T) {
+		env := newSyncEnv(t)
+		var logs bytes.Buffer
+		logger := slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
+		engine := env.newEngine(WithLogger(logger))
+		if _, err := engine.PlanWithRequest(env.ctx, PlanRequest{SyncID: "missing-sync-id", Trigger: store.AuditTriggerPoll}); err == nil {
+			t.Fatal("expected error for missing sync")
+		}
+		errs := countErrors(t, logs.String())
+		if len(errs) != 1 || errs[0]["msg"] != "gitops plan failed" {
+			t.Fatalf("error logs = %+v, want exactly 1 gitops plan failed", errs)
+		}
+	})
+
+	t.Run("apply commit mismatch logs once", func(t *testing.T) {
+		env := newSyncEnv(t)
+		env.gitRepo.commit(t, map[string]string{"bundle.yaml": "version: 1\n"})
+		cfg := env.createSync("mismatch-log", nil)
+		var logs bytes.Buffer
+		logger := slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
+		engine := env.newEngine(WithLogger(logger))
+		if _, err := engine.Apply(env.ctx, ApplyRequest{SyncID: cfg.ID, ExpectedCommitSHA: "deadbeef", Trigger: store.AuditTriggerPoll}); err == nil {
+			t.Fatal("expected commit mismatch error")
+		}
+		errs := countErrors(t, logs.String())
+		if len(errs) != 1 || errs[0]["msg"] != "gitops apply failed" {
+			t.Fatalf("error logs = %+v, want exactly 1 gitops apply failed", errs)
+		}
+	})
+
+	t.Run("apply validation failure logs once without leaking secret", func(t *testing.T) {
+		const secret = "ghp_super_secret_token_apply_err_247"
+		env := newSyncEnv(t)
+		env.gitRepo.commit(t, map[string]string{"bundle.yaml": "version: 1\ninvalid_key: " + secret + "\n"})
+		cfg := env.createSync("secret-err-log", func(p *store.CreateGitSyncParams) {
+			p.AuthType = store.GitSyncAuthToken
+			p.AuthSecret = []byte(secret)
+		})
+		var logs bytes.Buffer
+		logger := slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
+		engine := env.newEngine(WithLogger(logger))
+		if _, err := engine.Apply(env.ctx, ApplyRequest{SyncID: cfg.ID, Trigger: store.AuditTriggerPoll}); err == nil {
+			t.Fatal("expected validation error")
+		}
+		if strings.Contains(logs.String(), secret) {
+			t.Fatalf("logs leaked secret:\n%s", logs.String())
+		}
+		errs := countErrors(t, logs.String())
+		if len(errs) != 1 || errs[0]["msg"] != "gitops apply failed" {
+			t.Fatalf("error logs = %+v, want exactly 1 gitops apply failed", errs)
+		}
+	})
+
+	t.Run("apply loadSync error logs once", func(t *testing.T) {
+		env := newSyncEnv(t)
+		var logs bytes.Buffer
+		logger := slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
+		engine := env.newEngine(WithLogger(logger))
+		if _, err := engine.Apply(env.ctx, ApplyRequest{SyncID: "missing-apply-sync", Trigger: store.AuditTriggerPoll}); err == nil {
+			t.Fatal("expected error for missing sync")
+		}
+		errs := countErrors(t, logs.String())
+		if len(errs) != 1 || errs[0]["msg"] != "gitops apply failed" {
+			t.Fatalf("error logs = %+v, want exactly 1 gitops apply failed", errs)
+		}
+	})
+}

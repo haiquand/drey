@@ -1295,6 +1295,14 @@ func (h *Hub) completeRun(run *activeRun, outcome RunOutcome) RunOutcome {
 		if strings.TrimSpace(logContent) == "" {
 			logContent = ""
 		}
+		// Invalidate cached snapshots before committing the terminal run state so
+		// DB polling observers that see the terminal row cannot read stale cache.
+		if outcome.Status == store.RunStatusCompleted || outcome.Status == store.RunStatusCompletedWithWarnings {
+			if h.cfg.SnapshotInvalidator != nil && run.repoID != "" {
+				h.cfg.SnapshotInvalidator(run.repoID)
+			}
+		}
+
 		ctx, cancel := context.WithTimeout(context.Background(), defaultPersistTimeout)
 		_, err := h.cfg.Store.FinishRunWithLog(ctx, run.runID, store.FinishRunParams{
 			Status:     outcome.Status,
@@ -1321,12 +1329,6 @@ func (h *Hub) completeRun(run *activeRun, outcome RunOutcome) RunOutcome {
 				"run_id", run.runID,
 				"backup_id", run.backupID,
 				"bytes", size)
-		}
-
-		if outcome.Status == store.RunStatusCompleted || outcome.Status == store.RunStatusCompletedWithWarnings {
-			if h.cfg.SnapshotInvalidator != nil && run.repoID != "" {
-				h.cfg.SnapshotInvalidator(run.repoID)
-			}
 		}
 
 		h.publishTerminal(run, outcome)
