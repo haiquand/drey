@@ -24,8 +24,8 @@ import (
 )
 
 const (
-	envAgeKey     = "SOPS_AGE_KEY"
-	envAgeKeyFile = "SOPS_AGE_KEY_FILE"
+	envAgeKey      = "SOPS_AGE_KEY"
+	envAgeKeyFile  = "SOPS_AGE_KEY_FILE"
 	sopsDataKeyLen = 32
 	aesGCMTagSize  = 16
 	maxAgeKeyBytes = 16 << 20 // 16 MiB, matching filippo.io/age
