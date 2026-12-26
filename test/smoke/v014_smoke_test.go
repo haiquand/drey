@@ -16,13 +16,31 @@ import (
 
 func TestV014CopyChunkerCopyContinueOnAndSkipIfUnchangedSmoke(t *testing.T) {
 	resticBin := requireRestic(t)
-	// Isolate restic's temp directory into a sibling of the server workDir so
-	// restic-temp-pack-* writes do not bump /tmp's mtime between the two
-	// skip_if_unchanged backups (which would otherwise report dirs_changed: 1).
-	isolatedTmp := t.TempDir()
+	// Place both the server's browseRoot (backup source) and every restic TMPDIR
+	// under a dedicated gitignored root outside shared /tmp so unrelated /tmp
+	// activity never bumps an ancestor directory's mtime during skip_if_unchanged.
+	smokeRoot, err := os.MkdirTemp(filepath.Join(repositoryRoot(t), "bin"), "smoke-v014-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(smokeRoot) })
+	isolatedBrowse := filepath.Join(smokeRoot, "browse")
+	isolatedTmp := filepath.Join(smokeRoot, "tmp")
+	for _, dir := range []string{isolatedBrowse, isolatedTmp} {
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			t.Fatal(err)
+		}
+	}
 	server := startDreyServerWithOptionsSession(t, resticBin, serverStartOptions{
-		extraEnv: []string{"TMPDIR=" + isolatedTmp},
+		extraEnv: []string{
+			"TMPDIR=" + isolatedTmp,
+			"DREY_BROWSE_ROOTS=" + isolatedBrowse,
+		},
 	})
+	server.browseRoot = isolatedBrowse
+	cliEnv := func(extra ...string) []string {
+		return append([]string{"TMPDIR=" + isolatedTmp}, extra...)
+	}
 
 	// 1. Create primary repo and back up a small directory.
 	srcDataDir := filepath.Join(server.browseRoot, "v014-data")
@@ -274,7 +292,7 @@ steps:
 	if skipDone1.Status != "completed" || skipDone1.SnapshotID == "" {
 		t.Fatalf("skip-if-unchanged run 1 = %+v, want completed with snapshot_id", skipDone1)
 	}
-	snapsAfter1Raw, err := runResticCLI(t, resticBin, srcRepoDir, []string{"RESTIC_PASSWORD=" + srcPass}, "--no-cache", "snapshots", "--tag", "smoke-skip-api", "--json")
+	snapsAfter1Raw, err := runResticCLI(t, resticBin, srcRepoDir, cliEnv("RESTIC_PASSWORD="+srcPass), "--no-cache", "snapshots", "--tag", "smoke-skip-api", "--json")
 	if err != nil {
 		t.Fatalf("snapshots after run 1 error = %v\n%s", err, snapsAfter1Raw)
 	}
@@ -304,7 +322,7 @@ steps:
 	if skipped, ok := summary2["skipped_no_changes"].(bool); !ok || !skipped {
 		t.Fatalf("skip run 2 summary skipped_no_changes = %v, want true (raw=%s)", summary2["skipped_no_changes"], skipDone2.Summary)
 	}
-	snapsAfter2Raw, err := runResticCLI(t, resticBin, srcRepoDir, []string{"RESTIC_PASSWORD=" + srcPass}, "--no-cache", "snapshots", "--tag", "smoke-skip-api", "--json")
+	snapsAfter2Raw, err := runResticCLI(t, resticBin, srcRepoDir, cliEnv("RESTIC_PASSWORD="+srcPass), "--no-cache", "snapshots", "--tag", "smoke-skip-api", "--json")
 	if err != nil {
 		t.Fatalf("snapshots after run 2 error = %v\n%s", err, snapsAfter2Raw)
 	}
