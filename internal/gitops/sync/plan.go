@@ -168,7 +168,7 @@ func (e *Engine) Apply(ctx context.Context, req ApplyRequest) (retRes *ApplyResu
 		logTrig   = strings.TrimSpace(req.Trigger)
 	)
 	defer func() {
-		if retErr == nil || loggedErr || e.logger == nil {
+		if retErr == nil || loggedErr || e.logger == nil || errors.Is(retErr, ErrApplyInProgress) {
 			return
 		}
 		attrs := []any{

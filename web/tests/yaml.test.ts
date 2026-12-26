@@ -477,6 +477,8 @@ describe('dual-mode YAML UI source contracts', () => {
 		expect(hookYamlDialogSource).toContain('!warning.requiresConfirmation');
 		expect(hookYamlDialogSource).toContain('yaml-non-blocking-warnings');
 		expect(hookYamlDialogSource).toContain('warning && warningRequiresConfirmation');
+		expect(hookYamlDialogSource).toContain('blockingWarningMessages[0] ?? BLOCKING_CONFIRMATION_FALLBACK');
+		expect(hookYamlDialogSource).not.toContain('blockingWarningMessages[0] ?? warning.message');
 		expect(hookYamlDialogSource).toContain('allow_init_nonempty_dir');
 		expect(hookYamlDialogSource).toContain('secretNotice');
 		expect(hookYamlDialogSource).toContain('Plan bundle');

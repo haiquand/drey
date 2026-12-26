@@ -478,4 +478,29 @@ func TestUpdateSourceProtectsGitOpsManagedBackupAgent(t *testing.T) {
 	if got, err := s.GetBackup(ctx, gitABk.ID); err != nil || got.AgentID != agentB.ID {
 		t.Fatalf("git:A backup AgentID = %q (%v), want %q", got.AgentID, err, agentB.ID)
 	}
+
+	// 5. GitOps source (git:A) + UI-managed backup: changing agent_id is allowed
+	//    and propagates to the UI backup (only foreign non-UI backups are blocked).
+	gitAWithUISrc, err := s.CreateSource(ctx, CreateSourceParams{
+		Name: "git-a-ui-bk-src", Paths: []string{"/git-a-ui"}, AgentID: agentA.ID, ManagedBy: "git:A",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	uiOnGitABk, err := s.CreateBackup(ctx, CreateBackupParams{
+		Name: "ui-on-git-a-bk", RepoID: repo.ID, SourceID: gitAWithUISrc.ID, AgentID: agentA.ID,
+		Sources: gitAWithUISrc.Paths, ManagedBy: DefaultManagedBy,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UpdateSource(ctx, gitAWithUISrc.ID, UpdateSourceParams{AgentID: &agentB.ID}); err != nil {
+		t.Fatalf("UpdateSource(git:A source with ui backup agent change) error = %v", err)
+	}
+	if got, err := s.GetSource(ctx, gitAWithUISrc.ID); err != nil || got.AgentID != agentB.ID {
+		t.Fatalf("git:A source AgentID = %q (%v), want %q", got.AgentID, err, agentB.ID)
+	}
+	if got, err := s.GetBackup(ctx, uiOnGitABk.ID); err != nil || got.AgentID != agentB.ID {
+		t.Fatalf("ui backup on git:A source AgentID = %q (%v), want %q", got.AgentID, err, agentB.ID)
+	}
 }

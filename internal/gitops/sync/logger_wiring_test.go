@@ -3,6 +3,7 @@ package sync
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"strings"
 	"testing"
@@ -187,6 +188,27 @@ func TestEngineLogsExactlyOneRedactedErrorAcrossAllFailurePaths(t *testing.T) {
 		errs := countErrors(t, logs.String())
 		if len(errs) != 1 || errs[0]["msg"] != "gitops apply failed" {
 			t.Fatalf("error logs = %+v, want exactly 1 gitops apply failed", errs)
+		}
+	})
+
+	t.Run("concurrent apply returning ErrApplyInProgress logs zero errors", func(t *testing.T) {
+		env := newSyncEnv(t)
+		env.gitRepo.commit(t, map[string]string{"bundle.yaml": "version: 1\n"})
+		cfg := env.createSync("busy-apply-log", nil)
+		var logs bytes.Buffer
+		logger := slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+		engine := env.newEngine(WithLogger(logger))
+		if err := engine.beginApply(cfg.ID, false); err != nil {
+			t.Fatalf("beginApply() error = %v", err)
+		}
+		defer engine.endApply(cfg.ID)
+
+		_, err := engine.Apply(env.ctx, ApplyRequest{SyncID: cfg.ID, Trigger: store.AuditTriggerWebhook})
+		if !errors.Is(err, ErrApplyInProgress) {
+			t.Fatalf("Apply() error = %v, want ErrApplyInProgress", err)
+		}
+		if errs := countErrors(t, logs.String()); len(errs) != 0 {
+			t.Fatalf("error logs = %+v, want 0 errors for ErrApplyInProgress", errs)
 		}
 	})
 }

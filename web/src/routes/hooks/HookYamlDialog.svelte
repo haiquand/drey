@@ -79,13 +79,15 @@
 	let saving = $state(false);
 	let allowInitNonemptyDir = $state<boolean | null>(null);
 
+	const BLOCKING_CONFIRMATION_FALLBACK =
+		'Non-empty directory requires explicit repository name confirmation.';
 	const busy = $derived(loading || formatting || planning || saving);
 	const warningRequiresConfirmation = $derived(Boolean(warning?.requiresConfirmation));
 	const blockingWarningMessages = $derived.by(() => {
 		if (!warning || !warning.requiresConfirmation) return [] as string[];
 		const items = warning.items ?? [];
 		if (items.length === 0) return warning.message ? [warning.message] : [];
-		const messages = [
+		return [
 			...new Set(
 				items
 					.filter((item) => Boolean(item.requires_confirmation))
@@ -93,7 +95,6 @@
 					.filter(Boolean)
 			)
 		];
-		return messages.length > 0 ? messages : warning.message ? [warning.message] : [];
 	});
 	const nonBlockingWarningMessages = $derived.by(() => {
 		if (!warning) return [] as string[];
@@ -656,7 +657,7 @@
 										{/each}
 									</ul>
 								{:else}
-									<p>{blockingWarningMessages[0] ?? warning.message}</p>
+									<p>{blockingWarningMessages[0] ?? BLOCKING_CONFIRMATION_FALLBACK}</p>
 								{/if}
 								<p class="mt-2 text-xs">
 									Server <span class="font-mono">allow_init_nonempty_dir</span> is
