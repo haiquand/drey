@@ -150,6 +150,9 @@ function mapRunSummary(run: RealRun): BackupRunSummary | undefined {
 	const snapshotId =
 		asString(run.snapshot_id) ?? asString(outer.snapshot_id) ?? asString(restic.snapshot_id);
 	if (snapshotId) summary.snapshot_id = snapshotId;
+	if (outer.skipped_no_changes === true || restic.skipped_no_changes === true) {
+		summary.skipped_no_changes = true;
+	}
 	const dataAdded = asNumber(restic.data_added) ?? asNumber(outer.data_added);
 	if (dataAdded !== undefined) summary.data_added = dataAdded;
 	const totalFiles =
@@ -335,6 +338,19 @@ function mapBackup(backup: RealBackup, ctx: MappingContext): BackupRecord {
 		...(inlineAgentId ? { agent_id: inlineAgentId } : {}),
 		managed_by: backup.managed_by || 'ui',
 		tags: backup.tags ?? [],
+		excludes: backup.excludes ?? [],
+		iexcludes: backup.iexcludes ?? [],
+		exclude_files: backup.exclude_files ?? [],
+		exclude_caches: Boolean(backup.exclude_caches),
+		exclude_if_present: backup.exclude_if_present ?? [],
+		exclude_larger_than: backup.exclude_larger_than ?? '',
+		one_file_system: Boolean(backup.one_file_system),
+		host: backup.host ?? '',
+		compression: backup.compression === 'off' || backup.compression === 'max' ? backup.compression : 'auto',
+		skip_if_unchanged: Boolean(backup.skip_if_unchanged),
+		limit_upload: backup.limit_upload ?? 0,
+		limit_download: backup.limit_download ?? 0,
+		read_concurrency: backup.read_concurrency ?? 0,
 		retention: mapRetention(backup.retention),
 		schedule,
 		status: baseStatus(backup, lastRun, schedule),
@@ -523,6 +539,19 @@ function writeInputToPayload(input: BackupWriteInput) {
 		source_id: input.source_id.trim(),
 		repo_id: input.repo_id.trim(),
 		tags: input.tags,
+		...(input.excludes !== undefined ? { excludes: input.excludes } : {}),
+		...(input.iexcludes !== undefined ? { iexcludes: input.iexcludes } : {}),
+		...(input.exclude_files !== undefined ? { exclude_files: input.exclude_files } : {}),
+		...(input.exclude_caches !== undefined ? { exclude_caches: input.exclude_caches } : {}),
+		...(input.exclude_if_present !== undefined ? { exclude_if_present: input.exclude_if_present } : {}),
+		...(input.exclude_larger_than !== undefined ? { exclude_larger_than: input.exclude_larger_than } : {}),
+		...(input.one_file_system !== undefined ? { one_file_system: input.one_file_system } : {}),
+		...(input.host !== undefined ? { host: input.host } : {}),
+		...(input.compression !== undefined ? { compression: input.compression } : {}),
+		...(input.skip_if_unchanged !== undefined ? { skip_if_unchanged: input.skip_if_unchanged } : {}),
+		...(input.limit_upload !== undefined ? { limit_upload: input.limit_upload } : {}),
+		...(input.limit_download !== undefined ? { limit_download: input.limit_download } : {}),
+		...(input.read_concurrency !== undefined ? { read_concurrency: input.read_concurrency } : {}),
 		retention: input.retention as Record<string, unknown>,
 		schedule
 	};

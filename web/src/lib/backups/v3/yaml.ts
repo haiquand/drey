@@ -1,10 +1,23 @@
-import type { OverlapPolicy, RetentionPolicy } from './model';
+import type { CompressionMode, OverlapPolicy, RetentionPolicy } from './model';
 
 export interface CanonicalYamlInput {
 	name: string;
 	repo_name: string;
 	source_name: string;
 	tags: string[];
+	excludes?: string[];
+	iexcludes?: string[];
+	exclude_files?: string[];
+	exclude_caches?: boolean;
+	exclude_if_present?: string[];
+	exclude_larger_than?: string;
+	one_file_system?: boolean;
+	host?: string;
+	compression?: CompressionMode;
+	skip_if_unchanged?: boolean;
+	limit_upload?: number;
+	limit_download?: number;
+	read_concurrency?: number;
 	retention: RetentionPolicy;
 	schedule: {
 		enabled: boolean;
@@ -39,6 +52,39 @@ export function buildCanonicalYaml(input: CanonicalYamlInput): string {
 	lines.push(`name: ${quoteScalar(input.name.trim() || '')}`);
 	lines.push(`repo_name: ${quoteScalar(input.repo_name.trim() || '')}`);
 	lines.push(`source_name: ${quoteScalar(input.source_name.trim() || '')}`);
+
+	const appendList = (key: string, values: string[] | undefined) => {
+		const cleaned = (values ?? []).map((item) => item.trim()).filter((item) => item.length > 0);
+		if (cleaned.length > 0) {
+			lines.push(`${key}:`);
+			for (const item of cleaned) {
+				lines.push(`  - ${quoteScalar(item)}`);
+			}
+		}
+	};
+	appendList('excludes', input.excludes);
+	appendList('iexcludes', input.iexcludes);
+	appendList('exclude_files', input.exclude_files);
+	if (input.exclude_caches) lines.push('exclude_caches: true');
+	appendList('exclude_if_present', input.exclude_if_present);
+	if (input.exclude_larger_than?.trim()) {
+		lines.push(`exclude_larger_than: ${quoteScalar(input.exclude_larger_than.trim())}`);
+	}
+	if (input.one_file_system) lines.push('one_file_system: true');
+	if (input.host?.trim()) lines.push(`host: ${quoteScalar(input.host.trim())}`);
+	if (input.compression && input.compression !== 'auto') {
+		lines.push(`compression: ${quoteScalar(input.compression)}`);
+	}
+	if (input.skip_if_unchanged) lines.push('skip_if_unchanged: true');
+	if (typeof input.limit_upload === 'number' && input.limit_upload > 0) {
+		lines.push(`limit_upload: ${Math.trunc(input.limit_upload)}`);
+	}
+	if (typeof input.limit_download === 'number' && input.limit_download > 0) {
+		lines.push(`limit_download: ${Math.trunc(input.limit_download)}`);
+	}
+	if (typeof input.read_concurrency === 'number' && input.read_concurrency > 0) {
+		lines.push(`read_concurrency: ${Math.trunc(input.read_concurrency)}`);
+	}
 
 	const tags = input.tags.map((tag) => tag.trim()).filter((tag) => tag.length > 0);
 	if (tags.length > 0) {

@@ -507,6 +507,15 @@ import { hasMissingPathWarning } from '$lib/runs/flow';
 			</div>
 		{/if}
 
+		{#if latestRun?.summary?.skipped_no_changes && !latestRun.summary.snapshot_id}
+			<div
+				data-testid="backup-skipped-no-changes"
+				class="flex items-center gap-2.5 rounded-2xl border border-emerald-200 bg-emerald-50/80 px-5 py-3 text-xs font-medium text-emerald-800 dark:border-emerald-900/60 dark:bg-emerald-950/35 dark:text-emerald-200"
+			>
+				<span>{i18n.t('backups.detail.skippedNoChanges')}</span>
+			</div>
+		{/if}
+
 		{#if selectedWarnings.length > 0}
 			<div
 				class="rounded-2xl border border-l-[3px] border-amber-300 border-l-amber-500 bg-amber-50/90 px-5 py-4 dark:border-amber-900/60 dark:border-l-amber-500 dark:bg-amber-950/35"

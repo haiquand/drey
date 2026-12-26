@@ -29,9 +29,11 @@
 	import { preferences } from '$lib/preferences.svelte';
 	import { createJobsApi } from '$lib/jobs/client';
 	import { createHooksApi } from '$lib/hooks/client';
+	import { createRepositoriesApi } from '$lib/repositories/client';
 	import {
 		assembleStepLogLines,
 		cancelJobRun as cancelRunState,
+		copiedSnapshotsCount,
 		createJobRunPoller,
 		createJobRunState,
 		currentRunForJob,
@@ -45,6 +47,7 @@
 		formatStepTimeout,
 		formatTimestamp,
 		highlightLogParts,
+		isContinueOnAlways,
 		isHistoryRun,
 		isRunningJobRunStatus,
 		isTerminalJobRunStatus,
@@ -57,6 +60,7 @@
 		sanitizeStepOutput,
 		sanitizeWarningMessage,
 		sortJobRunsNewestFirst,
+		stepCopySummary,
 		stepStatusKey,
 		visibleStepLog,
 		type Job,
@@ -78,6 +82,7 @@
 
 	const api = createJobsApi();
 	const hooksApi = createHooksApi();
+	const reposApi = createRepositoriesApi();
 	const syncsApi = createSyncsApi();
 	const cancelRunStateHolder = $state<JobRunState>(createJobRunState());
 
@@ -106,6 +111,7 @@
 	let syncId = $state('');
 	let hooksCatalog = $state<JobHookCatalogEntry[]>([]);
 	let hooksCatalogError = $state(false);
+	let repoNamesById = $state<Record<string, string>>({});
 
 	let runBusy = $state(false);
 	let cancelOpen = $state(false);
@@ -133,10 +139,11 @@
 			: (selectedRun?.steps ?? []).map((step) => ({
 					id: step.step_id,
 					action: step.action,
-					depends: [],
+					depends: [] as string[],
 					hasExplicitDepends: false,
-					params: {},
-					raw: {}
+					params: {} as Record<string, unknown>,
+					continueOn: undefined as string | undefined,
+					raw: {} as Record<string, unknown>
 				}))
 	);
 
@@ -275,13 +282,17 @@
 		loadError = null;
 		resetState();
 		try {
-			const [jobData, runList, syncList, hookList] = await Promise.all([
+			const [jobData, runList, syncList, hookList, repoList] = await Promise.all([
 				api.getJob(id),
 				api.listRuns({ jobId: id, limit: 50 }),
 				syncsApi.listSyncs().catch(() => []),
-				hooksApi.listHooks().catch(() => null)
+				hooksApi.listHooks().catch(() => null),
+				reposApi.listRepositories().catch(() => [])
 			]);
 			if (seq !== requestSeq || id !== jobId) return;
+			const repoMap: Record<string, string> = {};
+			for (const repo of repoList) repoMap[repo.id] = repo.name;
+			repoNamesById = repoMap;
 			job = jobData;
 			runs = sortJobRunsNewestFirst(runList);
 			if (Array.isArray(hookList)) {
@@ -980,6 +991,7 @@
 				job={job}
 				steps={selectedRun?.steps ?? []}
 				selectedStep={selectedStepId}
+				{repoNamesById}
 				onSelect={selectStep}
 			/>
 		</div>
@@ -1024,8 +1036,23 @@
 							<span class="min-w-0 flex-1">
 								<span class="block truncate text-[13px] font-medium">{step.id}</span>
 								<span class="block truncate font-mono text-[10.5px] text-muted-foreground">
-									{step.action} · {i18n.t(stepStatusKey(status))}
+									{step.action === 'copy' && stepCopySummary(step, repoNamesById)
+										? `copy (${stepCopySummary(step, repoNamesById)})`
+										: step.action} · {i18n.t(stepStatusKey(status))}
 								</span>
+								{#if step.continueOn}
+									<span
+										class={cn(
+											'mt-0.5 inline-flex rounded-full border px-1.5 py-0 font-mono text-[9.5px] leading-4',
+											isContinueOnAlways(step)
+												? 'border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-800/70 dark:bg-amber-950/40 dark:text-amber-300'
+												: 'border-border bg-muted text-muted-foreground'
+										)}
+										title={isContinueOnAlways(step) ? i18n.t('jobs.detail.continueOnAlwaysHint') : undefined}
+									>
+										{i18n.t('jobs.detail.continueOnChip', { value: step.continueOn })}
+									</span>
+								{/if}
 								{#if err}
 									<span class="mt-0.5 block truncate text-[11px] text-rose-600 dark:text-rose-400" title={err}>{err}</span>
 								{/if}
@@ -1118,6 +1145,29 @@
 						{#if selectedStepDef.retry}
 							<span class="inline-flex items-center gap-1 rounded-full border border-border bg-muted/50 px-2 py-1 font-mono text-[11px] tabular-nums text-muted-foreground">
 								{i18n.t('jobs.detail.retryChip', { retry: formatStepRetry(selectedStepDef) })}
+							</span>
+						{/if}
+						{#if selectedStepDef.continueOn}
+							<span
+								class={cn(
+									'inline-flex items-center gap-1 rounded-full border px-2 py-1 font-mono text-[11px]',
+									isContinueOnAlways(selectedStepDef)
+										? 'border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-800/70 dark:bg-amber-950/40 dark:text-amber-300'
+										: 'border-border bg-muted/50 text-muted-foreground'
+								)}
+								title={isContinueOnAlways(selectedStepDef) ? i18n.t('jobs.detail.continueOnAlwaysHint') : undefined}
+							>
+								{i18n.t('jobs.detail.continueOnChip', { value: selectedStepDef.continueOn })}
+							</span>
+						{/if}
+						{#if selectedStepDef.action === 'copy' && stepCopySummary(selectedStepDef, repoNamesById)}
+							<span class="inline-flex items-center gap-1 rounded-full border border-border bg-muted/50 px-2 py-1 font-mono text-[11px] text-foreground">
+								{stepCopySummary(selectedStepDef, repoNamesById)}
+							</span>
+						{/if}
+						{#if selectedStepDef.action === 'copy' && copiedSnapshotsCount(selectedStepRun?.output) !== null}
+							<span class="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-1 text-[11px] font-medium text-emerald-700 dark:border-emerald-800/60 dark:bg-emerald-950/40 dark:text-emerald-300">
+								{i18n.t('jobs.detail.copySummary', { n: copiedSnapshotsCount(selectedStepRun?.output) ?? 0 })}
 							</span>
 						{/if}
 						{#if selectedStepRun?.status === 'running'}

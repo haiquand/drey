@@ -10,7 +10,7 @@ export type AuditListResponse = components['schemas']['AuditListResponse'];
 
 export type ActivityKindFilter = 'all' | 'backups' | 'jobs' | 'maintenance';
 export type ActivityStatusFilter = 'all' | 'running' | 'failed' | 'warnings';
-export type ActivityRunKind = 'backup' | 'job' | 'check' | 'forget' | 'unlock' | 'restore' | 'other';
+export type ActivityRunKind = 'backup' | 'job' | 'check' | 'copy' | 'forget' | 'unlock' | 'restore' | 'other';
 export type ActivityStatusTone = 'success' | 'warning' | 'danger' | 'running' | 'waiting' | 'muted';
 
 export type AuditResourceGroup =
@@ -85,6 +85,7 @@ export function activityOperationKind(operation: string | null | undefined): Act
 	if (value === 'job') return 'job';
 	if (value === 'backup') return 'backup';
 	if (value === 'check') return 'check';
+	if (value === 'copy') return 'copy';
 	if (value === 'forget') return 'forget';
 	if (value === 'unlock') return 'unlock';
 	if (value === 'restore') return 'restore';
@@ -102,6 +103,7 @@ export type ActivityKindLabelKey =
 	| 'activity.runs.kind.backup'
 	| 'activity.runs.kind.job'
 	| 'activity.runs.kind.check'
+	| 'activity.runs.kind.copy'
 	| 'activity.runs.kind.forget'
 	| 'activity.runs.kind.unlock'
 	| 'activity.runs.kind.restore'
@@ -115,6 +117,8 @@ export function activityRunKindLabelKey(kind: ActivityRunKind): ActivityKindLabe
 			return 'activity.runs.kind.backup';
 		case 'check':
 			return 'activity.runs.kind.check';
+		case 'copy':
+			return 'activity.runs.kind.copy';
 		case 'forget':
 			return 'activity.runs.kind.forget';
 		case 'unlock':
@@ -175,7 +179,7 @@ export function activityRunDestination(item: ActivityRunItem): string {
 		if (!jobId) return '/jobs';
 		return `/jobs/${encodeURIComponent(jobId)}?run=${encodedId}`;
 	}
-	if (kind === 'check' || kind === 'unlock') {
+	if (kind === 'check' || kind === 'copy' || kind === 'unlock') {
 		return `/repositories/${encodeURIComponent(item.target_id)}`;
 	}
 	if (kind === 'restore') {

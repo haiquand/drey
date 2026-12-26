@@ -47,8 +47,11 @@ export interface ParentJobRun {
 	run_number: number;
 }
 
+export type CompressionMode = 'auto' | 'off' | 'max';
+
 export interface BackupRunSummary {
 	snapshot_id?: string;
+	skipped_no_changes?: boolean;
 	data_added?: number;
 	total_files_processed?: number;
 	files_new?: number;
@@ -96,6 +99,19 @@ export interface BackupRecord {
 	agent_id?: string;
 	managed_by: string;
 	tags: string[];
+	excludes?: string[];
+	iexcludes?: string[];
+	exclude_files?: string[];
+	exclude_caches?: boolean;
+	exclude_if_present?: string[];
+	exclude_larger_than?: string;
+	one_file_system?: boolean;
+	host?: string;
+	compression?: CompressionMode;
+	skip_if_unchanged?: boolean;
+	limit_upload?: number;
+	limit_download?: number;
+	read_concurrency?: number;
 	retention: RetentionPolicy;
 	schedule: BackupSchedule;
 	status: BackupDisplayStatus;
@@ -155,6 +171,19 @@ export interface BackupWriteInput {
 	source_id: string;
 	repo_id: string;
 	tags: string[];
+	excludes?: string[];
+	iexcludes?: string[];
+	exclude_files?: string[];
+	exclude_caches?: boolean;
+	exclude_if_present?: string[];
+	exclude_larger_than?: string;
+	one_file_system?: boolean;
+	host?: string;
+	compression?: CompressionMode;
+	skip_if_unchanged?: boolean;
+	limit_upload?: number;
+	limit_download?: number;
+	read_concurrency?: number;
 	retention: RetentionPolicy;
 	schedule: {
 		enabled: boolean;

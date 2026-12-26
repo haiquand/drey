@@ -32,10 +32,24 @@ export interface CreateRepositoryRequest {
 	location: string;
 	origin: RepositoryOrigin | string;
 	password: string;
+	copy_chunker_params_from?: string;
 	managed_by?: string;
 	rest_auth_enabled?: boolean;
 	rest_username?: string;
 	rest_password?: string;
+}
+
+export interface CopyRepositoryRequest {
+	from_repo: string;
+	tags?: string[];
+	hosts?: string[];
+	paths?: string[];
+	snapshot_ids?: string[];
+}
+
+export interface CopyRepositoryResult extends RepositoryRunSummary {
+	copied_snapshots: number;
+	snapshot_ids?: string[];
 }
 
 export interface UpdateRepositoryRequest {
@@ -108,6 +122,7 @@ export interface RepositoryApi {
 	revokeToken(repoId: string, tokenId: string): Promise<void>;
 	validatePath(input: ValidateRepositoryPathRequest): Promise<ValidateRepositoryPathResponse>;
 	checkRepository(repoId: string, subset?: string): Promise<RepositoryRunSummary>;
+	copyRepository?(repoId: string, input: CopyRepositoryRequest): Promise<CopyRepositoryResult>;
 	unlockRepository(repoId: string, removeAll?: boolean): Promise<RepositoryUnlockResult>;
 	getMaintenanceLog(repoId: string): Promise<RepositoryRunLog>;
 	listBackups(repoId?: string): Promise<RepoBackupRef[]>;
@@ -277,6 +292,7 @@ export interface RepositoryDraft {
 	restAuthEnabled: boolean;
 	restUsername: string;
 	restPassword: string;
+	copyChunkerParamsFrom: string;
 	managedBy: string;
 }
 
@@ -286,6 +302,7 @@ export interface RepositoryFormValues {
 	location: string;
 	origin: RepositoryOrigin;
 	password: string;
+	copyChunkerParamsFrom?: string;
 	managedBy: string;
 	restAuthEnabled?: boolean;
 	restUsername?: string;
@@ -304,6 +321,7 @@ export function emptyRepositoryDraft(): RepositoryDraft {
 		restAuthEnabled: false,
 		restUsername: '',
 		restPassword: '',
+		copyChunkerParamsFrom: '',
 		managedBy: 'ui'
 	};
 }
@@ -321,6 +339,7 @@ export function repositoryToDraft(repository: Repository): RepositoryDraft {
 		restAuthEnabled: Boolean(normalized.rest_auth_enabled),
 		restUsername: normalized.rest_username ?? '',
 		restPassword: '',
+		copyChunkerParamsFrom: '',
 		managedBy: normalized.managed_by ?? 'ui'
 	};
 }
@@ -341,6 +360,7 @@ export function isRepositoryDraftDirty(draft: RepositoryDraft, initial: Reposito
 		draft.restAuthEnabled !== initial.restAuthEnabled ||
 		draft.restUsername !== initial.restUsername ||
 		draft.restPassword !== initial.restPassword ||
+		draft.copyChunkerParamsFrom !== initial.copyChunkerParamsFrom ||
 		draft.managedBy !== initial.managedBy
 	);
 }
@@ -466,6 +486,7 @@ export function toCreateRepositoryRequest(
 	form: RepositoryFormValues | RepositoryDraft
 ): CreateRepositoryRequest {
 	const managedBy = form.managedBy.trim();
+	const copyFrom = (form.copyChunkerParamsFrom ?? '').trim();
 	const restAuthEnabled = Boolean(form.restAuthEnabled);
 	const request: CreateRepositoryRequest = {
 		name: form.name.trim(),
@@ -473,6 +494,7 @@ export function toCreateRepositoryRequest(
 		location: form.location.trim(),
 		origin: form.origin,
 		password: form.password,
+		...(form.origin === 'init' && copyFrom ? { copy_chunker_params_from: copyFrom } : {}),
 		...(managedBy ? { managed_by: managedBy } : {})
 	};
 	if (form.type === 'rest') {
@@ -521,7 +543,7 @@ export function repositoryToCanonicalYaml(
 	draft: Pick<
 		RepositoryDraft,
 		'name' | 'type' | 'location' | 'restAuthEnabled' | 'restUsername'
-	>
+	> & { copyChunkerParamsFrom?: string }
 ): string {
 	const name = draft.name.trim() || 'untitled-repo';
 	const location = draft.location.trim() || DEFAULT_REPO_DIR;
@@ -533,6 +555,9 @@ export function repositoryToCanonicalYaml(
 		`    location: ${formatYamlScalar(location)}`,
 		'    password: "REPLACE_WITH_PASSWORD"'
 	];
+	if (draft.copyChunkerParamsFrom?.trim()) {
+		lines.push(`    copy_chunker_params_from: ${formatYamlScalar(draft.copyChunkerParamsFrom)}`);
+	}
 	if (draft.type === 'rest' && draft.restAuthEnabled) {
 		lines.push('    rest_auth_enabled: true');
 		lines.push(`    rest_username: ${formatYamlScalar(draft.restUsername.trim() || 'drey-sync')}`);

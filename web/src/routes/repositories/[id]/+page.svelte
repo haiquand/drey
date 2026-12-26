@@ -5,6 +5,7 @@
 	import ArrowUpRightIcon from '@lucide/svelte/icons/arrow-up-right';
 	import CheckIcon from '@lucide/svelte/icons/check';
 	import CopyIcon from '@lucide/svelte/icons/copy';
+	import ArrowRightLeftIcon from '@lucide/svelte/icons/arrow-right-left';
 	import HardDriveIcon from '@lucide/svelte/icons/hard-drive';
 	import Loader2Icon from '@lucide/svelte/icons/loader-2';
 	import LockIcon from '@lucide/svelte/icons/lock';
@@ -18,7 +19,11 @@
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
 	import * as Card from '$lib/components/ui/card';
+	import * as Dialog from '$lib/components/ui/dialog';
+	import { Label } from '$lib/components/ui/label';
+	import * as Select from '$lib/components/ui/select';
 	import { Skeleton } from '$lib/components/ui/skeleton';
+	import { Textarea } from '$lib/components/ui/textarea';
 	import * as Tooltip from '$lib/components/ui/tooltip';
 	import { i18n } from '$lib/i18n/index.svelte';
 	import { formatBytes, formatNumber } from '$lib/backups/v3/format';
@@ -54,6 +59,19 @@
 	let checking = $state(false);
 	let unlockOpen = $state(false);
 	let unlocking = $state(false);
+	let allRepos = $state<Repository[]>([]);
+	let copyOpen = $state(false);
+	let copying = $state(false);
+	let copyFromRepo = $state('');
+	let copyTags = $state('');
+	let copyHosts = $state('');
+	let copyPaths = $state('');
+	let copySnapshotIds = $state('');
+	let copyError = $state<string | null>(null);
+
+	const copySourceCandidates = $derived(
+		allRepos.filter((candidate) => candidate.id !== repository?.id)
+	);
 
 
 	const gitops = $derived(repository ? isGitManaged(repository.managed_by) : false);
@@ -89,13 +107,15 @@
 		notFound = false;
 		error = null;
 		try {
-			const [repo, backupList] = await Promise.all([
+			const [repo, backupList, repoList] = await Promise.all([
 				api.getRepository(currentId),
-				api.listBackups(currentId)
+				api.listBackups(currentId),
+				api.listRepositories().catch(() => [])
 			]);
 			if (seq !== loadSeq || currentId !== repositoryId) return;
 			repository = normalizeRepository(repo);
 			backups = backupList;
+			allRepos = repoList;
 			await loadLog(currentId);
 		} catch (caught) {
 			if (seq !== loadSeq || currentId !== repositoryId) return;
@@ -143,6 +163,52 @@
 			toast.error(describeError(caught));
 		} finally {
 			checking = false;
+		}
+	}
+
+	function parseCopyLines(raw: string): string[] {
+		return raw
+			.split(/\r?\n/)
+			.map((line) => line.trim())
+			.filter((line) => line.length > 0);
+	}
+
+	function openCopyDialog(): void {
+		copyError = null;
+		copyTags = '';
+		copyHosts = '';
+		copyPaths = '';
+		copySnapshotIds = '';
+		if (!copySourceCandidates.some((item) => item.name === copyFromRepo)) {
+			copyFromRepo = copySourceCandidates[0]?.name ?? '';
+		}
+		copyOpen = true;
+	}
+
+	async function confirmCopy(): Promise<void> {
+		if (!repository || !api.copyRepository || copying || !copyFromRepo.trim()) return;
+		copying = true;
+		copyError = null;
+		try {
+			const res = await api.copyRepository(repository.id, {
+				from_repo: copyFromRepo.trim(),
+				tags: parseCopyLines(copyTags),
+				hosts: parseCopyLines(copyHosts),
+				paths: parseCopyLines(copyPaths),
+				snapshot_ids: parseCopyLines(copySnapshotIds)
+			});
+			copyOpen = false;
+			await reloadRepository();
+			toast.success(
+				i18n.t('repositories.copy.success', {
+					n: res.copied_snapshots,
+					name: repository.name
+				})
+			);
+		} catch (caught) {
+			copyError = describeError(caught);
+		} finally {
+			copying = false;
 		}
 	}
 
@@ -327,7 +393,23 @@
 				<Button
 					variant="outline"
 					size="sm"
-					disabled={checking || unlocking}
+					disabled={checking || unlocking || copying}
+					onclick={openCopyDialog}
+				>
+					{#if copying}
+						<Loader2Icon class="size-3.5 animate-spin" aria-hidden="true" />
+					{:else}
+						<ArrowRightLeftIcon class="size-3.5" aria-hidden="true" />
+					{/if}
+					{copying
+						? i18n.t('repositories.detail.copying')
+						: i18n.t('repositories.detail.copy')}
+				</Button>
+
+				<Button
+					variant="outline"
+					size="sm"
+					disabled={checking || unlocking || copying}
 					onclick={() => (unlockOpen = true)}
 				>
 					{#if unlocking}
@@ -579,6 +661,109 @@
 			<RepositoryTokensCard {repository} {api} />
 		{/if}
 	</div>
+
+	<Dialog.Root bind:open={copyOpen}>
+		<Dialog.Content class="sm:max-w-lg">
+			<Dialog.Header>
+				<Dialog.Title>
+					{i18n.t('repositories.copy.title', { name: repository.name })}
+				</Dialog.Title>
+				<Dialog.Description>
+					{i18n.t('repositories.copy.description')}
+				</Dialog.Description>
+			</Dialog.Header>
+			<div class="space-y-4">
+				{#if copyError}
+					<Alert.Root variant="destructive">
+						<Alert.Description>{copyError}</Alert.Description>
+					</Alert.Root>
+				{/if}
+				<div class="space-y-1.5">
+					<Label for="copy-from-repo">{i18n.t('repositories.copy.fromRepo')}</Label>
+					{#if copySourceCandidates.length === 0}
+						<p class="text-xs text-muted-foreground">{i18n.t('repositories.copy.noSources')}</p>
+					{:else}
+						<Select.Root type="single" bind:value={copyFromRepo} disabled={copying}>
+							<Select.Trigger id="copy-from-repo" class="w-full rounded-full" disabled={copying}>
+								<span class="truncate font-mono text-xs">
+									{copyFromRepo || i18n.t('repositories.copy.fromRepoPlaceholder')}
+								</span>
+							</Select.Trigger>
+							<Select.Content>
+								{#each copySourceCandidates as candidate (candidate.id)}
+									<Select.Item value={candidate.name} label={candidate.name}>
+										<span class="font-mono text-xs">{candidate.name}</span>
+									</Select.Item>
+								{/each}
+							</Select.Content>
+						</Select.Root>
+					{/if}
+				</div>
+				<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+					<div class="space-y-1">
+						<Label for="copy-tags" class="text-xs">{i18n.t('repositories.copy.tags')}</Label>
+						<Textarea
+							id="copy-tags"
+							bind:value={copyTags}
+							rows={2}
+							disabled={copying}
+							placeholder={i18n.t('repositories.copy.filterPlaceholder')}
+							class="font-mono text-xs"
+						/>
+					</div>
+					<div class="space-y-1">
+						<Label for="copy-hosts" class="text-xs">{i18n.t('repositories.copy.hosts')}</Label>
+						<Textarea
+							id="copy-hosts"
+							bind:value={copyHosts}
+							rows={2}
+							disabled={copying}
+							placeholder={i18n.t('repositories.copy.filterPlaceholder')}
+							class="font-mono text-xs"
+						/>
+					</div>
+					<div class="space-y-1">
+						<Label for="copy-paths" class="text-xs">{i18n.t('repositories.copy.paths')}</Label>
+						<Textarea
+							id="copy-paths"
+							bind:value={copyPaths}
+							rows={2}
+							disabled={copying}
+							placeholder={i18n.t('repositories.copy.filterPlaceholder')}
+							class="font-mono text-xs"
+						/>
+					</div>
+					<div class="space-y-1">
+						<Label for="copy-snapshot-ids" class="text-xs">{i18n.t('repositories.copy.snapshotIds')}</Label>
+						<Textarea
+							id="copy-snapshot-ids"
+							bind:value={copySnapshotIds}
+							rows={2}
+							disabled={copying}
+							placeholder={i18n.t('repositories.copy.filterPlaceholder')}
+							class="font-mono text-xs"
+						/>
+					</div>
+				</div>
+			</div>
+			<Dialog.Footer>
+				<Button variant="outline" disabled={copying} onclick={() => (copyOpen = false)}>
+					{i18n.t('common.cancel')}
+				</Button>
+				<Button
+					disabled={copying || !copyFromRepo.trim() || copySourceCandidates.length === 0}
+					onclick={() => void confirmCopy()}
+				>
+					{#if copying}
+						<Loader2Icon class="size-3.5 animate-spin" aria-hidden="true" />
+					{/if}
+					{copying
+						? i18n.t('repositories.detail.copying')
+						: i18n.t('repositories.copy.confirm')}
+				</Button>
+			</Dialog.Footer>
+		</Dialog.Content>
+	</Dialog.Root>
 
 	<AlertDialog.Root bind:open={unlockOpen}>
 		<AlertDialog.Content class="sm:max-w-md">
