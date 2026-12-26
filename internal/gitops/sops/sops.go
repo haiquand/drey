@@ -1,6 +1,7 @@
-// Package sops implements in-memory SOPS/age decryption for whole-file YAML and
-// declarative SecretValueResolver references. Decrypted bytes never leave
-// memory: they are never written to temp files, logged, or included in errors.
+// Package sops implements pure-Go, in-memory SOPS+age decryption for whole-file
+// YAML documents and declarative SecretValueResolver references. Decrypted
+// bytes never leave memory: no external sops/age binary is executed, no temp
+// files are written, and plaintext/keys are never logged or included in errors.
 package sops
 
 import (
@@ -8,24 +9,20 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/haiquand/drey/internal/execobs"
+	"github.com/haiquand/drey/internal/redact"
 )
 
-// DefaultSopsBinary is the sops executable looked up on PATH.
-const DefaultSopsBinary = "sops"
-
-// Package errors. Messages never include decrypted values or raw stderr.
+// Package errors. Messages never include decrypted values, ciphertext, or keys.
 var (
-	// ErrDecrypt reports that sops failed or produced undecodable output.
+	// ErrDecrypt reports that SOPS decryption or integrity verification failed.
 	ErrDecrypt = errors.New("sops: decrypt failed")
 	// ErrInvalidReference reports a malformed sops:// or env:// reference.
 	ErrInvalidReference = errors.New("sops: invalid secret reference")
@@ -41,44 +38,50 @@ var (
 	ErrUnsupportedScheme = errors.New("sops: unsupported secret URI scheme")
 )
 
-// Options configures sops execution and environment lookup. The zero value uses
-// the sops binary on PATH and the process environment plus os.Getenv.
+// Options configures in-process SOPS/age decryption and environment lookup.
+// The zero value reads age identities from the process environment
+// (SOPS_AGE_KEY / SOPS_AGE_KEY_FILE) and uses os.Getenv for env:// lookups.
+//
+// Age identity lookup precedence (highest to lowest, never calls os.Setenv):
+//  1. Options.Env entry "SOPS_AGE_KEY"
+//  2. Options.Env entry "SOPS_AGE_KEY_FILE"
+//  3. Process environment variable "SOPS_AGE_KEY"
+//  4. Process environment variable "SOPS_AGE_KEY_FILE"
 type Options struct {
-	// SopsBinary overrides the sops executable path (useful in tests).
-	SopsBinary string
-	// Env entries are appended to the process environment for sops child
-	// processes, for example "SOPS_AGE_KEY=AGE-SECRET-KEY-...".
+	// Env provides in-process KEY=VALUE overrides (for example
+	// "SOPS_AGE_KEY=AGE-SECRET-KEY-..." or "SOPS_AGE_KEY_FILE=/path/keys.txt").
+	// Entries take precedence over the process environment and never mutate
+	// os.Environ. Values are never logged or returned in errors.
 	Env []string
 	// Getenv overrides os.Getenv for env:// resolution.
 	Getenv func(string) string
-	// Logger receives DEBUG-level sanitized exec traces when enabled. Nil
-	// disables command tracing. Environment values are never logged.
+	// Logger receives DEBUG-level sanitized decryption traces when enabled.
+	// Nil disables tracing. Plaintext, ciphertext, key material, and env
+	// values are never logged.
 	Logger *slog.Logger
-}
-
-func (o Options) binary() string {
-	if value := strings.TrimSpace(o.SopsBinary); value != "" {
-		return value
-	}
-	return DefaultSopsBinary
 }
 
 // sopsMetadataKeys are standard top-level keys under a SOPS `sops` mapping.
 var sopsMetadataKeys = map[string]struct{}{
-	"age":               {},
-	"version":           {},
-	"mac":               {},
-	"lastmodified":      {},
-	"pgp":               {},
-	"kms":               {},
-	"gcp_kms":           {},
-	"azure_keyvault":    {},
-	"hc_vault":          {},
-	"unencrypted_regex": {},
-	"encrypted_regex":   {},
-	"encrypted_suffix":  {},
-	"shamir_threshold":  {},
-	"key_groups":        {},
+	"age":                       {},
+	"version":                   {},
+	"mac":                       {},
+	"lastmodified":              {},
+	"pgp":                       {},
+	"kms":                       {},
+	"gcp_kms":                   {},
+	"azure_keyvault":            {},
+	"hc_vault":                  {},
+	"hckms":                     {},
+	"unencrypted_regex":         {},
+	"encrypted_regex":           {},
+	"encrypted_suffix":          {},
+	"unencrypted_suffix":        {},
+	"encrypted_comment_regex":   {},
+	"unencrypted_comment_regex": {},
+	"mac_only_encrypted":        {},
+	"shamir_threshold":          {},
+	"key_groups":                {},
 }
 
 // IsSOPSYAML reports whether raw YAML contains a top-level sops mapping with
@@ -129,25 +132,26 @@ func DecryptFile(ctx context.Context, filePath string) ([]byte, error) {
 	return DecryptFileWithOptions(ctx, filePath, Options{})
 }
 
-// DecryptFileWithOptions is DecryptFile with explicit sops options.
+// DecryptFileWithOptions is DecryptFile with explicit options.
 func DecryptFileWithOptions(ctx context.Context, filePath string, opts Options) ([]byte, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	raw, err := os.ReadFile(filePath)
 	if err != nil {
-		return nil, fmt.Errorf("sops: read %s: %w", filepath.Base(filePath), err)
+		return nil, fmt.Errorf("sops: read %s: %w", redact.Patterns(filepath.Base(filePath)), err)
 	}
 	return DecryptBytesWithOptions(ctx, filePath, raw, opts)
 }
 
-// DecryptBytes decrypts raw SOPS YAML bytes in memory using filePath as the
-// on-disk input to `sops -d`. Non-SOPS input is returned as a copy unchanged.
+// DecryptBytes decrypts raw SOPS YAML bytes in memory. filePath is used only
+// for sanitized DEBUG trace labels (base filename). Non-SOPS input is returned
+// as a copy unchanged.
 func DecryptBytes(ctx context.Context, filePath string, raw []byte) ([]byte, error) {
 	return DecryptBytesWithOptions(ctx, filePath, raw, Options{})
 }
 
-// DecryptBytesWithOptions is DecryptBytes with explicit sops options.
+// DecryptBytesWithOptions is DecryptBytes with explicit options.
 func DecryptBytesWithOptions(ctx context.Context, filePath string, raw []byte, opts Options) ([]byte, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -157,38 +161,51 @@ func DecryptBytesWithOptions(ctx context.Context, filePath string, raw []byte, o
 		copy(out, raw)
 		return out, nil
 	}
-	if strings.TrimSpace(filePath) == "" {
-		return nil, fmt.Errorf("%w: file path is empty", ErrDecrypt)
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrDecrypt, err)
 	}
-	// Explicit argument slice: no shell interpolation.
-	bin := opts.binary()
-	args := []string{"-d", "--", filePath}
-	trace := execobs.Begin(ctx, opts.Logger, bin, args, "")
-	cmd := exec.CommandContext(ctx, bin, args...)
-	if len(opts.Env) > 0 {
-		cmd.Env = append(os.Environ(), opts.Env...)
-	}
-	var stdout bytes.Buffer
-	cmd.Stdout = &stdout
-	// Discard stderr entirely: sops diagnostics may contain encrypted metadata
-	// or decrypted snippets, and must never reach logs or returned errors.
-	cmd.Stderr = io.Discard
-	err := cmd.Run()
-	trace.Done(cmd, err)
+	started := time.Now()
+	baseName := sanitizeFileLabel(filePath)
+	out, err := decryptYAML(ctx, raw, opts)
+	logDecryptTrace(ctx, opts.Logger, baseName, time.Since(started), err)
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, fmt.Errorf("%w: %w", ErrDecrypt, ctxErr)
 		}
-		// Only the process exit status is surfaced; no stderr or stdout.
-		return nil, fmt.Errorf("%w: %v", ErrDecrypt, err)
+		return nil, err
 	}
-	out := make([]byte, stdout.Len())
-	copy(out, stdout.Bytes())
 	return out, nil
 }
 
+func sanitizeFileLabel(filePath string) string {
+	trimmed := strings.TrimSpace(filePath)
+	if trimmed == "" {
+		return ""
+	}
+	return redact.Patterns(filepath.Base(trimmed))
+}
+
+func logDecryptTrace(ctx context.Context, logger *slog.Logger, fileLabel string, elapsed time.Duration, err error) {
+	if logger == nil || !logger.Enabled(ctx, slog.LevelDebug) {
+		return
+	}
+	attrs := []slog.Attr{
+		slog.String("file", fileLabel),
+		slog.Int64("duration_ms", elapsed.Milliseconds()),
+		slog.Bool("ok", err == nil),
+	}
+	if err != nil {
+		// Error messages produced by decryptYAML are already redacted and free
+		// of secret/key/ciphertext material; pass through redact.Patterns as a
+		// defense-in-depth guarantee.
+		attrs = append(attrs, slog.String("error", redact.Patterns(err.Error())))
+	}
+	logger.LogAttrs(ctx, slog.LevelDebug, "sops.decrypt", attrs...)
+}
+
 func derefAlias(node *yaml.Node) *yaml.Node {
-	for node != nil && node.Kind == yaml.AliasNode && node.Alias != nil {
+	// Guard against cyclic aliases in adversarial YAML inputs.
+	for i := 0; i < 64 && node != nil && node.Kind == yaml.AliasNode && node.Alias != nil; i++ {
 		node = node.Alias
 	}
 	return node

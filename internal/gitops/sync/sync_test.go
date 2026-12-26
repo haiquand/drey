@@ -16,6 +16,7 @@ import (
 	"github.com/haiquand/drey/internal/core/declarative"
 	"github.com/haiquand/drey/internal/gitops/git"
 	"github.com/haiquand/drey/internal/gitops/sops"
+	"github.com/haiquand/drey/internal/gitops/sops/sopstest"
 	"github.com/haiquand/drey/internal/secret"
 	"github.com/haiquand/drey/internal/store"
 	"github.com/haiquand/drey/internal/store/storetest"
@@ -1163,17 +1164,11 @@ func TestReqAutoApplyCannotBypassStoredAutoApplyFalse(t *testing.T) {
 
 func TestSOPSEncryptedFieldsNeverLeakIntoPlanOrLastPlanJSON(t *testing.T) {
 	env := newSyncEnv(t)
-	script := filepath.Join(t.TempDir(), "fake-sops.sh")
-	if err := os.WriteFile(script, []byte("#!/bin/sh\ncat \"$DREY_FAKE_SOPS_OUTPUT\"\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	plaintextPath := filepath.Join(t.TempDir(), "plain.yaml")
-	t.Setenv("DREY_FAKE_SOPS_OUTPUT", plaintextPath)
-	encryptedSOPS := "sops:\n  version: 3.8.1\n  age:\n    - recipient: age1test\n"
+	kp := sopstest.GenerateKeyPair(t)
 
 	repoLocation := filepath.Join(t.TempDir(), "restic-repo")
 	sourcePath := filepath.Join(t.TempDir(), "photos")
-	writePlain := func(suffix string) {
+	encryptBundle := func(suffix string) string {
 		t.Helper()
 		body := fmt.Sprintf(`version: 1
 repositories:
@@ -1220,16 +1215,13 @@ jobs:
 			quoteYAML("sops-hook-secret-"+suffix),
 			quoteYAML("sops-step-secret-"+suffix),
 		)
-		if err := os.WriteFile(plaintextPath, []byte(body), 0o640); err != nil {
-			t.Fatal(err)
-		}
+		return string(sopstest.EncryptYAML(t, []byte(body), kp.Recipient))
 	}
 
-	writePlain("one")
-	sha1 := env.gitRepo.commit(t, map[string]string{"secret-bundle.yaml": encryptedSOPS})
+	sha1 := env.gitRepo.commit(t, map[string]string{"secret-bundle.yaml": encryptBundle("one")})
 	cfg := env.createSync("prod", nil)
-	t.Setenv("SOPS_AGE_KEY", "AGE-SECRET-KEY-1-FAKE-SOPS-TEST")
-	engine := env.newEngine(WithSopsOptions(sops.Options{SopsBinary: script}))
+	t.Setenv("SOPS_AGE_KEY", kp.PrivateKey)
+	engine := env.newEngine(WithSopsOptions(sops.Options{}))
 
 	checkNoLeak := func(plan *SyncPlan, secrets []string) {
 		t.Helper()
@@ -1281,8 +1273,7 @@ jobs:
 		t.Fatalf("Apply(SOPS create) error = %v", err)
 	}
 
-	writePlain("two")
-	sha2 := env.gitRepo.commit(t, map[string]string{"secret-bundle.yaml": encryptedSOPS + "# revision two\n"})
+	sha2 := env.gitRepo.commit(t, map[string]string{"secret-bundle.yaml": encryptBundle("two")})
 	plan2, err := engine.Plan(env.ctx, cfg.ID)
 	if err != nil {
 		t.Fatalf("Plan(SOPS update) error = %v", err)
@@ -1396,12 +1387,7 @@ hooks:
 
 func TestSOPSParseErrorSanitizesEchoedSecretAndPreservesSentinel(t *testing.T) {
 	env := newSyncEnv(t)
-	script := filepath.Join(t.TempDir(), "fake-sops.sh")
-	if err := os.WriteFile(script, []byte("#!/bin/sh\ncat \"$DREY_FAKE_SOPS_OUTPUT\"\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	plaintextPath := filepath.Join(t.TempDir(), "plain.yaml")
-	t.Setenv("DREY_FAKE_SOPS_OUTPUT", plaintextPath)
+	kp := sopstest.GenerateKeyPair(t)
 	const secret = "sops-echoed-timezone-secret"
 	malformed := fmt.Sprintf(`version: 1
 jobs:
@@ -1413,15 +1399,13 @@ jobs:
       - id: approve
         uses: approval
 `, quoteYAML(secret))
-	if err := os.WriteFile(plaintextPath, []byte(malformed), 0o640); err != nil {
-		t.Fatal(err)
-	}
+	encrypted := sopstest.EncryptYAML(t, []byte(malformed), kp.Recipient)
 	env.gitRepo.commit(t, map[string]string{
-		"secret-bundle.yaml": "sops:\n  version: 3.8.1\n  age:\n    - recipient: age1test\n",
+		"secret-bundle.yaml": string(encrypted),
 	})
 	cfg := env.createSync("prod", nil)
-	t.Setenv("SOPS_AGE_KEY", "AGE-SECRET-KEY-1-FAKE-SOPS-TEST")
-	engine := env.newEngine(WithSopsOptions(sops.Options{SopsBinary: script}))
+	t.Setenv("SOPS_AGE_KEY", kp.PrivateKey)
+	engine := env.newEngine(WithSopsOptions(sops.Options{}))
 
 	_, err := engine.Plan(env.ctx, cfg.ID)
 	if err == nil {
@@ -1458,12 +1442,7 @@ jobs:
 
 func TestSOPSParseErrorScrubsOverlappingSecretsLongestFirst(t *testing.T) {
 	env := newSyncEnv(t)
-	script := filepath.Join(t.TempDir(), "fake-sops.sh")
-	if err := os.WriteFile(script, []byte("#!/bin/sh\ncat \"$DREY_FAKE_SOPS_OUTPUT\"\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	plaintextPath := filepath.Join(t.TempDir(), "plain.yaml")
-	t.Setenv("DREY_FAKE_SOPS_OUTPUT", plaintextPath)
+	kp := sopstest.GenerateKeyPair(t)
 	const (
 		shortSecret  = "hunter2"
 		longSecret   = "hunter2-and-more-secret"
@@ -1484,15 +1463,13 @@ backups:
       cron: "0 2 * * *"
       timezone: %s
 `, quoteYAML(shortSecret), quoteYAML(longSecret))
-	if err := os.WriteFile(plaintextPath, []byte(malformed), 0o640); err != nil {
-		t.Fatal(err)
-	}
+	encrypted := sopstest.EncryptYAML(t, []byte(malformed), kp.Recipient)
 	env.gitRepo.commit(t, map[string]string{
-		"secret-bundle.yaml": "sops:\n  version: 3.8.1\n  age:\n    - recipient: age1test\n",
+		"secret-bundle.yaml": string(encrypted),
 	})
 	cfg := env.createSync("prod", nil)
-	t.Setenv("SOPS_AGE_KEY", "AGE-SECRET-KEY-1-FAKE-SOPS-TEST")
-	engine := env.newEngine(WithSopsOptions(sops.Options{SopsBinary: script}))
+	t.Setenv("SOPS_AGE_KEY", kp.PrivateKey)
+	engine := env.newEngine(WithSopsOptions(sops.Options{}))
 
 	assertScrubbed := func(label, text string) {
 		t.Helper()
@@ -1550,12 +1527,10 @@ func TestSOPSParseErrorSanitizesNonStringSecretScalarAndPreservesSentinel(t *tes
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			env := newSyncEnv(t)
-			script := filepath.Join(t.TempDir(), "fake-sops.sh")
-			if err := os.WriteFile(script, []byte("#!/bin/sh\ncat \"$DREY_FAKE_SOPS_OUTPUT\"\n"), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			plaintextPath := filepath.Join(t.TempDir(), "plain.yaml")
-			t.Setenv("DREY_FAKE_SOPS_OUTPUT", plaintextPath)
+			kp := sopstest.GenerateKeyPair(t)
+			// Mark malformed non-string scalars with unencrypted metadata so the
+			// in-process SOPS file itself carries the exact YAML tag while still
+			// being parsed as a SOPS file.
 			malformed := fmt.Sprintf(`version: 1
 jobs:
   - name: broken
@@ -1568,16 +1543,23 @@ jobs:
         with:
           backup_name: photos-daily
           token: %s
-`, tc.yamlValue)
-			if err := os.WriteFile(plaintextPath, []byte(malformed), 0o640); err != nil {
-				t.Fatal(err)
-			}
+sops:
+  age:
+    - recipient: %s
+      enc: |
+        -----BEGIN AGE ENCRYPTED FILE-----
+        invalid-placeholder
+        -----END AGE ENCRYPTED FILE-----
+  lastmodified: "2026-01-01T00:00:00Z"
+  mac: ENC[AES256_GCM,data:AA==,iv:AA==,tag:AAAAAAAAAAAAAAAAAAAAAA==,type:str]
+  version: 3.13.3
+`, tc.yamlValue, kp.Recipient)
 			env.gitRepo.commit(t, map[string]string{
-				"secret-bundle.yaml": "sops:\n  version: 3.8.1\n  age:\n    - recipient: age1test\n",
+				"secret-bundle.yaml": malformed,
 			})
 			cfg := env.createSync("prod", nil)
-			t.Setenv("SOPS_AGE_KEY", "AGE-SECRET-KEY-1-FAKE-SOPS-TEST")
-			engine := env.newEngine(WithSopsOptions(sops.Options{SopsBinary: script}))
+			t.Setenv("SOPS_AGE_KEY", kp.PrivateKey)
+			engine := env.newEngine(WithSopsOptions(sops.Options{}))
 
 			_, err := engine.Plan(env.ctx, cfg.ID)
 			if err == nil {
@@ -1617,12 +1599,7 @@ jobs:
 
 func TestSOPSCommonValuesDoNotOverRedactNonSOPSFieldsOrReasons(t *testing.T) {
 	env := newSyncEnv(t)
-	script := filepath.Join(t.TempDir(), "fake-sops.sh")
-	if err := os.WriteFile(script, []byte("#!/bin/sh\ncat \"$DREY_FAKE_SOPS_OUTPUT\"\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	plaintextPath := filepath.Join(t.TempDir(), "plain.yaml")
-	t.Setenv("DREY_FAKE_SOPS_OUTPUT", plaintextPath)
+	kp := sopstest.GenerateKeyPair(t)
 	repoLocation := filepath.Join(t.TempDir(), "sops-repo")
 	sourcePath := filepath.Join(t.TempDir(), "plain-photos")
 	const sopsPassword = "sops-password-secret"
@@ -1633,9 +1610,7 @@ repositories:
     location: %s
     password: %s
 `, quoteYAML(repoLocation), quoteYAML(sopsPassword))
-	if err := os.WriteFile(plaintextPath, []byte(sopsPlaintext), 0o640); err != nil {
-		t.Fatal(err)
-	}
+	sopsEncrypted := sopstest.EncryptYAML(t, []byte(sopsPlaintext), kp.Recipient)
 	nonEmptyDir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(nonEmptyDir, "keep.txt"), []byte("x"), 0o640); err != nil {
 		t.Fatal(err)
@@ -1657,13 +1632,13 @@ backups:
     tags: [production-tag-long]
 `, quoteYAML(nonEmptyDir), quoteYAML(sourcePath))
 	env.gitRepo.commit(t, map[string]string{
-		"10-sops.yaml":  "sops:\n  version: 3.8.1\n  age:\n    - recipient: age1test\n",
+		"10-sops.yaml":  string(sopsEncrypted),
 		"20-plain.yaml": plainBundle,
 	})
 	cfg := env.createSync("prod", nil)
-	t.Setenv("SOPS_AGE_KEY", "AGE-SECRET-KEY-1-FAKE-SOPS-TEST")
+	t.Setenv("SOPS_AGE_KEY", kp.PrivateKey)
 	engine := env.newEngine(
-		WithSopsOptions(sops.Options{SopsBinary: script}),
+		WithSopsOptions(sops.Options{}),
 		WithAllowInitNonEmptyDir(true),
 	)
 	plan, err := engine.Plan(env.ctx, cfg.ID)
@@ -1785,13 +1760,7 @@ func TestRepositoryDeleteCallbackCarriesRepositoryID(t *testing.T) {
 
 func TestSOPSNonSecretDiffFieldsStayReadable(t *testing.T) {
 	env := newSyncEnv(t)
-	script := filepath.Join(t.TempDir(), "fake-sops.sh")
-	if err := os.WriteFile(script, []byte("#!/bin/sh\ncat \"$DREY_FAKE_SOPS_OUTPUT\"\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	plaintextPath := filepath.Join(t.TempDir(), "plain.yaml")
-	t.Setenv("DREY_FAKE_SOPS_OUTPUT", plaintextPath)
-	encryptedSOPS := "sops:\n  version: 3.8.1\n  age:\n    - recipient: age1test\n"
+	kp := sopstest.GenerateKeyPair(t)
 	repoLocation := filepath.Join(t.TempDir(), "restic-repo")
 	sourcePath := filepath.Join(t.TempDir(), "photos")
 	hookURL := "https://hooks.example.com/readable"
@@ -1818,22 +1787,15 @@ hooks:
         X-Api-Key: %s
       body_template: %s
       secret: %s
-  - name: readable-hook
-    http:
-      url: https://hooks.example.com/second
 `,
 		quoteYAML(repoLocation), quoteYAML("readable-password-secret"),
 		quoteYAML(sourcePath), quoteYAML(hookURL), quoteYAML("readable-header-secret"),
 		quoteYAML(`{"token":"readable-body-secret"}`), quoteYAML("readable-hook-secret"))
-	// Remove duplicate hook name; second source line was only to keep fmt simple.
-	body = strings.Replace(body, "  - name: readable-hook\n    http:\n      url: https://hooks.example.com/second\n", "", 1)
-	if err := os.WriteFile(plaintextPath, []byte(body), 0o640); err != nil {
-		t.Fatal(err)
-	}
-	env.gitRepo.commit(t, map[string]string{"secret-bundle.yaml": encryptedSOPS})
+	encrypted := sopstest.EncryptYAML(t, []byte(body), kp.Recipient)
+	env.gitRepo.commit(t, map[string]string{"secret-bundle.yaml": string(encrypted)})
 	cfg := env.createSync("sops-readable", nil)
-	t.Setenv("SOPS_AGE_KEY", "AGE-SECRET-KEY-1-FAKE-SOPS-TEST")
-	engine := env.newEngine(WithSopsOptions(sops.Options{SopsBinary: script}))
+	t.Setenv("SOPS_AGE_KEY", kp.PrivateKey)
+	engine := env.newEngine(WithSopsOptions(sops.Options{}))
 	plan, err := engine.Plan(env.ctx, cfg.ID)
 	if err != nil {
 		t.Fatalf("Plan() error = %v", err)
@@ -1992,13 +1954,7 @@ func TestGitProviderSecretWorksWhenBoundToSync(t *testing.T) {
 
 func TestSOPSInlineJobHookLiteralSecretIsRejectedAndNeverPersisted(t *testing.T) {
 	env := newSyncEnv(t)
-	script := filepath.Join(t.TempDir(), "fake-sops.sh")
-	if err := os.WriteFile(script, []byte("#!/bin/sh\ncat \"$DREY_FAKE_SOPS_OUTPUT\"\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	plaintextPath := filepath.Join(t.TempDir(), "plain.yaml")
-	t.Setenv("DREY_FAKE_SOPS_OUTPUT", plaintextPath)
-	encryptedSOPS := "sops:\n  version: 3.8.1\n  age:\n    - recipient: age1test\n"
+	kp := sopstest.GenerateKeyPair(t)
 	const literalSecret = "sops-inline-literal-secret-value"
 	plaintext := fmt.Sprintf(`version: 1
 jobs:
@@ -2016,13 +1972,11 @@ jobs:
         with:
           timeout: 1m
 `, quoteYAML(literalSecret))
-	if err := os.WriteFile(plaintextPath, []byte(plaintext), 0o640); err != nil {
-		t.Fatal(err)
-	}
-	env.gitRepo.commit(t, map[string]string{"secret-bundle.yaml": encryptedSOPS})
+	encrypted := sopstest.EncryptYAML(t, []byte(plaintext), kp.Recipient)
+	env.gitRepo.commit(t, map[string]string{"secret-bundle.yaml": string(encrypted)})
 	cfg := env.createSync("sops-inline", nil)
-	t.Setenv("SOPS_AGE_KEY", "AGE-SECRET-KEY-1-FAKE-SOPS-TEST")
-	engine := env.newEngine(WithSopsOptions(sops.Options{SopsBinary: script}))
+	t.Setenv("SOPS_AGE_KEY", kp.PrivateKey)
+	engine := env.newEngine(WithSopsOptions(sops.Options{}))
 	_, err := engine.Plan(env.ctx, cfg.ID)
 	if err == nil {
 		t.Fatal("Plan() accepted SOPS-decrypted literal inline hook secret")

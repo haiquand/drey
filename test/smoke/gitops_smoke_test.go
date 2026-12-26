@@ -273,32 +273,27 @@ func (r *gitopsSmokeGitRepo) commit(files map[string]string, remove ...string) s
 	return r.run(r.work, "rev-parse", "HEAD")
 }
 
-type gitopsSmokeSopsTools struct {
-	available  bool
-	sopsBin    string
-	privateKey string
-	publicKey  string
+type gitopsSmokeSopsFixtures struct {
+	privateKey  string
+	credentials []byte
+	hooksV1     []byte
+	hooksV2     []byte
 }
 
-func findGitopsSmokeSopsTools(t *testing.T) gitopsSmokeSopsTools {
+func loadGitopsSmokeSopsFixtures(t *testing.T) gitopsSmokeSopsFixtures {
 	t.Helper()
-	sopsBin, sopsErr := exec.LookPath("sops")
-	_, ageErr := exec.LookPath("age")
-	ageKeygen, keygenErr := exec.LookPath("age-keygen")
-	if sopsErr != nil || ageErr != nil || keygenErr != nil {
-		return gitopsSmokeSopsTools{}
+	readFile := func(name string) []byte {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join("testdata", name))
+		if err != nil {
+			t.Fatalf("read testdata/%s: %v", name, err)
+		}
+		if len(data) == 0 {
+			t.Fatalf("testdata/%s is empty", name)
+		}
+		return data
 	}
-	keyFile := filepath.Join(t.TempDir(), "age-key.txt")
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, ageKeygen, "-o", keyFile)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("age-keygen failed: %v\n%s", err, out)
-	}
-	rawKey, err := os.ReadFile(keyFile)
-	if err != nil {
-		t.Fatalf("read age key: %v", err)
-	}
+	rawKey := readFile("age-key.txt")
 	privateKey := ""
 	for _, line := range strings.Split(string(rawKey), "\n") {
 		trimmed := strings.TrimSpace(line)
@@ -308,49 +303,14 @@ func findGitopsSmokeSopsTools(t *testing.T) gitopsSmokeSopsTools {
 		}
 	}
 	if privateKey == "" {
-		t.Fatal("age-keygen output did not contain a private key")
+		t.Fatal("testdata/age-key.txt did not contain a private key")
 	}
-	pubOut, err := exec.CommandContext(ctx, ageKeygen, "-y", keyFile).Output()
-	if err != nil {
-		t.Fatalf("age-keygen -y failed: %v", err)
+	return gitopsSmokeSopsFixtures{
+		privateKey:  privateKey,
+		credentials: readFile("credentials.sops.yaml"),
+		hooksV1:     readFile("hooks-v1.sops.yaml"),
+		hooksV2:     readFile("hooks-v2.sops.yaml"),
 	}
-	publicKey := strings.TrimSpace(string(pubOut))
-	if publicKey == "" {
-		t.Fatal("age-keygen -y returned an empty public key")
-	}
-	return gitopsSmokeSopsTools{
-		available:  true,
-		sopsBin:    sopsBin,
-		privateKey: privateKey,
-		publicKey:  publicKey,
-	}
-}
-
-func (s gitopsSmokeSopsTools) encryptYAML(t *testing.T, plaintext string) []byte {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, s.sopsBin,
-		"--encrypt",
-		"--age", s.publicKey,
-		"--input-type", "yaml",
-		"--output-type", "yaml",
-		"/dev/stdin",
-	)
-	cmd.Stdin = strings.NewReader(plaintext)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("sops encrypt failed: %v", err)
-	}
-	if stdout.Len() == 0 {
-		t.Fatal("sops encrypt returned empty output")
-	}
-	if strings.Contains(stdout.String(), plaintext) {
-		t.Fatal("sops encrypt output still contained the plaintext document")
-	}
-	return stdout.Bytes()
 }
 
 func gitopsSmokeRequireStatus(t *testing.T, res *httpResult, want int) {
@@ -483,11 +443,7 @@ func TestDreyGitOpsSyncSmokeWithLocalGitSOPSAndWebhook(t *testing.T) {
 		t.Fatalf("write source payload: %v", err)
 	}
 
-	tools := findGitopsSmokeSopsTools(t)
-	usedRealSOPS := tools.available
-	if !usedRealSOPS {
-		t.Log("sops/age tools not available; using plaintext SOPS fallback fields")
-	}
+	sopsFixtures := loadGitopsSmokeSopsFixtures(t)
 
 	baseBundle := func(sourcePath string, withSOPS bool) string {
 		password := fmt.Sprintf("%q", gitopsSmokeRepoPassword)
@@ -544,20 +500,15 @@ hooks:
       secret: %q
 `, gitopsSmokeHookName, gitopsSmokeHookName, gitopsSmokeHookSecret)
 
-	initialFiles := map[string]string{}
-	if usedRealSOPS {
-		initialFiles["secrets/credentials.sops.yaml"] = string(tools.encryptYAML(t, fmt.Sprintf("repository:\n  password: %q\n", gitopsSmokeRepoPassword)))
-		initialFiles["bundle/hooks.sops.yaml"] = string(tools.encryptYAML(t, hookPlain))
-	} else {
-		initialFiles["bundle/hooks.yaml"] = hookPlain
+	initialFiles := map[string]string{
+		"secrets/credentials.sops.yaml": string(sopsFixtures.credentials),
+		"bundle/hooks.sops.yaml":        string(sopsFixtures.hooksV1),
+		"bundle/base.yaml":              baseBundle(sourceDir, true),
 	}
-	initialFiles["bundle/base.yaml"] = baseBundle(sourceDir, usedRealSOPS)
+	_ = hookPlain
 	commit1 := repo.commit(initialFiles)
 
-	extraEnv := []string{}
-	if usedRealSOPS {
-		extraEnv = append(extraEnv, "SOPS_AGE_KEY="+tools.privateKey)
-	}
+	extraEnv := []string{"SOPS_AGE_KEY=" + sopsFixtures.privateKey}
 	server := startDreyServerWithEnv(t, resticBin, extraEnv...)
 
 	secrets := []string{gitopsSmokeRepoPassword, gitopsSmokeHookSecret}
@@ -806,12 +757,11 @@ hooks:
       method: POST
       secret: %q
 `, gitopsSmokeHookName, gitopsSmokeHookName, gitopsSmokeHookSecretV2)
-		commit2Files := map[string]string{"bundle/base.yaml": baseV2}
-		if usedRealSOPS {
-			commit2Files["bundle/hooks.sops.yaml"] = string(tools.encryptYAML(t, hookPlainV2))
-		} else {
-			commit2Files["bundle/hooks.yaml"] = hookPlainV2
+		commit2Files := map[string]string{
+			"bundle/base.yaml":       baseV2,
+			"bundle/hooks.sops.yaml": string(sopsFixtures.hooksV2),
 		}
+		_ = hookPlainV2
 		commit2 := repo.commit(commit2Files, "bundle/conflict.yaml")
 		secrets = append(secrets, gitopsSmokeHookSecretV2)
 
@@ -1081,8 +1031,6 @@ hooks:
 			t.Fatal("sync delete cascade removed or changed restic data on disk")
 		}
 
-		if usedRealSOPS {
-			t.Log("real sops + age decryption exercised inside drey-server")
-		}
+		t.Log("in-process pure-Go sops + age decryption exercised inside drey-server")
 	})
 }

@@ -75,7 +75,7 @@ func TestEngineSopsOptionsInheritLogger(t *testing.T) {
 	logger := slog.New(slog.NewJSONHandler(&bytes.Buffer{}, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	engine := &Engine{
 		logger:      logger,
-		sopsOptions: sops.Options{SopsBinary: "sops"},
+		sopsOptions: sops.Options{},
 	}
 	opts, hasKey, err := engine.sopsOptionsForPlan(t.Context(), nil)
 	if err != nil {

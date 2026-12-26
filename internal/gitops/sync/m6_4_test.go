@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -16,6 +15,7 @@ import (
 	"github.com/haiquand/drey/internal/core/declarative"
 	"github.com/haiquand/drey/internal/gitops/git"
 	"github.com/haiquand/drey/internal/gitops/sops"
+	"github.com/haiquand/drey/internal/gitops/sops/sopstest"
 	"github.com/haiquand/drey/internal/store"
 )
 
@@ -70,15 +70,7 @@ func TestEngineUsesStoredSopsAgeKeyAndSafeMissingKeyError(t *testing.T) {
 	t.Setenv("SOPS_AGE_KEY", "")
 	t.Setenv("SOPS_AGE_KEY_FILE", "")
 	env := newSyncEnv(t)
-	script := filepath.Join(t.TempDir(), "fake-sops.sh")
-	keyOut := filepath.Join(t.TempDir(), "seen-key")
-	plaintextPath := filepath.Join(t.TempDir(), "plain.yaml")
-	if err := os.WriteFile(script, []byte("#!/bin/sh\nprintf '%s' \"$SOPS_AGE_KEY\" > \"$DREY_FAKE_KEY_OUT\"\ncat \"$DREY_FAKE_SOPS_OUTPUT\"\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("DREY_FAKE_KEY_OUT", keyOut)
-	t.Setenv("DREY_FAKE_SOPS_OUTPUT", plaintextPath)
-	const storedKey = "AGE-SECRET-KEY-1-STOREDKEYFORTEST"
+	kp := sopstest.GenerateKeyPair(t)
 	const repoPassword = "sops-repo-password-2026"
 	const hookSecret = "sops-hook-secret-2026"
 	repoLocation := filepath.Join(t.TempDir(), "restic-repo")
@@ -86,25 +78,22 @@ func TestEngineUsesStoredSopsAgeKeyAndSafeMissingKeyError(t *testing.T) {
 	plaintext := "version: 1\nrepositories:\n  - name: main-repo\n    type: local\n    location: " + quoteYAML(repoLocation) +
 		"\n    password: " + quoteYAML(repoPassword) + "\nsources:\n  - name: photos\n    paths:\n      - " + quoteYAML(sourcePath) +
 		"\nhooks:\n  - name: alert\n    http:\n      url: https://hooks.example.com/notify\n      secret: " + quoteYAML(hookSecret) + "\n"
-	if err := os.WriteFile(plaintextPath, []byte(plaintext), 0o640); err != nil {
-		t.Fatal(err)
-	}
-	env.gitRepo.commit(t, map[string]string{"secret-bundle.yaml": "sops:\n  version: 3.8.1\n  age:\n    - recipient: age1test\n"})
+	encrypted := sopstest.EncryptYAML(t, []byte(plaintext), kp.Recipient)
+	env.gitRepo.commit(t, map[string]string{"secret-bundle.yaml": string(encrypted)})
 	cfg := env.createSync("prod", nil)
-	if _, err := env.st.SetSopsAgeKey(env.ctx, []byte(storedKey)); err != nil {
+	if _, err := env.st.SetSopsAgeKey(env.ctx, []byte(kp.PrivateKey)); err != nil {
 		t.Fatal(err)
 	}
-	engine := env.newEngine(WithSopsOptions(sops.Options{SopsBinary: script}))
+	engine := env.newEngine(WithSopsOptions(sops.Options{}))
 	plan, err := engine.Plan(env.ctx, cfg.ID)
 	if err != nil {
 		t.Fatalf("Plan(with stored key) error = %v", err)
 	}
-	seen, err := os.ReadFile(keyOut)
-	if err != nil || string(seen) != storedKey {
-		t.Fatalf("sops child SOPS_AGE_KEY = %q, %v, want stored key", seen, err)
+	if plan.Counts.Create != 3 {
+		t.Fatalf("Plan(with stored key) counts = %+v, want 3 creates", plan.Counts)
 	}
 	rawPlan, _ := json.Marshal(plan)
-	for _, secret := range []string{repoPassword, hookSecret, storedKey} {
+	for _, secret := range []string{repoPassword, hookSecret, kp.PrivateKey} {
 		if strings.Contains(string(rawPlan), secret) {
 			t.Fatalf("plan leaked secret %q", secret)
 		}
