@@ -5,11 +5,17 @@
 // via HTTP BasicAuth), git://, and (when DREY_GITOPS_ALLOW_LOCAL_REPOS=true)
 // local filesystem paths or file:// URLs. SSH transport is not supported.
 //
-// No git CLI subprocess is spawned: a per-sync mutex serialises concurrent
-// pulls of the same sync while different syncs may run in parallel, personal
-// access tokens are never embedded in remote URLs or persisted to .git/config,
-// repository hooks and global/system git configuration are never executed, and
-// symbolic links are rejected fail-closed before and after checkout.
+// HTTPS and git:// use pure-Go in-process go-git transports with no git CLI
+// subprocess. Local filesystem paths and file:// URLs use go-git's file
+// transport, which invokes the host git-upload-pack binary with explicit
+// argument slices (no shell interpolation); local pulls are therefore
+// unavailable inside container images that omit git.
+//
+// A per-sync mutex serialises concurrent pulls of the same sync while different
+// syncs may run in parallel, personal access tokens are never embedded in
+// remote URLs or persisted to .git/config, repository hooks and global/system
+// git configuration are never executed, and symbolic links are rejected
+// fail-closed before and after checkout.
 package git
 
 import (
@@ -204,7 +210,7 @@ func validateRepoURL(raw string) (string, error) {
 				return "", fmt.Errorf("%w: repository url must not embed credentials", ErrUnsafeRepoURL)
 			}
 		case "ssh":
-			return "", fmt.Errorf("%w: ssh transport is not supported; use https with a PAT, git, or a local path when %s=true", ErrUnsafeRepoURL, EnvAllowLocalRepos)
+			return "", fmt.Errorf("%w: ssh transport is not supported; use https with a PAT, or git://; local paths require %s=true", ErrUnsafeRepoURL, EnvAllowLocalRepos)
 		case "file":
 			if parsed.User != nil {
 				return "", fmt.Errorf("%w: repository url must not embed credentials", ErrUnsafeRepoURL)
