@@ -480,6 +480,7 @@ func backupSpecFromStored(ctx context.Context, st *store.Store, backup *store.Ba
 			Name:       backup.Name,
 			RepoName:   repository.Name,
 			SourceName: source.Name,
+			Excludes:   append([]string(nil), backup.Excludes...),
 			AgentName:  boundAgentName,
 			Tags:       append([]string(nil), backup.Tags...),
 			Retention:  retentionSpecFromMap(backup.Retention),
@@ -661,9 +662,6 @@ func (s *Server) backupParamsFromSpec(ctx context.Context, spec declarative.Back
 	}
 	excludes, err := validateBackupExcludes(rawExcludes)
 	if err != nil {
-		if sourceBound {
-			return resolvedBackupParams{}, huma.Error400BadRequest("stored source has invalid excludes: " + err.Error())
-		}
 		return resolvedBackupParams{}, huma.Error400BadRequest("backup has invalid excludes: " + err.Error())
 	}
 	return resolvedBackupParams{

@@ -412,9 +412,9 @@ func appendBackupFields(node *yaml.Node, spec BackupSpec) {
 		addMapKey(node, "source_name", stringNode(spec.SourceName))
 	} else if len(spec.Paths) > 0 {
 		addMapKey(node, "paths", blockStringListNode(spec.Paths))
-		if len(spec.Excludes) > 0 {
-			addMapKey(node, "excludes", blockStringListNode(spec.Excludes))
-		}
+	}
+	if len(spec.Excludes) > 0 {
+		addMapKey(node, "excludes", blockStringListNode(spec.Excludes))
 	}
 	if spec.AgentName != "" {
 		addMapKey(node, "agent_name", stringNode(spec.AgentName))

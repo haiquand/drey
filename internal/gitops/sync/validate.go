@@ -542,9 +542,11 @@ func (e *Engine) validateBundle(ctx context.Context, cfg *store.GitSync, bundle 
 			if err := e.validateBackupContainment(ctx, bundle, *spec, paths, remote); err != nil {
 				return fmt.Errorf("backup %q source %q: %w", spec.Name, spec.SourceName, err)
 			}
-			if _, err := validateExcludes(source.Excludes); err != nil {
-				return fmt.Errorf("backup %q source %q: %w", spec.Name, spec.SourceName, err)
+			excludes, err := validateExcludes(spec.Excludes)
+			if err != nil {
+				return fmt.Errorf("backup %q: %w", spec.Name, err)
 			}
+			spec.Excludes = excludes
 		} else {
 			remote := explicitAgentID != ""
 			paths, err := validateBackupPaths(spec.Paths, remote)
