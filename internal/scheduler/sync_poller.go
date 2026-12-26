@@ -339,7 +339,7 @@ func (p *SyncPoller) pollOnce(loopCtx context.Context, syncID string) {
 		if ctx.Err() != nil {
 			return
 		}
-		p.logger.Error("sync poller: plan failed",
+		p.logger.Debug("sync poller: plan failed",
 			"sync_id", cfg.ID, "sync_name", cfg.Name, "error", err)
 		return
 	}
@@ -355,7 +355,7 @@ func (p *SyncPoller) pollOnce(loopCtx context.Context, syncID string) {
 		if ctx.Err() != nil {
 			return
 		}
-		p.logger.Error("sync poller: apply failed",
+		p.logger.Debug("sync poller: apply failed",
 			"sync_id", cfg.ID, "sync_name", cfg.Name, "error", err)
 	}
 }

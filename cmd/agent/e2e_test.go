@@ -903,7 +903,7 @@ func TestAgentRapidPostHandshakeDropsStillBackOff(t *testing.T) {
 	opts.RandFloat64 = func() float64 { return 0 }
 
 	logBuf := &lockedBuffer{}
-	logger := slog.New(slog.NewTextHandler(logBuf, nil))
+	logger := slog.New(slog.NewTextHandler(logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	client := newAgentClient(config{
 		ServerURL:  serverURL,
 		Token:      token,
@@ -937,7 +937,7 @@ func TestAgentRapidPostHandshakeDropsStillBackOff(t *testing.T) {
 		t.Fatalf("rapid post-handshake drops did not increase backoff:\n%s", logs)
 	}
 	if !strings.Contains(logs, `msg="agent reconnect backoff"`) || !strings.Contains(logs, `msg="agent disconnected"`) {
-		t.Fatalf("reconnect lifecycle INFO logs missing:\n%s", logs)
+		t.Fatalf("reconnect lifecycle logs missing:\n%s", logs)
 	}
 	for _, needle := range []string{token, "drey_ag_"} {
 		if strings.Contains(logs, needle) {

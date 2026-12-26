@@ -50,57 +50,79 @@ func TestAgentJSONLifecycleLogsRedacted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var logs lockedBuffer
-	logger := slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
-	opts := defaultAgentOptions()
-	opts.DialTimeout = 500 * time.Millisecond
-	opts.HelloTimeout = 500 * time.Millisecond
-	opts.WriteTimeout = 500 * time.Millisecond
-	opts.GracefulTimeout = 500 * time.Millisecond
-	opts.CloseTimeout = 500 * time.Millisecond
-	opts.AuthBackoffBase = time.Hour
-	opts.AuthBackoffCap = time.Hour
-	client := newAgentClient(config{
-		ServerURL:  serverURL,
-		Token:      token,
-		ResticPath: "restic",
-	}, logger, opts)
-	defer client.Close()
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() { done <- client.run(ctx) }()
-	deadline := time.Now().Add(3 * time.Second)
-	for !strings.Contains(logs.String(), `"msg":"agent reconnect backoff"`) && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
-	cancel()
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("client.run() error = %v", err)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("client.run() did not stop after cancel")
-	}
-	lines := strings.Split(strings.TrimSpace(logs.String()), "\n")
-	foundBackoff := false
-	for _, line := range lines {
-		if strings.TrimSpace(line) == "" {
-			continue
-		}
-		var entry map[string]any
-		if err := json.Unmarshal([]byte(line), &entry); err != nil {
-			t.Fatalf("log line is not valid JSON: %q: %v", line, err)
-		}
-		if entry["msg"] == "agent reconnect backoff" {
-			foundBackoff = true
-		}
-	}
-	if !foundBackoff {
-		t.Fatalf("JSON logs missing reconnect backoff lifecycle line:\n%s", logs.String())
-	}
-	all := logs.String()
-	if strings.Contains(all, token) || strings.Contains(all, "drey_ag_") {
-		t.Fatalf("JSON logs leaked token:\n%s", all)
+	for _, tc := range []struct {
+		name        string
+		level       slog.Level
+		wantBackoff bool
+	}{
+		{name: "info omits reconnect backoff", level: slog.LevelInfo, wantBackoff: false},
+		{name: "debug includes reconnect backoff", level: slog.LevelDebug, wantBackoff: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var logs lockedBuffer
+			logger := slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: tc.level}))
+			opts := defaultAgentOptions()
+			opts.DialTimeout = 500 * time.Millisecond
+			opts.HelloTimeout = 500 * time.Millisecond
+			opts.WriteTimeout = 500 * time.Millisecond
+			opts.GracefulTimeout = 500 * time.Millisecond
+			opts.CloseTimeout = 500 * time.Millisecond
+			opts.AuthBackoffBase = time.Hour
+			opts.AuthBackoffCap = time.Hour
+			client := newAgentClient(config{
+				ServerURL:  serverURL,
+				Token:      token,
+				ResticPath: "restic",
+			}, logger, opts)
+			defer client.Close()
+			ctx, cancel := context.WithCancel(context.Background())
+			done := make(chan error, 1)
+			go func() { done <- client.run(ctx) }()
+			waitFor := `"msg":"agent authentication failed"`
+			if tc.wantBackoff {
+				waitFor = `"msg":"agent reconnect backoff"`
+			}
+			deadline := time.Now().Add(3 * time.Second)
+			for !strings.Contains(logs.String(), waitFor) && time.Now().Before(deadline) {
+				time.Sleep(10 * time.Millisecond)
+			}
+			cancel()
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatalf("client.run() error = %v", err)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("client.run() did not stop after cancel")
+			}
+			lines := strings.Split(strings.TrimSpace(logs.String()), "\n")
+			foundAuthFailed := false
+			foundBackoff := false
+			for _, line := range lines {
+				if strings.TrimSpace(line) == "" {
+					continue
+				}
+				var entry map[string]any
+				if err := json.Unmarshal([]byte(line), &entry); err != nil {
+					t.Fatalf("log line is not valid JSON: %q: %v", line, err)
+				}
+				if entry["msg"] == "agent authentication failed" {
+					foundAuthFailed = true
+				}
+				if entry["msg"] == "agent reconnect backoff" {
+					foundBackoff = true
+				}
+			}
+			if !foundAuthFailed {
+				t.Fatalf("JSON logs missing auth failure lifecycle line:\n%s", logs.String())
+			}
+			if foundBackoff != tc.wantBackoff {
+				t.Fatalf("foundBackoff = %v, want %v:\n%s", foundBackoff, tc.wantBackoff, logs.String())
+			}
+			all := logs.String()
+			if strings.Contains(all, token) || strings.Contains(all, "drey_ag_") {
+				t.Fatalf("JSON logs leaked token:\n%s", all)
+			}
+		})
 	}
 }
