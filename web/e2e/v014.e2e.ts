@@ -102,7 +102,9 @@ test.describe('v0.1.4: advanced backup options, skip_if_unchanged, repo chunker/
 		await page.locator('#backup-host').fill('homelab-01');
 		await page.locator('#backup-compression').click();
 		await page.locator('[data-slot="select-item"]').filter({ hasText: 'off' }).click();
+		await page.locator('#backup-skip-if-unchanged').click();
 		await page.locator('#backup-limit-upload').fill('1024');
+		await page.locator('#backup-limit-download').fill('2048');
 		await page.locator('#backup-read-concurrency').fill('4');
 
 		await page.getByRole('button', { name: /create backup|创建备份/i }).click();
@@ -124,7 +126,9 @@ test.describe('v0.1.4: advanced backup options, skip_if_unchanged, repo chunker/
 		await page.locator('button[aria-controls="backup-advanced-body"]').click();
 		await expect(page.locator('#backup-host')).toHaveValue('homelab-01');
 		await expect(page.locator('#backup-compression')).toContainText('off');
+		await expect(page.locator('#backup-skip-if-unchanged')).toHaveAttribute('data-state', 'checked');
 		await expect(page.locator('#backup-limit-upload')).toHaveValue('1024');
+		await expect(page.locator('#backup-limit-download')).toHaveValue('2048');
 		await expect(page.locator('#backup-read-concurrency')).toHaveValue('4');
 	});
 
@@ -134,14 +138,13 @@ test.describe('v0.1.4: advanced backup options, skip_if_unchanged, repo chunker/
 	}) => {
 		await login(page, server);
 
-		// Use a source dir outside shared /tmp so restic's parent-dir mtime check is deterministic.
+		// Place the backup source under gitignored bin/ so shared /tmp is not an
+		// ancestor directory whose concurrent mtime updates would trigger dirs_changed: 1.
 		const localBase = await fs.mkdtemp(path.resolve(process.cwd(), '..', 'bin', 'e2e-skip-'));
 		try {
 			const repoDir = path.join(server.tempDir, 'v014-skip-repo');
 			const srcDir = path.join(localBase, 'data');
-			const tmpDir = path.join(localBase, 'tmp');
 			await fs.mkdir(srcDir, { recursive: true });
-			await fs.mkdir(tmpDir, { recursive: true });
 			await fs.writeFile(path.join(srcDir, 'stable.txt'), 'unchanged\n');
 
 			const { data: repo } = await apiRequest<RepoPayload>(server, 'POST', '/api/v1/repos', {
@@ -152,8 +155,7 @@ test.describe('v0.1.4: advanced backup options, skip_if_unchanged, repo chunker/
 				password: 'e2e-v014-skip-pw'
 			});
 
-			// Note: server default browse roots may not include localBase, so create backup directly
-			// if allowed; fall back cleanly to API create using srcDir.
+			// Create the backup via API pointing directly at srcDir under localBase.
 			const { status: bakStatus, data: bak } = await apiRequest<BackupPayload>(
 				server,
 				'POST',
@@ -193,21 +195,33 @@ test.describe('v0.1.4: advanced backup options, skip_if_unchanged, repo chunker/
 	}) => {
 		await login(page, server);
 
-		const primaryDir = path.join(server.tempDir, 'v014-321-primary');
-		const coldDir = path.join(server.tempDir, 'v014-321-cold');
-		const srcDir = path.join(server.tempDir, 'v014-321-src');
+		const suffix = `${Date.now()}`;
+		const primaryName = `r-primary-${suffix}`;
+		const coldName = `r-cold-${suffix}`;
+		const backupName = `b-primary-${suffix}`;
+		const jobName = `e2e-cold-copy-${suffix}`;
+
+		const primaryDir = path.join(server.tempDir, `v014-321-primary-${suffix}`);
+		const coldDir = path.join(server.tempDir, `v014-321-cold-${suffix}`);
+		const srcDir = path.join(server.tempDir, `v014-321-src-${suffix}`);
 		await fs.mkdir(srcDir, { recursive: true });
 		await fs.writeFile(path.join(srcDir, 'doc.txt'), '321 copy test\n');
 
-		const { data: primary } = await apiRequest<RepoPayload>(server, 'POST', '/api/v1/repos', {
-			name: 'r-primary',
-			type: 'local',
-			origin: 'init',
-			location: primaryDir,
-			password: 'e2e-321-primary-pw'
-		});
+		const { status: primaryStatus, data: primary } = await apiRequest<RepoPayload>(
+			server,
+			'POST',
+			'/api/v1/repos',
+			{
+				name: primaryName,
+				type: 'local',
+				origin: 'init',
+				location: primaryDir,
+				password: 'e2e-321-primary-pw'
+			}
+		);
+		expect(primaryStatus).toBe(201);
 		const { data: backup } = await apiRequest<BackupPayload>(server, 'POST', '/api/v1/backups', {
-			name: 'b-primary',
+			name: backupName,
 			repo_id: primary.id,
 			sources: [srcDir]
 		});
@@ -215,31 +229,46 @@ test.describe('v0.1.4: advanced backup options, skip_if_unchanged, repo chunker/
 		expect(run.status).toBe(202);
 		expect((await waitForBackupRun(server, run.data.id)).status).toBe('completed');
 
-		// Create cold repo via UI reusing r-primary's chunker params.
+		// Create cold repo via UI reusing primaryName's chunker params and assert the request payload.
 		await page.goto(`${server.baseURL}/repositories/new`);
-		await page.locator('#repo-name-inp').fill('r-cold');
+		await page.locator('#repo-name-inp').fill(coldName);
 		await page.locator('#repo-custom-path').click();
 		await page.locator('#repo-location-inp').fill(coldDir);
 		await page.locator('#repo-location-inp').blur();
 		await page.locator('#repo-chunker-from').click();
-		await page.locator('[data-slot="select-item"]').filter({ hasText: 'r-primary' }).click();
+		await page.locator('[data-slot="select-item"]').filter({ hasText: primaryName }).click();
 		await page.locator('#repo-password').fill('e2e-321-cold-pw');
 		await page.locator('#repo-confirm-password').fill('e2e-321-cold-pw');
+		const createRepoReqPromise = page.waitForRequest(
+			(req) => req.method() === 'POST' && new URL(req.url()).pathname === '/api/v1/repos'
+		);
 		await page.getByRole('button', { name: /create repository|创建仓库/i }).click();
-		await page.waitForURL(/\/repositories\/[^/]+$/);
+		const createRepoReq = await createRepoReqPromise;
+		const createRepoBody = JSON.parse(createRepoReq.postData() || '{}') as {
+			copy_chunker_params_from?: string;
+		};
+		expect(createRepoBody.copy_chunker_params_from).toBe(primaryName);
+		await page.waitForURL(
+			(url) => /^\/repositories\/[^/]+$/.test(url.pathname) && url.pathname !== '/repositories/new'
+		);
 
-		// Trigger manual Copy dialog from target repo detail page.
+		// Trigger manual Copy dialog from target repo detail page and explicitly select primaryName
+		// (shared worker server may already contain other repositories listed earlier).
 		await page.getByRole('button', { name: /copy snapshots|复制快照/i }).click();
-		await expect(page.locator('#copy-from-repo')).toContainText('r-primary');
+		await page.locator('#copy-from-repo').click();
+		await page.locator('[data-slot="select-item"]').filter({ hasText: primaryName }).click();
+		await expect(page.locator('#copy-from-repo')).toContainText(primaryName);
 		await page.getByRole('button', { name: /start copy|开始复制/i }).click();
-		await expect(page.getByText(/copied 1 snapshot|已向 r-cold 复制 1 个快照/i)).toBeVisible({
+		await expect(
+			page.getByText(new RegExp(`copied 1 snapshot|已向 ${coldName} 复制 1 个快照`, 'i'))
+		).toBeVisible({
 			timeout: 30_000
 		});
 
 		// Apply a Job YAML containing uses: copy and continue_on: always, then verify DAG rendering.
 		const jobYAML = `version: 1
 jobs:
-  - name: e2e-cold-copy
+  - name: ${jobName}
     steps:
       - id: mount
         http:
@@ -249,8 +278,8 @@ jobs:
         uses: copy
         needs: [mount]
         with:
-          from_repo: r-primary
-          to_repo: r-cold
+          from_repo: ${primaryName}
+          to_repo: ${coldName}
       - id: unmount
         http:
           url: http://127.0.0.1:9/unmount
@@ -261,11 +290,11 @@ jobs:
 		const applyRes = await apiRequest(server, 'POST', '/api/v1/yaml/apply', { yaml: jobYAML });
 		expect(applyRes.status).toBe(200);
 		const jobsRes = await apiRequest<{ jobs: JobPayload[] }>(server, 'GET', '/api/v1/jobs');
-		const job = jobsRes.data.jobs.find((item) => item.name === 'e2e-cold-copy');
+		const job = jobsRes.data.jobs.find((item) => item.name === jobName);
 		expect(job).toBeTruthy();
 
 		await page.goto(`${server.baseURL}/jobs/${job!.id}`);
-		await expect(page.locator('[data-flow-node="copy"]')).toContainText('r-primary → r-cold');
+		await expect(page.locator('[data-flow-node="copy"]')).toContainText(`${primaryName} → ${coldName}`);
 		await expect(page.locator('[data-flow-node="unmount"] [data-continue-on="always"]')).toBeVisible();
 	});
 });
