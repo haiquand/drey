@@ -622,6 +622,7 @@ func (c *agentClient) executeRun(runCtx context.Context, s *session, dispatch ag
 			Paths:    append([]string(nil), dispatch.Sources...),
 			Excludes: append([]string(nil), dispatch.Excludes...),
 			Tags:     append([]string(nil), dispatch.Tags...),
+			Host:     core.ResolveHost("", c.getAgentName()),
 		})
 		resultCh <- backupOutcome{result: result, err: err}
 	}()

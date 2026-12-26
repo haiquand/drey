@@ -12,6 +12,7 @@ import (
 	"os"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -106,11 +107,24 @@ func normalizeAgentOptions(opts agentOptions) agentOptions {
 }
 
 type agentClient struct {
-	cfg    config
-	logger *slog.Logger
-	bus    *core.EventBus
-	runner *core.Runner
-	opts   agentOptions
+	cfg       config
+	logger    *slog.Logger
+	bus       *core.EventBus
+	runner    *core.Runner
+	opts      agentOptions
+	agentName atomic.Pointer[string]
+}
+
+func (c *agentClient) setAgentName(name string) {
+	trimmed := strings.TrimSpace(name)
+	c.agentName.Store(&trimmed)
+}
+
+func (c *agentClient) getAgentName() string {
+	if p := c.agentName.Load(); p != nil {
+		return *p
+	}
+	return ""
 }
 
 func newAgentClient(cfg config, logger *slog.Logger, opts agentOptions) *agentClient {
@@ -253,6 +267,7 @@ func (c *agentClient) connectAndServe(ctx context.Context) (connected bool, heal
 	if heartbeat <= 0 {
 		heartbeat = defaultHeartbeat
 	}
+	c.setAgentName(ack.AgentName)
 	c.logger.Info("agent connected",
 		"agent_id", ack.AgentID,
 		"agent_name", ack.AgentName,

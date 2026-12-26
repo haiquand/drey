@@ -1112,6 +1112,18 @@ func (r *jobStepRunner) RunStep(ctx context.Context, invocation job.StepInvocati
 			opts.Paths = backup.Sources
 			opts.Tags = backup.Tags
 			opts.Excludes = backup.Excludes
+			opts.IExcludes = backup.IExcludes
+			opts.ExcludeFiles = backup.ExcludeFiles
+			opts.ExcludeCaches = backup.ExcludeCaches
+			opts.ExcludeIfPresent = backup.ExcludeIfPresent
+			opts.ExcludeLargerThan = backup.ExcludeLargerThan
+			opts.OneFileSystem = backup.OneFileSystem
+			opts.Host = core.ResolveHost(backup.Host, "")
+			opts.Compression = backup.Compression
+			opts.SkipIfUnchanged = backup.SkipIfUnchanged
+			opts.LimitUpload = backup.LimitUpload
+			opts.LimitDownload = backup.LimitDownload
+			opts.ReadConcurrency = backup.ReadConcurrency
 			if backup.SourceID != "" {
 				source, err := r.st.GetSource(ctx, backup.SourceID)
 				if err != nil {
@@ -1123,6 +1135,7 @@ func (r *jobStepRunner) RunStep(ctx context.Context, invocation job.StepInvocati
 			}
 		} else {
 			opts.Paths = paramStrings(params, "paths")
+			opts.Host = core.ResolveHost("", "")
 		}
 		if err := r.validateBackupSourcesNotSelf(repo, opts.Paths); err != nil {
 			return job.StepResult{Status: job.StepFailed, Error: err.Error(), Err: err}, err

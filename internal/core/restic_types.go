@@ -17,6 +17,7 @@ const (
 	OperationCheck          Operation = "check"
 	OperationForget         Operation = "forget"
 	OperationUnlock         Operation = "unlock"
+	OperationCopy           Operation = "copy"
 	OperationLs             Operation = "ls"
 	OperationDump           Operation = "dump"
 	OperationKeyPasswd      Operation = "key_passwd"
@@ -139,8 +140,24 @@ type SnapshotsResult struct {
 type BackupResult struct {
 	CommandResult
 	SnapshotID string         `json:"snapshot_id,omitempty"`
-	Progress   *Progress      `json:"progress,omitempty"`
-	Summary    *BackupSummary `json:"summary,omitempty"`
+	// SkippedNoChanges is true when restic backup exited 0 with an empty
+	// summary snapshot_id (for example under --skip-if-unchanged). Status
+	// remains StatusCompleted.
+	SkippedNoChanges bool           `json:"skipped_no_changes,omitempty"`
+	Progress         *Progress      `json:"progress,omitempty"`
+	Summary          *BackupSummary `json:"summary,omitempty"`
+}
+
+// CopySummary summarizes snapshots copied by Runner.Copy.
+type CopySummary struct {
+	CopiedSnapshots int      `json:"copied_snapshots"`
+	SnapshotIDs     []string `json:"snapshot_ids,omitempty"`
+}
+
+// CopyResult is returned by Runner.Copy.
+type CopyResult struct {
+	CommandResult
+	Summary *CopySummary `json:"summary,omitempty"`
 }
 
 // RestoreResult is returned by Runner.Restore.
@@ -167,8 +184,9 @@ type UnlockResult struct {
 
 // InitOptions controls Runner.Init.
 type InitOptions struct {
-	RunID             string
-	RepositoryVersion string
+	RunID                 string
+	RepositoryVersion     string
+	CopyChunkerParamsFrom *Repository
 }
 
 // VerifyOptions controls Runner.VerifyExisting.
@@ -178,14 +196,37 @@ type VerifyOptions struct {
 
 // BackupOptions controls Runner.Backup.
 type BackupOptions struct {
-	RunID        string
-	Paths        []string
-	Tags         []string
-	Excludes     []string
-	ExcludeFiles []string
-	Host         string
-	DryRun       bool
-	Force        bool
+	RunID             string
+	Paths             []string
+	Tags              []string
+	Excludes          []string
+	IExcludes         []string
+	ExcludeFiles      []string
+	ExcludeCaches     bool
+	ExcludeIfPresent  []string
+	ExcludeLargerThan string
+	OneFileSystem     bool
+	Host              string
+	Compression       string
+	SkipIfUnchanged   bool
+	LimitUpload       int
+	LimitDownload     int
+	ReadConcurrency   int
+	DryRun            bool
+	Force             bool
+}
+
+// CopyOptions controls Runner.Copy. Source and destination credentials are
+// always passed through environment variables (RESTIC_PASSWORD,
+// RESTIC_FROM_PASSWORD, RESTIC_REST_*, RESTIC_FROM_REST_*), never argv.
+type CopyOptions struct {
+	RunID       string
+	From        Repository
+	To          Repository
+	SnapshotIDs []string
+	Hosts       []string
+	Tags        []string
+	Paths       []string
 }
 
 // SnapshotsOptions controls Runner.Snapshots.

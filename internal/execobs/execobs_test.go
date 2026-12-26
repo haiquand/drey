@@ -153,6 +153,55 @@ func TestExitCode(t *testing.T) {
 	}
 }
 
+func TestSanitizeArgsPreservesV014ResticFlagsAndRedactsFromCreds(t *testing.T) {
+	args := []string{
+		"copy", "--json",
+		"--from-repo", "https://src-user:src-secret-pass@src.example.com/repo",
+		"--copy-chunker-params",
+		"--host", "nas-01",
+		"--compression", "max",
+		"--skip-if-unchanged",
+		"--iexclude", "*.jpg",
+		"--exclude-caches",
+		"--exclude-if-present", ".nobackup",
+		"--exclude-larger-than", "100M",
+		"--one-file-system",
+		"--limit-upload", "1024",
+		"--limit-download", "2048",
+		"--read-concurrency", "4",
+		"RESTIC_FROM_PASSWORD=from-env-secret",
+		"RESTIC_FROM_REST_PASSWORD=from-rest-env-secret",
+	}
+	got := SanitizeArgs(args)
+	joined := strings.Join(got, " ")
+	for _, secret := range []string{"src-secret-pass", "from-env-secret", "from-rest-env-secret"} {
+		if strings.Contains(joined, secret) {
+			t.Fatalf("SanitizeArgs leaked %q in %q", secret, joined)
+		}
+	}
+	for _, want := range []string{
+		"--from-repo", "https://***@src.example.com/repo",
+		"--copy-chunker-params",
+		"--host nas-01",
+		"--compression max",
+		"--skip-if-unchanged",
+		"--iexclude *.jpg",
+		"--exclude-caches",
+		"--exclude-if-present .nobackup",
+		"--exclude-larger-than 100M",
+		"--one-file-system",
+		"--limit-upload 1024",
+		"--limit-download 2048",
+		"--read-concurrency 4",
+		"RESTIC_FROM_PASSWORD=***",
+		"RESTIC_FROM_REST_PASSWORD=***",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("SanitizeArgs missing %q in %q", want, joined)
+		}
+	}
+}
+
 func toStrings(values []any) []string {
 	out := make([]string, len(values))
 	for i, v := range values {

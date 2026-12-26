@@ -278,10 +278,22 @@ func (s *Server) executeBackup(ctx context.Context, runID string, repository *st
 	paths = pathStatus.Existing
 
 	result, err = s.restic.Backup(ctx, target, core.BackupOptions{
-		RunID:    runID,
-		Paths:    paths,
-		Tags:     backup.Tags,
-		Excludes: backup.Excludes,
+		RunID:             runID,
+		Paths:             paths,
+		Tags:              backup.Tags,
+		Excludes:          backup.Excludes,
+		IExcludes:         backup.IExcludes,
+		ExcludeFiles:      backup.ExcludeFiles,
+		ExcludeCaches:     backup.ExcludeCaches,
+		ExcludeIfPresent:  backup.ExcludeIfPresent,
+		ExcludeLargerThan: backup.ExcludeLargerThan,
+		OneFileSystem:     backup.OneFileSystem,
+		Host:              core.ResolveHost(backup.Host, ""),
+		Compression:       backup.Compression,
+		SkipIfUnchanged:   backup.SkipIfUnchanged,
+		LimitUpload:       backup.LimitUpload,
+		LimitDownload:     backup.LimitDownload,
+		ReadConcurrency:   backup.ReadConcurrency,
 	})
 	if len(missingWarnings) > 0 {
 		if result == nil {
