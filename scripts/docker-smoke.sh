@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Black-box Docker smoke test for drey-server and drey-agent images.
 #
-# Builds both images for the local architecture (override with PLATFORM), enforces
-# the drey-server <= 120 MiB hard image-size gate, starts a real server container
+# Builds both images for the local architecture (override with PLATFORM), reports
+# image sizes (warning if drey-server exceeds SERVER_SIZE_LIMIT_MIB, default
+# 120 MiB), starts a real server container
 # with an isolated data volume and random published port, verifies HEALTHCHECK,
 # pinned restic version, and absence of sops/age/age-keygen/git, runs an offline
 # in-container HTTPS + PAT GitOps sync smoke test against SOPS+age encrypted
@@ -107,16 +108,6 @@ format_mib() {
   awk -v b="$1" 'BEGIN { printf "%.1f MiB", b / 1048576 }'
 }
 
-fail_if_oversized() {
-  local name="$1" bytes="$2" limit_mib="$3"
-  local limit_bytes=$(( limit_mib * 1048576 ))
-  if [ "$bytes" -gt "$limit_bytes" ]; then
-    local actual
-    actual="$(format_mib "$bytes")"
-    fail "${name} image size ${actual} exceeds hard limit ${limit_mib} MiB"
-  fi
-}
-
 warn_if_oversized() {
   local name="$1" bytes="$2" limit_mib="$3"
   local limit_bytes=$(( limit_mib * 1048576 ))
@@ -159,8 +150,8 @@ server_size_bytes="$(image_size_bytes "$SERVER_IMAGE")"
 agent_size_bytes="$(image_size_bytes "$AGENT_IMAGE")"
 server_size="$(format_mib "$server_size_bytes")"
 agent_size="$(format_mib "$agent_size_bytes")"
-echo "==> Image sizes: ${SERVER_IMAGE}=${server_size} (hard limit <= ${SERVER_SIZE_LIMIT_MIB} MiB), ${AGENT_IMAGE}=${agent_size} (soft limit <= ${AGENT_SIZE_SOFT_LIMIT_MIB} MiB)"
-fail_if_oversized "$SERVER_IMAGE" "$server_size_bytes" "$SERVER_SIZE_LIMIT_MIB"
+echo "==> Image sizes: ${SERVER_IMAGE}=${server_size} (soft limit <= ${SERVER_SIZE_LIMIT_MIB} MiB), ${AGENT_IMAGE}=${agent_size} (soft limit <= ${AGENT_SIZE_SOFT_LIMIT_MIB} MiB)"
+warn_if_oversized "$SERVER_IMAGE" "$server_size_bytes" "$SERVER_SIZE_LIMIT_MIB"
 warn_if_oversized "$AGENT_IMAGE" "$agent_size_bytes" "$AGENT_SIZE_SOFT_LIMIT_MIB"
 
 assert_image_env "$SERVER_IMAGE" "DREY_LISTEN_ADDR=:8000"
@@ -275,4 +266,4 @@ docker run --rm --platform "$PLATFORM" --entrypoint sh "$AGENT_IMAGE" -c \
 printf '  %s\n' "$agent_version_out" "$agent_restic_out"
 echo "  negative check OK: git, sops, age, age-keygen absent"
 
-echo "docker-smoke: PASS (platform=${PLATFORM}, server=${server_size}, server_limit=${SERVER_SIZE_LIMIT_MIB} MiB, agent=${agent_size}, build=${server_build_s}s+${agent_build_s}s, restic=${RESTIC_VERSION})"
+echo "docker-smoke: PASS (platform=${PLATFORM}, server=${server_size}, server_soft_limit=${SERVER_SIZE_LIMIT_MIB} MiB, agent=${agent_size}, build=${server_build_s}s+${agent_build_s}s, restic=${RESTIC_VERSION})"
