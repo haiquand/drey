@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/haiquand/drey/internal/core"
 	"github.com/haiquand/drey/internal/core/job"
 )
 
@@ -119,6 +120,18 @@ func prepareBundle(bundle *Bundle) (*Bundle, error) {
 		for j := range spec.Excludes {
 			spec.Excludes[j] = strings.TrimSpace(spec.Excludes[j])
 		}
+		for j := range spec.IExcludes {
+			spec.IExcludes[j] = strings.TrimSpace(spec.IExcludes[j])
+		}
+		for j := range spec.ExcludeFiles {
+			spec.ExcludeFiles[j] = strings.TrimSpace(spec.ExcludeFiles[j])
+		}
+		for j := range spec.ExcludeIfPresent {
+			spec.ExcludeIfPresent[j] = strings.TrimSpace(spec.ExcludeIfPresent[j])
+		}
+		spec.ExcludeLargerThan = strings.TrimSpace(spec.ExcludeLargerThan)
+		spec.Host = strings.TrimSpace(spec.Host)
+		spec.Compression = strings.TrimSpace(spec.Compression)
 		for j := range spec.Tags {
 			spec.Tags[j] = strings.TrimSpace(spec.Tags[j])
 		}
@@ -363,13 +376,31 @@ func validateBackup(spec BackupSpec) error {
 			return invalidAt(spec.SourceLocation, "backup %q paths[%d] must not contain control characters", spec.Name, i)
 		}
 	}
-	for i, exclude := range spec.Excludes {
-		if exclude == "" {
-			return invalidAt(spec.SourceLocation, "backup %q excludes[%d] must not be empty", spec.Name, i)
+	for _, listField := range []struct {
+		name   string
+		values []string
+	}{
+		{"excludes", spec.Excludes},
+		{"iexcludes", spec.IExcludes},
+		{"exclude_files", spec.ExcludeFiles},
+		{"exclude_if_present", spec.ExcludeIfPresent},
+	} {
+		if _, err := core.ValidateBackupPatternList(listField.name, listField.values); err != nil {
+			return invalidAt(spec.SourceLocation, "backup %q %s", spec.Name, err.Error())
 		}
-		if hasControlChars(exclude) {
-			return invalidAt(spec.SourceLocation, "backup %q excludes[%d] must not contain control characters", spec.Name, i)
-		}
+	}
+	if hasControlChars(spec.Host) {
+		return invalidAt(spec.SourceLocation, "backup %q host must not contain control characters", spec.Name)
+	}
+	if err := core.ValidateBackupOptions(core.BackupOptions{
+		ExcludeLargerThan: spec.ExcludeLargerThan,
+		Host:              spec.Host,
+		Compression:       spec.Compression,
+		LimitUpload:       spec.LimitUpload,
+		LimitDownload:     spec.LimitDownload,
+		ReadConcurrency:   spec.ReadConcurrency,
+	}); err != nil {
+		return invalidAt(spec.SourceLocation, "backup %q %s", spec.Name, strings.TrimPrefix(err.Error(), "backup: "))
 	}
 	if strings.TrimSpace(spec.AgentName) != spec.AgentName || hasControlChars(spec.AgentName) {
 		return invalidAt(spec.SourceLocation, "backup %q agent_name must not contain control characters or surrounding whitespace", spec.Name)

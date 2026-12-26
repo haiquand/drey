@@ -26,7 +26,7 @@ var resticSizePattern = regexp.MustCompile(`^[0-9]+(?:[kKmMgGtT](?:i?[bB]?)?|[bB
 // invoking restic. It never echoes raw input values that might contain
 // sensitive data.
 func ValidateBackupOptions(opts BackupOptions) error {
-	if _, err := normalizeCompression(opts.Compression); err != nil {
+	if _, err := NormalizeCompression(opts.Compression); err != nil {
 		return err
 	}
 	if opts.LimitUpload < 0 {
@@ -38,7 +38,7 @@ func ValidateBackupOptions(opts BackupOptions) error {
 	if opts.ReadConcurrency < 0 || opts.ReadConcurrency > 32 {
 		return fmt.Errorf("backup: read_concurrency must be 0 or between 1 and 32")
 	}
-	if _, err := normalizeExcludeLargerThan(opts.ExcludeLargerThan); err != nil {
+	if _, err := NormalizeExcludeLargerThan(opts.ExcludeLargerThan); err != nil {
 		return err
 	}
 	if strings.ContainsAny(opts.Host, "\r\n\x00") {
@@ -47,7 +47,9 @@ func ValidateBackupOptions(opts BackupOptions) error {
 	return nil
 }
 
-func normalizeCompression(raw string) (string, error) {
+// NormalizeCompression trims and validates a restic --compression value
+// ("" -> "auto", or one of "auto", "off", "max"). It never echoes raw input.
+func NormalizeCompression(raw string) (string, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return DefaultCompression, nil
@@ -60,7 +62,9 @@ func normalizeCompression(raw string) (string, error) {
 	}
 }
 
-func normalizeExcludeLargerThan(raw string) (string, error) {
+// NormalizeExcludeLargerThan trims and validates a restic --exclude-larger-than
+// size expression (e.g. 100M, 1G, 512B). It never echoes raw input.
+func NormalizeExcludeLargerThan(raw string) (string, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return "", nil
@@ -69,6 +73,47 @@ func normalizeExcludeLargerThan(raw string) (string, error) {
 		return "", fmt.Errorf("backup: exclude_larger_than must be a valid restic size (e.g. 100M, 1G, 512B)")
 	}
 	return trimmed, nil
+}
+
+// ValidateBackupPatternList trims and validates exclude/pattern/path list entries
+// (excludes, iexcludes, exclude_files, exclude_if_present). It rejects empty
+// entries, control characters, and parent-directory ("..") segments without
+// echoing raw input values.
+func ValidateBackupPatternList(field string, values []string) ([]string, error) {
+	cleaned := make([]string, 0, len(values))
+	for i, raw := range values {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			return nil, fmt.Errorf("%s[%d] must not be empty", field, i)
+		}
+		if hasControlChars(trimmed) {
+			return nil, fmt.Errorf("%s[%d] must not contain control characters", field, i)
+		}
+		if hasParentDirSegment(trimmed) {
+			return nil, fmt.Errorf("%s[%d] must not contain \"..\" segments", field, i)
+		}
+		cleaned = append(cleaned, trimmed)
+	}
+	return cleaned, nil
+}
+
+func hasControlChars(value string) bool {
+	for i := 0; i < len(value); i++ {
+		if value[i] < 0x20 || value[i] == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+func hasParentDirSegment(value string) bool {
+	normalized := strings.ReplaceAll(value, "\\", "/")
+	for _, segment := range strings.Split(normalized, "/") {
+		if segment == ".." {
+			return true
+		}
+	}
+	return false
 }
 
 // ResolveHost derives the stable --host value for restic backup using the

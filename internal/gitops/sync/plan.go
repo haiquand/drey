@@ -1349,9 +1349,45 @@ func (b *planBuilder) diffBackup(spec declarative.BackupSpec) error {
 			fields = append(fields, FieldDiff{Field: "source_name", Old: nil, New: spec.SourceName})
 		} else {
 			fields = append(fields, FieldDiff{Field: "paths", Old: nil, New: normalizeStrings(spec.Paths)})
-			if len(spec.Excludes) > 0 {
-				fields = append(fields, FieldDiff{Field: "excludes", Old: nil, New: normalizeStrings(spec.Excludes)})
-			}
+		}
+		if len(spec.Excludes) > 0 {
+			fields = append(fields, FieldDiff{Field: "excludes", Old: nil, New: normalizeStrings(spec.Excludes)})
+		}
+		if len(spec.IExcludes) > 0 {
+			fields = append(fields, FieldDiff{Field: "iexcludes", Old: nil, New: normalizeStrings(spec.IExcludes)})
+		}
+		if len(spec.ExcludeFiles) > 0 {
+			fields = append(fields, FieldDiff{Field: "exclude_files", Old: nil, New: normalizeStrings(spec.ExcludeFiles)})
+		}
+		if spec.ExcludeCaches {
+			fields = append(fields, FieldDiff{Field: "exclude_caches", Old: nil, New: true})
+		}
+		if len(spec.ExcludeIfPresent) > 0 {
+			fields = append(fields, FieldDiff{Field: "exclude_if_present", Old: nil, New: normalizeStrings(spec.ExcludeIfPresent)})
+		}
+		if spec.ExcludeLargerThan != "" {
+			fields = append(fields, FieldDiff{Field: "exclude_larger_than", Old: nil, New: spec.ExcludeLargerThan})
+		}
+		if spec.OneFileSystem {
+			fields = append(fields, FieldDiff{Field: "one_file_system", Old: nil, New: true})
+		}
+		if spec.Host != "" {
+			fields = append(fields, FieldDiff{Field: "host", Old: nil, New: spec.Host})
+		}
+		if comp := normalizedCompression(spec.Compression); comp != core.DefaultCompression {
+			fields = append(fields, FieldDiff{Field: "compression", Old: nil, New: comp})
+		}
+		if spec.SkipIfUnchanged {
+			fields = append(fields, FieldDiff{Field: "skip_if_unchanged", Old: nil, New: true})
+		}
+		if spec.LimitUpload > 0 {
+			fields = append(fields, FieldDiff{Field: "limit_upload", Old: nil, New: spec.LimitUpload})
+		}
+		if spec.LimitDownload > 0 {
+			fields = append(fields, FieldDiff{Field: "limit_download", Old: nil, New: spec.LimitDownload})
+		}
+		if spec.ReadConcurrency > 0 {
+			fields = append(fields, FieldDiff{Field: "read_concurrency", Old: nil, New: spec.ReadConcurrency})
 		}
 		desiredAgentName := b.desiredBackupAgentName(spec)
 		if desiredAgentName != "" {
@@ -1433,9 +1469,45 @@ func (b *planBuilder) backupUpdateFields(spec declarative.BackupSpec, existing *
 		if existingSourceName != "" || !stringSlicesEqual(existing.Sources, spec.Paths) {
 			fields = append(fields, FieldDiff{Field: "paths", Old: normalizeStrings(existing.Sources), New: normalizeStrings(spec.Paths)})
 		}
-		if existingSourceName != "" || !stringSlicesEqual(existing.Excludes, spec.Excludes) {
-			fields = append(fields, FieldDiff{Field: "excludes", Old: normalizeStrings(existing.Excludes), New: normalizeStrings(spec.Excludes)})
-		}
+	}
+	if !stringSlicesEqual(existing.Excludes, spec.Excludes) {
+		fields = append(fields, FieldDiff{Field: "excludes", Old: normalizeStrings(existing.Excludes), New: normalizeStrings(spec.Excludes)})
+	}
+	if !stringSlicesEqual(existing.IExcludes, spec.IExcludes) {
+		fields = append(fields, FieldDiff{Field: "iexcludes", Old: normalizeStrings(existing.IExcludes), New: normalizeStrings(spec.IExcludes)})
+	}
+	if !stringSlicesEqual(existing.ExcludeFiles, spec.ExcludeFiles) {
+		fields = append(fields, FieldDiff{Field: "exclude_files", Old: normalizeStrings(existing.ExcludeFiles), New: normalizeStrings(spec.ExcludeFiles)})
+	}
+	if existing.ExcludeCaches != spec.ExcludeCaches {
+		fields = append(fields, FieldDiff{Field: "exclude_caches", Old: existing.ExcludeCaches, New: spec.ExcludeCaches})
+	}
+	if !stringSlicesEqual(existing.ExcludeIfPresent, spec.ExcludeIfPresent) {
+		fields = append(fields, FieldDiff{Field: "exclude_if_present", Old: normalizeStrings(existing.ExcludeIfPresent), New: normalizeStrings(spec.ExcludeIfPresent)})
+	}
+	if strings.TrimSpace(existing.ExcludeLargerThan) != strings.TrimSpace(spec.ExcludeLargerThan) {
+		fields = append(fields, FieldDiff{Field: "exclude_larger_than", Old: existing.ExcludeLargerThan, New: strings.TrimSpace(spec.ExcludeLargerThan)})
+	}
+	if existing.OneFileSystem != spec.OneFileSystem {
+		fields = append(fields, FieldDiff{Field: "one_file_system", Old: existing.OneFileSystem, New: spec.OneFileSystem})
+	}
+	if strings.TrimSpace(existing.Host) != strings.TrimSpace(spec.Host) {
+		fields = append(fields, FieldDiff{Field: "host", Old: existing.Host, New: strings.TrimSpace(spec.Host)})
+	}
+	if normalizedCompression(existing.Compression) != normalizedCompression(spec.Compression) {
+		fields = append(fields, FieldDiff{Field: "compression", Old: normalizedCompression(existing.Compression), New: normalizedCompression(spec.Compression)})
+	}
+	if existing.SkipIfUnchanged != spec.SkipIfUnchanged {
+		fields = append(fields, FieldDiff{Field: "skip_if_unchanged", Old: existing.SkipIfUnchanged, New: spec.SkipIfUnchanged})
+	}
+	if existing.LimitUpload != spec.LimitUpload {
+		fields = append(fields, FieldDiff{Field: "limit_upload", Old: existing.LimitUpload, New: spec.LimitUpload})
+	}
+	if existing.LimitDownload != spec.LimitDownload {
+		fields = append(fields, FieldDiff{Field: "limit_download", Old: existing.LimitDownload, New: spec.LimitDownload})
+	}
+	if existing.ReadConcurrency != spec.ReadConcurrency {
+		fields = append(fields, FieldDiff{Field: "read_concurrency", Old: existing.ReadConcurrency, New: spec.ReadConcurrency})
 	}
 	desiredAgentName := b.desiredBackupAgentName(spec)
 	if existingAgentName != desiredAgentName {
@@ -1451,6 +1523,14 @@ func (b *planBuilder) backupUpdateFields(spec declarative.BackupSpec, existing *
 		fields = append(fields, FieldDiff{Field: "on", Old: scheduleConfig(existing.Schedule), New: desiredScheduleConfig(spec.On)})
 	}
 	return fields
+}
+
+func normalizedCompression(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return core.DefaultCompression
+	}
+	return trimmed
 }
 
 func (b *planBuilder) desiredBackupAgentName(spec declarative.BackupSpec) string {

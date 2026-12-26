@@ -652,7 +652,14 @@ func (p *docParser) parseSource(item *yaml.Node, context string) (SourceSpec, er
 }
 
 func (p *docParser) parseBackup(item *yaml.Node, context string) (BackupSpec, error) {
-	fields, _, err := p.mapping(item, context, "name", "repo_name", "source_name", "paths", "excludes", "agent_name", "tags", "retention", "on")
+	fields, _, err := p.mapping(item, context,
+		"name", "repo_name", "source_name", "paths",
+		"excludes", "iexcludes", "exclude_files", "exclude_caches",
+		"exclude_if_present", "exclude_larger_than", "one_file_system",
+		"host", "compression", "skip_if_unchanged",
+		"limit_upload", "limit_download", "read_concurrency",
+		"agent_name", "tags", "retention", "on",
+	)
 	if err != nil {
 		return BackupSpec{}, err
 	}
@@ -706,6 +713,70 @@ func (p *docParser) parseBackup(item *yaml.Node, context string) (BackupSpec, er
 			return spec, err
 		}
 		spec.Excludes = excludes
+	}
+	for _, listField := range []struct {
+		key string
+		dst *[]string
+	}{
+		{"iexcludes", &spec.IExcludes},
+		{"exclude_files", &spec.ExcludeFiles},
+		{"exclude_if_present", &spec.ExcludeIfPresent},
+	} {
+		if node, ok := fields[listField.key]; ok {
+			values, err := p.nodeTrimmedStringList(node, context+"."+listField.key)
+			if err != nil {
+				return spec, err
+			}
+			*listField.dst = values
+		}
+	}
+	for _, boolField := range []struct {
+		key string
+		dst *bool
+	}{
+		{"exclude_caches", &spec.ExcludeCaches},
+		{"one_file_system", &spec.OneFileSystem},
+		{"skip_if_unchanged", &spec.SkipIfUnchanged},
+	} {
+		if node, ok := fields[boolField.key]; ok {
+			value, err := p.nodeBool(node, context+"."+boolField.key)
+			if err != nil {
+				return spec, err
+			}
+			*boolField.dst = value
+		}
+	}
+	for _, strField := range []struct {
+		key string
+		dst *string
+	}{
+		{"exclude_larger_than", &spec.ExcludeLargerThan},
+		{"host", &spec.Host},
+		{"compression", &spec.Compression},
+	} {
+		if node, ok := fields[strField.key]; ok {
+			text, err := p.nodeString(node, context+"."+strField.key)
+			if err != nil {
+				return spec, err
+			}
+			*strField.dst = strings.TrimSpace(text)
+		}
+	}
+	for _, intField := range []struct {
+		key string
+		dst *int
+	}{
+		{"limit_upload", &spec.LimitUpload},
+		{"limit_download", &spec.LimitDownload},
+		{"read_concurrency", &spec.ReadConcurrency},
+	} {
+		if node, ok := fields[intField.key]; ok {
+			value, err := p.nodeInt(node, context+"."+intField.key)
+			if err != nil {
+				return spec, err
+			}
+			*intField.dst = value
+		}
 	}
 	if node, ok := fields["agent_name"]; ok {
 		text, err := p.nodeString(node, context+".agent_name")

@@ -588,18 +588,45 @@ func (r *applyRunner) applyBackupWithOptions(ctx context.Context, spec declarati
 	if schedule == nil {
 		schedule = &store.Schedule{Enabled: false}
 	}
+	iexcludes := normalizeStrings(spec.IExcludes)
+	excludeFiles := normalizeStrings(spec.ExcludeFiles)
+	excludeCaches := spec.ExcludeCaches
+	excludeIfPresent := normalizeStrings(spec.ExcludeIfPresent)
+	excludeLargerThan := strings.TrimSpace(spec.ExcludeLargerThan)
+	oneFileSystem := spec.OneFileSystem
+	host := strings.TrimSpace(spec.Host)
+	compression := strings.TrimSpace(spec.Compression)
+	if compression == "" {
+		compression = core.DefaultCompression
+	}
+	skipIfUnchanged := spec.SkipIfUnchanged
+	limitUpload := spec.LimitUpload
+	limitDownload := spec.LimitDownload
+	readConcurrency := spec.ReadConcurrency
 	if existing == nil {
 		if _, err := r.engine.store.CreateBackup(ctx, store.CreateBackupParams{
-			Name:      spec.Name,
-			RepoID:    repository.ID,
-			SourceID:  sourceID,
-			AgentID:   agentID,
-			ManagedBy: own,
-			Sources:   sources,
-			Excludes:  excludes,
-			Tags:      tags,
-			Retention: retention,
-			Schedule:  schedule,
+			Name:              spec.Name,
+			RepoID:            repository.ID,
+			SourceID:          sourceID,
+			AgentID:           agentID,
+			ManagedBy:         own,
+			Sources:           sources,
+			Excludes:          excludes,
+			IExcludes:         iexcludes,
+			ExcludeFiles:      excludeFiles,
+			ExcludeCaches:     excludeCaches,
+			ExcludeIfPresent:  excludeIfPresent,
+			ExcludeLargerThan: excludeLargerThan,
+			OneFileSystem:     oneFileSystem,
+			Host:              host,
+			Compression:       compression,
+			SkipIfUnchanged:   skipIfUnchanged,
+			LimitUpload:       limitUpload,
+			LimitDownload:     limitDownload,
+			ReadConcurrency:   readConcurrency,
+			Tags:              tags,
+			Retention:         retention,
+			Schedule:          schedule,
 		}); err != nil {
 			return err
 		}
@@ -609,16 +636,28 @@ func (r *applyRunner) applyBackupWithOptions(ctx context.Context, spec declarati
 	} else {
 		name := spec.Name
 		if _, err := r.engine.store.UpdateBackup(ctx, existing.ID, store.UpdateBackupParams{
-			Name:      &name,
-			RepoID:    &repository.ID,
-			SourceID:  &sourceID,
-			AgentID:   &agentID,
-			ManagedBy: &own,
-			Sources:   &sources,
-			Excludes:  &excludes,
-			Tags:      &tags,
-			Retention: &retention,
-			Schedule:  schedule,
+			Name:              &name,
+			RepoID:            &repository.ID,
+			SourceID:          &sourceID,
+			AgentID:           &agentID,
+			ManagedBy:         &own,
+			Sources:           &sources,
+			Excludes:          &excludes,
+			IExcludes:         &iexcludes,
+			ExcludeFiles:      &excludeFiles,
+			ExcludeCaches:     &excludeCaches,
+			ExcludeIfPresent:  &excludeIfPresent,
+			ExcludeLargerThan: &excludeLargerThan,
+			OneFileSystem:     &oneFileSystem,
+			Host:              &host,
+			Compression:       &compression,
+			SkipIfUnchanged:   &skipIfUnchanged,
+			LimitUpload:       &limitUpload,
+			LimitDownload:     &limitDownload,
+			ReadConcurrency:   &readConcurrency,
+			Tags:              &tags,
+			Retention:         &retention,
+			Schedule:          schedule,
 		}); err != nil {
 			return err
 		}

@@ -10,6 +10,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/haiquand/drey/internal/core"
 	"github.com/haiquand/drey/internal/core/job"
 )
 
@@ -421,6 +422,42 @@ func appendBackupFields(node *yaml.Node, spec BackupSpec) {
 	}
 	if len(spec.Excludes) > 0 {
 		addMapKey(node, "excludes", blockStringListNode(spec.Excludes))
+	}
+	if len(spec.IExcludes) > 0 {
+		addMapKey(node, "iexcludes", blockStringListNode(spec.IExcludes))
+	}
+	if len(spec.ExcludeFiles) > 0 {
+		addMapKey(node, "exclude_files", blockStringListNode(spec.ExcludeFiles))
+	}
+	if spec.ExcludeCaches {
+		addMapKey(node, "exclude_caches", boolNode(true))
+	}
+	if len(spec.ExcludeIfPresent) > 0 {
+		addMapKey(node, "exclude_if_present", blockStringListNode(spec.ExcludeIfPresent))
+	}
+	if spec.ExcludeLargerThan != "" {
+		addMapKey(node, "exclude_larger_than", stringNode(spec.ExcludeLargerThan))
+	}
+	if spec.OneFileSystem {
+		addMapKey(node, "one_file_system", boolNode(true))
+	}
+	if spec.Host != "" {
+		addMapKey(node, "host", stringNode(spec.Host))
+	}
+	if spec.Compression != "" && spec.Compression != core.DefaultCompression {
+		addMapKey(node, "compression", stringNode(spec.Compression))
+	}
+	if spec.SkipIfUnchanged {
+		addMapKey(node, "skip_if_unchanged", boolNode(true))
+	}
+	if spec.LimitUpload > 0 {
+		addMapKey(node, "limit_upload", intNode(spec.LimitUpload))
+	}
+	if spec.LimitDownload > 0 {
+		addMapKey(node, "limit_download", intNode(spec.LimitDownload))
+	}
+	if spec.ReadConcurrency > 0 {
+		addMapKey(node, "read_concurrency", intNode(spec.ReadConcurrency))
 	}
 	if spec.AgentName != "" {
 		addMapKey(node, "agent_name", stringNode(spec.AgentName))
