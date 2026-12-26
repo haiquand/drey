@@ -965,6 +965,9 @@
           "schedule": {
             "$ref": "#/components/schemas/ScheduleResponse"
           },
+          "skip_if_unchanged": {
+            "type": "boolean"
+          },
           "source_id": {
             "type": "string"
           },
@@ -997,6 +1000,7 @@
           "managed_by",
           "sources",
           "excludes",
+          "skip_if_unchanged",
           "tags",
           "retention",
           "last_run_status",
@@ -1301,6 +1305,9 @@
           },
           "schedule": {
             "$ref": "#/components/schemas/ScheduleRequest"
+          },
+          "skip_if_unchanged": {
+            "type": "boolean"
           },
           "source_id": {
             "type": "string"
@@ -4426,6 +4433,9 @@
           },
           "schedule": {
             "$ref": "#/components/schemas/ScheduleRequest"
+          },
+          "skip_if_unchanged": {
+            "type": "boolean"
           },
           "source_id": {
             "type": "string"

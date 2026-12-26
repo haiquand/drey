@@ -86,7 +86,7 @@ func isDeclarativeWriteBlocked(method, path string) (string, bool) {
 		}
 		if len(parts) == 3 {
 			switch parts[2] {
-			case "check", "unlock", "restore":
+			case "check", "copy", "unlock", "restore":
 				if method == http.MethodPost {
 					return "", false
 				}

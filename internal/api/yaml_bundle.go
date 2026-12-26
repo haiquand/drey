@@ -629,8 +629,12 @@ func (s *Server) applyDeclarativeYAML(ctx context.Context, in *applyYAMLInput) (
 		onboarding *repositoryOnboarding
 		exists     bool
 	}
-	plannedRepos := make([]plannedRepo, 0, len(bundle.Repositories))
-	for _, spec := range bundle.Repositories {
+	orderedRepoSpecs, err := declarative.SortRepositoriesByChunkerDeps(bundle.Repositories)
+	if err != nil {
+		return nil, huma.Error400BadRequest(err.Error())
+	}
+	plannedRepos := make([]plannedRepo, 0, len(orderedRepoSpecs))
+	for _, spec := range orderedRepoSpecs {
 		existing, err := existingRepositoryByName(ctx, s.store, spec.Name)
 		if err != nil {
 			return nil, apiError(err)

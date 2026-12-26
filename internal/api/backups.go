@@ -15,6 +15,7 @@ type backupResponse struct {
 	ManagedBy        string                `json:"managed_by"`
 	Sources          []string              `json:"sources"`
 	Excludes         []string              `json:"excludes"`
+	SkipIfUnchanged  bool                  `json:"skip_if_unchanged"`
 	Tags             []string              `json:"tags"`
 	Retention        map[string]any        `json:"retention"`
 	Schedule         *scheduleResponse     `json:"schedule,omitempty"`
@@ -38,9 +39,10 @@ type createBackupRequest struct {
 	SourceID  string           `json:"source_id,omitempty"`
 	AgentID   string           `json:"agent_id,omitempty"`
 	ManagedBy string           `json:"managed_by,omitempty"`
-	Sources   []string         `json:"sources,omitempty"`
-	Excludes  []string         `json:"excludes,omitempty"`
-	Tags      []string         `json:"tags,omitempty"`
+	Sources         []string         `json:"sources,omitempty"`
+	Excludes        []string         `json:"excludes,omitempty"`
+	SkipIfUnchanged bool             `json:"skip_if_unchanged,omitempty"`
+	Tags            []string         `json:"tags,omitempty"`
 	Retention map[string]any   `json:"retention,omitempty"`
 	Schedule  *scheduleRequest `json:"schedule,omitempty"`
 }
@@ -51,9 +53,10 @@ type updateBackupRequest struct {
 	SourceID  *string          `json:"source_id,omitempty"`
 	AgentID   *string          `json:"agent_id,omitempty"`
 	ManagedBy *string          `json:"managed_by,omitempty"`
-	Sources   *[]string        `json:"sources,omitempty"`
-	Excludes  *[]string        `json:"excludes,omitempty"`
-	Tags      *[]string        `json:"tags,omitempty"`
+	Sources         *[]string        `json:"sources,omitempty"`
+	Excludes        *[]string        `json:"excludes,omitempty"`
+	SkipIfUnchanged *bool            `json:"skip_if_unchanged,omitempty"`
+	Tags            *[]string        `json:"tags,omitempty"`
 	Retention *map[string]any  `json:"retention,omitempty"`
 	Schedule  *scheduleRequest `json:"schedule,omitempty"`
 }
@@ -68,6 +71,7 @@ func toBackupResponse(backup *store.Backup) backupResponse {
 		ManagedBy:        backup.ManagedBy,
 		Sources:          backup.Sources,
 		Excludes:         backup.Excludes,
+		SkipIfUnchanged:  backup.SkipIfUnchanged,
 		Tags:             backup.Tags,
 		Retention:        backup.Retention,
 		Schedule:         toScheduleResponse(&backup.Schedule),

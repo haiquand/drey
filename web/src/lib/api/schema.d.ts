@@ -1711,6 +1711,7 @@ export interface components {
                 [key: string]: unknown;
             };
             schedule?: components["schemas"]["ScheduleResponse"];
+            skip_if_unchanged: boolean;
             source_id?: string;
             sources: string[] | null;
             tags: string[] | null;
@@ -1832,6 +1833,7 @@ export interface components {
                 [key: string]: unknown;
             };
             schedule?: components["schemas"]["ScheduleRequest"];
+            skip_if_unchanged?: boolean;
             source_id?: string;
             sources?: string[] | null;
             tags?: string[] | null;
@@ -2933,6 +2935,7 @@ export interface components {
                 [key: string]: unknown;
             };
             schedule?: components["schemas"]["ScheduleRequest"];
+            skip_if_unchanged?: boolean;
             source_id?: string;
             sources?: string[];
             tags?: string[];

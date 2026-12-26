@@ -37,7 +37,9 @@ func (r *applyRunner) run(ctx context.Context) (*ApplyResult, error) {
 	r.repoChangedSet = make(map[string]struct{})
 	defer r.flushCallbacks(context.WithoutCancel(ctx))
 
-	// Forward topological order: repositories -> sources -> hooks -> backups -> jobs.
+	// Forward topological order: repositories (sorted by copy_chunker_params_from)
+	// -> sources -> hooks -> backups -> jobs.
+	repoSpecsToApply := make([]declarative.RepositorySpec, 0)
 	for _, item := range r.plan.Items {
 		if item.EntityType != string(declarative.EntityRepositories) || !isUpsertAction(item.Action) {
 			continue
@@ -46,6 +48,13 @@ func (r *applyRunner) run(ctx context.Context) (*ApplyResult, error) {
 		if !ok {
 			continue
 		}
+		repoSpecsToApply = append(repoSpecsToApply, spec)
+	}
+	orderedRepos, err := declarative.SortRepositoriesByChunkerDeps(repoSpecsToApply)
+	if err != nil {
+		return r.result, err
+	}
+	for _, spec := range orderedRepos {
 		if err := r.applyRepository(ctx, spec); err != nil {
 			return r.result, err
 		}

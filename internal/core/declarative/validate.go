@@ -571,6 +571,18 @@ func validateReferences(bundle *Bundle, lookup ReferenceLookupFunc) error {
 		return lookup != nil && lookup(kind, name)
 	}
 
+	for _, repo := range bundle.Repositories {
+		if from := strings.TrimSpace(repo.CopyChunkerParamsFrom); from != "" {
+			if !exists(EntityRepositories, repoSet, from) {
+				return fmt.Errorf("%s: %w: repository %q copy_chunker_params_from references unknown repository %q",
+					repo.SourceLocation.String(), ErrMissingReference, repo.Name, from)
+			}
+		}
+	}
+	if err := detectRepositoryChunkerCycles(bundle.Repositories); err != nil {
+		return err
+	}
+
 	for _, backup := range bundle.Backups {
 		if !exists(EntityRepositories, repoSet, backup.RepoName) {
 			return fmt.Errorf("%s: %w: backup %q references unknown repository %q",
@@ -630,10 +642,66 @@ func validateReferences(bundle *Bundle, lookup ReferenceLookupFunc) error {
 							spec.SourceLocation.String(), ErrMissingReference, spec.Name, step.ID, name)
 					}
 				}
+			case "copy":
+				for _, field := range []string{"from_repo", "to_repo"} {
+					if name := withString(with, field); name != "" {
+						if !exists(EntityRepositories, repoSet, name) {
+							return fmt.Errorf("%s: %w: job %q step %q %s references unknown repository %q",
+								spec.SourceLocation.String(), ErrMissingReference, spec.Name, step.ID, field, name)
+						}
+					}
+				}
 			}
 		}
 	}
 	return nil
+}
+
+// SortRepositoriesByChunkerDeps returns a copy of repos topologically ordered
+// so any copy_chunker_params_from source repository appears before its target.
+// Cycles are rejected with ErrInvalidBundle.
+func SortRepositoriesByChunkerDeps(repos []RepositorySpec) ([]RepositorySpec, error) {
+	if len(repos) <= 1 {
+		return append([]RepositorySpec(nil), repos...), nil
+	}
+	byName := make(map[string]int, len(repos))
+	for i, r := range repos {
+		byName[r.Name] = i
+	}
+	// 0 = unvisited, 1 = visiting, 2 = visited
+	state := make([]uint8, len(repos))
+	ordered := make([]RepositorySpec, 0, len(repos))
+	var visit func(idx int) error
+	visit = func(idx int) error {
+		switch state[idx] {
+		case 2:
+			return nil
+		case 1:
+			return invalidAt(repos[idx].SourceLocation, "repository copy_chunker_params_from cycle involving %q", repos[idx].Name)
+		}
+		state[idx] = 1
+		if dep := strings.TrimSpace(repos[idx].CopyChunkerParamsFrom); dep != "" {
+			if depIdx, ok := byName[dep]; ok {
+				if err := visit(depIdx); err != nil {
+					return err
+				}
+			}
+		}
+		state[idx] = 2
+		ordered = append(ordered, repos[idx])
+		return nil
+	}
+	for i := range repos {
+		if err := visit(i); err != nil {
+			return nil, err
+		}
+	}
+	return ordered, nil
+}
+
+func detectRepositoryChunkerCycles(repos []RepositorySpec) error {
+	_, err := SortRepositoriesByChunkerDeps(repos)
+	return err
 }
 
 func withString(with map[string]any, key string) string {

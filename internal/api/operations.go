@@ -758,16 +758,17 @@ func (s *Server) createBackup(ctx context.Context, in *createBackupInput) (*back
 		}
 	}
 	backup, err := s.store.CreateBackup(ctx, store.CreateBackupParams{
-		Name:      name,
-		RepoID:    repoID,
-		SourceID:  sourceID,
-		AgentID:   agentID,
-		ManagedBy: managedBy,
-		Sources:   sources,
-		Excludes:  excludes,
-		Tags:      in.Body.Tags,
-		Retention: in.Body.Retention,
-		Schedule:  schedule,
+		Name:            name,
+		RepoID:          repoID,
+		SourceID:        sourceID,
+		AgentID:         agentID,
+		ManagedBy:       managedBy,
+		Sources:         sources,
+		Excludes:        excludes,
+		SkipIfUnchanged: in.Body.SkipIfUnchanged,
+		Tags:            in.Body.Tags,
+		Retention:       in.Body.Retention,
+		Schedule:        schedule,
 	})
 	if err != nil {
 		return nil, apiError(err)
@@ -788,10 +789,11 @@ func (s *Server) updateBackup(ctx context.Context, in *updateBackupInput) (*back
 		return nil, huma.Error400BadRequest("backup sources are managed by the bound source; clear source_id to edit them manually")
 	}
 	params := store.UpdateBackupParams{
-		Name:      trimmedPointer(in.Body.Name),
-		RepoID:    trimmedPointer(in.Body.RepoID),
-		Tags:      in.Body.Tags,
-		Retention: in.Body.Retention,
+		Name:            trimmedPointer(in.Body.Name),
+		RepoID:          trimmedPointer(in.Body.RepoID),
+		SkipIfUnchanged: in.Body.SkipIfUnchanged,
+		Tags:            in.Body.Tags,
+		Retention:       in.Body.Retention,
 	}
 	if in.Body.ManagedBy != nil {
 		managedBy, err := validateUIUpdateManagedBy(*in.Body.ManagedBy)
