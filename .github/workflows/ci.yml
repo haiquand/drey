@@ -110,6 +110,11 @@ jobs:
                   go=true
                   smoke=true
                   ;;
+                test/dockersmoke/*)
+                  go=true
+                  docker=true
+                  docker_smoke=true
+                  ;;
                 web/e2e/*|web/playwright.config.ts)
                   web=true
                   e2e=true

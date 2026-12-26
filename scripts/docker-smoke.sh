@@ -66,12 +66,18 @@ suffix="$$"
 server_container="drey-smoke-server-${suffix}"
 data_volume="drey-smoke-data-${suffix}"
 tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/drey-docker-smoke.XXXXXX")"
+dockersmoke_bin="${tmp_dir}/dockersmoke"
+smoke_started=0
 
 cleanup() {
   status=$?
   if [ "$status" -ne 0 ] && docker container inspect "$server_container" >/dev/null 2>&1; then
-    echo "=== drey-server container logs (failure diagnostics) ===" >&2
-    docker logs "$server_container" >&2 || true
+    if [ "$smoke_started" -eq 0 ]; then
+      echo "=== drey-server container logs (failure diagnostics) ===" >&2
+      docker logs "$server_container" >&2 || true
+    else
+      echo "docker-smoke: skipping container log dump for post-bundle failure to avoid echoing potential secret leaks" >&2
+    fi
   fi
   docker rm -f "$server_container" >/dev/null 2>&1 || true
   docker volume rm "$data_volume" >/dev/null 2>&1 || true
@@ -169,8 +175,9 @@ fi
 printf '%s\n' "$bad_key_out" | grep -Fq "invalid master key" || \
   fail "unexpected error for invalid DREY_MASTER_KEY placeholder: $bad_key_out"
 
-echo "==> Generating ephemeral CA for offline HTTPS GitOps smoke"
-go run ./test/dockersmoke -init-ca "${tmp_dir}/ca"
+echo "==> Building dockersmoke helper and generating ephemeral CA"
+go build -o "$dockersmoke_bin" ./test/dockersmoke
+"$dockersmoke_bin" -init-ca "${tmp_dir}/ca"
 
 docker volume create "$data_volume" >/dev/null
 docker run -d \
@@ -244,7 +251,8 @@ printf '  %s\n' "$server_version_out" "$restic_out"
 echo "  negative check OK: sops, age, age-keygen, git absent"
 
 echo "==> Running in-container HTTPS + PAT encrypted SOPS+age bundle smoke"
-go run ./test/dockersmoke -run \
+smoke_started=1
+"$dockersmoke_bin" -run \
   -base-url "http://${published}" \
   -container "$server_container" \
   -ca-dir "${tmp_dir}/ca" \

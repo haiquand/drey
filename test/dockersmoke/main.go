@@ -174,7 +174,15 @@ func writePEM(path, blockType string, der []byte, mode os.FileMode) error {
 	return os.WriteFile(path, buf.Bytes(), mode)
 }
 
-func findGitHTTPBackend() (string, error) {
+func findGitHTTPBackend(ctx context.Context) (string, error) {
+	if out, err := exec.CommandContext(ctx, "git", "--exec-path").Output(); err == nil {
+		if execPath := strings.TrimSpace(string(out)); execPath != "" {
+			candidate := filepath.Join(execPath, "git-http-backend")
+			if st, statErr := os.Stat(candidate); statErr == nil && !st.IsDir() {
+				return candidate, nil
+			}
+		}
+	}
 	if p, err := exec.LookPath("git-http-backend"); err == nil {
 		return p, nil
 	}
@@ -187,7 +195,7 @@ func findGitHTTPBackend() (string, error) {
 			return c, nil
 		}
 	}
-	return "", errors.New("git-http-backend binary not found on host")
+	return "", errors.New("git-http-backend binary not found via `git --exec-path`, PATH, or /usr/lib(exec)/git-core")
 }
 
 func loadFixtures(testdataDir string) (privateKey string, credentials, hooksV1 []byte, err error) {
@@ -382,7 +390,7 @@ func assertNoSecrets(label string, data []byte, secrets []string) error {
 }
 
 func runSmoke(ctx context.Context, baseURL, container, caDir, testdataDir, listenAddr, gitHost string) error {
-	backend, err := findGitHTTPBackend()
+	backend, err := findGitHTTPBackend(ctx)
 	if err != nil {
 		return err
 	}
@@ -562,6 +570,23 @@ func runSmoke(ctx context.Context, baseURL, container, caDir, testdataDir, liste
 	}
 	if authHits.Load() < 1 {
 		return errors.New("container never performed an authenticated HTTPS request to the TLS Git server")
+	}
+
+	// Verify persisted wrong-key failure state (last_error and audit records)
+	// does not leak secrets before overwriting the state with a valid key.
+	wrongSyncResp, err := client.do(ctx, http.MethodGet, "/api/v1/syncs/"+created.ID, nil)
+	if err != nil || wrongSyncResp.Status != http.StatusOK {
+		return fmt.Errorf("wrong-key sync GET failed: err=%v status=%d", err, wrongSyncResp.Status)
+	}
+	if err := assertNoSecrets("wrong-key sync GET", wrongSyncResp.Body, secrets); err != nil {
+		return err
+	}
+	wrongAuditsResp, err := client.do(ctx, http.MethodGet, "/api/v1/syncs/"+created.ID+"/audits", nil)
+	if err != nil || wrongAuditsResp.Status != http.StatusOK {
+		return fmt.Errorf("wrong-key sync audits GET failed: err=%v status=%d", err, wrongAuditsResp.Status)
+	}
+	if err := assertNoSecrets("wrong-key sync audits", wrongAuditsResp.Body, secrets); err != nil {
+		return err
 	}
 
 	// 3. Positive path: configure valid age key, plan and apply encrypted bundle.
