@@ -145,6 +145,22 @@ func (e *hubEnv) connectAgent(token string) *websocket.Conn {
 	if payload.HeartbeatIntervalSec <= 0 {
 		e.t.Fatalf("heartbeat_interval_sec = %d, want positive", payload.HeartbeatIntervalSec)
 	}
+	// Wait until the hub marks the connection ready (after writeFrame(ack)) so
+	// callers like DisconnectAgent do not race ahead of markReady().
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		e.hub.mu.Lock()
+		hubConn := e.hub.conns[e.agent.ID]
+		ready := hubConn != nil && hubConn.online.Load()
+		e.hub.mu.Unlock()
+		if ready {
+			break
+		}
+		if time.Now().After(deadline) {
+			e.t.Fatalf("timed out waiting for agent %s to become ready on hub", e.agent.ID)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 	return conn
 }
 
@@ -1649,4 +1665,163 @@ func TestFailUnstartedRunSanitizesSecrets(t *testing.T) {
 	if strings.Contains(logEntry.Content, secret) || !strings.Contains(logEntry.Content, "***") {
 		t.Fatalf("run log = %q, want secret masked", logEntry.Content)
 	}
+}
+
+func newTestConnection(t *testing.T, hub *Hub, agentID, agentName string) *connection {
+	t.Helper()
+	serverConnCh := make(chan *websocket.Conn, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{
+			CompressionMode: websocket.CompressionDisabled,
+		})
+		if err != nil {
+			t.Errorf("websocket.Accept() error = %v", err)
+			return
+		}
+		serverConnCh <- ws
+	}))
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	clientWS, _, err := websocket.Dial(ctx, wsURL, nil)
+	if err != nil {
+		srv.Close()
+		t.Fatalf("websocket.Dial() error = %v", err)
+	}
+	var serverWS *websocket.Conn
+	select {
+	case serverWS = <-serverConnCh:
+	case <-time.After(2 * time.Second):
+		_ = clientWS.CloseNow()
+		srv.Close()
+		t.Fatal("timed out waiting for server websocket")
+	}
+	connCtx, connCancel := context.WithCancel(context.Background())
+	t.Cleanup(func() {
+		connCancel()
+		_ = serverWS.CloseNow()
+		_ = clientWS.CloseNow()
+		srv.Close()
+	})
+	return &connection{
+		hub:       hub,
+		agentID:   agentID,
+		agentName: agentName,
+		ws:        serverWS,
+		ctx:       connCtx,
+		cancel:    connCancel,
+		ready:     make(chan struct{}),
+	}
+}
+
+func assertNotReady(t *testing.T, conn *connection) {
+	t.Helper()
+	if conn.online.Load() {
+		t.Fatal("connection unexpectedly marked online")
+	}
+	select {
+	case <-conn.ready:
+		t.Fatal("connection ready channel unexpectedly closed")
+	default:
+	}
+}
+
+func TestTryMarkReadyGuardsPostAckRace(t *testing.T) {
+	t.Parallel()
+	t.Run("disconnect before markReady rejects readiness", func(t *testing.T) {
+		logs := &lockedLogBuffer{}
+		env := newHubEnv(t, func(cfg *Config) {
+			cfg.Logger = slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
+		})
+		conn := newTestConnection(t, env.hub, env.agent.ID, env.agent.Name)
+		if _, ok := env.hub.registerConnection(conn, AgentMetadata{}); !ok {
+			t.Fatal("registerConnection() = false, want true")
+		}
+		env.hub.DisconnectAgent(env.agent.ID, "heartbeat timeout")
+
+		if env.hub.tryMarkReady(conn) {
+			t.Fatal("tryMarkReady() = true after DisconnectAgent, want false")
+		}
+		assertNotReady(t, conn)
+		raw := logs.String()
+		if strings.Contains(raw, `"msg":"agent online"`) {
+			t.Fatalf("unexpected agent online log:\n%s", raw)
+		}
+		if !strings.Contains(raw, `"msg":"agent handshake failed"`) {
+			t.Fatalf("expected agent handshake failed log:\n%s", raw)
+		}
+	})
+
+	t.Run("disconnecting flag blocks markReady until cleared", func(t *testing.T) {
+		env := newHubEnv(t)
+		conn := newTestConnection(t, env.hub, env.agent.ID, env.agent.Name)
+		if _, ok := env.hub.registerConnection(conn, AgentMetadata{}); !ok {
+			t.Fatal("registerConnection() = false, want true")
+		}
+		env.hub.mu.Lock()
+		env.hub.disconnecting[env.agent.ID] = struct{}{}
+		env.hub.mu.Unlock()
+
+		if env.hub.tryMarkReady(conn) {
+			t.Fatal("tryMarkReady() = true while agent disconnecting, want false")
+		}
+		assertNotReady(t, conn)
+
+		env.hub.mu.Lock()
+		delete(env.hub.disconnecting, env.agent.ID)
+		env.hub.mu.Unlock()
+
+		if !env.hub.tryMarkReady(conn) {
+			t.Fatal("tryMarkReady() = false after disconnecting cleared, want true")
+		}
+		if !conn.online.Load() {
+			t.Fatal("conn.online = false after tryMarkReady() = true")
+		}
+		select {
+		case <-conn.ready:
+		default:
+			t.Fatal("conn.ready not closed after tryMarkReady() = true")
+		}
+		conn.cleanup("connection closed")
+	})
+
+	t.Run("replaced connection cannot markReady", func(t *testing.T) {
+		env := newHubEnv(t)
+		conn1 := newTestConnection(t, env.hub, env.agent.ID, env.agent.Name)
+		conn2 := newTestConnection(t, env.hub, env.agent.ID, env.agent.Name)
+		if _, ok := env.hub.registerConnection(conn1, AgentMetadata{}); !ok {
+			t.Fatal("registerConnection(conn1) = false, want true")
+		}
+		old, ok := env.hub.registerConnection(conn2, AgentMetadata{})
+		if !ok || old != conn1 {
+			t.Fatalf("registerConnection(conn2) = (%p, %v), want (%p, true)", old, ok, conn1)
+		}
+
+		if env.hub.tryMarkReady(conn1) {
+			t.Fatal("tryMarkReady(conn1) = true after replacement, want false")
+		}
+		assertNotReady(t, conn1)
+		if !env.hub.tryMarkReady(conn2) {
+			t.Fatal("tryMarkReady(conn2) = false, want true")
+		}
+		if !conn2.online.Load() {
+			t.Fatal("conn2.online = false after tryMarkReady(conn2) = true")
+		}
+		conn1.cleanup("replaced by new connection")
+		conn2.cleanup("connection closed")
+	})
+
+	t.Run("closed hub rejects markReady", func(t *testing.T) {
+		env := newHubEnv(t)
+		conn := newTestConnection(t, env.hub, env.agent.ID, env.agent.Name)
+		if _, ok := env.hub.registerConnection(conn, AgentMetadata{}); !ok {
+			t.Fatal("registerConnection() = false, want true")
+		}
+		env.hub.Close()
+
+		if env.hub.tryMarkReady(conn) {
+			t.Fatal("tryMarkReady() = true after Close, want false")
+		}
+		assertNotReady(t, conn)
+	})
 }

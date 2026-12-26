@@ -375,7 +375,13 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	conn.markReady()
+	if !h.tryMarkReady(conn) {
+		conn.cleanup("agent disconnected during handshake")
+		if old != nil && old != conn {
+			old.cleanup("replaced by new connection")
+		}
+		return
+	}
 	h.cfg.Logger.Info("agent online",
 		"agent_id", agent.ID,
 		"agent_name", agent.Name,
@@ -591,6 +597,19 @@ func (c *connection) cleanup(reason string) {
 		c.shutdown(reason)
 		c.hub.cleanupConnection(c, reason)
 	})
+}
+
+func (h *Hub) tryMarkReady(conn *connection) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed || h.conns[conn.agentID] != conn {
+		return false
+	}
+	if _, blocked := h.disconnecting[conn.agentID]; blocked {
+		return false
+	}
+	conn.markReady()
+	return true
 }
 
 func (h *Hub) registerConnection(conn *connection, meta AgentMetadata) (*connection, bool) {
