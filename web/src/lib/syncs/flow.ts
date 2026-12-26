@@ -759,7 +759,7 @@ function isWindowsAbsolutePath(value: string): boolean {
 	return /[A-Za-z]/.test(first) && value[1] === ':' && (value[2] === '\\' || value[2] === '/');
 }
 
-/** Mirrors the backend Git repo URL validation (https/ssh/git/file/local path). */
+/** Mirrors the backend Git repo URL validation (https/git/file/local path; ssh is rejected). */
 export function validateSyncRepoUrl(raw: string): string | null {
 	const value = raw.trim();
 	if (!value) return 'Repository URL is required.';
@@ -784,16 +784,8 @@ export function validateSyncRepoUrl(raw: string): string | null {
 					return 'Repository URL must not embed credentials.';
 				}
 				break;
-			case 'ssh': {
-				const username = parsed.username.trim();
-				if (parsed.password || username.startsWith('-')) {
-					return 'Repository URL must not embed credentials.';
-				}
-				if ((parsed.username || parsed.password) && !username) {
-					return 'Repository URL must not embed credentials.';
-				}
-				break;
-			}
+			case 'ssh':
+				return 'SSH transport is not supported; use https (with PAT), git, or a local filesystem path.';
 			case 'file': {
 				if (parsed.username || parsed.password) {
 					return 'Repository URL must not embed credentials.';
@@ -807,7 +799,7 @@ export function validateSyncRepoUrl(raw: string): string | null {
 				return null;
 			}
 			default:
-				return 'Repository URL scheme is not allowed (use https, ssh, git or a local path).';
+				return 'Repository URL scheme is not allowed (use https, git or a local path).';
 		}
 		if (!parsed.hostname) return 'Repository URL must include a host.';
 		return null;
@@ -817,7 +809,7 @@ export function validateSyncRepoUrl(raw: string): string | null {
 	}
 	if (isWindowsAbsolutePath(value)) return null;
 	if (value.includes(':')) {
-		return 'Repository URL must use https, ssh, git or a local filesystem path.';
+		return 'Repository URL must use https, git or a local filesystem path.';
 	}
 	return null;
 }

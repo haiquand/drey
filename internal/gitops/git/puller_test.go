@@ -15,6 +15,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/go-git/go-git/v5/plumbing"
+	"github.com/go-git/go-git/v5/plumbing/transport"
 	"github.com/go-git/go-git/v5/plumbing/transport/client"
 	githttp "github.com/go-git/go-git/v5/plumbing/transport/http"
 )
@@ -513,6 +515,189 @@ func TestPullerRejectsUnsupportedSSHTransportInSync(t *testing.T) {
 	if err == nil || !errors.Is(err, ErrUnsafeRepoURL) {
 		t.Fatalf("Sync(ssh://) error = %v, want ErrUnsafeRepoURL", err)
 	}
+	if !strings.Contains(strings.ToLower(err.Error()), "ssh") || !strings.Contains(strings.ToLower(err.Error()), "https") {
+		t.Fatalf("Sync(ssh://) error = %q, want clear ssh/https guidance", err.Error())
+	}
+}
+
+func TestPullerErrorChainAndRecloneClassification(t *testing.T) {
+	const pat = "ghp_error_chain_secret_123456"
+	bg := context.Background()
+
+	// wrapCommandError must preserve both redacted Error() text and errors.Is chain.
+	authErr := wrapCommandError(bg, "fetch", transport.ErrAuthenticationRequired, pat)
+	if !errors.Is(authErr, ErrCommandFailed) || !errors.Is(authErr, transport.ErrAuthenticationRequired) {
+		t.Fatalf("wrapped auth error lost chain: %v", authErr)
+	}
+	if shouldFallbackToReclone(bg, authErr) {
+		t.Fatal("shouldFallbackToReclone returned true for ErrAuthenticationRequired")
+	}
+
+	emptyErr := wrapCommandError(bg, "fetch", transport.ErrEmptyRemoteRepository, pat)
+	if !errors.Is(emptyErr, transport.ErrEmptyRemoteRepository) || shouldFallbackToReclone(bg, emptyErr) {
+		t.Fatalf("empty remote error incorrectly classified for reclone: %v", emptyErr)
+	}
+
+	notFoundErr := wrapCommandError(bg, "fetch", transport.ErrRepositoryNotFound, pat)
+	if !errors.Is(notFoundErr, transport.ErrRepositoryNotFound) || shouldFallbackToReclone(bg, notFoundErr) {
+		t.Fatalf("not found error incorrectly classified for reclone: %v", notFoundErr)
+	}
+
+	secretWrapped := wrapCommandError(bg, "fetch", errors.Join(transport.ErrAuthorizationFailed, errors.New("Authorization: Bearer "+pat)), pat)
+	if !errors.Is(secretWrapped, transport.ErrAuthorizationFailed) {
+		t.Fatalf("secretWrapped lost ErrAuthorizationFailed: %v", secretWrapped)
+	}
+	if strings.Contains(secretWrapped.Error(), pat) {
+		t.Fatalf("secretWrapped leaked PAT: %s", secretWrapped.Error())
+	}
+	if shouldFallbackToReclone(bg, secretWrapped) {
+		t.Fatal("shouldFallbackToReclone returned true for ErrAuthorizationFailed")
+	}
+
+	// Sentinel text without wrapped error still rejects "remote repository is empty".
+	if shouldFallbackToReclone(bg, errors.New("git fetch: remote repository is empty")) {
+		t.Fatal("shouldFallbackToReclone returned true for 'remote repository is empty'")
+	}
+
+	// Shallow/force/missing-object errors trigger Depth:1 reclone fallback.
+	for _, err := range []error{
+		wrapCommandError(bg, "fetch", plumbing.ErrObjectNotFound, pat),
+		wrapCommandError(bg, "fetch", plumbing.ErrReferenceNotFound, pat),
+		errors.New("git fetch: shallow update not allowed"),
+		errors.New("git fetch: non-fast-forward"),
+		errors.New("git fetch: unexpected want"),
+	} {
+		if !shouldFallbackToReclone(bg, err) {
+			t.Fatalf("shouldFallbackToReclone(%v) = false, want true", err)
+		}
+	}
+}
+
+func TestPullerCanceledContextStopsBeforeWorkspaceCreation(t *testing.T) {
+	repo := newTestRepo(t)
+	repo.commit(t, map[string]string{"bundle.yaml": "version: 1\n"})
+	puller := NewPuller(t.TempDir())
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err := puller.Sync(ctx, PullRequest{
+		SyncID:  "canceled-sync",
+		RepoURL: repo.bare,
+		Branch:  "main",
+	})
+	if err == nil || !errors.Is(err, ErrCommandFailed) || !errors.Is(err, context.Canceled) {
+		t.Fatalf("Sync(canceled) error = %v, want ErrCommandFailed + context.Canceled", err)
+	}
+	workDir, _ := puller.WorkspacePath("canceled-sync")
+	if _, statErr := os.Stat(workDir); !os.IsNotExist(statErr) {
+		t.Fatalf("canceled Sync created workspace %s: %v", workDir, statErr)
+	}
+}
+
+func TestPullerUpgradesLegacyGitCLIWorkspace(t *testing.T) {
+	repo := newTestRepo(t)
+	firstSHA := repo.commit(t, map[string]string{
+		"old.yaml":  "version: 1\n",
+		"keep.yaml": "version: 1\n",
+	})
+
+	dataDir := t.TempDir()
+	workDir := filepath.Join(dataDir, "gitops", "cli-upgrade")
+	if err := os.MkdirAll(filepath.Dir(workDir), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate v0.1.2 git-CLI shallow clone + fetch without refs/remotes/origin/main.
+	runGit(t, dataDir,
+		"-c", "protocol.ext.allow=never",
+		"-c", "core.symlinks=false",
+		"-c", "core.hooksPath=/dev/null",
+		"clone", "--depth=1", "--branch", "main", "--", repo.bare, workDir,
+	)
+	runGit(t, workDir,
+		"-c", "protocol.ext.allow=never",
+		"-c", "core.symlinks=false",
+		"-c", "core.hooksPath=/dev/null",
+		"fetch", "--depth=1", "--force", "--", "origin", "main",
+	)
+	runGit(t, workDir, "reset", "--hard", "FETCH_HEAD")
+	if got := runGit(t, workDir, "rev-parse", "HEAD"); got != firstSHA {
+		t.Fatalf("legacy workspace HEAD = %s, want %s", got, firstSHA)
+	}
+
+	secondSHA := repo.commit(t, map[string]string{
+		"new.yaml": "version: 2\n",
+	}, "old.yaml")
+
+	puller := NewPuller(dataDir)
+	res, err := puller.Sync(context.Background(), PullRequest{
+		SyncID:  "cli-upgrade",
+		RepoURL: repo.bare,
+		Branch:  "main",
+	})
+	if err != nil {
+		t.Fatalf("Sync(upgrade legacy CLI workspace) error = %v", err)
+	}
+	if res.CommitSHA != secondSHA {
+		t.Fatalf("upgraded commit = %q, want %q", res.CommitSHA, secondSHA)
+	}
+	assertShallowSingleCommit(t, res.WorkDir, "main")
+	if _, err := os.Stat(filepath.Join(res.WorkDir, "old.yaml")); !os.IsNotExist(err) {
+		t.Fatalf("old.yaml remained after upgrading legacy CLI workspace: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(res.WorkDir, "new.yaml")); err != nil {
+		t.Fatalf("new.yaml missing after upgrading legacy CLI workspace: %v", err)
+	}
+}
+
+func TestPullerEndToEndTokenLeakRejectedBeforeFetch(t *testing.T) {
+	repo := newTestRepo(t)
+	repo.commit(t, map[string]string{"bundle.yaml": "version: 1\n"})
+	const pat = "ghp_poisoned_cfg_secret_2026"
+	var hits atomic.Int32
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		http.Error(w, "should not be reached", http.StatusInternalServerError)
+	}))
+	t.Cleanup(ts.Close)
+	client.InstallProtocol("https", githttp.NewClient(ts.Client()))
+	t.Cleanup(func() { client.InstallProtocol("https", githttp.DefaultClient) })
+
+	// Seed a workspace using the real local repo URL matching repoURL.
+	puller := NewPuller(t.TempDir())
+	initial, err := puller.Sync(context.Background(), PullRequest{
+		SyncID:  "poisoned-sync",
+		RepoURL: repo.bare,
+		Branch:  "main",
+	})
+	if err != nil {
+		t.Fatalf("initial Sync error = %v", err)
+	}
+	cfgPath := filepath.Join(initial.WorkDir, ".git", "config")
+	existing, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	poisoned := string(existing) + "\n[http]\n\textraHeader = Authorization: Bearer " + pat + "\n"
+	if err := os.WriteFile(cfgPath, []byte(poisoned), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Poisoned workspace must fail immediately with ErrTokenLeak (even with
+	// empty PAT) and be deleted before any remote fetch happens.
+	_, err = puller.Sync(context.Background(), PullRequest{
+		SyncID:  "poisoned-sync",
+		RepoURL: ts.URL + "/repo.git",
+		Branch:  "main",
+	})
+	if !errors.Is(err, ErrTokenLeak) {
+		t.Fatalf("Sync(poisoned .git/config) error = %v, want ErrTokenLeak", err)
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("Sync reached remote %d time(s) despite poisoned .git/config", hits.Load())
+	}
+	if _, statErr := os.Stat(initial.WorkDir); !os.IsNotExist(statErr) {
+		t.Fatalf("poisoned workspace was not removed: %v", statErr)
+	}
 }
 
 func TestPullerRejectsFlagInjectionAndUnsafeIDs(t *testing.T) {
@@ -721,9 +906,11 @@ func TestVerifyNoTokenLeakDetectsPersistedCredentials(t *testing.T) {
 		want   bool
 	}{
 		{"clean", "[core]\n\tbare = false\n[remote \"origin\"]\n\turl = https://example.com/repo.git\n", false},
+		{"url contains authorization", "[core]\n\tbare = false\n[remote \"origin\"]\n\turl = https://example.com/authorization/extraheader/repo.git\n", false},
 		{"plaintext pat", "[remote \"origin\"]\n\turl = https://" + pat + "@example.com/repo.git\n", true},
 		{"basic encoded", "[http]\n\tval = " + basicAuthEncoded(pat) + "\n", true},
 		{"extraHeader", "[http]\n\textraHeader = something\n", true},
+		{"scoped extraHeader", "[http \"https://example.com\"]\n\textraHeader = something\n", true},
 		{"authorization", "[http]\n\tAuthorization = Basic abc\n", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -777,8 +964,6 @@ func TestValidateRepoURLAllowsApprovedSchemesAndRejectsRemoteHelpers(t *testing.
 	for _, raw := range []string{
 		"https://[::1]/repo.git",
 		"https://example.com/repo.git",
-		"ssh://git@example.com/repo.git",
-		"ssh://example.com/repo.git",
 		"git://example.com/repo.git",
 		"file:///tmp/repo.git",
 		"/tmp/local-repo.git",
@@ -795,6 +980,8 @@ func TestValidateRepoURLAllowsApprovedSchemesAndRejectsRemoteHelpers(t *testing.
 		"ftp://example.com/repo.git",
 		"http://example.com/repo.git",
 		"https://user:pass@example.com/repo.git",
+		"ssh://git@example.com/repo.git",
+		"ssh://example.com/repo.git",
 		"ssh://user:pass@example.com/repo.git",
 		"--upload-pack=evil",
 		"-oProxyCommand=evil",
@@ -806,8 +993,8 @@ func TestValidateRepoURLAllowsApprovedSchemesAndRejectsRemoteHelpers(t *testing.
 		"git://-evil/repo.git",
 		"https://%2Devil/repo.git",
 	} {
-		if _, err := validateRepoURL(raw); err == nil {
-			t.Fatalf("validateRepoURL(%q) accepted unsafe URL", raw)
+		if _, err := validateRepoURL(raw); err == nil || !errors.Is(err, ErrUnsafeRepoURL) {
+			t.Fatalf("validateRepoURL(%q) error = %v, want ErrUnsafeRepoURL", raw, err)
 		}
 	}
 }

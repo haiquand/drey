@@ -869,11 +869,11 @@ func TestGitProviderBoundSyncValidatesEffectiveAuthHTTPS(t *testing.T) {
 	}
 	var noneProvider gitProviderResponse
 	decodeBody(t, noneProviderRes, &noneProvider)
-	ok := env.request(http.MethodPost, "/api/v1/syncs", map[string]any{
+	rejected := env.request(http.MethodPost, "/api/v1/syncs", map[string]any{
 		"name": "ssh-with-none-provider", "repo_url": "ssh://git@example.com/org/repo.git",
 		"provider_id": noneProvider.ID,
 	})
-	if ok.Code != http.StatusCreated {
-		t.Fatalf("http sync bound to none provider status = %d: %s", ok.Code, ok.Body.String())
+	if rejected.Code != http.StatusBadRequest {
+		t.Fatalf("ssh sync bound to none provider status = %d, want 400: %s", rejected.Code, rejected.Body.String())
 	}
 }

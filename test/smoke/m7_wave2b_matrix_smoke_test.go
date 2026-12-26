@@ -4,6 +4,7 @@ package smoke
 
 import (
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
@@ -693,25 +694,50 @@ func TestM7GitOpsQueuedWebhook202Smoke(t *testing.T) {
 		t.Fatalf("converged source = %+v, want both commit-2 paths", queueSource)
 	}
 
-	// Credential hygiene assertions for in-process go-git: PAT must never
-	// appear in .git/config, any worktree file, or DEBUG server logs.
+	// Credential hygiene assertions for in-process go-git: neither the
+	// plaintext PAT nor its BasicAuth base64 encoding may appear in .git/config,
+	// .git metadata files (FETCH_HEAD, packed-refs, logs/**; skipping objects/),
+	// any worktree file, DEBUG server logs, or API responses.
+	smokePATBasic := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + smokePAT))
+	assertNoPAT := func(label string, data []byte) {
+		t.Helper()
+		text := string(data)
+		if strings.Contains(text, smokePAT) || strings.Contains(text, smokePATBasic) {
+			t.Fatalf("%s leaked GitOps PAT or BasicAuth encoding", label)
+		}
+	}
+	assertNoPAT("sync create response", createRes.Body)
+	assertNoPAT("sync plan response", planRes.Body)
+	assertNoPAT("sync apply response", applyRes.Body)
+	assertNoPAT("sync state response", stateRes.Body)
+	assertNoPAT("sync queued response", queuedRes.Body)
+	assertNoPAT("sync webhook response", webhookRes.Body)
+	assertNoPAT("sources response", sourcesRes.Body)
+
 	workDir := filepath.Join(server.dataDir, "gitops", syncInfo.ID)
+	gitObjectsDir := filepath.Join(workDir, ".git", "objects")
 	cfgBytes, err := os.ReadFile(filepath.Join(workDir, ".git", "config"))
 	if err != nil {
 		t.Fatalf("read sync .git/config: %v", err)
 	}
-	cfgText := string(cfgBytes)
-	lowerCfg := strings.ToLower(cfgText)
-	if strings.Contains(cfgText, smokePAT) ||
-		strings.Contains(lowerCfg, "extraheader") ||
-		strings.Contains(lowerCfg, "authorization") {
-		t.Fatalf("sync .git/config persisted credentials:\n%s", cfgText)
+	assertNoPAT("sync .git/config", cfgBytes)
+	lowerCfg := strings.ToLower(string(cfgBytes))
+	if strings.Contains(lowerCfg, "extraheader") || strings.Contains(lowerCfg, "authorization") {
+		t.Fatalf("sync .git/config persisted auth header:\n%s", string(cfgBytes))
+	}
+	for _, meta := range []string{"config", "FETCH_HEAD", "packed-refs"} {
+		metaPath := filepath.Join(workDir, ".git", meta)
+		if data, readErr := os.ReadFile(metaPath); readErr == nil {
+			assertNoPAT(".git/"+meta, data)
+		} else if !os.IsNotExist(readErr) {
+			t.Fatalf("read %s: %v", metaPath, readErr)
+		}
 	}
 	if err := filepath.WalkDir(workDir, func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
-		if path != workDir && d.Name() == ".git" && d.IsDir() {
+		if path == gitObjectsDir && d.IsDir() {
 			return filepath.SkipDir
 		}
 		if d.IsDir() {
@@ -721,14 +747,10 @@ func TestM7GitOpsQueuedWebhook202Smoke(t *testing.T) {
 		if readErr != nil {
 			return readErr
 		}
-		if strings.Contains(string(data), smokePAT) {
-			t.Fatalf("worktree file %s leaked PAT", path)
-		}
+		assertNoPAT("workspace file "+path, data)
 		return nil
 	}); err != nil {
-		t.Fatalf("scan sync worktree: %v", err)
+		t.Fatalf("scan sync workspace: %v", err)
 	}
-	if logs := server.logs.String(); strings.Contains(logs, smokePAT) {
-		t.Fatal("server DEBUG logs leaked GitOps PAT plaintext")
-	}
+	assertNoPAT("server DEBUG logs", []byte(server.logs.String()))
 }

@@ -1,15 +1,19 @@
 // Package git implements safe, shallow, in-process Git pulls for GitOps sync
 // sources using github.com/go-git/go-git/v5.
 //
+// Supported transports are HTTPS (with optional PAT passed strictly in memory
+// via HTTP BasicAuth), git://, and (when DREY_GITOPS_ALLOW_LOCAL_REPOS=true)
+// local filesystem paths or file:// URLs. SSH transport is not supported.
+//
 // No git CLI subprocess is spawned: a per-sync mutex serialises concurrent
 // pulls of the same sync while different syncs may run in parallel, personal
-// access tokens are passed strictly in memory via HTTP BasicAuth (never
-// embedded in remote URLs or persisted to .git/config), repository hooks and
-// global/system git configuration are never executed, and symbolic links are
-// rejected fail-closed before and after checkout.
+// access tokens are never embedded in remote URLs or persisted to .git/config,
+// repository hooks and global/system git configuration are never executed, and
+// symbolic links are rejected fail-closed before and after checkout.
 package git
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -27,6 +31,7 @@ import (
 	"github.com/go-git/go-git/v5/config"
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/filemode"
+	formatcfg "github.com/go-git/go-git/v5/plumbing/format/config"
 	"github.com/go-git/go-git/v5/plumbing/transport"
 	githttp "github.com/go-git/go-git/v5/plumbing/transport/http"
 
@@ -199,17 +204,7 @@ func validateRepoURL(raw string) (string, error) {
 				return "", fmt.Errorf("%w: repository url must not embed credentials", ErrUnsafeRepoURL)
 			}
 		case "ssh":
-			// Allow the conventional `ssh://git@host/...` username while still
-			// rejecting embedded passwords/tokens and option-like usernames.
-			if parsed.User != nil {
-				username := strings.TrimSpace(parsed.User.Username())
-				if _, hasPassword := parsed.User.Password(); hasPassword || username == "" {
-					return "", fmt.Errorf("%w: repository url must not embed credentials", ErrUnsafeRepoURL)
-				}
-				if strings.HasPrefix(username, "-") {
-					return "", fmt.Errorf("%w: repository url username must not start with '-'", ErrUnsafeRepoURL)
-				}
-			}
+			return "", fmt.Errorf("%w: ssh transport is not supported; use https with a PAT, git, or a local path when %s=true", ErrUnsafeRepoURL, EnvAllowLocalRepos)
 		case "file":
 			if parsed.User != nil {
 				return "", fmt.Errorf("%w: repository url must not embed credentials", ErrUnsafeRepoURL)
@@ -222,7 +217,7 @@ func validateRepoURL(raw string) (string, error) {
 			}
 			return validateLocalRepoPath(repoURL)
 		default:
-			return "", fmt.Errorf("%w: repository url scheme %q is not allowed (use https, ssh, git or a local path)", ErrUnsafeRepoURL, strings.ToLower(parsed.Scheme))
+			return "", fmt.Errorf("%w: repository url scheme %q is not allowed (use https, git or a local path)", ErrUnsafeRepoURL, strings.ToLower(parsed.Scheme))
 		}
 		if parsed.Hostname() == "" {
 			return "", fmt.Errorf("%w: repository url must include a host", ErrUnsafeRepoURL)
@@ -240,14 +235,13 @@ func validateRepoURL(raw string) (string, error) {
 		return validateLocalRepoPath(repoURL)
 	}
 	if strings.Contains(repoURL, ":") {
-		return "", fmt.Errorf("%w: repository url must use https, ssh, git or a local filesystem path", ErrUnsafeRepoURL)
+		return "", fmt.Errorf("%w: repository url must use https, git or a local filesystem path", ErrUnsafeRepoURL)
 	}
 	return validateLocalRepoPath(repoURL)
 }
 
-// hostStartsWithDash rejects host or username forms that normalize to an
-// option-like value starting with '-' (for example ssh://-oProxyCommand=evil,
-// ssh://git@-evil, bracket-wrapped hosts, or percent-decoded usernames).
+// hostStartsWithDash rejects host forms that normalize to an option-like value
+// starting with '-' (for example https://-evil/repo.git or bracket-wrapped hosts).
 func hostStartsWithDash(value string) bool {
 	host := strings.TrimSpace(value)
 	host = strings.TrimPrefix(host, "[")
@@ -380,9 +374,17 @@ func (p *Puller) Sync(ctx context.Context, req PullRequest) (PullResult, error) 
 		return PullResult{}, err
 	}
 
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return PullResult{}, wrapContextError(ctxErr)
+	}
+
 	lock := p.lockFor(id)
 	lock.Lock()
 	defer lock.Unlock()
+
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return PullResult{}, wrapContextError(ctxErr)
+	}
 
 	parent := filepath.Join(p.DataDir, "gitops")
 	if err := os.MkdirAll(parent, 0o750); err != nil {
@@ -397,6 +399,12 @@ func (p *Puller) Sync(ctx context.Context, req PullRequest) (PullResult, error) 
 				return PullResult{}, fmt.Errorf("gitops git: replace non-directory workspace: %w", err)
 			}
 		} else if _, gitErr := os.Lstat(filepath.Join(workDir, ".git")); gitErr == nil {
+			// Check for persisted credentials or poisoned http.extraHeader
+			// BEFORE reusing or fetching from an existing workspace.
+			if leakErr := verifyNoTokenLeak(workDir, req.PAT); leakErr != nil {
+				_ = os.RemoveAll(workDir)
+				return PullResult{}, leakErr
+			}
 			opened, openErr := gogit.PlainOpen(workDir)
 			if openErr == nil {
 				currentURL, ok := originURL(opened)
@@ -417,6 +425,10 @@ func (p *Puller) Sync(ctx context.Context, req PullRequest) (PullResult, error) 
 		return PullResult{}, fmt.Errorf("gitops git: inspect workspace: %w", statErr)
 	}
 
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return PullResult{}, wrapContextError(ctxErr)
+	}
+
 	var commitHash plumbing.Hash
 	if reclone {
 		repo, commitHash, err = p.cloneAndCheckout(ctx, workDir, repoURL, branch, req.PAT, auth)
@@ -427,6 +439,9 @@ func (p *Puller) Sync(ctx context.Context, req PullRequest) (PullResult, error) 
 		commitHash, err = p.fetchAndReset(ctx, repo, workDir, repoURL, branch, req.PAT, auth)
 		if err != nil {
 			if shouldFallbackToReclone(ctx, err) {
+				if ctxErr := ctx.Err(); ctxErr != nil {
+					return PullResult{}, wrapContextError(ctxErr)
+				}
 				if rmErr := os.RemoveAll(workDir); rmErr != nil {
 					return PullResult{}, fmt.Errorf("gitops git: reset workspace for reclone: %w", rmErr)
 				}
@@ -440,7 +455,7 @@ func (p *Puller) Sync(ctx context.Context, req PullRequest) (PullResult, error) 
 		}
 	}
 
-	if err := verifyWorktreeNoSymlinks(workDir, req.PAT); err != nil {
+	if err := verifyWorktreeNoSymlinks(ctx, workDir, req.PAT); err != nil {
 		_ = os.RemoveAll(workDir)
 		return PullResult{}, err
 	}
@@ -457,6 +472,7 @@ func (p *Puller) Sync(ctx context.Context, req PullRequest) (PullResult, error) 
 		return PullResult{}, fmt.Errorf("%w: rev-parse HEAD returned an empty commit", ErrCommandFailed)
 	}
 	if err := verifyNoTokenLeak(workDir, req.PAT); err != nil {
+		_ = os.RemoveAll(workDir)
 		return PullResult{}, err
 	}
 	return PullResult{WorkDir: workDir, CommitSHA: commitSHA}, nil
@@ -481,8 +497,6 @@ func transportAuth(repoURL, pat string) (transport.AuthMethod, error) {
 		}, nil
 	case "git", "file":
 		return nil, nil
-	case "ssh":
-		return nil, fmt.Errorf("%w: ssh transport is not supported in-process; use https with a PAT", ErrUnsafeRepoURL)
 	default:
 		return nil, fmt.Errorf("%w: repository url scheme %q is not supported", ErrUnsafeRepoURL, strings.ToLower(parsed.Scheme))
 	}
@@ -530,13 +544,13 @@ func (p *Puller) cloneAndCheckout(
 		_ = os.RemoveAll(workDir)
 		return nil, plumbing.ZeroHash, wrapCommandError(ctx, "clone", err, pat)
 	}
-	if err := checkCommitTreeNoSymlinks(repo, targetHash, pat); err != nil {
+	if err := checkCommitTreeNoSymlinks(ctx, repo, targetHash, pat); err != nil {
 		_ = os.RemoveAll(workDir)
 		return nil, plumbing.ZeroHash, err
 	}
 
 	resetStart := time.Now()
-	if err := checkoutAndCleanBranch(repo, branch, targetHash); err != nil {
+	if err := checkoutAndCleanBranch(ctx, repo, branch, targetHash); err != nil {
 		p.logOp(ctx, "git.reset", repoURL, branch, pat, time.Since(resetStart), err)
 		_ = os.RemoveAll(workDir)
 		return nil, plumbing.ZeroHash, wrapCommandError(ctx, "checkout", err, pat)
@@ -585,13 +599,13 @@ func (p *Puller) fetchAndReset(
 		return plumbing.ZeroHash, fmt.Errorf("%w: git fetch: resolved empty target commit", ErrCommandFailed)
 	}
 
-	if err := checkCommitTreeNoSymlinks(repo, targetHash, pat); err != nil {
+	if err := checkCommitTreeNoSymlinks(ctx, repo, targetHash, pat); err != nil {
 		_ = os.RemoveAll(workDir)
 		return plumbing.ZeroHash, err
 	}
 
 	resetStart := time.Now()
-	if err := checkoutAndCleanBranch(repo, branch, targetHash); err != nil {
+	if err := checkoutAndCleanBranch(ctx, repo, branch, targetHash); err != nil {
 		p.logOp(ctx, "git.reset", repoURL, branch, pat, time.Since(resetStart), err)
 		return plumbing.ZeroHash, wrapCommandError(ctx, "reset", err, pat)
 	}
@@ -614,7 +628,10 @@ func resolveCloneTargetHash(repo *gogit.Repository, branch string) (plumbing.Has
 	return plumbing.ZeroHash, plumbing.ErrReferenceNotFound
 }
 
-func checkoutAndCleanBranch(repo *gogit.Repository, branch string, targetHash plumbing.Hash) error {
+func checkoutAndCleanBranch(ctx context.Context, repo *gogit.Repository, branch string, targetHash plumbing.Hash) error {
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
 	wt, err := repo.Worktree()
 	if err != nil {
 		return err
@@ -628,11 +645,17 @@ func checkoutAndCleanBranch(repo *gogit.Repository, branch string, targetHash pl
 	if err := repo.Storer.SetReference(plumbing.NewSymbolicReference(plumbing.HEAD, localRefName)); err != nil {
 		return err
 	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
 	if err := wt.Reset(&gogit.ResetOptions{
 		Commit: targetHash,
 		Mode:   gogit.HardReset,
 	}); err != nil {
 		return err
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
 	}
 	if err := wt.Clean(&gogit.CleanOptions{Dir: true}); err != nil {
 		return err
@@ -644,9 +667,13 @@ func shouldFallbackToReclone(ctx context.Context, err error) bool {
 	if err == nil || ctx.Err() != nil {
 		return false
 	}
-	// Never reclone on explicit security/symlink rejections or credential/access
-	// errors where a second clone would either weaken safety or fail identically.
-	if errors.Is(err, ErrUnsafeRepoURL) ||
+	// Never reclone on explicit security/symlink rejections, cancellations, or
+	// credential/access errors where a second clone would either weaken safety
+	// or fail identically. Because wrapCommandError preserves Unwrap chains,
+	// errors.Is matches go-git sentinel errors directly.
+	if errors.Is(err, context.Canceled) ||
+		errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, ErrUnsafeRepoURL) ||
 		errors.Is(err, ErrTokenLeak) ||
 		errors.Is(err, transport.ErrAuthenticationRequired) ||
 		errors.Is(err, transport.ErrAuthorizationFailed) ||
@@ -659,27 +686,32 @@ func shouldFallbackToReclone(ctx context.Context, err error) bool {
 		strings.Contains(lower, "authentication") ||
 		strings.Contains(lower, "authorization") ||
 		strings.Contains(lower, "repository not found") ||
-		strings.Contains(lower, "empty repository") {
+		strings.Contains(lower, "remote repository is empty") {
 		return false
+	}
+	if errors.Is(err, gogit.ErrForceNeeded) ||
+		errors.Is(err, plumbing.ErrObjectNotFound) ||
+		errors.Is(err, plumbing.ErrReferenceNotFound) {
+		return true
 	}
 	return strings.Contains(lower, "shallow") ||
 		strings.Contains(lower, "non-fast-forward") ||
-		strings.Contains(lower, "object not found") ||
-		strings.Contains(lower, "unexpected want") ||
-		strings.Contains(lower, "force") ||
-		strings.Contains(lower, "reference not found")
+		strings.Contains(lower, "unexpected want")
 }
 
 // checkCommitTreeNoSymlinks walks every tree entry reachable from commitHash
 // before files are written to disk, failing closed if any symbolic link exists.
-func checkCommitTreeNoSymlinks(repo *gogit.Repository, commitHash plumbing.Hash, pat string) error {
+func checkCommitTreeNoSymlinks(ctx context.Context, repo *gogit.Repository, commitHash plumbing.Hash, pat string) error {
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return wrapContextError(ctxErr)
+	}
 	commit, err := repo.CommitObject(commitHash)
 	if err != nil {
-		return fmt.Errorf("%w: git checkout: inspect commit: %s", ErrCommandFailed, sanitizeOutput(err.Error(), pat))
+		return wrapCommandError(ctx, "checkout", err, pat)
 	}
 	rootTree, err := commit.Tree()
 	if err != nil {
-		return fmt.Errorf("%w: git checkout: inspect tree: %s", ErrCommandFailed, sanitizeOutput(err.Error(), pat))
+		return wrapCommandError(ctx, "checkout", err, pat)
 	}
 	type frame struct {
 		prefix string
@@ -688,6 +720,9 @@ func checkCommitTreeNoSymlinks(repo *gogit.Repository, commitHash plumbing.Hash,
 	visited := make(map[plumbing.Hash]struct{})
 	stack := []frame{{prefix: "", hash: rootTree.Hash}}
 	for len(stack) > 0 {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return wrapContextError(ctxErr)
+		}
 		curr := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
 		if _, seen := visited[curr.hash]; seen {
@@ -696,9 +731,12 @@ func checkCommitTreeNoSymlinks(repo *gogit.Repository, commitHash plumbing.Hash,
 		visited[curr.hash] = struct{}{}
 		tree, err := repo.TreeObject(curr.hash)
 		if err != nil {
-			return fmt.Errorf("%w: git checkout: read tree object: %s", ErrCommandFailed, sanitizeOutput(err.Error(), pat))
+			return wrapCommandError(ctx, "checkout", err, pat)
 		}
 		for _, entry := range tree.Entries {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return wrapContextError(ctxErr)
+			}
 			entryPath := entry.Name
 			if curr.prefix != "" {
 				entryPath = curr.prefix + "/" + entry.Name
@@ -716,10 +754,13 @@ func checkCommitTreeNoSymlinks(repo *gogit.Repository, commitHash plumbing.Hash,
 
 // verifyWorktreeNoSymlinks is a defense-in-depth post-checkout scan ensuring no
 // symbolic link was materialized anywhere inside workDir (outside .git).
-func verifyWorktreeNoSymlinks(workDir, pat string) error {
+func verifyWorktreeNoSymlinks(ctx context.Context, workDir, pat string) error {
 	return filepath.WalkDir(workDir, func(path string, d fs.DirEntry, err error) error {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return wrapContextError(ctxErr)
+		}
 		if err != nil {
-			return fmt.Errorf("%w: git checkout: verify worktree: %s", ErrCommandFailed, sanitizeOutput(err.Error(), pat))
+			return wrapCommandError(ctx, "checkout", err, pat)
 		}
 		if path != workDir && d.Name() == ".git" && d.IsDir() {
 			return filepath.SkipDir
@@ -735,22 +776,44 @@ func verifyWorktreeNoSymlinks(workDir, pat string) error {
 	})
 }
 
+// verifyNoTokenLeak parses .git/config at key level and rejects any
+// http.*.extraheader / http.*.authorization option keys as well as any exact
+// PAT or BasicAuth base64 encoding anywhere in the config file. Legitimate
+// remote URLs whose paths happen to contain words like "authorization" do not
+// trigger false positives.
 func verifyNoTokenLeak(workDir, pat string) error {
 	configBytes, err := os.ReadFile(filepath.Join(workDir, ".git", "config"))
 	if err != nil {
 		return fmt.Errorf("gitops git: verify git config: %w", err)
 	}
 	configText := string(configBytes)
-	lowerConfig := strings.ToLower(configText)
-	if strings.Contains(lowerConfig, "extraheader") || strings.Contains(lowerConfig, "authorization") {
-		return ErrTokenLeak
-	}
 	if pat != "" {
 		if strings.Contains(configText, pat) {
 			return ErrTokenLeak
 		}
 		if encoded := basicAuthEncoded(pat); encoded != "" && strings.Contains(configText, encoded) {
 			return ErrTokenLeak
+		}
+	}
+	parsed := formatcfg.New()
+	if err := formatcfg.NewDecoder(bytes.NewReader(configBytes)).Decode(parsed); err != nil {
+		return fmt.Errorf("%w: verify git config: %s", ErrCommandFailed, sanitizeOutput(err.Error(), pat))
+	}
+	for _, section := range parsed.Sections {
+		if !strings.EqualFold(section.Name, "http") {
+			continue
+		}
+		for _, opt := range section.Options {
+			if strings.EqualFold(opt.Key, "extraheader") || strings.EqualFold(opt.Key, "authorization") {
+				return ErrTokenLeak
+			}
+		}
+		for _, sub := range section.Subsections {
+			for _, opt := range sub.Options {
+				if strings.EqualFold(opt.Key, "extraheader") || strings.EqualFold(opt.Key, "authorization") {
+					return ErrTokenLeak
+				}
+			}
 		}
 	}
 	return nil
@@ -789,15 +852,39 @@ func sanitizeLogURL(raw, pat string) string {
 	return sanitizeOutput(trimmed, pat)
 }
 
+type sanitizedCommandError struct {
+	msg   string
+	cause error
+}
+
+func (e *sanitizedCommandError) Error() string { return e.msg }
+
+func (e *sanitizedCommandError) Unwrap() []error {
+	if e.cause == nil {
+		return []error{ErrCommandFailed}
+	}
+	return []error{ErrCommandFailed, e.cause}
+}
+
+func wrapContextError(ctxErr error) error {
+	return &sanitizedCommandError{
+		msg:   fmt.Sprintf("%s: %s", ErrCommandFailed.Error(), ctxErr.Error()),
+		cause: ctxErr,
+	}
+}
+
 func wrapCommandError(ctx context.Context, op string, err error, pat string) error {
 	if ctxErr := ctx.Err(); ctxErr != nil {
-		return fmt.Errorf("%w: %w", ErrCommandFailed, ctxErr)
+		return wrapContextError(ctxErr)
 	}
 	detail := sanitizeOutput(err.Error(), pat)
 	if detail == "" {
 		detail = "unknown error"
 	}
-	return fmt.Errorf("%w: git %s: %s", ErrCommandFailed, op, detail)
+	return &sanitizedCommandError{
+		msg:   fmt.Sprintf("%s: git %s: %s", ErrCommandFailed.Error(), op, detail),
+		cause: err,
+	}
 }
 
 func sanitizeOutput(output, pat string) string {
