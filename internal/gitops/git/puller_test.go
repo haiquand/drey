@@ -21,8 +21,30 @@ import (
 	githttp "github.com/go-git/go-git/v5/plumbing/transport/http"
 )
 
+func requireHostGit(t *testing.T) {
+	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skipf("host git CLI not available (required for GitOps test fixtures / git-http-backend): %v", err)
+	}
+}
+
+func requireGitHTTPBackend(t *testing.T) string {
+	t.Helper()
+	requireHostGit(t)
+	out, err := exec.Command("git", "--exec-path").Output()
+	if err != nil {
+		t.Skipf("host git --exec-path failed (required for git-http-backend fixture): %v", err)
+	}
+	backend := filepath.Join(strings.TrimSpace(string(out)), "git-http-backend")
+	if _, err := os.Stat(backend); err != nil {
+		t.Skipf("host git-http-backend not available at %s: %v", backend, err)
+	}
+	return backend
+}
+
 func runGit(t *testing.T, dir string, args ...string) string {
 	t.Helper()
+	requireHostGit(t)
 	cmd := exec.Command("git", args...)
 	cmd.Dir = dir
 	out, err := cmd.CombinedOutput()
@@ -40,6 +62,7 @@ type testRepo struct {
 
 func newTestRepo(t *testing.T) *testRepo {
 	t.Helper()
+	requireHostGit(t)
 	t.Setenv(EnvAllowLocalRepos, "true")
 	root := t.TempDir()
 	bare := filepath.Join(root, "repo.git")
@@ -125,11 +148,7 @@ func (r *testRepo) commitSymlink(t *testing.T, linkPath, target string) string {
 
 func startHTTPSGitServer(t *testing.T, repo *testRepo, expectedPAT string, authSeen *atomic.Bool, sawAuthHeader *atomic.Value) *httptest.Server {
 	t.Helper()
-	execPath := runGit(t, repo.root, "--exec-path")
-	backend := filepath.Join(execPath, "git-http-backend")
-	if _, err := os.Stat(backend); err != nil {
-		t.Fatalf("git-http-backend not found at %s: %v", backend, err)
-	}
+	backend := requireGitHTTPBackend(t)
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotAuth := r.Header.Get("Authorization")
 		if sawAuthHeader != nil && gotAuth != "" {

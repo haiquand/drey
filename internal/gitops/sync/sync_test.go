@@ -22,8 +22,16 @@ import (
 	"github.com/haiquand/drey/internal/store/storetest"
 )
 
+func requireHostGit(t *testing.T) {
+	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skipf("host git CLI not available (required for GitOps test fixtures / git-http-backend): %v", err)
+	}
+}
+
 func runSyncGit(t *testing.T, dir string, args ...string) string {
 	t.Helper()
+	requireHostGit(t)
 	cmd := exec.Command("git", args...)
 	cmd.Dir = dir
 	out, err := cmd.CombinedOutput()
@@ -51,6 +59,7 @@ func TestMain(m *testing.M) {
 
 func newSyncTestRepo(t *testing.T) *syncTestRepo {
 	t.Helper()
+	requireHostGit(t)
 	root := t.TempDir()
 	bare := filepath.Join(root, "repo.git")
 	work := filepath.Join(root, "work")

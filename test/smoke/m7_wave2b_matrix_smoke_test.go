@@ -14,7 +14,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -426,14 +425,7 @@ steps:
 // worktree, server logs, or API responses).
 func TestM7GitOpsQueuedWebhook202Smoke(t *testing.T) {
 	resticBin := requireRestic(t)
-	execPathOut, err := exec.Command("git", "--exec-path").Output()
-	if err != nil {
-		t.Fatalf("git --exec-path failed: %v", err)
-	}
-	backendPath := filepath.Join(strings.TrimSpace(string(execPathOut)), "git-http-backend")
-	if _, err := os.Stat(backendPath); err != nil {
-		t.Fatalf("git-http-backend not found at %s: %v", backendPath, err)
-	}
+	backendPath := requireGitHTTPBackend(t)
 
 	gitRepo := newGitopsSmokeGitRepo(t)
 	gitRepo.run(gitRepo.bare, "config", "http.uploadpack", "true")

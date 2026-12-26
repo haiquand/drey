@@ -211,8 +211,30 @@ type gitopsSmokeGitRepo struct {
 	env  []string
 }
 
+func requireHostGit(t *testing.T) {
+	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skipf("host git CLI not available (required for GitOps test fixtures / git-http-backend): %v", err)
+	}
+}
+
+func requireGitHTTPBackend(t *testing.T) string {
+	t.Helper()
+	requireHostGit(t)
+	out, err := exec.Command("git", "--exec-path").Output()
+	if err != nil {
+		t.Skipf("host git --exec-path failed (required for git-http-backend fixture): %v", err)
+	}
+	backend := filepath.Join(strings.TrimSpace(string(out)), "git-http-backend")
+	if _, err := os.Stat(backend); err != nil {
+		t.Skipf("host git-http-backend not available at %s: %v", backend, err)
+	}
+	return backend
+}
+
 func newGitopsSmokeGitRepo(t *testing.T) *gitopsSmokeGitRepo {
 	t.Helper()
+	requireHostGit(t)
 	root := t.TempDir()
 	home := filepath.Join(root, "git-home")
 	if err := os.MkdirAll(home, 0o750); err != nil {
@@ -237,6 +259,7 @@ func newGitopsSmokeGitRepo(t *testing.T) *gitopsSmokeGitRepo {
 
 func (r *gitopsSmokeGitRepo) run(dir string, args ...string) string {
 	r.t.Helper()
+	requireHostGit(r.t)
 	ctx, cancel := context.WithTimeout(context.Background(), gitopsSmokeWebhookWaitTO)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", args...)
