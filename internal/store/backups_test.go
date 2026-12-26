@@ -408,7 +408,7 @@ func TestBackupResticOptionsRoundTripAndValidation(t *testing.T) {
 		ExcludeFiles:      []string{"/etc/restic.exclude"},
 		ExcludeCaches:     true,
 		ExcludeIfPresent:  []string{".nobackup", "CACHEDIR.TAG"},
-		ExcludeLargerThan: "500MiB",
+		ExcludeLargerThan: "500M",
 		OneFileSystem:     true,
 		Host:              "homelab-nas",
 		Compression:       "off",
@@ -428,7 +428,7 @@ func TestBackupResticOptionsRoundTripAndValidation(t *testing.T) {
 		len(loaded.ExcludeFiles) != 1 || loaded.ExcludeFiles[0] != "/etc/restic.exclude" ||
 		!loaded.ExcludeCaches ||
 		len(loaded.ExcludeIfPresent) != 2 || loaded.ExcludeIfPresent[0] != ".nobackup" ||
-		loaded.ExcludeLargerThan != "500MiB" ||
+		loaded.ExcludeLargerThan != "500M" ||
 		!loaded.OneFileSystem ||
 		loaded.Host != "homelab-nas" ||
 		loaded.Compression != "off" ||
@@ -454,7 +454,7 @@ func TestBackupResticOptionsRoundTripAndValidation(t *testing.T) {
 	}
 	if updated.Host != "homelab-nas" || !updated.ExcludeCaches || !updated.OneFileSystem ||
 		!updated.SkipIfUnchanged || updated.LimitUpload != 1024 || updated.LimitDownload != 2048 ||
-		updated.ExcludeLargerThan != "500MiB" || len(updated.IExcludes) != 2 {
+		updated.ExcludeLargerThan != "500M" || len(updated.IExcludes) != 2 {
 		t.Fatalf("partial update clobbered untouched fields: %+v", updated)
 	}
 
@@ -497,6 +497,11 @@ func TestBackupResticOptionsRoundTripAndValidation(t *testing.T) {
 		{"invalid exclude_larger_than", CreateBackupParams{Name: "bad-size", RepoID: repo.ID, ExcludeLargerThan: secretValue}},
 		{"negative exclude_larger_than", CreateBackupParams{Name: "neg-size", RepoID: repo.ID, ExcludeLargerThan: "-10M"}},
 		{"bad unit exclude_larger_than", CreateBackupParams{Name: "unit-size", RepoID: repo.ID, ExcludeLargerThan: "100X"}},
+		{"IEC KiB exclude_larger_than", CreateBackupParams{Name: "kib-size", RepoID: repo.ID, ExcludeLargerThan: "256KiB"}},
+		{"IEC MiB exclude_larger_than", CreateBackupParams{Name: "mib-size", RepoID: repo.ID, ExcludeLargerThan: "500MiB"}},
+		{"multi-char KB exclude_larger_than", CreateBackupParams{Name: "kb-size", RepoID: repo.ID, ExcludeLargerThan: "1KB"}},
+		{"hex exclude_larger_than", CreateBackupParams{Name: "hex-size", RepoID: repo.ID, ExcludeLargerThan: "0x10"}},
+		{"decimal exclude_larger_than", CreateBackupParams{Name: "dec-size", RepoID: repo.ID, ExcludeLargerThan: "1.5G"}},
 		{"negative limit_upload", CreateBackupParams{Name: "neg-up", RepoID: repo.ID, LimitUpload: -1}},
 		{"negative limit_download", CreateBackupParams{Name: "neg-down", RepoID: repo.ID, LimitDownload: -5}},
 		{"negative read_concurrency", CreateBackupParams{Name: "neg-conc", RepoID: repo.ID, ReadConcurrency: -1}},

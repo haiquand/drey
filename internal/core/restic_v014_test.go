@@ -642,11 +642,21 @@ func TestResticCopyAndSkipIfUnchangedIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := runner.Backup(ctx, srcRepo, BackupOptions{
-		Paths: []string{"."},
-		Tags:  []string{"t3"},
-		Host:  "int-host",
+		Paths:             []string{"."},
+		Tags:              []string{"t3"},
+		Host:              "int-host",
+		ExcludeLargerThan: "1M",
 	}); err != nil {
-		t.Fatalf("Backup(3) error = %v", err)
+		t.Fatalf("Backup(3) with ExcludeLargerThan=1M error = %v", err)
+	}
+	// Invalid IEC suffix must be rejected before invoking restic.
+	if _, err := runner.Backup(ctx, srcRepo, BackupOptions{
+		Paths:             []string{"."},
+		Tags:              []string{"t-invalid-size"},
+		Host:              "int-host",
+		ExcludeLargerThan: "10MiB",
+	}); err == nil {
+		t.Fatalf("Backup(10MiB) = nil, want validation error")
 	}
 	c3, err := runner.Copy(ctx, CopyOptions{From: srcRepo, To: dstRepo})
 	if err != nil {

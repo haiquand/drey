@@ -17,7 +17,7 @@ const BackupLastRunNever = "never_run"
 // DefaultBackupCompression is the default restic --compression mode.
 const DefaultBackupCompression = "auto"
 
-var resticSizePattern = regexp.MustCompile(`^[0-9]+(?:[kKmMgGtT](?:i?[bB]?)?|[bB])?$`)
+var resticSizePattern = regexp.MustCompile(`^[0-9]+[kKmMgGtTbB]?$`)
 
 // CreateBackup inserts a backup. Sources, excludes and tags must be string
 // lists; retention must be a JSON object. A missing repository surfaces as

@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-var resticSizePattern = regexp.MustCompile(`^[0-9]+(?:[kKmMgGtT](?:i?[bB]?)?|[bB])?$`)
+var resticSizePattern = regexp.MustCompile(`^[0-9]+[kKmMgGtTbB]?$`)
 
 // CapBackupOptionsV1 advertises support for v0.1.4 RunDispatchPayload fields
 // (iexcludes, exclude_files, exclude_caches, exclude_if_present,

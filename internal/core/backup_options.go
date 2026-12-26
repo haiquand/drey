@@ -20,7 +20,7 @@ const (
 	DefaultContainerHostName = "drey-server"
 )
 
-var resticSizePattern = regexp.MustCompile(`^[0-9]+(?:[kKmMgGtT](?:i?[bB]?)?|[bB])?$`)
+var resticSizePattern = regexp.MustCompile(`^[0-9]+[kKmMgGtTbB]?$`)
 
 // ValidateBackupOptions validates strongly typed backup parameters before
 // invoking restic. It never echoes raw input values that might contain

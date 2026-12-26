@@ -12,7 +12,7 @@ import type {
 } from './model';
 import { buildCanonicalYaml } from './yaml';
 
-export const RESTIC_SIZE_PATTERN = /^[0-9]+(?:[kKmMgGtT](?:i?[bB]?)?|[bB])?$/;
+export const RESTIC_SIZE_PATTERN = /^[0-9]+[kKmMgGtTbB]?$/;
 
 export function parseLineList(raw: string): string[] {
 	return raw

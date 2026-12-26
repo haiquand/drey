@@ -39,8 +39,20 @@ describe('v0.1.4 backups advanced exclusions and runtime options', () => {
 
 		expect(validateExcludeLargerThan('')).toBe(true);
 		expect(validateExcludeLargerThan('100M')).toBe(true);
-		expect(validateExcludeLargerThan('2GiB')).toBe(true);
+		expect(validateExcludeLargerThan('2G')).toBe(true);
+		expect(validateExcludeLargerThan('1T')).toBe(true);
 		expect(validateExcludeLargerThan('512B')).toBe(true);
+		expect(validateExcludeLargerThan('10m')).toBe(true);
+		expect(validateExcludeLargerThan('50k')).toBe(true);
+		expect(validateExcludeLargerThan('1024')).toBe(true);
+		expect(validateExcludeLargerThan('1024b')).toBe(true);
+		expect(validateExcludeLargerThan('256KiB')).toBe(false);
+		expect(validateExcludeLargerThan('10MiB')).toBe(false);
+		expect(validateExcludeLargerThan('2GiB')).toBe(false);
+		expect(validateExcludeLargerThan('1TiB')).toBe(false);
+		expect(validateExcludeLargerThan('1KB')).toBe(false);
+		expect(validateExcludeLargerThan('0x10')).toBe(false);
+		expect(validateExcludeLargerThan('1.5G')).toBe(false);
 		expect(validateExcludeLargerThan('abc')).toBe(false);
 		expect(validateExcludeLargerThan('-10M')).toBe(false);
 
