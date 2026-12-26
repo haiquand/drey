@@ -401,7 +401,9 @@ func (c *computedPlan) own() string {
 }
 
 func planStatuses(plan *SyncPlan) (string, store.AuditStatus) {
-	if plan == nil || !plan.HasWork() {
+	// Keep non-blocking warnings (e.g. agent_repo_grant_missing) out of
+	// pending_approval so plan status matches Apply's noop condition.
+	if plan == nil || (!plan.HasChanges() && !plan.HasConflicts && !plan.HasRepoWarnings) {
 		return store.GitSyncStatusNoop, store.AuditStatusNoop
 	}
 	return store.GitSyncStatusPendingApproval, store.AuditStatusPendingApproval
