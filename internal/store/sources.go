@@ -147,6 +147,18 @@ func (s *Store) UpdateSource(ctx context.Context, id string, params UpdateSource
 				}
 			}
 			agentChanged = source.AgentID != nextAgentID
+			if agentChanged && strings.TrimSpace(source.ManagedBy) == DefaultManagedBy {
+				names, err := referencingBackupNames(ctx, tx,
+					`SELECT name FROM backups WHERE source_id = ? AND TRIM(managed_by) != '' AND TRIM(managed_by) != ? ORDER BY name`,
+					id, DefaultManagedBy)
+				if err != nil {
+					return fmt.Errorf("store: check gitops backups for source %q: %w", id, err)
+				}
+				if len(names) > 0 {
+					return fmt.Errorf("%w: cannot change agent for source %q because it is referenced by GitOps-managed backups: %s",
+						ErrConflict, source.Name, strings.Join(names, ", "))
+				}
+			}
 			source.AgentID = nextAgentID
 		}
 		if params.ManagedBy != nil {

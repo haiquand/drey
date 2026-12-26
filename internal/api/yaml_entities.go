@@ -469,11 +469,18 @@ func backupSpecFromStored(ctx context.Context, st *store.Store, backup *store.Ba
 		if err != nil {
 			return nil, huma.Error422UnprocessableEntity("backup references an unknown source")
 		}
+		// Omit redundant agent_name when it mirrors the bound source's execution
+		// agent so re-importing the backup after switching the source's agent
+		// inherits the updated agent instead of failing with a conflict.
+		boundAgentName := agentName
+		if strings.TrimSpace(backup.AgentID) == strings.TrimSpace(source.AgentID) {
+			boundAgentName = ""
+		}
 		return &declarative.BackupSpec{
 			Name:       backup.Name,
 			RepoName:   repository.Name,
 			SourceName: source.Name,
-			AgentName:  agentName,
+			AgentName:  boundAgentName,
 			Tags:       append([]string(nil), backup.Tags...),
 			Retention:  retentionSpecFromMap(backup.Retention),
 			On:         on,

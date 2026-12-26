@@ -558,3 +558,115 @@ func TestRemoteBackupRejectedWithoutAgentHub(t *testing.T) {
 		t.Fatalf("remote backup without hub fell back to local restic: %d calls", localCalls)
 	}
 }
+
+func TestBackupYAMLOmitsRedundantAgentNameAndRoundTripsAfterSourceSwitch(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	repository := env.createRepositoryViaStore("inherit-yaml-repo", "/srv/restic/inherit-yaml", "p")
+	agentARec := env.request(http.MethodPost, "/api/v1/agents", map[string]any{"name": "inherit-agent-a"})
+	if agentARec.Code != http.StatusCreated {
+		t.Fatalf("create agent A status = %d: %s", agentARec.Code, agentARec.Body.String())
+	}
+	var agentA agentResponse
+	decodeBody(t, agentARec, &agentA)
+	agentBRec := env.request(http.MethodPost, "/api/v1/agents", map[string]any{"name": "inherit-agent-b"})
+	if agentBRec.Code != http.StatusCreated {
+		t.Fatalf("create agent B status = %d: %s", agentBRec.Code, agentBRec.Body.String())
+	}
+	var agentB agentResponse
+	decodeBody(t, agentBRec, &agentB)
+
+	sourceRec := env.request(http.MethodPost, "/api/v1/sources", map[string]any{
+		"name": "inherit-src", "paths": []string{"/srv/data"}, "agent_id": agentA.ID,
+	})
+	if sourceRec.Code != http.StatusCreated {
+		t.Fatalf("create source status = %d: %s", sourceRec.Code, sourceRec.Body.String())
+	}
+	var source sourceResponse
+	decodeBody(t, sourceRec, &source)
+
+	backupRec := env.request(http.MethodPost, "/api/v1/backups", map[string]any{
+		"name": "inherit-bk", "repo_id": repository.ID, "source_id": source.ID,
+	})
+	if backupRec.Code != http.StatusCreated {
+		t.Fatalf("create backup status = %d: %s", backupRec.Code, backupRec.Body.String())
+	}
+	var backup backupResponse
+	decodeBody(t, backupRec, &backup)
+	if backup.AgentID != agentA.ID {
+		t.Fatalf("backup agent_id = %q, want %q", backup.AgentID, agentA.ID)
+	}
+
+	// Export omits redundant agent_name because backup.AgentID == source.AgentID.
+	renderRec := env.request(http.MethodGet, "/api/v1/backups/"+backup.ID+"/yaml", nil)
+	if renderRec.Code != http.StatusOK {
+		t.Fatalf("render backup YAML status = %d: %s", renderRec.Code, renderRec.Body.String())
+	}
+	var rendered yamlDocumentResponse
+	decodeBody(t, renderRec, &rendered)
+	if strings.Contains(rendered.YAML, "agent_name:") {
+		t.Fatalf("rendered YAML should omit redundant agent_name:\n%s", rendered.YAML)
+	}
+
+	// Re-importing the exported YAML preserves the inherited agent.
+	if delRec := env.request(http.MethodDelete, "/api/v1/backups/"+backup.ID, nil); delRec.Code != http.StatusNoContent {
+		t.Fatalf("delete backup status = %d: %s", delRec.Code, delRec.Body.String())
+	}
+	reimportRec := env.request(http.MethodPost, "/api/v1/backups/yaml", map[string]any{"yaml": rendered.YAML})
+	if reimportRec.Code != http.StatusCreated {
+		t.Fatalf("reimport backup YAML status = %d: %s", reimportRec.Code, reimportRec.Body.String())
+	}
+	var reimported backupResponse
+	decodeBody(t, reimportRec, &reimported)
+	if reimported.AgentID != agentA.ID {
+		t.Fatalf("reimported backup agent_id = %q, want %q", reimported.AgentID, agentA.ID)
+	}
+
+	// Switching source agent to B and re-importing old YAML inherits B without conflict.
+	if patchRec := env.request(http.MethodPut, "/api/v1/sources/"+source.ID, map[string]any{"agent_id": agentB.ID}); patchRec.Code != http.StatusOK {
+		t.Fatalf("put source agent status = %d: %s", patchRec.Code, patchRec.Body.String())
+	}
+	if delRec := env.request(http.MethodDelete, "/api/v1/backups/"+reimported.ID, nil); delRec.Code != http.StatusNoContent {
+		t.Fatalf("delete reimported backup status = %d: %s", delRec.Code, delRec.Body.String())
+	}
+	afterSwitchRec := env.request(http.MethodPost, "/api/v1/backups/yaml", map[string]any{"yaml": rendered.YAML})
+	if afterSwitchRec.Code != http.StatusCreated {
+		t.Fatalf("reimport after source switch status = %d: %s", afterSwitchRec.Code, afterSwitchRec.Body.String())
+	}
+	var afterSwitch backupResponse
+	decodeBody(t, afterSwitchRec, &afterSwitch)
+	if afterSwitch.AgentID != agentB.ID {
+		t.Fatalf("backup agent_id after source switch = %q, want %q", afterSwitch.AgentID, agentB.ID)
+	}
+}
+
+func TestUpdateSourceAgentConflictReturns409ForGitOpsBackup(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	ctx := t.Context()
+	repo := env.createRepositoryViaStore("src-409-repo", "/srv/restic/src-409", "pw")
+	agentARec := env.request(http.MethodPost, "/api/v1/agents", map[string]any{"name": "src-409-a"})
+	var agentA agentResponse
+	decodeBody(t, agentARec, &agentA)
+	agentBRec := env.request(http.MethodPost, "/api/v1/agents", map[string]any{"name": "src-409-b"})
+	var agentB agentResponse
+	decodeBody(t, agentBRec, &agentB)
+
+	src, err := env.store.CreateSource(ctx, store.CreateSourceParams{
+		Name: "src-409-ui", Paths: []string{"/data"}, AgentID: agentA.ID, ManagedBy: store.DefaultManagedBy,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.store.CreateBackup(ctx, store.CreateBackupParams{
+		Name: "src-409-git-bk", RepoID: repo.ID, SourceID: src.ID, AgentID: agentA.ID,
+		Sources: src.Paths, ManagedBy: "git:prod",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := env.request(http.MethodPut, "/api/v1/sources/"+src.ID, map[string]any{"agent_id": agentB.ID})
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("put UI source agent with GitOps backup status = %d, want 409: %s", rec.Code, rec.Body.String())
+	}
+}
