@@ -770,6 +770,9 @@ func (s *Server) runRestore(ctx context.Context, cancel context.CancelFunc, runI
 		applyRestoreChownToFinishParams(&params, chownResult, password, restSecret)
 	}
 	s.persistRunLog(runID, "", logContent, password, restSecret)
+	// Invalidate snapshots before persisting the terminal status so observers
+	// that see the completed run cannot read a stale cached snapshot list.
+	s.invalidateSnapshots(repository.ID)
 	if _, err := s.finishRun(context.Background(), runID, params); err != nil {
 		s.logger.Error("persist run result", "run_id", runID, "error", err)
 	}
@@ -779,7 +782,6 @@ func (s *Server) runRestore(ctx context.Context, cancel context.CancelFunc, runI
 		"snapshot_id", opts.SnapshotID,
 		"status", string(params.Status),
 	)
-	s.invalidateSnapshots(repository.ID)
 }
 
 func (s *Server) executeRestore(ctx context.Context, runner Maintenance, runID string, target core.Repository, opts core.RestoreOptions, secrets ...[]byte) (result *core.RestoreResult, err error) {
