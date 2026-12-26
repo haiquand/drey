@@ -184,8 +184,77 @@ sources:
 		expect(planRequiresConfirmation(response)).toBe(true);
 		const warning = warningFromPlan(response);
 		expect(warning?.repoNames).toEqual(['confirmed']);
+		expect(warning?.requiresConfirmation).toBe(true);
+		expect(warning?.nonBlocking).toBe(false);
 		expect(warning?.message).toContain('non-empty directory');
+		expect(warning?.items).toHaveLength(1);
 		expect(warningFromPlan(plan())).toBeNull();
+	});
+
+	it('surfaces non-blocking plan warnings without requiring confirmation', () => {
+		const response = plan({
+			warnings: [
+				{
+					kind: 'agent_repo_grant_missing',
+					entity: 'backups',
+					name: 'remote-docs',
+					message: '  agent "pve-1" lacks grant for repository "vault"  ',
+					requires_confirmation: false
+				},
+				{
+					kind: 'agent_repo_grant_missing',
+					entity: 'backups',
+					name: 'remote-docs',
+					message: 'agent "pve-1" lacks grant for repository "vault"',
+					requires_confirmation: false
+				}
+			],
+			requires_confirmation: false,
+			requires_confirmation_repos: []
+		});
+		expect(requiredRepoNamesFromPlan(response)).toEqual([]);
+		expect(planRequiresConfirmation(response)).toBe(false);
+		const warning = warningFromPlan(response);
+		expect(warning).not.toBeNull();
+		expect(warning?.requiresConfirmation).toBe(false);
+		expect(warning?.nonBlocking).toBe(true);
+		expect(warning?.repoNames).toEqual([]);
+		expect(warning?.message).toBe('agent "pve-1" lacks grant for repository "vault"');
+		expect(warning?.items).toHaveLength(2);
+	});
+
+	it('combines non-blocking and blocking warnings while keeping repoNames scoped to confirmations', () => {
+		const response = plan({
+			creates: [{ kind: 'backups', name: 'remote-docs' }],
+			updates: [{ kind: 'repositories', name: 'confirmed' }],
+			warnings: [
+				{
+					kind: 'agent_repo_grant_missing',
+					entity: 'backups',
+					name: 'remote-docs',
+					message: 'agent grant missing',
+					requires_confirmation: false
+				},
+				{
+					kind: 'non_empty_directory',
+					entity: 'repositories',
+					name: 'confirmed',
+					message: 'non-empty directory requires confirmation',
+					requires_confirmation: true
+				}
+			],
+			requires_confirmation: false,
+			requires_confirmation_repos: []
+		});
+		expect(requiredRepoNamesFromPlan(response)).toEqual(['confirmed']);
+		expect(planRequiresConfirmation(response)).toBe(true);
+		const warning = warningFromPlan(response);
+		expect(warning?.requiresConfirmation).toBe(true);
+		expect(warning?.nonBlocking).toBe(false);
+		expect(warning?.repoNames).toEqual(['confirmed']);
+		expect(warning?.message).toContain('agent grant missing');
+		expect(warning?.message).toContain('non-empty directory requires confirmation');
+		expect(warning?.items).toHaveLength(2);
 	});
 
 	it('gates confirmations on exact repository names after trimming surrounding whitespace', () => {
@@ -232,6 +301,35 @@ describe('entity YAML flow helpers', () => {
 		expect(blankPlan.ok).toBe(false);
 		const blankApply = await applyDeclarativeYaml(api, '   ');
 		expect(blankApply.ok).toBe(false);
+
+		const nonBlockingApi = createFakeYamlApi({
+			planYaml: vi.fn(async () =>
+				plan({
+					creates: [{ kind: 'backups', name: 'remote-backup' }],
+					updates: [{ kind: 'sources', name: 'remote-src' }],
+					warnings: [
+						{
+							kind: 'agent_repo_grant_missing',
+							entity: 'backups',
+							name: 'remote-backup',
+							message: 'agent "edge-1" lacks grant for repository "main"',
+							requires_confirmation: false
+						}
+					],
+					requires_confirmation: false,
+					requires_confirmation_repos: []
+				})
+			)
+		});
+		const mixedPlan = await planDeclarativeYaml(nonBlockingApi, 'version: 1\n');
+		expect(mixedPlan.ok).toBe(true);
+		if (mixedPlan.ok) {
+			expect(mixedPlan.plan.creates).toHaveLength(1);
+			expect(mixedPlan.plan.updates).toHaveLength(1);
+			expect(mixedPlan.warning?.requiresConfirmation).toBe(false);
+			expect(mixedPlan.warning?.nonBlocking).toBe(true);
+			expect(mixedPlan.warning?.message).toContain('agent "edge-1" lacks grant');
+		}
 	});
 
 	it('surfaces non-empty confirmation warnings from hook import and bundle apply errors', async () => {
@@ -376,6 +474,9 @@ describe('dual-mode YAML UI source contracts', () => {
 		expect(hookYamlDialogSource).toContain('formatGuard.reset()');
 		expect(hookYamlDialogSource).toContain('Confirm repository name');
 		expect(hookYamlDialogSource).toContain('confirmationReady');
+		expect(hookYamlDialogSource).toContain('!warning.requiresConfirmation');
+		expect(hookYamlDialogSource).toContain('yaml-non-blocking-warnings');
+		expect(hookYamlDialogSource).toContain('warning && warningRequiresConfirmation');
 		expect(hookYamlDialogSource).toContain('allow_init_nonempty_dir');
 		expect(hookYamlDialogSource).toContain('secretNotice');
 		expect(hookYamlDialogSource).toContain('Plan bundle');
