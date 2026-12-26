@@ -93,8 +93,8 @@ func TestMigrationV16FreshDatabase(t *testing.T) {
 	if version, err := s.SchemaVersion(ctx); err != nil || version != len(migrations) {
 		t.Fatalf("SchemaVersion() = %d, %v, want %d", version, err, len(migrations))
 	}
-	if len(migrations) != 17 {
-		t.Fatalf("len(migrations) = %d, want 17", len(migrations))
+	if len(migrations) != 18 {
+		t.Fatalf("len(migrations) = %d, want 18", len(migrations))
 	}
 	if !tableHasColumn(t, s, "sources", "agent_id") {
 		t.Fatal("sources.agent_id column missing on fresh database")
