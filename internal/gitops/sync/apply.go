@@ -291,7 +291,39 @@ func (r *applyRunner) applyRepository(ctx context.Context, spec declarative.Repo
 
 	repoArg := core.Repository{Location: location, Password: password, Env: restAuth.env()}
 	if onboardingAction == "init" {
-		if r.engine.repoInitializer != nil {
+		var initOpts core.InitOptions
+		if fromName := strings.TrimSpace(spec.CopyChunkerParamsFrom); fromName != "" {
+			srcRepo, err := r.engine.store.GetRepositoryByName(ctx, fromName)
+			if err != nil {
+				return fmt.Errorf("repository %q copy_chunker_params_from %q: %w", spec.Name, fromName, err)
+			}
+			srcPass, err := r.engine.store.DecryptRepositoryPassword(srcRepo)
+			if err != nil {
+				return fmt.Errorf("repository %q copy_chunker_params_from %q: cannot decrypt source password", spec.Name, fromName)
+			}
+			r.redactor.add(string(srcPass))
+			srcArg := core.Repository{Location: srcRepo.Location, Password: string(srcPass)}
+			if srcRepo.Type == store.RepoTypeREST && strings.TrimSpace(srcRepo.RestUsername) != "" && len(srcRepo.RestPassword) > 0 {
+				srcRestPass, err := r.engine.store.DecryptRepositoryRestPassword(srcRepo)
+				if err != nil {
+					return fmt.Errorf("repository %q copy_chunker_params_from %q: cannot decrypt source REST credentials", spec.Name, fromName)
+				}
+				r.redactor.add(string(srcRestPass))
+				srcArg.Env = []string{
+					"RESTIC_REST_USERNAME=" + srcRepo.RestUsername,
+					"RESTIC_REST_PASSWORD=" + string(srcRestPass),
+				}
+			}
+			initOpts.CopyChunkerParamsFrom = &srcArg
+		}
+		if r.engine.repoInitializerWithOpts != nil {
+			if err := r.engine.repoInitializerWithOpts(ctx, repoArg, initOpts); err != nil {
+				return fmt.Errorf("initialize repository %q: %w", spec.Name, err)
+			}
+		} else if r.engine.repoInitializer != nil {
+			if initOpts.CopyChunkerParamsFrom != nil {
+				return fmt.Errorf("%w: repository %q copy_chunker_params_from is not supported by configured initializer", ErrValidation, spec.Name)
+			}
 			if err := r.engine.repoInitializer(ctx, repoArg); err != nil {
 				return fmt.Errorf("initialize repository %q: %w", spec.Name, err)
 			}

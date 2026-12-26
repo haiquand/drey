@@ -483,6 +483,23 @@ func (e *Engine) validateBundle(ctx context.Context, cfg *store.GitSync, bundle 
 		if _, err := resolveRepositoryRestAuth(ctx, e.store, resolver, nil, *spec, repoType, existing); err != nil {
 			return err
 		}
+		if existing == nil && strings.TrimSpace(spec.CopyChunkerParamsFrom) != "" {
+			fromName := strings.TrimSpace(spec.CopyChunkerParamsFrom)
+			foundInBundle := false
+			for _, candidate := range bundle.Repositories {
+				if candidate.Name == fromName {
+					foundInBundle = true
+					break
+				}
+			}
+			if !foundInBundle {
+				if _, err := existingRepository(ctx, e.store, fromName); err != nil {
+					return err
+				} else if _, err := e.store.GetRepositoryByName(ctx, fromName); err != nil {
+					return fmt.Errorf("%w: repository %q copy_chunker_params_from references unknown repository %q", ErrValidation, spec.Name, fromName)
+				}
+			}
+		}
 	}
 
 	for i := range bundle.Sources {

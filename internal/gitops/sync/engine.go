@@ -39,21 +39,26 @@ type RepoChangedFunc func(ctx context.Context, repoName, repoID string)
 // reload the cron scheduler.
 type ScheduleChangedFunc func(ctx context.Context)
 
+// RepoInitOptionsFunc initializes a repository with explicit core.InitOptions
+// (for example CopyChunkerParamsFrom).
+type RepoInitOptionsFunc func(ctx context.Context, repo core.Repository, opts core.InitOptions) error
+
 // Engine computes plans and applies GitOps convergence for git_syncs.
 type Engine struct {
 	store *store.Store
 	now   func() time.Time
 
-	puller               Puller
-	dataDir              string
-	allowInitNonEmptyDir bool
-	gitopsOnly           bool
-	sopsOptions          sops.Options
-	logger               *slog.Logger
-	repoInitializer      RepoInitFunc
-	repoVerifier         RepoVerifyFunc
-	onRepoChanged        RepoChangedFunc
-	onScheduleChanged    ScheduleChangedFunc
+	puller                  Puller
+	dataDir                 string
+	allowInitNonEmptyDir    bool
+	gitopsOnly              bool
+	sopsOptions             sops.Options
+	logger                  *slog.Logger
+	repoInitializer         RepoInitFunc
+	repoInitializerWithOpts RepoInitOptionsFunc
+	repoVerifier            RepoVerifyFunc
+	onRepoChanged           RepoChangedFunc
+	onScheduleChanged       ScheduleChangedFunc
 
 	locksMu stdsync.Mutex
 	locks   map[string]*stdsync.Mutex
@@ -121,6 +126,12 @@ func WithLogger(logger *slog.Logger) Option {
 // REST repositories.
 func WithRepoInitializer(fn RepoInitFunc) Option {
 	return func(e *Engine) { e.repoInitializer = fn }
+}
+
+// WithRepoInitializerWithOptions configures restic init with full
+// core.InitOptions support (such as CopyChunkerParamsFrom).
+func WithRepoInitializerWithOptions(fn RepoInitOptionsFunc) Option {
+	return func(e *Engine) { e.repoInitializerWithOpts = fn }
 }
 
 // WithRepoVerifier configures password verification for attached local restic

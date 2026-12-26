@@ -233,6 +233,9 @@ func formatSingleEntity(kind string, entity any) ([]byte, error) {
 		if prepared.Repositories[0].Password != "" {
 			addMapKey(root, "password", stringNode(prepared.Repositories[0].Password))
 		}
+		if prepared.Repositories[0].CopyChunkerParamsFrom != "" {
+			addMapKey(root, "copy_chunker_params_from", stringNode(prepared.Repositories[0].CopyChunkerParamsFrom))
+		}
 		appendRepositoryRestFields(root, prepared.Repositories[0])
 	case EntitySources:
 		addMapKey(root, "name", stringNode(prepared.Sources[0].Name))
@@ -339,6 +342,9 @@ func encodeBundle(bundle *Bundle) ([]byte, error) {
 			addMapKey(node, "location", stringNode(spec.Location))
 			if spec.Password != "" {
 				addMapKey(node, "password", stringNode(spec.Password))
+			}
+			if spec.CopyChunkerParamsFrom != "" {
+				addMapKey(node, "copy_chunker_params_from", stringNode(spec.CopyChunkerParamsFrom))
 			}
 			appendRepositoryRestFields(node, spec)
 			seq.Content = append(seq.Content, node)

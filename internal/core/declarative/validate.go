@@ -280,6 +280,14 @@ func validateRepository(ctx context.Context, spec RepositorySpec, resolver Secre
 			return fmt.Errorf("%s: %w: repository %q password: %w", spec.SourceLocation.String(), ErrInvalidBundle, spec.Name, err)
 		}
 	}
+	if spec.CopyChunkerParamsFrom != "" {
+		if hasControlChars(spec.CopyChunkerParamsFrom) {
+			return invalidAt(spec.SourceLocation, "repository %q copy_chunker_params_from must not contain control characters", spec.Name)
+		}
+		if spec.CopyChunkerParamsFrom == spec.Name {
+			return invalidAt(spec.SourceLocation, "repository %q copy_chunker_params_from cannot reference itself", spec.Name)
+		}
+	}
 	if hasControlChars(spec.RestUsername) {
 		return invalidAt(spec.SourceLocation, "repository %q rest_username must not contain control characters", spec.Name)
 	}
