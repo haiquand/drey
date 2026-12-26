@@ -712,6 +712,11 @@ var migrations = []migration{
 		name:    "add agent_id to sources",
 		data:    migrateV16Data,
 	},
+	{
+		version: 17,
+		name:    "add restic backup options and exclusions",
+		data:    migrateV17Data,
+	},
 }
 
 // migrateV8Data adds managed_by to the backups and hooks tables. SQLite has no

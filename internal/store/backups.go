@@ -5,17 +5,23 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 )
 
-const backupColumns = `id, name, repo_id, source_id, agent_id, managed_by, sources, excludes, tags, retention, schedule_json, last_run_id, last_run_status, last_snapshot_id, last_snapshot_size, last_run_at, created_at, updated_at`
+const backupColumns = `id, name, repo_id, source_id, agent_id, managed_by, sources, excludes, iexcludes, exclude_files, exclude_caches, exclude_if_present, exclude_larger_than, one_file_system, host, compression, skip_if_unchanged, limit_upload, limit_download, read_concurrency, tags, retention, schedule_json, last_run_id, last_run_status, last_snapshot_id, last_snapshot_size, last_run_at, created_at, updated_at`
 
 // BackupLastRunNever is the initial last_run_status for a backup without runs.
 const BackupLastRunNever = "never_run"
 
-// CreateBackup inserts a backup. Sources, excludes and tags must be non-empty
-// string lists; retention must be a JSON object. A missing repository surfaces
-// as ErrConflict through the foreign key.
+// DefaultBackupCompression is the default restic --compression mode.
+const DefaultBackupCompression = "auto"
+
+var resticSizePattern = regexp.MustCompile(`^[0-9]+(?:[kKmMgGtT](?:i?[bB]?)?|[bB])?$`)
+
+// CreateBackup inserts a backup. Sources, excludes and tags must be string
+// lists; retention must be a JSON object. A missing repository surfaces as
+// ErrConflict through the foreign key.
 func (s *Store) CreateBackup(ctx context.Context, params CreateBackupParams) (*Backup, error) {
 	name, err := validateName("backup", params.Name)
 	if err != nil {
@@ -29,11 +35,45 @@ func (s *Store) CreateBackup(ctx context.Context, params CreateBackupParams) (*B
 	if managedBy == "" {
 		managedBy = DefaultManagedBy
 	}
-	backup := &Backup{Name: name, RepoID: repoID, SourceID: strings.TrimSpace(params.SourceID), AgentID: strings.TrimSpace(params.AgentID), ManagedBy: managedBy, LastRunStatus: BackupLastRunNever}
+	backup := &Backup{
+		Name:          name,
+		RepoID:        repoID,
+		SourceID:      strings.TrimSpace(params.SourceID),
+		AgentID:       strings.TrimSpace(params.AgentID),
+		ManagedBy:     managedBy,
+		ExcludeCaches: params.ExcludeCaches,
+		OneFileSystem: params.OneFileSystem,
+		SkipIfUnchanged: params.SkipIfUnchanged,
+		LimitUpload:   params.LimitUpload,
+		LimitDownload: params.LimitDownload,
+		ReadConcurrency: params.ReadConcurrency,
+		LastRunStatus: BackupLastRunNever,
+	}
 	if backup.Sources, err = normalizeStringList("sources", params.Sources); err != nil {
 		return nil, err
 	}
 	if backup.Excludes, err = normalizeStringList("excludes", params.Excludes); err != nil {
+		return nil, err
+	}
+	if backup.IExcludes, err = normalizeStringList("iexcludes", params.IExcludes); err != nil {
+		return nil, err
+	}
+	if backup.ExcludeFiles, err = normalizeStringList("exclude_files", params.ExcludeFiles); err != nil {
+		return nil, err
+	}
+	if backup.ExcludeIfPresent, err = normalizeStringList("exclude_if_present", params.ExcludeIfPresent); err != nil {
+		return nil, err
+	}
+	if backup.ExcludeLargerThan, err = normalizeExcludeLargerThan(params.ExcludeLargerThan); err != nil {
+		return nil, err
+	}
+	if backup.Host, err = normalizeBackupHost(params.Host); err != nil {
+		return nil, err
+	}
+	if backup.Compression, err = normalizeBackupCompression(params.Compression); err != nil {
+		return nil, err
+	}
+	if err = validateBackupLimits(backup.LimitUpload, backup.LimitDownload, backup.ReadConcurrency); err != nil {
 		return nil, err
 	}
 	if backup.Tags, err = normalizeStringList("tags", params.Tags); err != nil {
@@ -54,6 +94,18 @@ func (s *Store) CreateBackup(ctx context.Context, params CreateBackupParams) (*B
 		return nil, err
 	}
 	excludes, err := marshalStringList("excludes", backup.Excludes)
+	if err != nil {
+		return nil, err
+	}
+	iexcludes, err := marshalStringList("iexcludes", backup.IExcludes)
+	if err != nil {
+		return nil, err
+	}
+	excludeFiles, err := marshalStringList("exclude_files", backup.ExcludeFiles)
+	if err != nil {
+		return nil, err
+	}
+	excludeIfPresent, err := marshalStringList("exclude_if_present", backup.ExcludeIfPresent)
 	if err != nil {
 		return nil, err
 	}
@@ -89,8 +141,11 @@ func (s *Store) CreateBackup(ctx context.Context, params CreateBackupParams) (*B
 			}
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO backups (`+backupColumns+`)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, '', 0, NULL, ?, ?)`,
-			id, backup.Name, backup.RepoID, nullableStringID(backup.SourceID), nullableStringID(backup.AgentID), backup.ManagedBy, sources, excludes, tags, retention, scheduleJSON, BackupLastRunNever, now, now,
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, '', 0, NULL, ?, ?)`,
+			id, backup.Name, backup.RepoID, nullableStringID(backup.SourceID), nullableStringID(backup.AgentID), backup.ManagedBy,
+			sources, excludes, iexcludes, excludeFiles, boolToInt(backup.ExcludeCaches), excludeIfPresent, backup.ExcludeLargerThan, boolToInt(backup.OneFileSystem),
+			backup.Host, backup.Compression, boolToInt(backup.SkipIfUnchanged), backup.LimitUpload, backup.LimitDownload, backup.ReadConcurrency,
+			tags, retention, scheduleJSON, BackupLastRunNever, now, now,
 		); err != nil {
 			return fmt.Errorf("store: create backup %q: %w", backup.Name, classifyError(err))
 		}
@@ -185,6 +240,57 @@ func (s *Store) UpdateBackup(ctx context.Context, id string, params UpdateBackup
 				return err
 			}
 		}
+		if params.IExcludes != nil {
+			if backup.IExcludes, err = normalizeStringList("iexcludes", *params.IExcludes); err != nil {
+				return err
+			}
+		}
+		if params.ExcludeFiles != nil {
+			if backup.ExcludeFiles, err = normalizeStringList("exclude_files", *params.ExcludeFiles); err != nil {
+				return err
+			}
+		}
+		if params.ExcludeCaches != nil {
+			backup.ExcludeCaches = *params.ExcludeCaches
+		}
+		if params.ExcludeIfPresent != nil {
+			if backup.ExcludeIfPresent, err = normalizeStringList("exclude_if_present", *params.ExcludeIfPresent); err != nil {
+				return err
+			}
+		}
+		if params.ExcludeLargerThan != nil {
+			if backup.ExcludeLargerThan, err = normalizeExcludeLargerThan(*params.ExcludeLargerThan); err != nil {
+				return err
+			}
+		}
+		if params.OneFileSystem != nil {
+			backup.OneFileSystem = *params.OneFileSystem
+		}
+		if params.Host != nil {
+			if backup.Host, err = normalizeBackupHost(*params.Host); err != nil {
+				return err
+			}
+		}
+		if params.Compression != nil {
+			if backup.Compression, err = normalizeBackupCompression(*params.Compression); err != nil {
+				return err
+			}
+		}
+		if params.SkipIfUnchanged != nil {
+			backup.SkipIfUnchanged = *params.SkipIfUnchanged
+		}
+		if params.LimitUpload != nil {
+			backup.LimitUpload = *params.LimitUpload
+		}
+		if params.LimitDownload != nil {
+			backup.LimitDownload = *params.LimitDownload
+		}
+		if params.ReadConcurrency != nil {
+			backup.ReadConcurrency = *params.ReadConcurrency
+		}
+		if err = validateBackupLimits(backup.LimitUpload, backup.LimitDownload, backup.ReadConcurrency); err != nil {
+			return err
+		}
 		if params.Tags != nil {
 			if backup.Tags, err = normalizeStringList("tags", *params.Tags); err != nil {
 				return err
@@ -208,6 +314,18 @@ func (s *Store) UpdateBackup(ctx context.Context, id string, params UpdateBackup
 		if err != nil {
 			return err
 		}
+		iexcludes, err := marshalStringList("iexcludes", backup.IExcludes)
+		if err != nil {
+			return err
+		}
+		excludeFiles, err := marshalStringList("exclude_files", backup.ExcludeFiles)
+		if err != nil {
+			return err
+		}
+		excludeIfPresent, err := marshalStringList("exclude_if_present", backup.ExcludeIfPresent)
+		if err != nil {
+			return err
+		}
 		tags, err := marshalStringList("tags", backup.Tags)
 		if err != nil {
 			return err
@@ -222,9 +340,19 @@ func (s *Store) UpdateBackup(ctx context.Context, id string, params UpdateBackup
 		}
 		backup.UpdatedAt = toTime(s.nowMillis())
 		if _, err := tx.ExecContext(ctx, `UPDATE backups
-			SET name = ?, repo_id = ?, source_id = ?, agent_id = ?, managed_by = ?, sources = ?, excludes = ?, tags = ?, retention = ?, schedule_json = ?, updated_at = ?
+			SET name = ?, repo_id = ?, source_id = ?, agent_id = ?, managed_by = ?,
+			    sources = ?, excludes = ?, iexcludes = ?, exclude_files = ?, exclude_caches = ?,
+			    exclude_if_present = ?, exclude_larger_than = ?, one_file_system = ?,
+			    host = ?, compression = ?, skip_if_unchanged = ?,
+			    limit_upload = ?, limit_download = ?, read_concurrency = ?,
+			    tags = ?, retention = ?, schedule_json = ?, updated_at = ?
 			WHERE id = ?`,
-			backup.Name, backup.RepoID, nullableStringID(backup.SourceID), nullableStringID(backup.AgentID), backup.ManagedBy, sources, excludes, tags, retention, scheduleJSON, toMillis(backup.UpdatedAt), id,
+			backup.Name, backup.RepoID, nullableStringID(backup.SourceID), nullableStringID(backup.AgentID), backup.ManagedBy,
+			sources, excludes, iexcludes, excludeFiles, boolToInt(backup.ExcludeCaches),
+			excludeIfPresent, backup.ExcludeLargerThan, boolToInt(backup.OneFileSystem),
+			backup.Host, backup.Compression, boolToInt(backup.SkipIfUnchanged),
+			backup.LimitUpload, backup.LimitDownload, backup.ReadConcurrency,
+			tags, retention, scheduleJSON, toMillis(backup.UpdatedAt), id,
 		); err != nil {
 			return fmt.Errorf("store: update backup %q: %w", id, classifyError(err))
 		}
@@ -283,20 +411,24 @@ func (s *Store) queryBackups(ctx context.Context, query string, args ...any) ([]
 
 func scanBackup(row scanner, id string) (*Backup, error) {
 	var (
-		backup               Backup
-		sourceID             sql.NullString
-		agentID              sql.NullString
-		sources, excludes    string
-		tags, retention      string
-		scheduleJSON         string
-		lastRunID            sql.NullString
-		lastRunStatus        string
-		lastSnapshotID       string
-		lastSnapshotSize     int64
-		lastRunAt            sql.NullInt64
-		createdAt, updatedAt int64
+		backup                                     Backup
+		sourceID                                   sql.NullString
+		agentID                                    sql.NullString
+		sources, excludes                          string
+		iexcludes, excludeFiles, excludeIfPresent  string
+		excludeCaches, oneFileSystem, skipUnch     int
+		tags, retention                            string
+		scheduleJSON                               string
+		lastRunID                                  sql.NullString
+		lastRunStatus                              string
+		lastSnapshotID                             string
+		lastSnapshotSize                           int64
+		lastRunAt                                  sql.NullInt64
+		createdAt, updatedAt                       int64
 	)
-	if err := row.Scan(&backup.ID, &backup.Name, &backup.RepoID, &sourceID, &agentID, &backup.ManagedBy, &sources, &excludes,
+	if err := row.Scan(&backup.ID, &backup.Name, &backup.RepoID, &sourceID, &agentID, &backup.ManagedBy,
+		&sources, &excludes, &iexcludes, &excludeFiles, &excludeCaches, &excludeIfPresent, &backup.ExcludeLargerThan, &oneFileSystem,
+		&backup.Host, &backup.Compression, &skipUnch, &backup.LimitUpload, &backup.LimitDownload, &backup.ReadConcurrency,
 		&tags, &retention, &scheduleJSON, &lastRunID, &lastRunStatus, &lastSnapshotID, &lastSnapshotSize, &lastRunAt,
 		&createdAt, &updatedAt); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -319,6 +451,21 @@ func scanBackup(row scanner, id string) (*Backup, error) {
 	}
 	if backup.Excludes, err = parseStringList("excludes", excludes); err != nil {
 		return nil, err
+	}
+	if backup.IExcludes, err = parseStringList("iexcludes", iexcludes); err != nil {
+		return nil, err
+	}
+	if backup.ExcludeFiles, err = parseStringList("exclude_files", excludeFiles); err != nil {
+		return nil, err
+	}
+	if backup.ExcludeIfPresent, err = parseStringList("exclude_if_present", excludeIfPresent); err != nil {
+		return nil, err
+	}
+	backup.ExcludeCaches = excludeCaches != 0
+	backup.OneFileSystem = oneFileSystem != 0
+	backup.SkipIfUnchanged = skipUnch != 0
+	if strings.TrimSpace(backup.Compression) == "" {
+		backup.Compression = DefaultBackupCompression
 	}
 	if backup.Tags, err = parseStringList("tags", tags); err != nil {
 		return nil, err
@@ -345,6 +492,58 @@ func scanBackup(row scanner, id string) (*Backup, error) {
 	backup.CreatedAt = toTime(createdAt)
 	backup.UpdatedAt = toTime(updatedAt)
 	return &backup, nil
+}
+
+func boolToInt(v bool) int {
+	if v {
+		return 1
+	}
+	return 0
+}
+
+func normalizeBackupCompression(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return DefaultBackupCompression, nil
+	}
+	switch trimmed {
+	case "auto", "off", "max":
+		return trimmed, nil
+	default:
+		return "", fmt.Errorf("%w: backup compression must be one of auto, off, max", ErrInvalid)
+	}
+}
+
+func normalizeExcludeLargerThan(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", nil
+	}
+	if !resticSizePattern.MatchString(trimmed) {
+		return "", fmt.Errorf("%w: backup exclude_larger_than must be a valid restic size (e.g. 100M, 1G, 512B)", ErrInvalid)
+	}
+	return trimmed, nil
+}
+
+func normalizeBackupHost(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if strings.ContainsAny(trimmed, "\r\n\x00") {
+		return "", fmt.Errorf("%w: backup host must not contain control characters", ErrInvalid)
+	}
+	return trimmed, nil
+}
+
+func validateBackupLimits(limitUpload, limitDownload, readConcurrency int) error {
+	if limitUpload < 0 {
+		return fmt.Errorf("%w: backup limit_upload must be >= 0", ErrInvalid)
+	}
+	if limitDownload < 0 {
+		return fmt.Errorf("%w: backup limit_download must be >= 0", ErrInvalid)
+	}
+	if readConcurrency < 0 || readConcurrency > 32 {
+		return fmt.Errorf("%w: backup read_concurrency must be 0 or between 1 and 32", ErrInvalid)
+	}
+	return nil
 }
 
 // normalizeStringList copies a list, defaulting nil to empty and rejecting

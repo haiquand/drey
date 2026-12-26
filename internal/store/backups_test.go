@@ -367,3 +367,167 @@ func TestFinishRunSummarySizeGateAndStartedAtGuard(t *testing.T) {
 		t.Fatalf("older run clobbered backup summary: %+v", stored)
 	}
 }
+
+func TestBackupResticOptionsRoundTripAndValidation(t *testing.T) {
+	t.Parallel()
+	s := openTestStore(t)
+	ctx := context.Background()
+	repo := createTestRepo(t, s, "backup-options-repo")
+
+	// Defaults when fields are omitted.
+	def, err := s.CreateBackup(ctx, CreateBackupParams{
+		Name:    "defaults",
+		RepoID:  repo.ID,
+		Sources: []string{"/data"},
+	})
+	if err != nil {
+		t.Fatalf("CreateBackup(defaults) error = %v", err)
+	}
+	if def.IExcludes == nil || len(def.IExcludes) != 0 ||
+		def.ExcludeFiles == nil || len(def.ExcludeFiles) != 0 ||
+		def.ExcludeCaches ||
+		def.ExcludeIfPresent == nil || len(def.ExcludeIfPresent) != 0 ||
+		def.ExcludeLargerThan != "" ||
+		def.OneFileSystem ||
+		def.Host != "" ||
+		def.Compression != "auto" ||
+		def.SkipIfUnchanged ||
+		def.LimitUpload != 0 ||
+		def.LimitDownload != 0 ||
+		def.ReadConcurrency != 0 {
+		t.Fatalf("unexpected defaults: %+v", def)
+	}
+
+	// Full create round-trip.
+	created, err := s.CreateBackup(ctx, CreateBackupParams{
+		Name:              "tuned",
+		RepoID:            repo.ID,
+		Sources:           []string{"/photos"},
+		Excludes:          []string{"*.tmp"},
+		IExcludes:         []string{"*.jpg", "*.raw"},
+		ExcludeFiles:      []string{"/etc/restic.exclude"},
+		ExcludeCaches:     true,
+		ExcludeIfPresent:  []string{".nobackup", "CACHEDIR.TAG"},
+		ExcludeLargerThan: "500MiB",
+		OneFileSystem:     true,
+		Host:              "homelab-nas",
+		Compression:       "off",
+		SkipIfUnchanged:   true,
+		LimitUpload:       1024,
+		LimitDownload:     2048,
+		ReadConcurrency:   8,
+	})
+	if err != nil {
+		t.Fatalf("CreateBackup(tuned) error = %v", err)
+	}
+	loaded, err := s.GetBackup(ctx, created.ID)
+	if err != nil {
+		t.Fatalf("GetBackup(tuned) error = %v", err)
+	}
+	if len(loaded.IExcludes) != 2 || loaded.IExcludes[1] != "*.raw" ||
+		len(loaded.ExcludeFiles) != 1 || loaded.ExcludeFiles[0] != "/etc/restic.exclude" ||
+		!loaded.ExcludeCaches ||
+		len(loaded.ExcludeIfPresent) != 2 || loaded.ExcludeIfPresent[0] != ".nobackup" ||
+		loaded.ExcludeLargerThan != "500MiB" ||
+		!loaded.OneFileSystem ||
+		loaded.Host != "homelab-nas" ||
+		loaded.Compression != "off" ||
+		!loaded.SkipIfUnchanged ||
+		loaded.LimitUpload != 1024 ||
+		loaded.LimitDownload != 2048 ||
+		loaded.ReadConcurrency != 8 {
+		t.Fatalf("loaded backup mismatch: %+v", loaded)
+	}
+
+	// Partial update preserves untouched fields.
+	newComp := "max"
+	newConc := 16
+	updated, err := s.UpdateBackup(ctx, created.ID, UpdateBackupParams{
+		Compression:     &newComp,
+		ReadConcurrency: &newConc,
+	})
+	if err != nil {
+		t.Fatalf("UpdateBackup(partial) error = %v", err)
+	}
+	if updated.Compression != "max" || updated.ReadConcurrency != 16 {
+		t.Fatalf("partial update did not apply: %+v", updated)
+	}
+	if updated.Host != "homelab-nas" || !updated.ExcludeCaches || !updated.OneFileSystem ||
+		!updated.SkipIfUnchanged || updated.LimitUpload != 1024 || updated.LimitDownload != 2048 ||
+		updated.ExcludeLargerThan != "500MiB" || len(updated.IExcludes) != 2 {
+		t.Fatalf("partial update clobbered untouched fields: %+v", updated)
+	}
+
+	// Clearing fields via explicit pointer values.
+	emptyStr := ""
+	emptySlice := []string{}
+	falseVal := false
+	zeroVal := 0
+	cleared, err := s.UpdateBackup(ctx, created.ID, UpdateBackupParams{
+		IExcludes:         &emptySlice,
+		ExcludeFiles:      &emptySlice,
+		ExcludeCaches:     &falseVal,
+		ExcludeIfPresent:  &emptySlice,
+		ExcludeLargerThan: &emptyStr,
+		OneFileSystem:     &falseVal,
+		Host:              &emptyStr,
+		Compression:       &emptyStr,
+		SkipIfUnchanged:   &falseVal,
+		LimitUpload:       &zeroVal,
+		LimitDownload:     &zeroVal,
+		ReadConcurrency:   &zeroVal,
+	})
+	if err != nil {
+		t.Fatalf("UpdateBackup(clear) error = %v", err)
+	}
+	if len(cleared.IExcludes) != 0 || len(cleared.ExcludeFiles) != 0 || cleared.ExcludeCaches ||
+		len(cleared.ExcludeIfPresent) != 0 || cleared.ExcludeLargerThan != "" || cleared.OneFileSystem ||
+		cleared.Host != "" || cleared.Compression != "auto" || cleared.SkipIfUnchanged ||
+		cleared.LimitUpload != 0 || cleared.LimitDownload != 0 || cleared.ReadConcurrency != 0 {
+		t.Fatalf("cleared backup unexpected: %+v", cleared)
+	}
+
+	// Validation rejects bad inputs without echoing arbitrary values.
+	secretValue := "super-secret-value-not-echoed"
+	badCases := []struct {
+		name   string
+		params CreateBackupParams
+	}{
+		{"invalid compression", CreateBackupParams{Name: "bad-comp", RepoID: repo.ID, Compression: secretValue}},
+		{"invalid exclude_larger_than", CreateBackupParams{Name: "bad-size", RepoID: repo.ID, ExcludeLargerThan: secretValue}},
+		{"negative exclude_larger_than", CreateBackupParams{Name: "neg-size", RepoID: repo.ID, ExcludeLargerThan: "-10M"}},
+		{"bad unit exclude_larger_than", CreateBackupParams{Name: "unit-size", RepoID: repo.ID, ExcludeLargerThan: "100X"}},
+		{"negative limit_upload", CreateBackupParams{Name: "neg-up", RepoID: repo.ID, LimitUpload: -1}},
+		{"negative limit_download", CreateBackupParams{Name: "neg-down", RepoID: repo.ID, LimitDownload: -5}},
+		{"negative read_concurrency", CreateBackupParams{Name: "neg-conc", RepoID: repo.ID, ReadConcurrency: -1}},
+		{"too high read_concurrency", CreateBackupParams{Name: "hi-conc", RepoID: repo.ID, ReadConcurrency: 33}},
+		{"blank iexclude entry", CreateBackupParams{Name: "blank-iex", RepoID: repo.ID, IExcludes: []string{"  "}}},
+		{"blank exclude_file entry", CreateBackupParams{Name: "blank-exf", RepoID: repo.ID, ExcludeFiles: []string{""}}},
+		{"blank exclude_if_present entry", CreateBackupParams{Name: "blank-eip", RepoID: repo.ID, ExcludeIfPresent: []string{" "}}},
+		{"control char host", CreateBackupParams{Name: "bad-host", RepoID: repo.ID, Host: "bad\nhost"}},
+	}
+	for _, tc := range badCases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := s.CreateBackup(ctx, tc.params)
+			if !errors.Is(err, ErrInvalid) {
+				t.Fatalf("CreateBackup(%s) error = %v, want ErrInvalid", tc.name, err)
+			}
+			if containsSecret(err.Error(), secretValue) {
+				t.Fatalf("CreateBackup(%s) error echoed value: %v", tc.name, err)
+			}
+		})
+	}
+}
+
+func containsSecret(s, sub string) bool {
+	return len(sub) > 0 && len(s) >= len(sub) && indexOf(s, sub) >= 0
+}
+
+func indexOf(s, sub string) int {
+	for i := 0; i+len(sub) <= len(s); i++ {
+		if s[i:i+len(sub)] == sub {
+			return i
+		}
+	}
+	return -1
+}
