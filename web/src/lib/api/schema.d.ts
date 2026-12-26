@@ -829,6 +829,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/repos/{repoID}/copy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Copy snapshots from another repository into this repository (restic copy) */
+        post: operations["copyRepository"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/repos/{repoID}/restore": {
         parameters: {
             query?: never;
@@ -1744,6 +1761,48 @@ export interface components {
             /** @description Restricted read-data subset percentage (1-100%, default 10%) */
             subset?: string;
         };
+        CopyRepositoryRequest: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/CopyRepositoryRequest.json
+             */
+            readonly $schema?: string;
+            /** @description Source repository name or id */
+            from_repo: string;
+            /** @description Optional host filter */
+            hosts?: string[] | null;
+            /** @description Optional path filter */
+            paths?: string[] | null;
+            /** @description Optional snapshot IDs to copy (hex, 8-64 characters) */
+            snapshot_ids?: string[] | null;
+            /** @description Optional tag filter */
+            tags?: string[] | null;
+        };
+        CopyRepositoryResponse: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/CopyRepositoryResponse.json
+             */
+            readonly $schema?: string;
+            cancelable: boolean;
+            /** Format: int64 */
+            copied_snapshots: number;
+            error?: string;
+            /** Format: int64 */
+            exit_code?: number;
+            /** Format: date-time */
+            finished_at?: string;
+            id: string;
+            operation: string;
+            repo_id: string;
+            snapshot_ids?: string[] | null;
+            /** Format: date-time */
+            started_at: string;
+            status: string;
+            summary: unknown;
+        };
         CreateAgentRequest: {
             /**
              * Format: uri
@@ -1846,6 +1905,8 @@ export interface components {
              * @example https://example.com/CreateRepositoryRequest.json
              */
             readonly $schema?: string;
+            /** @description Existing source repository name to reuse chunker parameters from during restic init */
+            copy_chunker_params_from?: string;
             location: string;
             managed_by?: string;
             name: string;
@@ -5290,6 +5351,42 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RunResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    copyRepository: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Target repository id */
+                repoID: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CopyRepositoryRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CopyRepositoryResponse"];
                 };
             };
             /** @description Error */

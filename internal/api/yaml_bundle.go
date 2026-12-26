@@ -10,7 +10,6 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
-	"github.com/haiquand/drey/internal/core"
 	"github.com/haiquand/drey/internal/core/declarative"
 	"github.com/haiquand/drey/internal/core/job"
 	"github.com/haiquand/drey/internal/store"
@@ -661,8 +660,13 @@ func (s *Server) applyDeclarativeYAML(ctx context.Context, in *applyYAMLInput) (
 	for _, planned := range plannedRepos {
 		onboarding := planned.onboarding
 		if onboarding.action == "init" {
-			if _, err := s.restic.Init(ctx, onboarding.resticTarget(), core.InitOptions{}); err != nil {
-				return nil, apiResticError(err, []byte(onboarding.password), []byte(onboarding.restAuth.password))
+			initOpts, extraSecrets, err := s.resolveInitOptions(ctx, onboarding.spec.Name, onboarding.spec.CopyChunkerParamsFrom)
+			if err != nil {
+				return nil, err
+			}
+			secrets := append([][]byte{[]byte(onboarding.password), []byte(onboarding.restAuth.password)}, extraSecrets...)
+			if _, err := s.restic.Init(ctx, onboarding.resticTarget(), initOpts); err != nil {
+				return nil, apiResticError(err, secrets...)
 			}
 		}
 		if _, err := s.materializeRepository(ctx, onboarding); err != nil {

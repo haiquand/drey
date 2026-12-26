@@ -1098,6 +1098,137 @@
         },
         "type": "object"
       },
+      "CopyRepositoryRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/CopyRepositoryRequest.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "from_repo": {
+            "description": "Source repository name or id",
+            "type": "string"
+          },
+          "hosts": {
+            "description": "Optional host filter",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "paths": {
+            "description": "Optional path filter",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "snapshot_ids": {
+            "description": "Optional snapshot IDs to copy (hex, 8-64 characters)",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "tags": {
+            "description": "Optional tag filter",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "from_repo"
+        ],
+        "type": "object"
+      },
+      "CopyRepositoryResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/CopyRepositoryResponse.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "cancelable": {
+            "type": "boolean"
+          },
+          "copied_snapshots": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "error": {
+            "type": "string"
+          },
+          "exit_code": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "finished_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "operation": {
+            "type": "string"
+          },
+          "repo_id": {
+            "type": "string"
+          },
+          "snapshot_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "started_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "summary": {}
+        },
+        "required": [
+          "id",
+          "repo_id",
+          "operation",
+          "status",
+          "summary",
+          "started_at",
+          "cancelable",
+          "copied_snapshots"
+        ],
+        "type": "object"
+      },
       "CreateAgentRequest": {
         "additionalProperties": false,
         "properties": {
@@ -1371,6 +1502,10 @@
             ],
             "format": "uri",
             "readOnly": true,
+            "type": "string"
+          },
+          "copy_chunker_params_from": {
+            "description": "Existing source repository name to reuse chunker parameters from during restic init",
             "type": "string"
           },
           "location": {
@@ -7900,6 +8035,60 @@
           }
         },
         "summary": "Quick-check repository integrity (restic check --read-data-subset=10%)",
+        "tags": [
+          "repositories",
+          "maintenance"
+        ]
+      }
+    },
+    "/api/v1/repos/{repoID}/copy": {
+      "post": {
+        "operationId": "copyRepository",
+        "parameters": [
+          {
+            "description": "Target repository id",
+            "in": "path",
+            "name": "repoID",
+            "required": true,
+            "schema": {
+              "description": "Target repository id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CopyRepositoryRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CopyRepositoryResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Copy snapshots from another repository into this repository (restic copy)",
         "tags": [
           "repositories",
           "maintenance"

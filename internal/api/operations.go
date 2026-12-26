@@ -409,10 +409,26 @@ func (s *Server) createRepository(ctx context.Context, in *createRepositoryInput
 				return nil, err
 			}
 		}
-		if _, err := s.restic.Init(ctx, resticRepo, core.InitOptions{}); err != nil {
-			return nil, apiResticError(err, []byte(req.Password), restPassword)
+		var initOpts core.InitOptions
+		secrets := [][]byte{[]byte(req.Password), restPassword}
+		if req.CopyChunkerParamsFrom != nil {
+			if strings.TrimSpace(*req.CopyChunkerParamsFrom) == "" {
+				return nil, huma.Error400BadRequest("copy_chunker_params_from must not be empty")
+			}
+			resolvedOpts, extraSecrets, err := s.resolveInitOptions(ctx, name, *req.CopyChunkerParamsFrom)
+			if err != nil {
+				return nil, err
+			}
+			initOpts = resolvedOpts
+			secrets = append(secrets, extraSecrets...)
+		}
+		if _, err := s.restic.Init(ctx, resticRepo, initOpts); err != nil {
+			return nil, apiResticError(err, secrets...)
 		}
 	case store.RepoOriginAttach:
+		if req.CopyChunkerParamsFrom != nil && strings.TrimSpace(*req.CopyChunkerParamsFrom) != "" {
+			return nil, huma.Error400BadRequest("copy_chunker_params_from is only supported when origin is \"init\"")
+		}
 		if _, err := s.restic.VerifyExisting(ctx, resticRepo); err != nil {
 			return nil, apiResticError(err, []byte(req.Password), restPassword)
 		}

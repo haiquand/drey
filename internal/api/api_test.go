@@ -53,6 +53,9 @@ type fakeRestic struct {
 	checkErr   error
 	checkFn    func(ctx context.Context, repo core.Repository, opts core.CheckOptions) (*core.CheckResult, error)
 
+	copyCalls []core.CopyOptions
+	copyFn    func(ctx context.Context, opts core.CopyOptions) (*core.CopyResult, error)
+
 	// panicInit/panicSnapshots make the fake panic with an arbitrary value so
 	// handler-level panic handling can be tested.
 	panicInit      any
@@ -195,6 +198,24 @@ func (f *fakeRestic) Check(ctx context.Context, repo core.Repository, opts core.
 		Operation: core.OperationCheck,
 		Status:    core.StatusCompleted,
 	}}, nil
+}
+
+func (f *fakeRestic) Copy(ctx context.Context, opts core.CopyOptions) (*core.CopyResult, error) {
+	f.mu.Lock()
+	f.copyCalls = append(f.copyCalls, opts)
+	fn := f.copyFn
+	f.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, opts)
+	}
+	return &core.CopyResult{
+		CommandResult: core.CommandResult{
+			RunID:     opts.RunID,
+			Operation: core.OperationCopy,
+			Status:    core.StatusCompleted,
+		},
+		Summary: &core.CopySummary{},
+	}, nil
 }
 
 func (f *fakeRestic) KeyPasswd(_ context.Context, repo core.Repository, opts core.KeyPasswdOptions) (*core.KeyPasswdResult, error) {

@@ -133,6 +133,10 @@ func newM3DependenciesWithRuntimeConfig(st *store.Store, runner *core.Runner, bu
 			_, err := runner.Init(ctx, repo, core.InitOptions{})
 			return err
 		}),
+		gitopssync.WithRepoInitializerWithOptions(func(ctx context.Context, repo core.Repository, opts core.InitOptions) error {
+			_, err := runner.Init(ctx, repo, opts)
+			return err
+		}),
 		gitopssync.WithRepoVerifier(func(ctx context.Context, repo core.Repository) error {
 			_, err := runner.VerifyExisting(ctx, repo)
 			return err
@@ -1217,6 +1221,8 @@ func (r *jobStepRunner) RunStep(ctx context.Context, invocation job.StepInvocati
 		return job.StepResult{Status: status, Output: map[string]any{
 			"run_id": legacyRun.ID, "snapshot_id": result.SnapshotID,
 		}}, nil
+	case job.ActionCopy:
+		return r.runCopyStep(ctx, invocation, params)
 	case job.ActionCheck:
 		repoID := paramString(params, "repo_id")
 		repo, err := r.st.GetRepository(ctx, repoID)
@@ -1372,6 +1378,102 @@ func (r *jobStepRunner) RunStep(ctx context.Context, invocation job.StepInvocati
 	}
 }
 
+func (r *jobStepRunner) runCopyStep(ctx context.Context, invocation job.StepInvocation, params map[string]any) (job.StepResult, error) {
+	fromRepoID := paramString(params, "from_repo_id")
+	toRepoID := paramString(params, "to_repo_id")
+	if fromRepoID == "" || toRepoID == "" {
+		err := errors.New("job: copy step requires from_repo_id and to_repo_id")
+		return job.StepResult{Status: job.StepFailed, Error: err.Error(), Err: err}, err
+	}
+	if fromRepoID == toRepoID {
+		err := errors.New("job: copy step source and destination repositories must differ")
+		return job.StepResult{Status: job.StepFailed, Error: err.Error(), Err: err}, err
+	}
+	fromRepo, err := r.st.GetRepository(ctx, fromRepoID)
+	if err != nil {
+		return job.StepResult{Status: job.StepFailed, Error: err.Error(), Err: err}, err
+	}
+	toRepo, err := r.st.GetRepository(ctx, toRepoID)
+	if err != nil {
+		return job.StepResult{Status: job.StepFailed, Error: err.Error(), Err: err}, err
+	}
+	fromPassword, err := r.st.DecryptRepositoryPassword(fromRepo)
+	if err != nil {
+		return job.StepResult{Status: job.StepFailed, Error: err.Error(), Err: err}, err
+	}
+	fromTarget, fromRestSecret, err := api.BuildResticRepository(r.st, fromRepo, fromPassword)
+	if err != nil {
+		return job.StepResult{Status: job.StepFailed, Error: "source repository REST credentials are unavailable", Err: err}, err
+	}
+	toPassword, err := r.st.DecryptRepositoryPassword(toRepo)
+	if err != nil {
+		return job.StepResult{Status: job.StepFailed, Error: err.Error(), Err: err}, err
+	}
+	toTarget, toRestSecret, err := api.BuildResticRepository(r.st, toRepo, toPassword)
+	if err != nil {
+		return job.StepResult{Status: job.StepFailed, Error: "destination repository REST credentials are unavailable", Err: err}, err
+	}
+	legacyRun, err := r.st.CreateRun(ctx, store.CreateRunParams{
+		RepoID: toRepo.ID, Operation: string(core.OperationCopy),
+	})
+	if err != nil {
+		return job.StepResult{Status: job.StepFailed, Error: err.Error(), Err: err}, err
+	}
+	linkJobStepLegacyRun(ctx, r.st, r.log(), invocation, legacyRun.ID)
+
+	result, err := r.runner.Copy(ctx, core.CopyOptions{
+		RunID:       legacyRun.ID,
+		From:        fromTarget,
+		To:          toTarget,
+		Tags:        paramStrings(params, "tags"),
+		Hosts:       paramStrings(params, "hosts"),
+		Paths:       paramStrings(params, "paths"),
+		SnapshotIDs: paramStrings(params, "snapshot_ids"),
+	})
+	logContent := ""
+	if result != nil {
+		logContent = result.Output
+	}
+	if logContent == "" && err != nil {
+		logContent = err.Error()
+	}
+	if logContent == "" {
+		logContent = "restic copy completed"
+	}
+	r.persistRunLog(legacyRun.ID, "", logContent, string(toPassword), string(toRestSecret), string(fromPassword), string(fromRestSecret))
+	r.finishLegacyRun(ctx, legacyRun.ID, toRepo.ID, true, result, err, toPassword, toRestSecret, fromPassword, fromRestSecret)
+	if err != nil {
+		return job.StepResult{
+			Status: job.StepFailed,
+			Error:  sanitizeJobSecrets(err.Error(), toPassword, toRestSecret, fromPassword, fromRestSecret),
+			Err:    err,
+			Output: map[string]any{"run_id": legacyRun.ID},
+		}, err
+	}
+	copiedCount := 0
+	var copiedIDs []string
+	if result != nil && result.Summary != nil {
+		copiedCount = result.Summary.CopiedSnapshots
+		copiedIDs = append([]string(nil), result.Summary.SnapshotIDs...)
+	}
+	status := job.StepCompleted
+	if result != nil && result.Status == core.StatusCompletedWithWarnings {
+		status = job.StepCompletedWithWarnings
+	}
+	output := map[string]any{
+		"run_id":           legacyRun.ID,
+		"from_repo_id":     fromRepo.ID,
+		"from_repo":        fromRepo.Name,
+		"to_repo_id":       toRepo.ID,
+		"to_repo":          toRepo.Name,
+		"copied_snapshots": copiedCount,
+	}
+	if len(copiedIDs) > 0 {
+		output["snapshot_ids"] = copiedIDs
+	}
+	return job.StepResult{Status: status, Output: output}, nil
+}
+
 func (r *jobStepRunner) finishLegacyRun(ctx context.Context, runID, repoID string, invalidateSnapshots bool, result any, runErr error, secrets ...[]byte) {
 	params := store.FinishRunParams{Status: store.RunStatusFailed}
 	completedStatus := store.RunStatusCompleted
@@ -1392,6 +1494,31 @@ func (r *jobStepRunner) finishLegacyRun(ctx context.Context, runID, repoID strin
 			}
 			if typed.SkippedNoChanges {
 				summary["skipped_no_changes"] = true
+			}
+			if len(typed.Warnings) > 0 {
+				summary["warnings"] = typed.Warnings
+			}
+			if len(summary) > 0 {
+				if encoded, err := json.Marshal(summary); err == nil {
+					params.Summary = json.RawMessage(sanitizeJobSecrets(string(encoded), secrets...))
+				}
+			}
+			if typed.Status == core.StatusCompletedWithWarnings {
+				completedStatus = store.RunStatusCompletedWithWarnings
+			}
+		}
+	case *core.CopyResult:
+		if typed != nil {
+			if typed.ExitCode >= 0 {
+				exitCode := typed.ExitCode
+				params.ExitCode = &exitCode
+			}
+			summary := map[string]any{}
+			if typed.Summary != nil {
+				summary["copied_snapshots"] = typed.Summary.CopiedSnapshots
+				if len(typed.Summary.SnapshotIDs) > 0 {
+					summary["snapshot_ids"] = typed.Summary.SnapshotIDs
+				}
 			}
 			if len(typed.Warnings) > 0 {
 				summary["warnings"] = typed.Warnings

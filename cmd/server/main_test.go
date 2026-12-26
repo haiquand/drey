@@ -60,6 +60,10 @@ func (stubRestic) Check(context.Context, core.Repository, core.CheckOptions) (*c
 	return &core.CheckResult{}, nil
 }
 
+func (stubRestic) Copy(context.Context, core.CopyOptions) (*core.CopyResult, error) {
+	return &core.CopyResult{}, nil
+}
+
 func (stubRestic) KeyPasswd(context.Context, core.Repository, core.KeyPasswdOptions) (*core.KeyPasswdResult, error) {
 	return &core.KeyPasswdResult{}, nil
 }

@@ -1085,8 +1085,13 @@ func (s *Server) onboardRepository(ctx context.Context, spec declarative.Reposit
 		return nil, err
 	}
 	if apply && onboarding.action == "init" {
-		if _, err := s.restic.Init(ctx, onboarding.resticTarget(), core.InitOptions{}); err != nil {
-			return nil, apiResticError(err, []byte(onboarding.password), []byte(onboarding.restAuth.password))
+		initOpts, extraSecrets, err := s.resolveInitOptions(ctx, onboarding.spec.Name, onboarding.spec.CopyChunkerParamsFrom)
+		if err != nil {
+			return nil, err
+		}
+		secrets := append([][]byte{[]byte(onboarding.password), []byte(onboarding.restAuth.password)}, extraSecrets...)
+		if _, err := s.restic.Init(ctx, onboarding.resticTarget(), initOpts); err != nil {
+			return nil, apiResticError(err, secrets...)
 		}
 	}
 	return onboarding, nil
