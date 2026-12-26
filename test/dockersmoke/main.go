@@ -16,6 +16,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
@@ -416,7 +417,7 @@ func runSmoke(ctx context.Context, baseURL, container, caDir, testdataDir, liste
 		return fmt.Errorf("generate owner password: %w", err)
 	}
 
-	secrets := []string{
+	plainSecrets := []string{
 		realAgeKey,
 		wrongAgeKey,
 		pat,
@@ -424,6 +425,11 @@ func runSmoke(ctx context.Context, baseURL, container, caDir, testdataDir, liste
 		smokeRepoPassword,
 		smokeHookSecret,
 	}
+	secrets := make([]string, 0, len(plainSecrets)*2+1)
+	for _, s := range plainSecrets {
+		secrets = append(secrets, s, base64.StdEncoding.EncodeToString([]byte(s)))
+	}
+	secrets = append(secrets, base64.StdEncoding.EncodeToString([]byte(smokePATUsername+":"+pat)))
 
 	tmpDir, err := os.MkdirTemp("", "drey-dockersmoke-repo-*")
 	if err != nil {
