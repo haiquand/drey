@@ -670,8 +670,8 @@ func TestResolverEnvPlaintextAndUnsupportedScheme(t *testing.T) {
 	env := map[string]string{
 		"DREY_SECRET_PASSWORD":     "env-secret",
 		"DREY_SECRET_EMPTY":        "   ",
-		"DREY_MASTER_KEY":          "master-secret",
-		"DREY_MASTER_KEY_FILE":     "/tmp/master-key",
+		"DREY_ENCRYPTION_KEY":      "master-secret",
+		"DREY_ENCRYPTION_KEY_FILE": "/tmp/master-key",
 		"DREY_SETUP_TOKEN":         "setup-secret-token-2026",
 		"SOPS_AGE_KEY":             "age-secret",
 		"DREY_ADMIN_TOKEN":         "admin-secret",
@@ -697,8 +697,8 @@ func TestResolverEnvPlaintextAndUnsupportedScheme(t *testing.T) {
 	}{
 		{"env://DREY_SECRET_MISSING", ErrEnvMissing},
 		{"env://DREY_SECRET_EMPTY", ErrEnvMissing},
-		{"env://DREY_MASTER_KEY", ErrInvalidReference},
-		{"env://DREY_MASTER_KEY_FILE", ErrInvalidReference},
+		{"env://DREY_ENCRYPTION_KEY", ErrInvalidReference},
+		{"env://DREY_ENCRYPTION_KEY_FILE", ErrInvalidReference},
 		{"env://DREY_ADMIN_TOKEN", ErrInvalidReference},
 		{"env://SOPS_AGE_KEY", ErrInvalidReference},
 		{"env://DREY_SETUP_TOKEN", ErrInvalidReference},
@@ -835,4 +835,101 @@ func TestDecryptYAMLSpecialCharactersAndEscapes(t *testing.T) {
 	if got["special"] != special || got["unicode"] != "中文-日本語-🔐" || got["url"] != "https://user:p@ss:word@example.com/path?a=1&b=2" {
 		t.Fatalf("special character round-trip mismatch: %#v", got)
 	}
+}
+
+func TestIsSOPSYAMLMultiDocument(t *testing.T) {
+	t.Parallel()
+	kp := sopstest.GenerateKeyPair(t)
+	sopsDoc := string(sopstest.EncryptYAML(t, []byte("secret: value\n"), kp.Recipient))
+	plainDoc := "kind: plain\nname: first\n"
+
+	tests := []struct {
+		name string
+		raw  string
+		want bool
+	}{
+		{"first plain second sops", plainDoc + "---\n" + sopsDoc, true},
+		{"only first sops", sopsDoc, true},
+		{"multiple plain docs", plainDoc + "---\nkind: plain\nname: second\n", false},
+		{"empty input", "", false},
+		{"empty doc before sops", "---\n---\n" + sopsDoc, true},
+		{"malformed yaml", ":\n  - [unclosed", false},
+		{"malformed after plain", plainDoc + "---\n: [unclosed", false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := IsSOPSYAML([]byte(tc.raw)); got != tc.want {
+				t.Fatalf("IsSOPSYAML(%s) = %v, want %v", tc.name, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestLoadAgeIdentitiesMergesInlineAndFile(t *testing.T) {
+	kp1 := sopstest.GenerateKeyPair(t)
+	kp2 := sopstest.GenerateKeyPair(t)
+	kpWrong := sopstest.GenerateKeyPair(t)
+	enc1 := sopstest.EncryptYAML(t, []byte("owner: kp1\n"), kp1.Recipient)
+	enc2 := sopstest.EncryptYAML(t, []byte("owner: kp2\n"), kp2.Recipient)
+
+	file1 := writeFixtureFile(t, t.TempDir(), "kp1.txt", []byte(kp1.PrivateKey+"\n"))
+	file2 := writeFixtureFile(t, t.TempDir(), "kp2.txt", []byte(kp2.PrivateKey+"\n"))
+
+	t.Run("both Options.Env sources merge", func(t *testing.T) {
+		clearAgeEnv(t)
+		opts := Options{Env: []string{
+			"SOPS_AGE_KEY=" + kp1.PrivateKey,
+			"SOPS_AGE_KEY_FILE=" + file2,
+		}}
+		if got, err := DecryptBytesWithOptions(context.Background(), "one.sops.yaml", enc1, opts); err != nil || !strings.Contains(string(got), "kp1") {
+			t.Fatalf("decrypt enc1 failed: err=%v out=%s", err, got)
+		}
+		if got, err := DecryptBytesWithOptions(context.Background(), "two.sops.yaml", enc2, opts); err != nil || !strings.Contains(string(got), "kp2") {
+			t.Fatalf("decrypt enc2 failed: err=%v out=%s", err, got)
+		}
+	})
+
+	t.Run("Options.Env inline overrides process inline while merging process file", func(t *testing.T) {
+		t.Setenv("SOPS_AGE_KEY", kpWrong.PrivateKey)
+		t.Setenv("SOPS_AGE_KEY_FILE", file2)
+		opts := Options{Env: []string{
+			"SOPS_AGE_KEY=" + kp1.PrivateKey,
+		}}
+		if got, err := DecryptBytesWithOptions(context.Background(), "one.sops.yaml", enc1, opts); err != nil || !strings.Contains(string(got), "kp1") {
+			t.Fatalf("decrypt enc1 failed: err=%v out=%s", err, got)
+		}
+		if got, err := DecryptBytesWithOptions(context.Background(), "two.sops.yaml", enc2, opts); err != nil || !strings.Contains(string(got), "kp2") {
+			t.Fatalf("decrypt enc2 failed: err=%v out=%s", err, got)
+		}
+	})
+
+	t.Run("Options.Env file overrides process file while merging process inline", func(t *testing.T) {
+		t.Setenv("SOPS_AGE_KEY", kp2.PrivateKey)
+		t.Setenv("SOPS_AGE_KEY_FILE", writeFixtureFile(t, t.TempDir(), "wrong.txt", []byte(kpWrong.PrivateKey+"\n")))
+		opts := Options{Env: []string{
+			"SOPS_AGE_KEY_FILE=" + file1,
+		}}
+		if got, err := DecryptBytesWithOptions(context.Background(), "one.sops.yaml", enc1, opts); err != nil || !strings.Contains(string(got), "kp1") {
+			t.Fatalf("decrypt enc1 failed: err=%v out=%s", err, got)
+		}
+		if got, err := DecryptBytesWithOptions(context.Background(), "two.sops.yaml", enc2, opts); err != nil || !strings.Contains(string(got), "kp2") {
+			t.Fatalf("decrypt enc2 failed: err=%v out=%s", err, got)
+		}
+	})
+
+	t.Run("invalid second source fails closed without leaking", func(t *testing.T) {
+		clearAgeEnv(t)
+		const badKey = "AGE-SECRET-KEY-NOT-VALID-DO-NOT-ECHO"
+		opts := Options{Env: []string{
+			"SOPS_AGE_KEY=" + badKey,
+			"SOPS_AGE_KEY_FILE=" + file1,
+		}}
+		_, err := DecryptBytesWithOptions(context.Background(), "one.sops.yaml", enc1, opts)
+		if !errors.Is(err, ErrDecrypt) {
+			t.Fatalf("expected ErrDecrypt when one source is invalid, got %v", err)
+		}
+		if strings.Contains(err.Error(), badKey) {
+			t.Fatalf("error leaked invalid key: %v", err)
+		}
+	})
 }
