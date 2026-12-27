@@ -15,13 +15,6 @@ concurrency:
 permissions:
   contents: read
 
-# External tool versions locked for the Docker runtime images. Enforced against
-# mise.toml, Dockerfile.server and Dockerfile.agent by scripts/check-version-sync.sh.
-# Keep SHA-256 pins in the Dockerfiles updated whenever these change.
-env:
-  # renovate: datasource=github-releases depName=restic/restic
-  RESTIC_VERSION: "0.18.1"
-
 jobs:
   # Domain-aware path filter & safe deduplication (issue #226).
   # - Pure docs changes skip Go/Web/Smoke/E2E/Docker jobs.
