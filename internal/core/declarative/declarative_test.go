@@ -835,7 +835,7 @@ func TestSecretValueResolver(t *testing.T) {
 		}
 	}
 	for _, raw := range []string{
-		"env://DREY_PASSWORD", "env://DREY_MASTER_KEY", "env://DREY_MASTER_KEY_FILE",
+		"env://DREY_PASSWORD", "env://DREY_ENCRYPTION_KEY", "env://DREY_ENCRYPTION_KEY_FILE",
 		"env://DREY_SETUP_TOKEN", "env://SOPS_AGE_KEY", "env://PATH",
 		"env://drey_secret_foo", "env://DREY_SECRET_lower",
 	} {

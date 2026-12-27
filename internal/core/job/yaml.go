@@ -546,7 +546,7 @@ var inlineHeaderNamePattern = regexp.MustCompile(`^[!#$%&'*+.^_` + "`" + `|~0-9A
 var inlineEnvSecretPattern = regexp.MustCompile(`^DREY_SECRET_[A-Z0-9_]+$`)
 
 var inlineForbiddenSecretPrefixes = []string{
-	"DREY_MASTER_KEY",
+	"DREY_ENCRYPTION_KEY",
 	"DREY_ADMIN_TOKEN",
 	"SOPS_AGE_KEY",
 	"DREY_SETUP_TOKEN",

@@ -257,7 +257,7 @@ hooks:
 		{"sops://repo-key", "M5"},
 		{"file:///run/secrets/repo", "M5"},
 		{"env://DREY_REPO_PASSWORD", "DREY_SECRET_"},
-		{"env://DREY_MASTER_KEY", "DREY_SECRET_"},
+		{"env://DREY_ENCRYPTION_KEY", "DREY_SECRET_"},
 	} {
 		rawSecret := tc.rawSecret
 		name := fmt.Sprintf("reserved-%d", i)
@@ -270,7 +270,7 @@ hooks:
 		if !strings.Contains(body, tc.wantText) {
 			t.Fatalf("secret %q error lacks %q: %s", rawSecret, tc.wantText, body)
 		}
-		if strings.Contains(body, "repo-key") || strings.Contains(body, "DREY_REPO_PASSWORD") || strings.Contains(body, "DREY_MASTER_KEY") || strings.Contains(body, "/run/secrets/repo") {
+		if strings.Contains(body, "repo-key") || strings.Contains(body, "DREY_REPO_PASSWORD") || strings.Contains(body, "DREY_ENCRYPTION_KEY") || strings.Contains(body, "/run/secrets/repo") {
 			t.Fatalf("secret error leaked raw value: %s", body)
 		}
 		if _, err := env.store.GetRepositoryByName(ctx, name); err == nil {

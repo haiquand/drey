@@ -204,10 +204,10 @@ func TestRunServerRejectsInvalidLogFormatWithoutLeakingMasterKey(t *testing.T) {
 	root := t.TempDir()
 	key := testMasterKeyHex()
 	err := runServer(context.Background(), nil, envMap(map[string]string{
-		secret.EnvMasterKey: key,
-		"DREY_DATA_DIR":     filepath.Join(root, "data"),
-		"DREY_LISTEN":       "127.0.0.1:0",
-		"DREY_LOG_FORMAT":   "invalid-format",
+		secret.EnvEncryptionKey: key,
+		"DREY_DATA_DIR":         filepath.Join(root, "data"),
+		"DREY_LISTEN":           "127.0.0.1:0",
+		"DREY_LOG_FORMAT":       "invalid-format",
 	}), nil)
 	if err == nil || !strings.Contains(err.Error(), "log format") {
 		t.Fatalf("runServer(invalid format) error = %v, want log format error", err)
