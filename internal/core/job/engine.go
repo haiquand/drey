@@ -179,20 +179,22 @@ func (e *Engine) executePlan(ctx context.Context, request RunRequest, plan *Plan
 					continue
 				}
 				launched[index] = true
+				cleanupAfterCancel := false
 				if ctx.Err() != nil {
-					now := e.now()
-					markFinished(index, &execution{
-						node:         node,
-						status:       StepCanceled,
-						startedAt:    now,
-						finishedAt:   now,
-						errorMessage: "run canceled",
-					})
-					progress = true
-					continue
-				}
-
-				if reason := dependencyBlockReason(node, executions, plan); reason != "" {
+					if !shouldRunAfterCancel(node, executions, plan) {
+						now := e.now()
+						markFinished(index, &execution{
+							node:         node,
+							status:       StepCanceled,
+							startedAt:    now,
+							finishedAt:   now,
+							errorMessage: "run canceled",
+						})
+						progress = true
+						continue
+					}
+					cleanupAfterCancel = true
+				} else if reason := dependencyBlockReason(node, executions, plan); reason != "" {
 					now := e.now()
 					markFinished(index, &execution{
 						node:       node,
@@ -252,13 +254,18 @@ func (e *Engine) executePlan(ctx context.Context, request RunRequest, plan *Plan
 				step := node.Step
 				step.Params = params
 				inflight++
-				go func(index int, node *Node, step Step) {
-					_ = node
-					exec := e.executeStep(ctx, request, step)
+				go func(index int, node *Node, step Step, cleanup bool) {
+					stepCtx := ctx
+					cancelStep := func() {}
+					if cleanup {
+						stepCtx, cancelStep = cleanupStepContext(ctx, step)
+					}
+					defer cancelStep()
+					exec := e.executeStep(stepCtx, request, step)
 					exec.node = node
 					executions[index] = exec
 					done <- index
-				}(index, node, step)
+				}(index, node, step, cleanupAfterCancel)
 			}
 			if !progress {
 				return
@@ -304,6 +311,9 @@ func dependencyBlockReason(node *Node, executions []*execution, plan *Plan) stri
 		if exec == nil {
 			return fmt.Sprintf("dependency %q has no result", dependency)
 		}
+		if containsContinue(node.Step.ContinueOn, ContinueOnAlways) {
+			continue
+		}
 		switch exec.status {
 		case StepCompleted, StepCompletedWithWarnings:
 			continue
@@ -312,6 +322,10 @@ func dependencyBlockReason(node *Node, executions []*execution, plan *Plan) stri
 				continue
 			}
 			if exec.errored && containsContinue(node.Step.ContinueOn, ContinueOnError) {
+				continue
+			}
+		case StepCanceled, StepInterrupted:
+			if containsContinue(node.Step.ContinueOn, ContinueOnCanceled) {
 				continue
 			}
 		case StepSkipped:
@@ -324,9 +338,45 @@ func dependencyBlockReason(node *Node, executions []*execution, plan *Plan) stri
 	return ""
 }
 
+const defaultCleanupTimeout = 2 * time.Minute
+
+func cleanupStepContext(parent context.Context, step Step) (context.Context, context.CancelFunc) {
+	timeout := defaultCleanupTimeout
+	if st := stepTimeout(step); st > 0 {
+		timeout = st
+	}
+	return context.WithTimeout(context.WithoutCancel(parent), timeout)
+}
+
+func shouldRunAfterCancel(node *Node, executions []*execution, plan *Plan) bool {
+	if len(node.Depends) == 0 {
+		return false
+	}
+	if dependencyBlockReason(node, executions, plan) != "" {
+		return false
+	}
+	if containsContinue(node.Step.ContinueOn, ContinueOnAlways) {
+		return true
+	}
+	if containsContinue(node.Step.ContinueOn, ContinueOnCanceled) {
+		for _, dependency := range node.Depends {
+			dep := plan.Node(dependency)
+			if dep == nil {
+				continue
+			}
+			exec := executions[dep.Index]
+			if exec != nil && (exec.status == StepCanceled || exec.status == StepInterrupted) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func containsContinue(values []ContinueCondition, want ContinueCondition) bool {
 	for _, value := range values {
-		if value == want {
+		canon, ok := NormalizeContinueCondition(string(value))
+		if ok && canon == want {
 			return true
 		}
 	}

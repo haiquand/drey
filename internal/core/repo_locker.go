@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"sort"
 	"sync"
 )
 
@@ -74,4 +75,46 @@ func (l *RepoLocker) dropRef(key string, rl *repoLock) {
 		delete(l.locks, key)
 	}
 	l.mu.Unlock()
+}
+
+// AcquireMany acquires locks for all supplied keys in deduplicated
+// lexicographic order to prevent deadlocks when two operations touch the same
+// pair of repositories in opposite directions. If any acquisition fails (for
+// example due to context cancellation), every lock already acquired is
+// released before returning the error.
+func (l *RepoLocker) AcquireMany(ctx context.Context, keys ...string) (func(), error) {
+	if len(keys) == 0 {
+		return func() {}, nil
+	}
+	sorted := make([]string, len(keys))
+	copy(sorted, keys)
+	sort.Strings(sorted)
+
+	unique := make([]string, 0, len(sorted))
+	for _, k := range sorted {
+		if len(unique) == 0 || unique[len(unique)-1] != k {
+			unique = append(unique, k)
+		}
+	}
+
+	releases := make([]func(), 0, len(unique))
+	for _, k := range unique {
+		rel, err := l.Acquire(ctx, k)
+		if err != nil {
+			for i := len(releases) - 1; i >= 0; i-- {
+				releases[i]()
+			}
+			return nil, err
+		}
+		releases = append(releases, rel)
+	}
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			for i := len(releases) - 1; i >= 0; i-- {
+				releases[i]()
+			}
+		})
+	}, nil
 }

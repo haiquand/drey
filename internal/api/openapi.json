@@ -913,8 +913,35 @@
           "agent_id": {
             "type": "string"
           },
+          "compression": {
+            "type": "string"
+          },
           "created_at": {
             "format": "date-time",
+            "type": "string"
+          },
+          "exclude_caches": {
+            "type": "boolean"
+          },
+          "exclude_files": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "exclude_if_present": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "exclude_larger_than": {
             "type": "string"
           },
           "excludes": {
@@ -926,8 +953,20 @@
               "null"
             ]
           },
+          "host": {
+            "type": "string"
+          },
           "id": {
             "type": "string"
+          },
+          "iexcludes": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "last_run_at": {
             "format": "date-time",
@@ -946,14 +985,29 @@
             "format": "int64",
             "type": "integer"
           },
+          "limit_download": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "limit_upload": {
+            "format": "int64",
+            "type": "integer"
+          },
           "managed_by": {
             "type": "string"
           },
           "name": {
             "type": "string"
           },
+          "one_file_system": {
+            "type": "boolean"
+          },
           "parent_job_run": {
             "$ref": "#/components/schemas/ParentJobRunResponse"
+          },
+          "read_concurrency": {
+            "format": "int64",
+            "type": "integer"
           },
           "repo_id": {
             "type": "string"
@@ -964,6 +1018,9 @@
           },
           "schedule": {
             "$ref": "#/components/schemas/ScheduleResponse"
+          },
+          "skip_if_unchanged": {
+            "type": "boolean"
           },
           "source_id": {
             "type": "string"
@@ -997,6 +1054,18 @@
           "managed_by",
           "sources",
           "excludes",
+          "iexcludes",
+          "exclude_files",
+          "exclude_caches",
+          "exclude_if_present",
+          "exclude_larger_than",
+          "one_file_system",
+          "host",
+          "compression",
+          "skip_if_unchanged",
+          "limit_upload",
+          "limit_download",
+          "read_concurrency",
           "tags",
           "retention",
           "last_run_status",
@@ -1098,6 +1167,137 @@
         },
         "type": "object"
       },
+      "CopyRepositoryRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/CopyRepositoryRequest.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "from_repo": {
+            "description": "Source repository name or id",
+            "type": "string"
+          },
+          "hosts": {
+            "description": "Optional host filter",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "paths": {
+            "description": "Optional path filter",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "snapshot_ids": {
+            "description": "Optional snapshot IDs to copy (hex, 8-64 characters)",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "tags": {
+            "description": "Optional tag filter",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "from_repo"
+        ],
+        "type": "object"
+      },
+      "CopyRepositoryResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/CopyRepositoryResponse.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "cancelable": {
+            "type": "boolean"
+          },
+          "copied_snapshots": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "error": {
+            "type": "string"
+          },
+          "exit_code": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "finished_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "operation": {
+            "type": "string"
+          },
+          "repo_id": {
+            "type": "string"
+          },
+          "snapshot_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "started_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "summary": {}
+        },
+        "required": [
+          "id",
+          "repo_id",
+          "operation",
+          "status",
+          "summary",
+          "started_at",
+          "cancelable",
+          "copied_snapshots"
+        ],
+        "type": "object"
+      },
       "CreateAgentRequest": {
         "additionalProperties": false,
         "properties": {
@@ -1146,6 +1346,33 @@
           "agent_id": {
             "type": "string"
           },
+          "compression": {
+            "type": "string"
+          },
+          "exclude_caches": {
+            "type": "boolean"
+          },
+          "exclude_files": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "exclude_if_present": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "exclude_larger_than": {
+            "type": "string"
+          },
           "excludes": {
             "items": {
               "type": "string"
@@ -1155,11 +1382,38 @@
               "null"
             ]
           },
+          "host": {
+            "type": "string"
+          },
+          "iexcludes": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "limit_download": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "limit_upload": {
+            "format": "int64",
+            "type": "integer"
+          },
           "managed_by": {
             "type": "string"
           },
           "name": {
             "type": "string"
+          },
+          "one_file_system": {
+            "type": "boolean"
+          },
+          "read_concurrency": {
+            "format": "int64",
+            "type": "integer"
           },
           "repo_id": {
             "type": "string"
@@ -1170,6 +1424,9 @@
           },
           "schedule": {
             "$ref": "#/components/schemas/ScheduleRequest"
+          },
+          "skip_if_unchanged": {
+            "type": "boolean"
           },
           "source_id": {
             "type": "string"
@@ -1371,6 +1628,10 @@
             ],
             "format": "uri",
             "readOnly": true,
+            "type": "string"
+          },
+          "copy_chunker_params_from": {
+            "description": "Existing source repository name to reuse chunker parameters from during restic init",
             "type": "string"
           },
           "location": {
@@ -4270,17 +4531,62 @@
           "agent_id": {
             "type": "string"
           },
+          "compression": {
+            "type": "string"
+          },
+          "exclude_caches": {
+            "type": "boolean"
+          },
+          "exclude_files": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "exclude_if_present": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "exclude_larger_than": {
+            "type": "string"
+          },
           "excludes": {
             "items": {
               "type": "string"
             },
             "type": "array"
           },
+          "host": {
+            "type": "string"
+          },
+          "iexcludes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "limit_download": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "limit_upload": {
+            "format": "int64",
+            "type": "integer"
+          },
           "managed_by": {
             "type": "string"
           },
           "name": {
             "type": "string"
+          },
+          "one_file_system": {
+            "type": "boolean"
+          },
+          "read_concurrency": {
+            "format": "int64",
+            "type": "integer"
           },
           "repo_id": {
             "type": "string"
@@ -4291,6 +4597,9 @@
           },
           "schedule": {
             "$ref": "#/components/schemas/ScheduleRequest"
+          },
+          "skip_if_unchanged": {
+            "type": "boolean"
           },
           "source_id": {
             "type": "string"
@@ -7900,6 +8209,60 @@
           }
         },
         "summary": "Quick-check repository integrity (restic check --read-data-subset=10%)",
+        "tags": [
+          "repositories",
+          "maintenance"
+        ]
+      }
+    },
+    "/api/v1/repos/{repoID}/copy": {
+      "post": {
+        "operationId": "copyRepository",
+        "parameters": [
+          {
+            "description": "Target repository id",
+            "in": "path",
+            "name": "repoID",
+            "required": true,
+            "schema": {
+              "description": "Target repository id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CopyRepositoryRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CopyRepositoryResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Copy snapshots from another repository into this repository (restic copy)",
         "tags": [
           "repositories",
           "maintenance"

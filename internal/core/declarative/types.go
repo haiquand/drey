@@ -54,14 +54,15 @@ func (l SourceLocation) IsZero() bool { return l.File == "" && l.Line == 0 }
 // Password is optional on update/export paths; when present it may be plaintext
 // or a reserved secret URI (validated through SecretValueResolver).
 type RepositorySpec struct {
-	Name            string         `yaml:"name" json:"name"`
-	Type            string         `yaml:"type" json:"type"`
-	Location        string         `yaml:"location" json:"location"`
-	Password        string         `yaml:"password,omitempty" json:"password,omitempty"`
-	RestAuthEnabled bool           `yaml:"rest_auth_enabled,omitempty" json:"rest_auth_enabled,omitempty"`
-	RestUsername    string         `yaml:"rest_username,omitempty" json:"rest_username,omitempty"`
-	RestPassword    string         `yaml:"rest_password,omitempty" json:"rest_password,omitempty"`
-	SourceLocation  SourceLocation `yaml:"-" json:"-"`
+	Name                  string         `yaml:"name" json:"name"`
+	Type                  string         `yaml:"type" json:"type"`
+	Location              string         `yaml:"location" json:"location"`
+	Password              string         `yaml:"password,omitempty" json:"password,omitempty"`
+	CopyChunkerParamsFrom string         `yaml:"copy_chunker_params_from,omitempty" json:"copy_chunker_params_from,omitempty"`
+	RestAuthEnabled       bool           `yaml:"rest_auth_enabled,omitempty" json:"rest_auth_enabled,omitempty"`
+	RestUsername          string         `yaml:"rest_username,omitempty" json:"rest_username,omitempty"`
+	RestPassword          string         `yaml:"rest_password,omitempty" json:"rest_password,omitempty"`
+	SourceLocation        SourceLocation `yaml:"-" json:"-"`
 }
 
 // SourceSpec is the declarative representation of reusable backup source paths
@@ -90,16 +91,28 @@ func (r RetentionSpec) IsZero() bool {
 // BackupSpec is the declarative representation of a backup pipeline target.
 // On uses the exact same schedule schema and canonicalization as Job on.
 type BackupSpec struct {
-	Name           string         `yaml:"name" json:"name"`
-	RepoName       string         `yaml:"repo_name" json:"repo_name"`
-	SourceName     string         `yaml:"source_name,omitempty" json:"source_name,omitempty"`
-	Paths          []string       `yaml:"paths,omitempty" json:"paths,omitempty"`
-	Excludes       []string       `yaml:"excludes,omitempty" json:"excludes,omitempty"`
-	AgentName      string         `yaml:"agent_name,omitempty" json:"agent_name,omitempty"`
-	Tags           []string       `yaml:"tags,omitempty" json:"tags,omitempty"`
-	Retention      RetentionSpec  `yaml:"retention,omitempty" json:"retention,omitempty"`
-	On             *job.JobOn     `yaml:"on,omitempty" json:"on,omitempty"`
-	SourceLocation SourceLocation `yaml:"-" json:"-"`
+	Name              string         `yaml:"name" json:"name"`
+	RepoName          string         `yaml:"repo_name" json:"repo_name"`
+	SourceName        string         `yaml:"source_name,omitempty" json:"source_name,omitempty"`
+	Paths             []string       `yaml:"paths,omitempty" json:"paths,omitempty"`
+	Excludes          []string       `yaml:"excludes,omitempty" json:"excludes,omitempty"`
+	IExcludes         []string       `yaml:"iexcludes,omitempty" json:"iexcludes,omitempty"`
+	ExcludeFiles      []string       `yaml:"exclude_files,omitempty" json:"exclude_files,omitempty"`
+	ExcludeCaches     bool           `yaml:"exclude_caches,omitempty" json:"exclude_caches,omitempty"`
+	ExcludeIfPresent  []string       `yaml:"exclude_if_present,omitempty" json:"exclude_if_present,omitempty"`
+	ExcludeLargerThan string         `yaml:"exclude_larger_than,omitempty" json:"exclude_larger_than,omitempty"`
+	OneFileSystem     bool           `yaml:"one_file_system,omitempty" json:"one_file_system,omitempty"`
+	Host              string         `yaml:"host,omitempty" json:"host,omitempty"`
+	Compression       string         `yaml:"compression,omitempty" json:"compression,omitempty"`
+	SkipIfUnchanged   bool           `yaml:"skip_if_unchanged,omitempty" json:"skip_if_unchanged,omitempty"`
+	LimitUpload       int            `yaml:"limit_upload,omitempty" json:"limit_upload,omitempty"`
+	LimitDownload     int            `yaml:"limit_download,omitempty" json:"limit_download,omitempty"`
+	ReadConcurrency   int            `yaml:"read_concurrency,omitempty" json:"read_concurrency,omitempty"`
+	AgentName         string         `yaml:"agent_name,omitempty" json:"agent_name,omitempty"`
+	Tags              []string       `yaml:"tags,omitempty" json:"tags,omitempty"`
+	Retention         RetentionSpec  `yaml:"retention,omitempty" json:"retention,omitempty"`
+	On                *job.JobOn     `yaml:"on,omitempty" json:"on,omitempty"`
+	SourceLocation    SourceLocation `yaml:"-" json:"-"`
 }
 
 // HookHTTPSpec is the HTTP transport configuration of a declarative hook.
@@ -258,6 +271,9 @@ func cloneBackups(in []BackupSpec) []BackupSpec {
 		out[i] = b
 		out[i].Paths = append([]string(nil), b.Paths...)
 		out[i].Excludes = append([]string(nil), b.Excludes...)
+		out[i].IExcludes = append([]string(nil), b.IExcludes...)
+		out[i].ExcludeFiles = append([]string(nil), b.ExcludeFiles...)
+		out[i].ExcludeIfPresent = append([]string(nil), b.ExcludeIfPresent...)
 		out[i].Tags = append([]string(nil), b.Tags...)
 		if b.On != nil {
 			on := *b.On

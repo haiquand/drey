@@ -57,6 +57,9 @@ func maskBundleSecrets(bundle *declarative.Bundle) *declarative.Bundle {
 	for i, spec := range bundle.Backups {
 		spec.Paths = append([]string(nil), spec.Paths...)
 		spec.Excludes = append([]string(nil), spec.Excludes...)
+		spec.IExcludes = append([]string(nil), spec.IExcludes...)
+		spec.ExcludeFiles = append([]string(nil), spec.ExcludeFiles...)
+		spec.ExcludeIfPresent = append([]string(nil), spec.ExcludeIfPresent...)
 		spec.Tags = append([]string(nil), spec.Tags...)
 		if spec.On != nil {
 			on := *spec.On

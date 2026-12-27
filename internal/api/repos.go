@@ -64,15 +64,16 @@ func toRepositoryResponse(repository *store.Repository) repositoryResponse {
 }
 
 type createRepositoryRequest struct {
-	Name            string  `json:"name"`
-	Type            string  `json:"type"`
-	Location        string  `json:"location"`
-	ManagedBy       string  `json:"managed_by,omitempty"`
-	Origin          string  `json:"origin"`
-	Password        string  `json:"password"`
-	RestAuthEnabled *bool   `json:"rest_auth_enabled,omitempty"`
-	RestUsername    *string `json:"rest_username,omitempty"`
-	RestPassword    *string `json:"rest_password,omitempty"`
+	Name                  string  `json:"name"`
+	Type                  string  `json:"type"`
+	Location              string  `json:"location"`
+	ManagedBy             string  `json:"managed_by,omitempty"`
+	Origin                string  `json:"origin"`
+	Password              string  `json:"password"`
+	CopyChunkerParamsFrom *string `json:"copy_chunker_params_from,omitempty" doc:"Existing source repository name to reuse chunker parameters from during restic init"`
+	RestAuthEnabled       *bool   `json:"rest_auth_enabled,omitempty"`
+	RestUsername          *string `json:"rest_username,omitempty"`
+	RestPassword          *string `json:"rest_password,omitempty"`
 }
 
 type updateRepositoryRequest struct {

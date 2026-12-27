@@ -291,17 +291,29 @@ type UpdateSourceParams struct {
 // Tags are string lists; Retention is a JSON object (restic retention policy).
 // Schedule is the optional embedded cron trigger stored in schedule_json.
 type Backup struct {
-	ID        string
-	Name      string
-	RepoID    string
-	SourceID  string
-	AgentID   string
-	ManagedBy string
-	Sources   []string
-	Excludes  []string
-	Tags      []string
-	Retention map[string]any
-	Schedule  Schedule
+	ID                string
+	Name              string
+	RepoID            string
+	SourceID          string
+	AgentID           string
+	ManagedBy         string
+	Sources           []string
+	Excludes          []string
+	IExcludes         []string
+	ExcludeFiles      []string
+	ExcludeCaches     bool
+	ExcludeIfPresent  []string
+	ExcludeLargerThan string
+	OneFileSystem     bool
+	Host              string
+	Compression       string
+	SkipIfUnchanged   bool
+	LimitUpload       int
+	LimitDownload     int
+	ReadConcurrency   int
+	Tags              []string
+	Retention         map[string]any
+	Schedule          Schedule
 	// Latest run summary cache columns updated atomically by FinishRun.
 	LastRunID        string
 	LastRunStatus    string
@@ -314,32 +326,56 @@ type Backup struct {
 
 // CreateBackupParams describes a new backup.
 type CreateBackupParams struct {
-	Name      string
-	RepoID    string
-	SourceID  string
-	AgentID   string
-	ManagedBy string
-	Sources   []string
-	Excludes  []string
-	Tags      []string
-	Retention map[string]any
-	Schedule  *Schedule
+	Name              string
+	RepoID            string
+	SourceID          string
+	AgentID           string
+	ManagedBy         string
+	Sources           []string
+	Excludes          []string
+	IExcludes         []string
+	ExcludeFiles      []string
+	ExcludeCaches     bool
+	ExcludeIfPresent  []string
+	ExcludeLargerThan string
+	OneFileSystem     bool
+	Host              string
+	Compression       string
+	SkipIfUnchanged   bool
+	LimitUpload       int
+	LimitDownload     int
+	ReadConcurrency   int
+	Tags              []string
+	Retention         map[string]any
+	Schedule          *Schedule
 }
 
 // UpdateBackupParams applies the non-nil fields. A non-nil Schedule replaces the
 // embedded trigger; pass an empty Schedule to clear it. A non-nil SourceID
 // binds (or clears, when empty) the backup's source reference.
 type UpdateBackupParams struct {
-	Name      *string
-	RepoID    *string
-	SourceID  *string
-	AgentID   *string
-	ManagedBy *string
-	Sources   *[]string
-	Excludes  *[]string
-	Tags      *[]string
-	Retention *map[string]any
-	Schedule  *Schedule
+	Name              *string
+	RepoID            *string
+	SourceID          *string
+	AgentID           *string
+	ManagedBy         *string
+	Sources           *[]string
+	Excludes          *[]string
+	IExcludes         *[]string
+	ExcludeFiles      *[]string
+	ExcludeCaches     *bool
+	ExcludeIfPresent  *[]string
+	ExcludeLargerThan *string
+	OneFileSystem     *bool
+	Host              *string
+	Compression       *string
+	SkipIfUnchanged   *bool
+	LimitUpload       *int
+	LimitDownload     *int
+	ReadConcurrency   *int
+	Tags              *[]string
+	Retention         *map[string]any
+	Schedule          *Schedule
 }
 
 // Run records one operation against a repository. BackupID is nil for ad-hoc runs.

@@ -3,6 +3,7 @@
 	import { goto, beforeNavigate } from '$app/navigation';
 	import { toast } from 'svelte-sonner';
 	import LockIcon from '@lucide/svelte/icons/lock';
+	import ChevronDownIcon from '@lucide/svelte/icons/chevron-down';
 	import ChevronsUpDownIcon from '@lucide/svelte/icons/chevrons-up-down';
 	import CheckCircle2Icon from '@lucide/svelte/icons/check-circle-2';
 	import AlertCircleIcon from '@lucide/svelte/icons/alert-circle';
@@ -27,6 +28,7 @@
 	import { Label } from '$lib/components/ui/label';
 	import { Switch } from '$lib/components/ui/switch';
 	import { Badge } from '$lib/components/ui/badge';
+	import BackupExclusionsPanel from './BackupExclusionsPanel.svelte';
 	import { i18n } from '$lib/i18n/index.svelte';
 	import { createAgentsApi } from '$lib/agents/client';
 	import type { Agent, AgentGrant } from '$lib/agents/flow';
@@ -114,6 +116,8 @@
 	let tagInput = $state('');
 	let tzOpen = $state(false);
 	let tzSearch = $state('');
+	let exclusionsOpen = $state(false);
+	let advancedOpen = $state(false);
 
 	let leaveDialogOpen = $state(false);
 	let pendingUrl = $state<string | null>(null);
@@ -1280,6 +1284,156 @@
 							</p>
 						{/if}
 					</Card.Content>
+				</Card.Root>
+
+				<!-- Advanced exclusions (default collapsed) -->
+				<BackupExclusionsPanel bind:draft {validation} {editable} bind:open={exclusionsOpen} />
+
+				<!-- Advanced options (default collapsed) -->
+				<Card.Root data-testid="backup-advanced-panel">
+					<button
+						type="button"
+						class="flex w-full items-center justify-between gap-3 px-6 py-4 text-left"
+						aria-expanded={advancedOpen}
+						aria-controls="backup-advanced-body"
+						onclick={() => (advancedOpen = !advancedOpen)}
+					>
+						<div>
+							<p class="text-sm font-semibold">{i18n.t('backups.config.advanced.title')}</p>
+							<p class="mt-0.5 text-xs text-muted-foreground">
+								{i18n.t('backups.config.advanced.description')}
+							</p>
+						</div>
+						<ChevronDownIcon
+							class={cn(
+								'size-4 shrink-0 text-muted-foreground transition-transform',
+								advancedOpen && 'rotate-180'
+							)}
+							aria-hidden="true"
+						/>
+					</button>
+					<div
+						id="backup-advanced-body"
+						class={cn('space-y-4 border-t border-border px-6 py-5', !advancedOpen && 'hidden')}
+					>
+						<div class="grid grid-cols-1 gap-4 md:grid-cols-2">
+							<div class="space-y-1.5">
+								<Label for="backup-host">{i18n.t('backups.config.advanced.host')}</Label>
+								<Input
+									id="backup-host"
+									type="text"
+									bind:value={draft.host}
+									disabled={!editable}
+									placeholder={i18n.t('backups.config.advanced.hostPlaceholder')}
+									autocomplete="off"
+									class={cn('font-mono text-xs', validation.hostInvalid && 'border-rose-500')}
+								/>
+								{#if validation.hostInvalid}
+									<p class="text-[11px] text-rose-600 dark:text-rose-400">
+										{i18n.t('backups.config.advanced.hostInvalid')}
+									</p>
+								{/if}
+							</div>
+							<div class="space-y-1.5">
+								<Label for="backup-compression">{i18n.t('backups.config.advanced.compression')}</Label>
+								<Select.Root type="single" bind:value={draft.compression} disabled={!editable}>
+									<Select.Trigger id="backup-compression" class="w-full rounded-full" disabled={!editable}>
+										<span class="truncate font-mono text-xs">
+											{draft.compression === 'off'
+												? i18n.t('backups.config.advanced.compressionOff')
+												: draft.compression === 'max'
+													? i18n.t('backups.config.advanced.compressionMax')
+													: i18n.t('backups.config.advanced.compressionAuto')}
+										</span>
+									</Select.Trigger>
+									<Select.Content>
+										<Select.Item value="auto" label={i18n.t('backups.config.advanced.compressionAuto')}>
+											{i18n.t('backups.config.advanced.compressionAuto')}
+										</Select.Item>
+										<Select.Item value="off" label={i18n.t('backups.config.advanced.compressionOff')}>
+											{i18n.t('backups.config.advanced.compressionOff')}
+										</Select.Item>
+										<Select.Item value="max" label={i18n.t('backups.config.advanced.compressionMax')}>
+											{i18n.t('backups.config.advanced.compressionMax')}
+										</Select.Item>
+									</Select.Content>
+								</Select.Root>
+							</div>
+						</div>
+
+						<div class="flex items-start justify-between gap-3 rounded-2xl border border-border bg-muted/30 px-4 py-3">
+							<div>
+								<Label for="backup-skip-if-unchanged" class="text-xs font-medium">
+									{i18n.t('backups.config.advanced.skipIfUnchanged')}
+								</Label>
+								<p class="mt-0.5 text-[11px] text-muted-foreground">
+									{i18n.t('backups.config.advanced.skipIfUnchangedDesc')}
+								</p>
+							</div>
+							<Switch
+								id="backup-skip-if-unchanged"
+								checked={draft.skipIfUnchanged}
+								disabled={!editable}
+								onCheckedChange={(checked) => {
+									if (editable) draft.skipIfUnchanged = checked;
+								}}
+							/>
+						</div>
+
+						<div class="grid grid-cols-1 gap-4 sm:grid-cols-3">
+							<div class="space-y-1.5">
+								<Label for="backup-limit-upload">{i18n.t('backups.config.advanced.limitUpload')}</Label>
+								<Input
+									id="backup-limit-upload"
+									type="text"
+									inputmode="numeric"
+									bind:value={draft.limitUpload}
+									disabled={!editable}
+									placeholder={i18n.t('backups.config.advanced.limitPlaceholder')}
+									class={cn('font-mono text-xs tabular-nums', validation.limitUploadInvalid && 'border-rose-500')}
+								/>
+								{#if validation.limitUploadInvalid}
+									<p class="text-[11px] text-rose-600 dark:text-rose-400">
+										{i18n.t('backups.config.advanced.limitInvalid')}
+									</p>
+								{/if}
+							</div>
+							<div class="space-y-1.5">
+								<Label for="backup-limit-download">{i18n.t('backups.config.advanced.limitDownload')}</Label>
+								<Input
+									id="backup-limit-download"
+									type="text"
+									inputmode="numeric"
+									bind:value={draft.limitDownload}
+									disabled={!editable}
+									placeholder={i18n.t('backups.config.advanced.limitPlaceholder')}
+									class={cn('font-mono text-xs tabular-nums', validation.limitDownloadInvalid && 'border-rose-500')}
+								/>
+								{#if validation.limitDownloadInvalid}
+									<p class="text-[11px] text-rose-600 dark:text-rose-400">
+										{i18n.t('backups.config.advanced.limitInvalid')}
+									</p>
+								{/if}
+							</div>
+							<div class="space-y-1.5">
+								<Label for="backup-read-concurrency">{i18n.t('backups.config.advanced.readConcurrency')}</Label>
+								<Input
+									id="backup-read-concurrency"
+									type="text"
+									inputmode="numeric"
+									bind:value={draft.readConcurrency}
+									disabled={!editable}
+									placeholder={i18n.t('backups.config.advanced.readConcurrencyPlaceholder')}
+									class={cn('font-mono text-xs tabular-nums', validation.readConcurrencyInvalid && 'border-rose-500')}
+								/>
+								{#if validation.readConcurrencyInvalid}
+									<p class="text-[11px] text-rose-600 dark:text-rose-400">
+										{i18n.t('backups.config.advanced.readConcurrencyInvalid')}
+									</p>
+								{/if}
+							</div>
+						</div>
+					</div>
 				</Card.Root>
 
 				<!-- Danger Zone -->

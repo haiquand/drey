@@ -807,3 +807,32 @@ func TestSopstestRoundTrip(t *testing.T) {
 		t.Fatalf("unexpected round-trip output:\n%s", dec)
 	}
 }
+
+func TestDecryptYAMLSpecialCharactersAndEscapes(t *testing.T) {
+	clearAgeEnv(t)
+	kp := sopstest.GenerateKeyPair(t)
+	special := "line1\nline2\t\"quoted\" 'single' \\slash: #hash $var p@ss!%20"
+	rawMap := map[string]any{
+		"special": special,
+		"unicode": "中文-日本語-🔐",
+		"url":     "https://user:p@ss:word@example.com/path?a=1&b=2",
+	}
+	plain, err := yaml.Marshal(rawMap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	enc := sopstest.EncryptYAML(t, plain, kp.Recipient)
+	dec, err := DecryptBytesWithOptions(context.Background(), "special.sops.yaml", enc, Options{
+		Env: []string{"SOPS_AGE_KEY=" + kp.PrivateKey},
+	})
+	if err != nil {
+		t.Fatalf("DecryptBytesWithOptions(special) error = %v", err)
+	}
+	var got map[string]string
+	if err := yaml.Unmarshal(dec, &got); err != nil {
+		t.Fatalf("yaml.Unmarshal(decrypted) error = %v\n%s", err, dec)
+	}
+	if got["special"] != special || got["unicode"] != "中文-日本語-🔐" || got["url"] != "https://user:p@ss:word@example.com/path?a=1&b=2" {
+		t.Fatalf("special character round-trip mismatch: %#v", got)
+	}
+}

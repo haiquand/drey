@@ -464,6 +464,10 @@ func backupSpecFromStored(ctx context.Context, st *store.Store, backup *store.Ba
 		}
 		agentName = agent.Name
 	}
+	compression := strings.TrimSpace(backup.Compression)
+	if compression == core.DefaultCompression {
+		compression = ""
+	}
 	if strings.TrimSpace(backup.SourceID) != "" {
 		source, err := st.GetSource(ctx, backup.SourceID)
 		if err != nil {
@@ -477,13 +481,26 @@ func backupSpecFromStored(ctx context.Context, st *store.Store, backup *store.Ba
 			boundAgentName = ""
 		}
 		return &declarative.BackupSpec{
-			Name:       backup.Name,
-			RepoName:   repository.Name,
-			SourceName: source.Name,
-			AgentName:  boundAgentName,
-			Tags:       append([]string(nil), backup.Tags...),
-			Retention:  retentionSpecFromMap(backup.Retention),
-			On:         on,
+			Name:              backup.Name,
+			RepoName:          repository.Name,
+			SourceName:        source.Name,
+			Excludes:          append([]string(nil), backup.Excludes...),
+			IExcludes:         append([]string(nil), backup.IExcludes...),
+			ExcludeFiles:      append([]string(nil), backup.ExcludeFiles...),
+			ExcludeCaches:     backup.ExcludeCaches,
+			ExcludeIfPresent:  append([]string(nil), backup.ExcludeIfPresent...),
+			ExcludeLargerThan: backup.ExcludeLargerThan,
+			OneFileSystem:     backup.OneFileSystem,
+			Host:              backup.Host,
+			Compression:       compression,
+			SkipIfUnchanged:   backup.SkipIfUnchanged,
+			LimitUpload:       backup.LimitUpload,
+			LimitDownload:     backup.LimitDownload,
+			ReadConcurrency:   backup.ReadConcurrency,
+			AgentName:         boundAgentName,
+			Tags:              append([]string(nil), backup.Tags...),
+			Retention:         retentionSpecFromMap(backup.Retention),
+			On:                on,
 		}, nil
 	}
 	// Local backups without a bound source keep the historical error. Remote
@@ -496,14 +513,26 @@ func backupSpecFromStored(ctx context.Context, st *store.Store, backup *store.Ba
 		return nil, huma.Error422UnprocessableEntity("backup has no source paths to render as declarative YAML")
 	}
 	return &declarative.BackupSpec{
-		Name:      backup.Name,
-		RepoName:  repository.Name,
-		Paths:     append([]string(nil), backup.Sources...),
-		Excludes:  append([]string(nil), backup.Excludes...),
-		AgentName: agentName,
-		Tags:      append([]string(nil), backup.Tags...),
-		Retention: retentionSpecFromMap(backup.Retention),
-		On:        on,
+		Name:              backup.Name,
+		RepoName:          repository.Name,
+		Paths:             append([]string(nil), backup.Sources...),
+		Excludes:          append([]string(nil), backup.Excludes...),
+		IExcludes:         append([]string(nil), backup.IExcludes...),
+		ExcludeFiles:      append([]string(nil), backup.ExcludeFiles...),
+		ExcludeCaches:     backup.ExcludeCaches,
+		ExcludeIfPresent:  append([]string(nil), backup.ExcludeIfPresent...),
+		ExcludeLargerThan: backup.ExcludeLargerThan,
+		OneFileSystem:     backup.OneFileSystem,
+		Host:              backup.Host,
+		Compression:       compression,
+		SkipIfUnchanged:   backup.SkipIfUnchanged,
+		LimitUpload:       backup.LimitUpload,
+		LimitDownload:     backup.LimitDownload,
+		ReadConcurrency:   backup.ReadConcurrency,
+		AgentName:         agentName,
+		Tags:              append([]string(nil), backup.Tags...),
+		Retention:         retentionSpecFromMap(backup.Retention),
+		On:                on,
 	}, nil
 }
 
@@ -526,15 +555,27 @@ func (s *Server) importBackupYAML(ctx context.Context, in *entityYAMLBodyInput) 
 		return nil, err
 	}
 	created, err := s.store.CreateBackup(ctx, store.CreateBackupParams{
-		Name:      spec.Name,
-		RepoID:    params.repoID,
-		SourceID:  params.sourceID,
-		AgentID:   params.agentID,
-		Sources:   params.sources,
-		Excludes:  params.excludes,
-		Tags:      spec.Tags,
-		Retention: retentionMap(spec.Retention),
-		Schedule:  schedule,
+		Name:              spec.Name,
+		RepoID:            params.repoID,
+		SourceID:          params.sourceID,
+		AgentID:           params.agentID,
+		Sources:           params.sources,
+		Excludes:          params.excludes,
+		IExcludes:         params.iexcludes,
+		ExcludeFiles:      params.excludeFiles,
+		ExcludeCaches:     params.excludeCaches,
+		ExcludeIfPresent:  params.excludeIfPresent,
+		ExcludeLargerThan: params.excludeLargerThan,
+		OneFileSystem:     params.oneFileSystem,
+		Host:              params.host,
+		Compression:       params.compression,
+		SkipIfUnchanged:   params.skipIfUnchanged,
+		LimitUpload:       params.limitUpload,
+		LimitDownload:     params.limitDownload,
+		ReadConcurrency:   params.readConcurrency,
+		Tags:              spec.Tags,
+		Retention:         retentionMap(spec.Retention),
+		Schedule:          schedule,
 	})
 	if err != nil {
 		return nil, apiError(err)
@@ -572,15 +613,27 @@ func (s *Server) updateBackupYAML(ctx context.Context, in *entityYAMLIDInput) (*
 		return nil, err
 	}
 	updated, err := s.store.UpdateBackup(ctx, in.ID, store.UpdateBackupParams{
-		Name:      &name,
-		RepoID:    &params.repoID,
-		SourceID:  &params.sourceID,
-		AgentID:   &params.agentID,
-		Sources:   &params.sources,
-		Excludes:  &params.excludes,
-		Tags:      &tags,
-		Retention: &retention,
-		Schedule:  schedule,
+		Name:              &name,
+		RepoID:            &params.repoID,
+		SourceID:          &params.sourceID,
+		AgentID:           &params.agentID,
+		Sources:           &params.sources,
+		Excludes:          &params.excludes,
+		IExcludes:         &params.iexcludes,
+		ExcludeFiles:      &params.excludeFiles,
+		ExcludeCaches:     &params.excludeCaches,
+		ExcludeIfPresent:  &params.excludeIfPresent,
+		ExcludeLargerThan: &params.excludeLargerThan,
+		OneFileSystem:     &params.oneFileSystem,
+		Host:              &params.host,
+		Compression:       &params.compression,
+		SkipIfUnchanged:   &params.skipIfUnchanged,
+		LimitUpload:       &params.limitUpload,
+		LimitDownload:     &params.limitDownload,
+		ReadConcurrency:   &params.readConcurrency,
+		Tags:              &tags,
+		Retention:         &retention,
+		Schedule:          schedule,
 	})
 	if err != nil {
 		return nil, apiError(err)
@@ -590,11 +643,79 @@ func (s *Server) updateBackupYAML(ctx context.Context, in *entityYAMLIDInput) (*
 }
 
 type resolvedBackupParams struct {
-	repoID   string
-	sourceID string
-	agentID  string
-	sources  []string
-	excludes []string
+	repoID            string
+	sourceID          string
+	agentID           string
+	sources           []string
+	excludes          []string
+	iexcludes         []string
+	excludeFiles      []string
+	excludeCaches     bool
+	excludeIfPresent  []string
+	excludeLargerThan string
+	oneFileSystem     bool
+	host              string
+	compression       string
+	skipIfUnchanged   bool
+	limitUpload       int
+	limitDownload     int
+	readConcurrency   int
+}
+
+func validateBackupSpecOptions(spec declarative.BackupSpec) (resolvedBackupParams, error) {
+	excludes, err := core.ValidateBackupPatternList("excludes", spec.Excludes)
+	if err != nil {
+		return resolvedBackupParams{}, err
+	}
+	iexcludes, err := core.ValidateBackupPatternList("iexcludes", spec.IExcludes)
+	if err != nil {
+		return resolvedBackupParams{}, err
+	}
+	excludeFiles, err := core.ValidateBackupPatternList("exclude_files", spec.ExcludeFiles)
+	if err != nil {
+		return resolvedBackupParams{}, err
+	}
+	excludeIfPresent, err := core.ValidateBackupPatternList("exclude_if_present", spec.ExcludeIfPresent)
+	if err != nil {
+		return resolvedBackupParams{}, err
+	}
+	host := strings.TrimSpace(spec.Host)
+	if hasControlChars(host) {
+		return resolvedBackupParams{}, errors.New("host must not contain control characters")
+	}
+	compression, err := core.NormalizeCompression(spec.Compression)
+	if err != nil {
+		return resolvedBackupParams{}, errors.New(strings.TrimPrefix(err.Error(), "backup: "))
+	}
+	excludeLargerThan, err := core.NormalizeExcludeLargerThan(spec.ExcludeLargerThan)
+	if err != nil {
+		return resolvedBackupParams{}, errors.New(strings.TrimPrefix(err.Error(), "backup: "))
+	}
+	if err := core.ValidateBackupOptions(core.BackupOptions{
+		ExcludeLargerThan: excludeLargerThan,
+		Host:              host,
+		Compression:       compression,
+		LimitUpload:       spec.LimitUpload,
+		LimitDownload:     spec.LimitDownload,
+		ReadConcurrency:   spec.ReadConcurrency,
+	}); err != nil {
+		return resolvedBackupParams{}, errors.New(strings.TrimPrefix(err.Error(), "backup: "))
+	}
+	return resolvedBackupParams{
+		excludes:          excludes,
+		iexcludes:         iexcludes,
+		excludeFiles:      excludeFiles,
+		excludeCaches:     spec.ExcludeCaches,
+		excludeIfPresent:  excludeIfPresent,
+		excludeLargerThan: excludeLargerThan,
+		oneFileSystem:     spec.OneFileSystem,
+		host:              host,
+		compression:       compression,
+		skipIfUnchanged:   spec.SkipIfUnchanged,
+		limitUpload:       spec.LimitUpload,
+		limitDownload:     spec.LimitDownload,
+		readConcurrency:   spec.ReadConcurrency,
+	}, nil
 }
 
 func (s *Server) backupParamsFromSpec(ctx context.Context, spec declarative.BackupSpec) (resolvedBackupParams, error) {
@@ -634,7 +755,7 @@ func (s *Server) backupParamsFromSpec(ctx context.Context, spec declarative.Back
 			return resolvedBackupParams{}, err
 		}
 		rawSources = source.Paths
-		rawExcludes = source.Excludes
+		rawExcludes = spec.Excludes
 		sourceBound = true
 	} else if len(spec.Paths) > 0 {
 		rawSources = spec.Paths
@@ -659,17 +780,16 @@ func (s *Server) backupParamsFromSpec(ctx context.Context, spec declarative.Back
 		}
 		return resolvedBackupParams{}, huma.Error400BadRequest("backup sources conflict with protected Drey state: " + err.Error())
 	}
-	excludes, err := validateBackupExcludes(rawExcludes)
+	opts, err := validateBackupSpecOptions(spec)
 	if err != nil {
-		if sourceBound {
-			return resolvedBackupParams{}, huma.Error400BadRequest("stored source has invalid excludes: " + err.Error())
-		}
-		return resolvedBackupParams{}, huma.Error400BadRequest("backup has invalid excludes: " + err.Error())
+		return resolvedBackupParams{}, huma.Error400BadRequest("backup has invalid options: " + err.Error())
 	}
-	return resolvedBackupParams{
-		repoID: repository.ID, sourceID: sourceID, agentID: agentID,
-		sources: sources, excludes: excludes,
-	}, nil
+	_ = rawExcludes
+	opts.repoID = repository.ID
+	opts.sourceID = sourceID
+	opts.agentID = agentID
+	opts.sources = sources
+	return opts, nil
 }
 
 // --- hook YAML --------------------------------------------------------------
@@ -1087,8 +1207,13 @@ func (s *Server) onboardRepository(ctx context.Context, spec declarative.Reposit
 		return nil, err
 	}
 	if apply && onboarding.action == "init" {
-		if _, err := s.restic.Init(ctx, onboarding.resticTarget(), core.InitOptions{}); err != nil {
-			return nil, apiResticError(err, []byte(onboarding.password), []byte(onboarding.restAuth.password))
+		initOpts, extraSecrets, err := s.resolveInitOptions(ctx, onboarding.spec.Name, onboarding.spec.CopyChunkerParamsFrom)
+		if err != nil {
+			return nil, err
+		}
+		secrets := append([][]byte{[]byte(onboarding.password), []byte(onboarding.restAuth.password)}, extraSecrets...)
+		if _, err := s.restic.Init(ctx, onboarding.resticTarget(), initOpts); err != nil {
+			return nil, apiResticError(err, secrets...)
 		}
 	}
 	return onboarding, nil

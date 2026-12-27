@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/haiquand/drey/internal/core"
 	"github.com/haiquand/drey/internal/core/declarative"
 	"github.com/haiquand/drey/internal/core/job"
 	"github.com/haiquand/drey/internal/hooks"
@@ -167,22 +168,48 @@ func validateBackupPaths(paths []string, remote bool) ([]string, error) {
 }
 
 func validateExcludes(excludes []string) ([]string, error) {
-	cleaned := make([]string, 0, len(excludes))
-	for i, raw := range excludes {
-		trimmed := strings.TrimSpace(raw)
-		field := fmt.Sprintf("excludes[%d]", i)
-		if trimmed == "" {
-			return nil, fmt.Errorf("%w: %s must not be empty", ErrValidation, field)
-		}
-		if hasControlChars(trimmed) {
-			return nil, fmt.Errorf("%w: %s must not contain control characters", ErrValidation, field)
-		}
-		if hasParentSegment(trimmed) {
-			return nil, fmt.Errorf("%w: %s must not contain \"..\" segments", ErrValidation, field)
-		}
-		cleaned = append(cleaned, trimmed)
+	cleaned, err := core.ValidateBackupPatternList("excludes", excludes)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %s", ErrValidation, err.Error())
 	}
 	return cleaned, nil
+}
+
+func validateAndNormalizeBackupOptions(spec *declarative.BackupSpec) error {
+	var err error
+	if spec.Excludes, err = core.ValidateBackupPatternList("excludes", spec.Excludes); err != nil {
+		return fmt.Errorf("%w: %s", ErrValidation, err.Error())
+	}
+	if spec.IExcludes, err = core.ValidateBackupPatternList("iexcludes", spec.IExcludes); err != nil {
+		return fmt.Errorf("%w: %s", ErrValidation, err.Error())
+	}
+	if spec.ExcludeFiles, err = core.ValidateBackupPatternList("exclude_files", spec.ExcludeFiles); err != nil {
+		return fmt.Errorf("%w: %s", ErrValidation, err.Error())
+	}
+	if spec.ExcludeIfPresent, err = core.ValidateBackupPatternList("exclude_if_present", spec.ExcludeIfPresent); err != nil {
+		return fmt.Errorf("%w: %s", ErrValidation, err.Error())
+	}
+	spec.Host = strings.TrimSpace(spec.Host)
+	if hasControlChars(spec.Host) {
+		return fmt.Errorf("%w: host must not contain control characters", ErrValidation)
+	}
+	if spec.Compression, err = core.NormalizeCompression(spec.Compression); err != nil {
+		return fmt.Errorf("%w: %s", ErrValidation, strings.TrimPrefix(err.Error(), "backup: "))
+	}
+	if spec.ExcludeLargerThan, err = core.NormalizeExcludeLargerThan(spec.ExcludeLargerThan); err != nil {
+		return fmt.Errorf("%w: %s", ErrValidation, strings.TrimPrefix(err.Error(), "backup: "))
+	}
+	if err := core.ValidateBackupOptions(core.BackupOptions{
+		ExcludeLargerThan: spec.ExcludeLargerThan,
+		Host:              spec.Host,
+		Compression:       spec.Compression,
+		LimitUpload:       spec.LimitUpload,
+		LimitDownload:     spec.LimitDownload,
+		ReadConcurrency:   spec.ReadConcurrency,
+	}); err != nil {
+		return fmt.Errorf("%w: %s", ErrValidation, strings.TrimPrefix(err.Error(), "backup: "))
+	}
+	return nil
 }
 
 // hookConfigFromSpec normalises a declarative hook spec into the stored
@@ -483,6 +510,23 @@ func (e *Engine) validateBundle(ctx context.Context, cfg *store.GitSync, bundle 
 		if _, err := resolveRepositoryRestAuth(ctx, e.store, resolver, nil, *spec, repoType, existing); err != nil {
 			return err
 		}
+		if existing == nil && strings.TrimSpace(spec.CopyChunkerParamsFrom) != "" {
+			fromName := strings.TrimSpace(spec.CopyChunkerParamsFrom)
+			foundInBundle := false
+			for _, candidate := range bundle.Repositories {
+				if candidate.Name == fromName {
+					foundInBundle = true
+					break
+				}
+			}
+			if !foundInBundle {
+				if _, err := existingRepository(ctx, e.store, fromName); err != nil {
+					return err
+				} else if _, err := e.store.GetRepositoryByName(ctx, fromName); err != nil {
+					return fmt.Errorf("%w: repository %q copy_chunker_params_from references unknown repository %q", ErrValidation, spec.Name, fromName)
+				}
+			}
+		}
 	}
 
 	for i := range bundle.Sources {
@@ -542,8 +586,8 @@ func (e *Engine) validateBundle(ctx context.Context, cfg *store.GitSync, bundle 
 			if err := e.validateBackupContainment(ctx, bundle, *spec, paths, remote); err != nil {
 				return fmt.Errorf("backup %q source %q: %w", spec.Name, spec.SourceName, err)
 			}
-			if _, err := validateExcludes(source.Excludes); err != nil {
-				return fmt.Errorf("backup %q source %q: %w", spec.Name, spec.SourceName, err)
+			if err := validateAndNormalizeBackupOptions(spec); err != nil {
+				return fmt.Errorf("backup %q: %w", spec.Name, err)
 			}
 		} else {
 			remote := explicitAgentID != ""
@@ -554,12 +598,10 @@ func (e *Engine) validateBundle(ctx context.Context, cfg *store.GitSync, bundle 
 			if err := e.validateBackupContainment(ctx, bundle, *spec, paths, remote); err != nil {
 				return err
 			}
-			excludes, err := validateExcludes(spec.Excludes)
-			if err != nil {
+			if err := validateAndNormalizeBackupOptions(spec); err != nil {
 				return fmt.Errorf("backup %q: %w", spec.Name, err)
 			}
 			spec.Paths = paths
-			spec.Excludes = excludes
 		}
 	}
 

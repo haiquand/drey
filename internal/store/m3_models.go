@@ -184,6 +184,7 @@ const (
 	JobStepForget   JobStepAction = "forget"
 	JobStepApproval JobStepAction = "approval"
 	JobStepHTTP     JobStepAction = "http"
+	JobStepCopy     JobStepAction = "copy"
 
 	// Aliases matching the JobStepAction type name.
 	JobStepActionPlan     = JobStepPlan
@@ -192,12 +193,13 @@ const (
 	JobStepActionForget   = JobStepForget
 	JobStepActionApproval = JobStepApproval
 	JobStepActionHTTP     = JobStepHTTP
+	JobStepActionCopy     = JobStepCopy
 )
 
 func (a JobStepAction) valid() bool {
 	switch a {
 	case JobStepPlan, JobStepBackup, JobStepCheck,
-		JobStepForget, JobStepApproval, JobStepHTTP:
+		JobStepForget, JobStepApproval, JobStepHTTP, JobStepCopy:
 		return true
 	}
 	return false

@@ -37,7 +37,9 @@ func (r *applyRunner) run(ctx context.Context) (*ApplyResult, error) {
 	r.repoChangedSet = make(map[string]struct{})
 	defer r.flushCallbacks(context.WithoutCancel(ctx))
 
-	// Forward topological order: repositories -> sources -> hooks -> backups -> jobs.
+	// Forward topological order: repositories (sorted by copy_chunker_params_from)
+	// -> sources -> hooks -> backups -> jobs.
+	repoSpecsToApply := make([]declarative.RepositorySpec, 0)
 	for _, item := range r.plan.Items {
 		if item.EntityType != string(declarative.EntityRepositories) || !isUpsertAction(item.Action) {
 			continue
@@ -46,6 +48,13 @@ func (r *applyRunner) run(ctx context.Context) (*ApplyResult, error) {
 		if !ok {
 			continue
 		}
+		repoSpecsToApply = append(repoSpecsToApply, spec)
+	}
+	orderedRepos, err := declarative.SortRepositoriesByChunkerDeps(repoSpecsToApply)
+	if err != nil {
+		return r.result, err
+	}
+	for _, spec := range orderedRepos {
 		if err := r.applyRepository(ctx, spec); err != nil {
 			return r.result, err
 		}
@@ -291,7 +300,39 @@ func (r *applyRunner) applyRepository(ctx context.Context, spec declarative.Repo
 
 	repoArg := core.Repository{Location: location, Password: password, Env: restAuth.env()}
 	if onboardingAction == "init" {
-		if r.engine.repoInitializer != nil {
+		var initOpts core.InitOptions
+		if fromName := strings.TrimSpace(spec.CopyChunkerParamsFrom); fromName != "" {
+			srcRepo, err := r.engine.store.GetRepositoryByName(ctx, fromName)
+			if err != nil {
+				return fmt.Errorf("repository %q copy_chunker_params_from %q: %w", spec.Name, fromName, err)
+			}
+			srcPass, err := r.engine.store.DecryptRepositoryPassword(srcRepo)
+			if err != nil {
+				return fmt.Errorf("repository %q copy_chunker_params_from %q: cannot decrypt source password", spec.Name, fromName)
+			}
+			r.redactor.add(string(srcPass))
+			srcArg := core.Repository{Location: srcRepo.Location, Password: string(srcPass)}
+			if srcRepo.Type == store.RepoTypeREST && strings.TrimSpace(srcRepo.RestUsername) != "" && len(srcRepo.RestPassword) > 0 {
+				srcRestPass, err := r.engine.store.DecryptRepositoryRestPassword(srcRepo)
+				if err != nil {
+					return fmt.Errorf("repository %q copy_chunker_params_from %q: cannot decrypt source REST credentials", spec.Name, fromName)
+				}
+				r.redactor.add(string(srcRestPass))
+				srcArg.Env = []string{
+					"RESTIC_REST_USERNAME=" + srcRepo.RestUsername,
+					"RESTIC_REST_PASSWORD=" + string(srcRestPass),
+				}
+			}
+			initOpts.CopyChunkerParamsFrom = &srcArg
+		}
+		if r.engine.repoInitializerWithOpts != nil {
+			if err := r.engine.repoInitializerWithOpts(ctx, repoArg, initOpts); err != nil {
+				return fmt.Errorf("initialize repository %q: %w", spec.Name, err)
+			}
+		} else if r.engine.repoInitializer != nil {
+			if initOpts.CopyChunkerParamsFrom != nil {
+				return fmt.Errorf("%w: repository %q copy_chunker_params_from is not supported by configured initializer", ErrValidation, spec.Name)
+			}
 			if err := r.engine.repoInitializer(ctx, repoArg); err != nil {
 				return fmt.Errorf("initialize repository %q: %w", spec.Name, err)
 			}
@@ -523,7 +564,7 @@ func (r *applyRunner) applyBackupWithOptions(ctx context.Context, spec declarati
 			return err
 		}
 		sources = normalizeStrings(source.Paths)
-		excludes = normalizeStrings(source.Excludes)
+		excludes = normalizeStrings(spec.Excludes)
 	} else {
 		sources = normalizeStrings(spec.Paths)
 		excludes = normalizeStrings(spec.Excludes)
@@ -547,18 +588,45 @@ func (r *applyRunner) applyBackupWithOptions(ctx context.Context, spec declarati
 	if schedule == nil {
 		schedule = &store.Schedule{Enabled: false}
 	}
+	iexcludes := normalizeStrings(spec.IExcludes)
+	excludeFiles := normalizeStrings(spec.ExcludeFiles)
+	excludeCaches := spec.ExcludeCaches
+	excludeIfPresent := normalizeStrings(spec.ExcludeIfPresent)
+	excludeLargerThan := strings.TrimSpace(spec.ExcludeLargerThan)
+	oneFileSystem := spec.OneFileSystem
+	host := strings.TrimSpace(spec.Host)
+	compression := strings.TrimSpace(spec.Compression)
+	if compression == "" {
+		compression = core.DefaultCompression
+	}
+	skipIfUnchanged := spec.SkipIfUnchanged
+	limitUpload := spec.LimitUpload
+	limitDownload := spec.LimitDownload
+	readConcurrency := spec.ReadConcurrency
 	if existing == nil {
 		if _, err := r.engine.store.CreateBackup(ctx, store.CreateBackupParams{
-			Name:      spec.Name,
-			RepoID:    repository.ID,
-			SourceID:  sourceID,
-			AgentID:   agentID,
-			ManagedBy: own,
-			Sources:   sources,
-			Excludes:  excludes,
-			Tags:      tags,
-			Retention: retention,
-			Schedule:  schedule,
+			Name:              spec.Name,
+			RepoID:            repository.ID,
+			SourceID:          sourceID,
+			AgentID:           agentID,
+			ManagedBy:         own,
+			Sources:           sources,
+			Excludes:          excludes,
+			IExcludes:         iexcludes,
+			ExcludeFiles:      excludeFiles,
+			ExcludeCaches:     excludeCaches,
+			ExcludeIfPresent:  excludeIfPresent,
+			ExcludeLargerThan: excludeLargerThan,
+			OneFileSystem:     oneFileSystem,
+			Host:              host,
+			Compression:       compression,
+			SkipIfUnchanged:   skipIfUnchanged,
+			LimitUpload:       limitUpload,
+			LimitDownload:     limitDownload,
+			ReadConcurrency:   readConcurrency,
+			Tags:              tags,
+			Retention:         retention,
+			Schedule:          schedule,
 		}); err != nil {
 			return err
 		}
@@ -568,16 +636,28 @@ func (r *applyRunner) applyBackupWithOptions(ctx context.Context, spec declarati
 	} else {
 		name := spec.Name
 		if _, err := r.engine.store.UpdateBackup(ctx, existing.ID, store.UpdateBackupParams{
-			Name:      &name,
-			RepoID:    &repository.ID,
-			SourceID:  &sourceID,
-			AgentID:   &agentID,
-			ManagedBy: &own,
-			Sources:   &sources,
-			Excludes:  &excludes,
-			Tags:      &tags,
-			Retention: &retention,
-			Schedule:  schedule,
+			Name:              &name,
+			RepoID:            &repository.ID,
+			SourceID:          &sourceID,
+			AgentID:           &agentID,
+			ManagedBy:         &own,
+			Sources:           &sources,
+			Excludes:          &excludes,
+			IExcludes:         &iexcludes,
+			ExcludeFiles:      &excludeFiles,
+			ExcludeCaches:     &excludeCaches,
+			ExcludeIfPresent:  &excludeIfPresent,
+			ExcludeLargerThan: &excludeLargerThan,
+			OneFileSystem:     &oneFileSystem,
+			Host:              &host,
+			Compression:       &compression,
+			SkipIfUnchanged:   &skipIfUnchanged,
+			LimitUpload:       &limitUpload,
+			LimitDownload:     &limitDownload,
+			ReadConcurrency:   &readConcurrency,
+			Tags:              &tags,
+			Retention:         &retention,
+			Schedule:          schedule,
 		}); err != nil {
 			return err
 		}

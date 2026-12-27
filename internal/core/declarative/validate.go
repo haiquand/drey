@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/haiquand/drey/internal/core"
 	"github.com/haiquand/drey/internal/core/job"
 )
 
@@ -119,6 +120,18 @@ func prepareBundle(bundle *Bundle) (*Bundle, error) {
 		for j := range spec.Excludes {
 			spec.Excludes[j] = strings.TrimSpace(spec.Excludes[j])
 		}
+		for j := range spec.IExcludes {
+			spec.IExcludes[j] = strings.TrimSpace(spec.IExcludes[j])
+		}
+		for j := range spec.ExcludeFiles {
+			spec.ExcludeFiles[j] = strings.TrimSpace(spec.ExcludeFiles[j])
+		}
+		for j := range spec.ExcludeIfPresent {
+			spec.ExcludeIfPresent[j] = strings.TrimSpace(spec.ExcludeIfPresent[j])
+		}
+		spec.ExcludeLargerThan = strings.TrimSpace(spec.ExcludeLargerThan)
+		spec.Host = strings.TrimSpace(spec.Host)
+		spec.Compression = strings.TrimSpace(spec.Compression)
 		for j := range spec.Tags {
 			spec.Tags[j] = strings.TrimSpace(spec.Tags[j])
 		}
@@ -280,6 +293,14 @@ func validateRepository(ctx context.Context, spec RepositorySpec, resolver Secre
 			return fmt.Errorf("%s: %w: repository %q password: %w", spec.SourceLocation.String(), ErrInvalidBundle, spec.Name, err)
 		}
 	}
+	if spec.CopyChunkerParamsFrom != "" {
+		if hasControlChars(spec.CopyChunkerParamsFrom) {
+			return invalidAt(spec.SourceLocation, "repository %q copy_chunker_params_from must not contain control characters", spec.Name)
+		}
+		if spec.CopyChunkerParamsFrom == spec.Name {
+			return invalidAt(spec.SourceLocation, "repository %q copy_chunker_params_from cannot reference itself", spec.Name)
+		}
+	}
 	if hasControlChars(spec.RestUsername) {
 		return invalidAt(spec.SourceLocation, "repository %q rest_username must not contain control characters", spec.Name)
 	}
@@ -355,13 +376,31 @@ func validateBackup(spec BackupSpec) error {
 			return invalidAt(spec.SourceLocation, "backup %q paths[%d] must not contain control characters", spec.Name, i)
 		}
 	}
-	for i, exclude := range spec.Excludes {
-		if exclude == "" {
-			return invalidAt(spec.SourceLocation, "backup %q excludes[%d] must not be empty", spec.Name, i)
+	for _, listField := range []struct {
+		name   string
+		values []string
+	}{
+		{"excludes", spec.Excludes},
+		{"iexcludes", spec.IExcludes},
+		{"exclude_files", spec.ExcludeFiles},
+		{"exclude_if_present", spec.ExcludeIfPresent},
+	} {
+		if _, err := core.ValidateBackupPatternList(listField.name, listField.values); err != nil {
+			return invalidAt(spec.SourceLocation, "backup %q %s", spec.Name, err.Error())
 		}
-		if hasControlChars(exclude) {
-			return invalidAt(spec.SourceLocation, "backup %q excludes[%d] must not contain control characters", spec.Name, i)
-		}
+	}
+	if hasControlChars(spec.Host) {
+		return invalidAt(spec.SourceLocation, "backup %q host must not contain control characters", spec.Name)
+	}
+	if err := core.ValidateBackupOptions(core.BackupOptions{
+		ExcludeLargerThan: spec.ExcludeLargerThan,
+		Host:              spec.Host,
+		Compression:       spec.Compression,
+		LimitUpload:       spec.LimitUpload,
+		LimitDownload:     spec.LimitDownload,
+		ReadConcurrency:   spec.ReadConcurrency,
+	}); err != nil {
+		return invalidAt(spec.SourceLocation, "backup %q %s", spec.Name, strings.TrimPrefix(err.Error(), "backup: "))
 	}
 	if strings.TrimSpace(spec.AgentName) != spec.AgentName || hasControlChars(spec.AgentName) {
 		return invalidAt(spec.SourceLocation, "backup %q agent_name must not contain control characters or surrounding whitespace", spec.Name)
@@ -563,6 +602,18 @@ func validateReferences(bundle *Bundle, lookup ReferenceLookupFunc) error {
 		return lookup != nil && lookup(kind, name)
 	}
 
+	for _, repo := range bundle.Repositories {
+		if from := strings.TrimSpace(repo.CopyChunkerParamsFrom); from != "" {
+			if !exists(EntityRepositories, repoSet, from) {
+				return fmt.Errorf("%s: %w: repository %q copy_chunker_params_from references unknown repository %q",
+					repo.SourceLocation.String(), ErrMissingReference, repo.Name, from)
+			}
+		}
+	}
+	if err := detectRepositoryChunkerCycles(bundle.Repositories); err != nil {
+		return err
+	}
+
 	for _, backup := range bundle.Backups {
 		if !exists(EntityRepositories, repoSet, backup.RepoName) {
 			return fmt.Errorf("%s: %w: backup %q references unknown repository %q",
@@ -622,10 +673,66 @@ func validateReferences(bundle *Bundle, lookup ReferenceLookupFunc) error {
 							spec.SourceLocation.String(), ErrMissingReference, spec.Name, step.ID, name)
 					}
 				}
+			case "copy":
+				for _, field := range []string{"from_repo", "to_repo"} {
+					if name := withString(with, field); name != "" {
+						if !exists(EntityRepositories, repoSet, name) {
+							return fmt.Errorf("%s: %w: job %q step %q %s references unknown repository %q",
+								spec.SourceLocation.String(), ErrMissingReference, spec.Name, step.ID, field, name)
+						}
+					}
+				}
 			}
 		}
 	}
 	return nil
+}
+
+// SortRepositoriesByChunkerDeps returns a copy of repos topologically ordered
+// so any copy_chunker_params_from source repository appears before its target.
+// Cycles are rejected with ErrInvalidBundle.
+func SortRepositoriesByChunkerDeps(repos []RepositorySpec) ([]RepositorySpec, error) {
+	if len(repos) <= 1 {
+		return append([]RepositorySpec(nil), repos...), nil
+	}
+	byName := make(map[string]int, len(repos))
+	for i, r := range repos {
+		byName[r.Name] = i
+	}
+	// 0 = unvisited, 1 = visiting, 2 = visited
+	state := make([]uint8, len(repos))
+	ordered := make([]RepositorySpec, 0, len(repos))
+	var visit func(idx int) error
+	visit = func(idx int) error {
+		switch state[idx] {
+		case 2:
+			return nil
+		case 1:
+			return invalidAt(repos[idx].SourceLocation, "repository copy_chunker_params_from cycle involving %q", repos[idx].Name)
+		}
+		state[idx] = 1
+		if dep := strings.TrimSpace(repos[idx].CopyChunkerParamsFrom); dep != "" {
+			if depIdx, ok := byName[dep]; ok {
+				if err := visit(depIdx); err != nil {
+					return err
+				}
+			}
+		}
+		state[idx] = 2
+		ordered = append(ordered, repos[idx])
+		return nil
+	}
+	for i := range repos {
+		if err := visit(i); err != nil {
+			return nil, err
+		}
+	}
+	return ordered, nil
+}
+
+func detectRepositoryChunkerCycles(repos []RepositorySpec) error {
+	_, err := SortRepositoriesByChunkerDeps(repos)
+	return err
 }
 
 func withString(with map[string]any, key string) string {

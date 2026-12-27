@@ -86,6 +86,7 @@ type Restic interface {
 	Snapshots(ctx context.Context, repo core.Repository, opts core.SnapshotsOptions) (*core.SnapshotsResult, error)
 	Backup(ctx context.Context, repo core.Repository, opts core.BackupOptions) (*core.BackupResult, error)
 	Check(ctx context.Context, repo core.Repository, opts core.CheckOptions) (*core.CheckResult, error)
+	Copy(ctx context.Context, opts core.CopyOptions) (*core.CopyResult, error)
 	KeyPasswd(ctx context.Context, repo core.Repository, opts core.KeyPasswdOptions) (*core.KeyPasswdResult, error)
 }
 
@@ -482,6 +483,7 @@ func (s *Server) buildRouter() http.Handler {
 	s.registerActivityOperations(s.humaAPI)
 	s.registerAllSnapshotsOperation(s.humaAPI)
 	s.registerCheckOperation(s.humaAPI)
+	s.registerCopyOperation(s.humaAPI)
 	s.registerMaintenanceOperations(s.humaAPI)
 	s.registerM3Operations(s.humaAPI)
 	s.registerYAMLOperations(s.humaAPI)

@@ -290,10 +290,11 @@ func TestBackupSupportsSourceIDAndLegacyFallback(t *testing.T) {
 	var source sourceResponse
 	decodeBody(t, created, &source)
 
-	// Bound source is authoritative for paths/excludes.
+	// Bound source is authoritative for paths; excludes belong to the backup.
 	backupRec := env.request(http.MethodPost, "/api/v1/backups", map[string]any{
 		"name": "bound", "repo_id": repository.ID, "source_id": source.ID,
-		"sources": []string{"/should/be/ignored"},
+		"sources":  []string{"/should/be/ignored"},
+		"excludes": []string{"*.bak"},
 	})
 	if backupRec.Code != http.StatusCreated {
 		t.Fatalf("create bound backup status = %d: %s", backupRec.Code, backupRec.Body.String())
@@ -301,13 +302,14 @@ func TestBackupSupportsSourceIDAndLegacyFallback(t *testing.T) {
 	var bound backupResponse
 	decodeBody(t, backupRec, &bound)
 	if bound.SourceID != source.ID || len(bound.Sources) != 1 || bound.Sources[0] != "/data/a" ||
-		len(bound.Excludes) != 1 || bound.Excludes[0] != "*.tmp" {
+		len(bound.Excludes) != 1 || bound.Excludes[0] != "*.bak" {
 		t.Fatalf("bound backup = %+v", bound)
 	}
 
 	// Legacy payload without source_id stays supported.
 	legacyRec := env.request(http.MethodPost, "/api/v1/backups", map[string]any{
 		"name": "legacy", "repo_id": repository.ID, "sources": []string{"/legacy/data"},
+		"excludes": []string{"*.log"},
 	})
 	if legacyRec.Code != http.StatusCreated {
 		t.Fatalf("create legacy backup status = %d: %s", legacyRec.Code, legacyRec.Body.String())
@@ -318,7 +320,7 @@ func TestBackupSupportsSourceIDAndLegacyFallback(t *testing.T) {
 		t.Fatalf("legacy backup = %+v", legacy)
 	}
 
-	// PATCH can rebind to another source, resolving its paths/excludes.
+	// PATCH can rebind to another source, resolving its paths while keeping backup excludes.
 	second := env.request(http.MethodPost, "/api/v1/sources", map[string]any{
 		"name": "source-b", "paths": []string{"/data/b"}, "excludes": []string{"*.iso"},
 	})
@@ -333,7 +335,7 @@ func TestBackupSupportsSourceIDAndLegacyFallback(t *testing.T) {
 	var rebound backupResponse
 	decodeBody(t, patched, &rebound)
 	if rebound.SourceID != secondSource.ID || len(rebound.Sources) != 1 || rebound.Sources[0] != "/data/b" ||
-		len(rebound.Excludes) != 1 || rebound.Excludes[0] != "*.iso" {
+		len(rebound.Excludes) != 1 || rebound.Excludes[0] != "*.log" {
 		t.Fatalf("rebound backup = %+v", rebound)
 	}
 
@@ -373,9 +375,10 @@ func TestUpdateBackupRejectsManualSourcesForBoundBackup(t *testing.T) {
 	var bound backupResponse
 	decodeBody(t, backupRec, &bound)
 
+	// Patching sources on a bound backup is rejected, while patching excludes
+	// is allowed because exclusion rules belong to the backup (v0.1.4).
 	for _, payload := range []map[string]any{
 		{"sources": []string{"/manual/override"}},
-		{"excludes": []string{"manual"}},
 		{"sources": []string{"/manual/override"}, "excludes": []string{"manual"}},
 	} {
 		rec := env.request(http.MethodPatch, "/api/v1/backups/"+bound.ID, payload)
@@ -393,9 +396,20 @@ func TestUpdateBackupRejectsManualSourcesForBoundBackup(t *testing.T) {
 	}
 	var after backupResponse
 	decodeBody(t, got, &after)
-	if after.SourceID != source.ID || len(after.Sources) != 1 || after.Sources[0] != "/data/a" ||
-		len(after.Excludes) != 1 || after.Excludes[0] != "*.tmp" {
+	if after.SourceID != source.ID || len(after.Sources) != 1 || after.Sources[0] != "/data/a" || len(after.Excludes) != 0 {
 		t.Fatalf("bound backup mirror mutated after rejected patch: %+v", after)
+	}
+
+	patchEx := env.request(http.MethodPatch, "/api/v1/backups/"+bound.ID, map[string]any{
+		"excludes": []string{"manual"},
+	})
+	if patchEx.Code != http.StatusOK {
+		t.Fatalf("patch bound excludes status = %d, want 200: %s", patchEx.Code, patchEx.Body.String())
+	}
+	var updated backupResponse
+	decodeBody(t, patchEx, &updated)
+	if len(updated.Excludes) != 1 || updated.Excludes[0] != "manual" {
+		t.Fatalf("bound backup excludes = %v, want [manual]", updated.Excludes)
 	}
 
 	// Clearing source_id allows manual sources/excludes again.

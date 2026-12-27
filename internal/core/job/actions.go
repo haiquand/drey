@@ -704,8 +704,252 @@ func NewRegistry() *Registry {
 	return &Registry{specs: make(map[string]ActionSpec)}
 }
 
+// CopyActionSpec implements the built-in copy action (`uses: copy`).
+type CopyActionSpec struct{}
+
+// CopyActionName is the name of the built-in copy action.
+const CopyActionName = "copy"
+
+var copyFilterListKeys = []string{"tags", "hosts", "paths", "snapshot_ids"}
+
+func (CopyActionSpec) Name() string { return CopyActionName }
+
+func (CopyActionSpec) ValidateParams(with map[string]any) error {
+	for key := range with {
+		switch key {
+		case "from_repo", "to_repo", "from_repo_id", "to_repo_id", "tags", "hosts", "paths", "snapshot_ids":
+		default:
+			return fmt.Errorf("%w: action copy has unknown with field %q", ErrInvalidDefinition, key)
+		}
+	}
+	fromName, hasFromName, err := stringParam(with, "from_repo")
+	if err != nil {
+		return err
+	}
+	fromID, hasFromID, err := stringParam(with, "from_repo_id")
+	if err != nil {
+		return err
+	}
+	toName, hasToName, err := stringParam(with, "to_repo")
+	if err != nil {
+		return err
+	}
+	toID, hasToID, err := stringParam(with, "to_repo_id")
+	if err != nil {
+		return err
+	}
+	if hasFromName && fromName == "" {
+		return fmt.Errorf("%w: with.from_repo must not be empty", ErrInvalidDefinition)
+	}
+	if hasFromID && fromID == "" {
+		return fmt.Errorf("%w: with.from_repo_id must not be empty", ErrInvalidDefinition)
+	}
+	if (!hasFromName || fromName == "") && (!hasFromID || fromID == "") {
+		return fmt.Errorf("%w: action copy requires with.from_repo or with.from_repo_id", ErrInvalidDefinition)
+	}
+	if hasToName && toName == "" {
+		return fmt.Errorf("%w: with.to_repo must not be empty", ErrInvalidDefinition)
+	}
+	if hasToID && toID == "" {
+		return fmt.Errorf("%w: with.to_repo_id must not be empty", ErrInvalidDefinition)
+	}
+	if (!hasToName || toName == "") && (!hasToID || toID == "") {
+		return fmt.Errorf("%w: action copy requires with.to_repo or with.to_repo_id", ErrInvalidDefinition)
+	}
+	if fromName != "" && toName != "" && fromName == toName {
+		return fmt.Errorf("%w: action copy from_repo and to_repo must differ", ErrInvalidDefinition)
+	}
+	if fromID != "" && toID != "" && fromID == toID {
+		return fmt.Errorf("%w: action copy from_repo and to_repo must differ", ErrInvalidDefinition)
+	}
+	for _, key := range copyFilterListKeys {
+		if _, err := optionalStringSliceParam(with, key); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// NormalizeParams trims repository names/IDs and optional filter lists so
+// formatted and rendered YAML stay deterministic.
+func (CopyActionSpec) NormalizeParams(with map[string]any) (map[string]any, error) {
+	out, err := normalizeTrimmedStringParams(with, "from_repo", "to_repo", "from_repo_id", "to_repo_id")
+	if err != nil {
+		return nil, err
+	}
+	for _, key := range copyFilterListKeys {
+		values, err := optionalStringSliceParam(with, key)
+		if err != nil {
+			return nil, err
+		}
+		if values != nil {
+			out[key] = values
+		}
+	}
+	return out, nil
+}
+
+func (CopyActionSpec) ResolveParams(ctx context.Context, with map[string]any, r Resolver) (ResolvedStep, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := (CopyActionSpec{}).ValidateParams(with); err != nil {
+		return ResolvedStep{}, err
+	}
+	fromID, err := resolveNamedRepoID(ctx, with, "from_repo", "from_repo_id", r)
+	if err != nil {
+		return ResolvedStep{}, err
+	}
+	toID, err := resolveNamedRepoID(ctx, with, "to_repo", "to_repo_id", r)
+	if err != nil {
+		return ResolvedStep{}, err
+	}
+	if fromID == toID {
+		return ResolvedStep{}, fmt.Errorf("%w: action copy from_repo and to_repo must differ", ErrInvalidDefinition)
+	}
+	params := map[string]any{
+		"from_repo_id": fromID,
+		"to_repo_id":   toID,
+	}
+	for _, key := range copyFilterListKeys {
+		values, err := optionalStringSliceParam(with, key)
+		if err != nil {
+			return ResolvedStep{}, err
+		}
+		if len(values) > 0 {
+			params[key] = values
+		}
+	}
+	return ResolvedStep{Action: ActionCopy, With: params, Params: params}, nil
+}
+
+func (CopyActionSpec) RenderParams(ctx context.Context, step ResolvedStep, r ReverseResolver) (map[string]any, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	params := step.ResolvedParams()
+	fromName, err := renderNamedRepoName(ctx, params, "from_repo", "from_repo_id", r)
+	if err != nil {
+		return nil, err
+	}
+	toName, err := renderNamedRepoName(ctx, params, "to_repo", "to_repo_id", r)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]any{
+		"from_repo": fromName,
+		"to_repo":   toName,
+	}
+	for _, key := range copyFilterListKeys {
+		values, err := optionalStringSliceParam(params, key)
+		if err != nil {
+			return nil, err
+		}
+		if len(values) > 0 {
+			out[key] = values
+		}
+	}
+	return out, nil
+}
+
+func resolveNamedRepoID(ctx context.Context, with map[string]any, nameKey, idKey string, r Resolver) (string, error) {
+	name, hasName, err := stringParam(with, nameKey)
+	if err != nil {
+		return "", err
+	}
+	id, hasID, err := stringParam(with, idKey)
+	if err != nil {
+		return "", err
+	}
+	if hasID && id != "" {
+		return id, nil
+	}
+	if hasName && name != "" {
+		if r == nil {
+			return "", fmt.Errorf("%w: resolver is required to resolve %s %q", ErrInvalidDefinition, nameKey, name)
+		}
+		resolvedID, err := r.ResolveRepoByName(ctx, name)
+		if err != nil {
+			return "", err
+		}
+		resolvedID = strings.TrimSpace(resolvedID)
+		if resolvedID == "" {
+			return "", fmt.Errorf("%w: repository %q resolved to an empty id", ErrInvalidDefinition, name)
+		}
+		return resolvedID, nil
+	}
+	return "", fmt.Errorf("%w: action copy requires with.%s or with.%s", ErrInvalidDefinition, nameKey, idKey)
+}
+
+func renderNamedRepoName(ctx context.Context, params map[string]any, nameKey, idKey string, r ReverseResolver) (string, error) {
+	id, hasID, err := stringParam(params, idKey)
+	if err != nil {
+		return "", err
+	}
+	if hasID && id != "" {
+		if r == nil {
+			return "", fmt.Errorf("%w: reverse resolver is required to render %s %q", ErrInvalidDefinition, idKey, id)
+		}
+		name, err := r.ResolveRepoNameByID(ctx, id)
+		if err != nil {
+			return "", err
+		}
+		name = strings.TrimSpace(name)
+		if name == "" {
+			return "", fmt.Errorf("%w: repository id %q resolved to an empty name", ErrInvalidDefinition, id)
+		}
+		return name, nil
+	}
+	name, hasName, err := stringParam(params, nameKey)
+	if err != nil {
+		return "", err
+	}
+	if hasName && name != "" {
+		return name, nil
+	}
+	return "", fmt.Errorf("%w: action copy requires with.%s or with.%s to render", ErrInvalidDefinition, idKey, nameKey)
+}
+
+func optionalStringSliceParam(with map[string]any, key string) ([]string, error) {
+	if with == nil {
+		return nil, nil
+	}
+	raw, ok := with[key]
+	if !ok || raw == nil {
+		return nil, nil
+	}
+	switch typed := raw.(type) {
+	case []string:
+		out := make([]string, 0, len(typed))
+		for _, item := range typed {
+			trimmed := strings.TrimSpace(item)
+			if trimmed == "" {
+				return nil, fmt.Errorf("%w: with.%s must not contain empty entries", ErrInvalidDefinition, key)
+			}
+			out = append(out, trimmed)
+		}
+		return out, nil
+	case []any:
+		out := make([]string, 0, len(typed))
+		for _, item := range typed {
+			str, ok := item.(string)
+			if !ok {
+				return nil, fmt.Errorf("%w: with.%s entries must be strings", ErrInvalidDefinition, key)
+			}
+			trimmed := strings.TrimSpace(str)
+			if trimmed == "" {
+				return nil, fmt.Errorf("%w: with.%s must not contain empty entries", ErrInvalidDefinition, key)
+			}
+			out = append(out, trimmed)
+		}
+		return out, nil
+	default:
+		return nil, fmt.Errorf("%w: with.%s must be a list of strings", ErrInvalidDefinition, key)
+	}
+}
+
 // DefaultRegistry returns a registry pre-populated with the built-in actions:
-// backup, check, forget and approval.
+// backup, check, forget, approval, http and copy.
 func DefaultRegistry() *Registry {
 	r := NewRegistry()
 	_ = r.Register(BackupActionSpec{})
@@ -713,6 +957,7 @@ func DefaultRegistry() *Registry {
 	_ = r.Register(ForgetActionSpec{})
 	_ = r.Register(ApprovalActionSpec{})
 	_ = r.Register(HTTPActionSpec{})
+	_ = r.Register(CopyActionSpec{})
 	return r
 }
 

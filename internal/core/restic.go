@@ -14,6 +14,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -28,11 +30,16 @@ const (
 )
 
 var protectedResticEnv = map[string]struct{}{
-	"RESTIC_REPOSITORY":       {},
-	"RESTIC_REPOSITORY_FILE":  {},
-	"RESTIC_PASSWORD":         {},
-	"RESTIC_PASSWORD_FILE":    {},
-	"RESTIC_PASSWORD_COMMAND": {},
+	"RESTIC_REPOSITORY":            {},
+	"RESTIC_REPOSITORY_FILE":       {},
+	"RESTIC_PASSWORD":              {},
+	"RESTIC_PASSWORD_FILE":         {},
+	"RESTIC_PASSWORD_COMMAND":      {},
+	"RESTIC_FROM_REPOSITORY":       {},
+	"RESTIC_FROM_REPOSITORY_FILE":  {},
+	"RESTIC_FROM_PASSWORD":         {},
+	"RESTIC_FROM_PASSWORD_FILE":    {},
+	"RESTIC_FROM_PASSWORD_COMMAND": {},
 }
 
 // Runner executes restic commands. It never uses a shell: every invocation is
@@ -76,25 +83,44 @@ func (r *Runner) EventBus() *EventBus {
 	return r.bus
 }
 
-// Init initializes a new restic repository.
+// Init initializes a new restic repository. When opts.CopyChunkerParamsFrom is
+// set, restic init is invoked with --copy-chunker-params and the source
+// repository (including any REST Basic Auth userinfo) and password are
+// injected strictly through RESTIC_FROM_REPOSITORY and RESTIC_FROM_PASSWORD.
 func (r *Runner) Init(ctx context.Context, repo Repository, opts InitOptions) (*InitResult, error) {
 	if err := validateRepository(repo); err != nil {
 		return nil, err
 	}
 
-	runID, release, err := r.startRun(ctx, repo, OperationInit, opts.RunID, true)
+	var (
+		fromEnv     []string
+		fromSecrets []string
+		lockRepos   = []Repository{repo}
+	)
+	if opts.CopyChunkerParamsFrom != nil {
+		if err := validateRepository(*opts.CopyChunkerParamsFrom); err != nil {
+			return nil, fmt.Errorf("init: copy_chunker_params_from: %w", err)
+		}
+		fromEnv, fromSecrets = prepareFromRepository(*opts.CopyChunkerParamsFrom, r.hasDestRESTCredentials(repo))
+		lockRepos = append(lockRepos, *opts.CopyChunkerParamsFrom)
+	}
+
+	secrets := mergeSecrets(r.secretValues(repo), fromSecrets)
+	runID, release, err := r.startRunMany(ctx, repo, lockRepos, OperationInit, opts.RunID, true, secrets...)
 	if err != nil {
 		return nil, err
 	}
 	defer release()
 
-	secrets := r.secretValues(repo)
 	args := []string{"init", "--json"}
 	if opts.RepositoryVersion != "" {
 		args = append(args, "--repository-version", opts.RepositoryVersion)
 	}
+	if opts.CopyChunkerParamsFrom != nil {
+		args = append(args, "--copy-chunker-params")
+	}
 
-	cmd, trace := r.newCommand(ctx, repo, args)
+	cmd, trace := r.newCommandWithEnv(ctx, repo, args, fromEnv)
 	stdout, stderr, waitErr := runCaptured(cmd, trace)
 	status, code, runErr := classifyCommandOutput(ctx, OperationInit, waitErr, stdout, stderr, secrets...)
 	runErr = sanitizeError(runErr, secrets...)
@@ -115,7 +141,7 @@ func (r *Runner) Init(ctx context.Context, repo Repository, opts InitOptions) (*
 			result.RepositoryID = sanitizeSecrets(msg.ID, secrets...)
 		}
 	}
-	r.finishRun(repo, &result.CommandResult, result.RepositoryID, runErr)
+	r.finishRunWithSecrets(repo, &result.CommandResult, result.RepositoryID, runErr, secrets...)
 	return result, runErr
 }
 
@@ -150,6 +176,9 @@ func (r *Runner) Backup(ctx context.Context, repo Repository, opts BackupOptions
 	if len(opts.Paths) == 0 {
 		return nil, fmt.Errorf("backup: at least one path is required")
 	}
+	if err := ValidateBackupOptions(opts); err != nil {
+		return nil, err
+	}
 
 	runID, release, err := r.startRun(ctx, repo, OperationBackup, opts.RunID, true)
 	if err != nil {
@@ -165,12 +194,38 @@ func (r *Runner) Backup(ctx context.Context, repo Repository, opts BackupOptions
 	if opts.Force {
 		args = append(args, "--force")
 	}
-	if opts.Host != "" {
-		args = append(args, "--host", opts.Host)
+	if host := strings.TrimSpace(opts.Host); host != "" {
+		args = append(args, "--host", host)
+	}
+	if comp := strings.TrimSpace(opts.Compression); comp != "" {
+		args = append(args, "--compression", comp)
+	}
+	if opts.SkipIfUnchanged {
+		args = append(args, "--skip-if-unchanged")
 	}
 	args = appendFlagValues(args, "--tag", opts.Tags)
 	args = appendFlagValues(args, "--exclude", opts.Excludes)
+	args = appendFlagValues(args, "--iexclude", opts.IExcludes)
 	args = appendFlagValues(args, "--exclude-file", opts.ExcludeFiles)
+	if opts.ExcludeCaches {
+		args = append(args, "--exclude-caches")
+	}
+	args = appendFlagValues(args, "--exclude-if-present", opts.ExcludeIfPresent)
+	if larger := strings.TrimSpace(opts.ExcludeLargerThan); larger != "" {
+		args = append(args, "--exclude-larger-than", larger)
+	}
+	if opts.OneFileSystem {
+		args = append(args, "--one-file-system")
+	}
+	if opts.LimitUpload > 0 {
+		args = append(args, "--limit-upload", strconv.Itoa(opts.LimitUpload))
+	}
+	if opts.LimitDownload > 0 {
+		args = append(args, "--limit-download", strconv.Itoa(opts.LimitDownload))
+	}
+	if opts.ReadConcurrency > 0 {
+		args = append(args, "--read-concurrency", strconv.Itoa(opts.ReadConcurrency))
+	}
 	args = append(args, "--")
 	args = append(args, opts.Paths...)
 
@@ -304,6 +359,9 @@ func (r *Runner) Backup(ctx context.Context, repo Repository, opts BackupOptions
 		result.Summary.SnapshotID = sanitizeSecrets(result.Summary.SnapshotID, secrets...)
 	}
 	result.SnapshotID = sanitizeSecrets(result.SnapshotID, secrets...)
+	if !opts.DryRun && result.ExitCode == 0 && result.Summary != nil && result.Summary.SnapshotID == "" {
+		result.SkippedNoChanges = true
+	}
 
 	if parseErr != nil {
 		result.Status = StatusFailed
@@ -620,16 +678,86 @@ func (r *Runner) Unlock(ctx context.Context, repo Repository, opts UnlockOptions
 	return result, runErr
 }
 
+// Copy copies snapshots from opts.From to opts.To using `restic copy --json`.
+// Locks for both repositories are acquired in lexicographic order to prevent
+// deadlocks when opposite copies run concurrently. Source repository location
+// (including any REST Basic Auth userinfo) and password are passed exclusively
+// through RESTIC_FROM_REPOSITORY and RESTIC_FROM_PASSWORD; destination
+// credentials use RESTIC_PASSWORD and RESTIC_REST_*. Exit code 3 is handled
+// explicitly as completed_with_warnings.
+func (r *Runner) Copy(ctx context.Context, opts CopyOptions) (*CopyResult, error) {
+	if err := validateRepository(opts.From); err != nil {
+		return nil, fmt.Errorf("copy: from repository: %w", err)
+	}
+	if err := validateRepository(opts.To); err != nil {
+		return nil, fmt.Errorf("copy: to repository: %w", err)
+	}
+	if opts.From.lockKey() == opts.To.lockKey() {
+		return nil, fmt.Errorf("copy: source and destination repositories must differ")
+	}
+
+	fromEnv, fromSecrets := prepareFromRepository(opts.From, r.hasDestRESTCredentials(opts.To))
+	secrets := mergeSecrets(r.secretValues(opts.To), fromSecrets)
+
+	runID, release, err := r.startRunMany(ctx, opts.To, []Repository{opts.From, opts.To}, OperationCopy, opts.RunID, true, secrets...)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+
+	args := []string{"copy", "--json"}
+	args = appendFlagValues(args, "--host", opts.Hosts)
+	args = appendFlagValues(args, "--tag", opts.Tags)
+	args = appendFlagValues(args, "--path", opts.Paths)
+	if len(opts.SnapshotIDs) > 0 {
+		args = append(args, "--")
+		args = append(args, opts.SnapshotIDs...)
+	}
+
+	cmd, trace := r.newCommandWithEnv(ctx, opts.To, args, fromEnv)
+	stdout, stderr, waitErr := runCaptured(cmd, trace)
+	status, code, runErr := classifyCommandOutput(ctx, OperationCopy, waitErr, stdout, stderr, secrets...)
+	warnings := warningsFromStderr(stderr, secrets...)
+	if status == StatusCompletedWithWarnings && len(warnings) == 0 {
+		warnings = append(warnings, Warning{
+			Message: "restic copy completed with exit code 3 warnings",
+			Source:  "exit_code_3",
+		})
+	}
+	result := &CopyResult{CommandResult: CommandResult{
+		RunID:     runID,
+		Operation: OperationCopy,
+		Status:    status,
+		ExitCode:  code,
+		Output:    sanitizeSecrets(joinOutput(stdout, stderr), secrets...),
+		Warnings:  sanitizeWarnings(warnings, secrets...),
+	}}
+	if waitErr == nil || status == StatusCompletedWithWarnings {
+		result.Summary = parseCopySummary(stdout, secrets...)
+	}
+	runErr = sanitizeError(runErr, secrets...)
+	r.finishRunWithSecrets(opts.To, &result.CommandResult, "", runErr, secrets...)
+	return result, runErr
+}
+
 func (r *Runner) startRun(ctx context.Context, repo Repository, op Operation, requestedRunID string, serialize bool) (string, func(), error) {
+	secrets := r.secretValues(repo)
+	return r.startRunMany(ctx, repo, []Repository{repo}, op, requestedRunID, serialize, secrets...)
+}
+
+func (r *Runner) startRunMany(ctx context.Context, repo Repository, lockRepos []Repository, op Operation, requestedRunID string, serialize bool, secrets ...string) (string, func(), error) {
 	runID := requestedRunID
 	if runID == "" {
 		runID = newRunID()
 	}
 	release := func() {}
-	secrets := r.secretValues(repo)
 
-	if serialize && r.locker != nil {
-		rel, err := r.locker.Acquire(ctx, repo.lockKey())
+	if serialize && r.locker != nil && len(lockRepos) > 0 {
+		keys := make([]string, 0, len(lockRepos))
+		for _, lr := range lockRepos {
+			keys = append(keys, lr.lockKey())
+		}
+		rel, err := r.locker.AcquireMany(ctx, keys...)
 		if err != nil {
 			r.publishEvent(Event{
 				RunID:      runID,
@@ -655,7 +783,10 @@ func (r *Runner) startRun(ctx context.Context, repo Repository, op Operation, re
 }
 
 func (r *Runner) finishRun(repo Repository, result *CommandResult, snapshotID string, runErr error) {
-	secrets := r.secretValues(repo)
+	r.finishRunWithSecrets(repo, result, snapshotID, runErr, r.secretValues(repo)...)
+}
+
+func (r *Runner) finishRunWithSecrets(repo Repository, result *CommandResult, snapshotID string, runErr error, secrets ...string) {
 	ev := Event{
 		RunID:      result.RunID,
 		Repository: repo.safeLocation(),
@@ -687,6 +818,10 @@ func (r *Runner) publishEvent(ev Event, secrets ...string) {
 }
 
 func (r *Runner) newCommand(ctx context.Context, repo Repository, args []string) (*exec.Cmd, *execobs.Trace) {
+	return r.newCommandWithEnv(ctx, repo, args, nil)
+}
+
+func (r *Runner) newCommandWithEnv(ctx context.Context, repo Repository, args []string, extraProtectedEnv []string) (*exec.Cmd, *execobs.Trace) {
 	full := make([]string, 0, len(r.prefixArgs)+len(args))
 	full = append(full, r.prefixArgs...)
 	full = append(full, args...)
@@ -697,12 +832,79 @@ func (r *Runner) newCommand(ctx context.Context, repo Repository, args []string)
 	extras := make([]string, 0, len(r.env)+len(repo.Env))
 	extras = append(extras, r.env...)
 	extras = append(extras, repo.Env...)
-	cmd.Env = buildResticEnv(os.Environ(), extras, repo)
+	cleanRepo, urlUser, urlPass := splitRepoLocationCredentials(repo.Location)
+	if cleanRepo != "" {
+		repo.Location = cleanRepo
+	}
+	forced := append([]string(nil), extraProtectedEnv...)
+	if urlUser != "" && !hasEnvKey(extras, "RESTIC_REST_USERNAME") && !hasEnvKey(forced, "RESTIC_REST_USERNAME") {
+		forced = append(forced, "RESTIC_REST_USERNAME="+urlUser)
+	}
+	if urlPass != "" && !hasEnvKey(extras, "RESTIC_REST_PASSWORD") && !hasEnvKey(forced, "RESTIC_REST_PASSWORD") {
+		forced = append(forced, "RESTIC_REST_PASSWORD="+urlPass)
+	}
+	cmd.Env = buildResticEnv(os.Environ(), extras, repo, forced)
 	trace := execobs.Begin(ctx, r.logger, r.resticPath, full, "")
 	return cmd, trace
 }
 
-func buildResticEnv(base, extras []string, repo Repository) []string {
+func hasEnvKey(entries []string, key string) bool {
+	for _, entry := range entries {
+		if envKey(entry) == key {
+			return true
+		}
+	}
+	return false
+}
+
+func hasNonEmptyEnvKey(entries []string, key string) bool {
+	for i := len(entries) - 1; i >= 0; i-- {
+		k, v, ok := strings.Cut(entries[i], "=")
+		if ok && strings.TrimSpace(k) == key {
+			return v != ""
+		}
+	}
+	return false
+}
+
+func (r *Runner) hasDestRESTCredentials(dest Repository) bool {
+	_, u, p := splitRepoLocationCredentials(dest.Location)
+	if u != "" || p != "" {
+		return true
+	}
+	var runnerEnv []string
+	if r != nil {
+		runnerEnv = r.env
+	}
+	for _, list := range [][]string{dest.Env, runnerEnv, os.Environ()} {
+		if hasNonEmptyEnvKey(list, "RESTIC_REST_USERNAME") || hasNonEmptyEnvKey(list, "RESTIC_REST_PASSWORD") {
+			return true
+		}
+	}
+	return false
+}
+
+func buildResticEnv(base, extras []string, repo Repository, forcedEnv []string) []string {
+	dedupForced := make([]string, 0, len(forcedEnv))
+	forcedKeys := make(map[string]struct{}, len(forcedEnv)+2)
+	// Keep the last entry for each key in forcedEnv so duplicate keys can never
+	// appear in the child environment.
+	for i := len(forcedEnv) - 1; i >= 0; i-- {
+		entry := forcedEnv[i]
+		key := envKey(entry)
+		if key == "RESTIC_REPOSITORY" || key == "RESTIC_PASSWORD" {
+			continue
+		}
+		if _, seen := forcedKeys[key]; seen {
+			continue
+		}
+		forcedKeys[key] = struct{}{}
+		dedupForced = append(dedupForced, entry)
+	}
+	for i, j := 0, len(dedupForced)-1; i < j; i, j = i+1, j-1 {
+		dedupForced[i], dedupForced[j] = dedupForced[j], dedupForced[i]
+	}
+
 	extraKeys := make(map[string]struct{}, len(extras))
 	filteredExtras := make([]string, 0, len(extras))
 	for _, entry := range extras {
@@ -710,11 +912,30 @@ func buildResticEnv(base, extras []string, repo Repository) []string {
 		if _, protected := protectedResticEnv[key]; protected {
 			continue
 		}
+		if _, overriddenByForced := forcedKeys[key]; overriddenByForced {
+			continue
+		}
 		extraKeys[key] = struct{}{}
 		filteredExtras = append(filteredExtras, entry)
 	}
 
-	out := make([]string, 0, len(base)+len(filteredExtras)+2)
+	// Deduplicate extras keeping the last occurrence per key as well.
+	dedupExtras := make([]string, 0, len(filteredExtras))
+	seenExtra := make(map[string]struct{}, len(filteredExtras))
+	for i := len(filteredExtras) - 1; i >= 0; i-- {
+		entry := filteredExtras[i]
+		key := envKey(entry)
+		if _, dup := seenExtra[key]; dup {
+			continue
+		}
+		seenExtra[key] = struct{}{}
+		dedupExtras = append(dedupExtras, entry)
+	}
+	for i, j := 0, len(dedupExtras)-1; i < j; i, j = i+1, j-1 {
+		dedupExtras[i], dedupExtras[j] = dedupExtras[j], dedupExtras[i]
+	}
+
+	out := make([]string, 0, len(base)+len(dedupExtras)+len(dedupForced)+2)
 	for _, entry := range base {
 		key := envKey(entry)
 		if _, protected := protectedResticEnv[key]; protected {
@@ -723,9 +944,13 @@ func buildResticEnv(base, extras []string, repo Repository) []string {
 		if _, overridden := extraKeys[key]; overridden {
 			continue
 		}
+		if _, overridden := forcedKeys[key]; overridden {
+			continue
+		}
 		out = append(out, entry)
 	}
-	out = append(out, filteredExtras...)
+	out = append(out, dedupExtras...)
+	out = append(out, dedupForced...)
 	out = append(out,
 		"RESTIC_REPOSITORY="+repo.Location,
 		"RESTIC_PASSWORD="+repo.Password,
@@ -961,7 +1186,8 @@ func collectSecretValues(password string, env []string) []string {
 func isSensitiveEnvKey(key string) bool {
 	upper := strings.ToUpper(strings.TrimSpace(key))
 	switch upper {
-	case "RESTIC_PASSWORD", "RESTIC_PASSWORD_FILE", "RESTIC_PASSWORD_COMMAND", "RESTIC_REST_PASSWORD":
+	case "RESTIC_PASSWORD", "RESTIC_PASSWORD_FILE", "RESTIC_PASSWORD_COMMAND", "RESTIC_REST_PASSWORD",
+		"RESTIC_FROM_PASSWORD", "RESTIC_FROM_PASSWORD_FILE", "RESTIC_FROM_PASSWORD_COMMAND":
 		return true
 	}
 	return strings.HasSuffix(upper, "_PASSWORD") ||
@@ -969,8 +1195,177 @@ func isSensitiveEnvKey(key string) bool {
 		strings.HasSuffix(upper, "_TOKEN")
 }
 
+func mergeSecrets(groups ...[]string) []string {
+	seen := make(map[string]struct{})
+	var out []string
+	for _, group := range groups {
+		for _, v := range group {
+			if v == "" {
+				continue
+			}
+			if _, ok := seen[v]; ok {
+				continue
+			}
+			seen[v] = struct{}{}
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// prepareFromRepository builds RESTIC_FROM_REPOSITORY (carrying any source
+// REST Basic Auth userinfo with proper URI escaping) and RESTIC_FROM_PASSWORD
+// exclusively for child-process env injection so credentials never appear in
+// argv. When the source is an unauthenticated REST repository and the
+// destination carries RESTIC_REST_* credentials, explicit empty userinfo (":@")
+// is written so restic does not send destination credentials to the source.
+func prepareFromRepository(src Repository, destHasRESTCreds bool) (fromEnv []string, secrets []string) {
+	cleanLocation, urlUser, urlPass := splitRepoLocationCredentials(src.Location)
+	var restUser, restPass string
+	for _, entry := range src.Env {
+		key, value, ok := strings.Cut(entry, "=")
+		if !ok {
+			continue
+		}
+		switch strings.TrimSpace(key) {
+		case "RESTIC_REST_USERNAME":
+			restUser = value
+		case "RESTIC_REST_PASSWORD":
+			restPass = value
+		}
+	}
+	if restUser == "" && urlUser != "" {
+		restUser = urlUser
+	}
+	if restPass == "" && urlPass != "" {
+		restPass = urlPass
+	}
+
+	hasSourceCreds := restUser != "" || restPass != "" || urlUser != "" || urlPass != ""
+	fromRepoVal := withRepoLocationCredentials(cleanLocation, restUser, restPass, destHasRESTCreds && !hasSourceCreds)
+
+	fromEnv = append(fromEnv,
+		"RESTIC_FROM_REPOSITORY="+fromRepoVal,
+		"RESTIC_FROM_PASSWORD="+src.Password,
+	)
+	var extraSecrets []string
+	extraSecrets = append(extraSecrets, redact.ExpandedSecrets(urlPass, restPass)...)
+	if hasSourceCreds {
+		extraSecrets = append(extraSecrets, fromRepoVal)
+		if urlUser != "" || urlPass != "" {
+			extraSecrets = append(extraSecrets, strings.TrimSpace(src.Location))
+		}
+		if restUser != "" {
+			extraSecrets = append(extraSecrets, restUser+":")
+		}
+		if urlUser != "" {
+			extraSecrets = append(extraSecrets, urlUser+":")
+		}
+		extraSecrets = append(extraSecrets, redact.ExpandedSecrets(urlUser, restUser)...)
+	}
+	secrets = mergeSecrets(
+		collectSecretValues(src.Password, src.Env),
+		extraSecrets,
+	)
+	return fromEnv, secrets
+}
+
+var (
+	// Real restic 0.18.1 `copy --json` emits plain-text lines such as
+	// "snapshot 3e4162a0 saved" and optionally
+	// "old snapshot 767f74c5 saved as a new snapshot 3e4162a0".
+	copyOldSavedNewPattern  = regexp.MustCompile(`(?i)old\s+snapshot\s+[0-9a-f]{8,64}\s+saved\s+as\s+a?\s*new\s+snapshot\s+([0-9a-f]{8,64})\b`)
+	copySnapshotSavedRe     = regexp.MustCompile(`(?i)^snapshot\s+([0-9a-f]{8,64})\s+saved\b`)
+	copySnapshotTextPattern = regexp.MustCompile(`(?i)copied\s+(?:as|to)\s+([0-9a-f]{8,64})\b`)
+)
+
+// parseCopySummary extracts copied snapshot counts/IDs from `restic copy --json`
+// output. Restic 0.18.1 emits plain text ("snapshot <id> saved", progress lines)
+// even with --json, while older/future builds may emit JSON summary/event lines;
+// both are handled cleanly without double counting or counting skipped snapshots.
+func parseCopySummary(output string, secrets ...string) *CopySummary {
+	summary := &CopySummary{}
+	seen := make(map[string]struct{})
+	addID := func(id string) {
+		clean := sanitizeSecrets(strings.TrimSpace(id), secrets...)
+		if clean == "" {
+			return
+		}
+		if _, ok := seen[clean]; ok {
+			return
+		}
+		seen[clean] = struct{}{}
+		summary.SnapshotIDs = append(summary.SnapshotIDs, clean)
+	}
+
+	normalized := strings.ReplaceAll(output, "\r\n", "\n")
+	normalized = strings.ReplaceAll(normalized, "\r", "\n")
+	scanner := bufio.NewScanner(strings.NewReader(normalized))
+	scanner.Buffer(make([]byte, 64*1024), maxJSONLineBytes)
+	explicitCount := -1
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "{") {
+			var msg struct {
+				MessageType     string   `json:"message_type"`
+				CopiedSnapshots *int     `json:"copied_snapshots"`
+				SnapshotsCopied *int     `json:"snapshots_copied"`
+				SnapshotID      string   `json:"snapshot_id"`
+				NewSnapshotID   string   `json:"new_snapshot_id"`
+				ToID            string   `json:"to_id"`
+				SnapshotIDs     []string `json:"snapshot_ids"`
+			}
+			if err := json.Unmarshal([]byte(line), &msg); err == nil {
+				if msg.MessageType == "summary" {
+					if msg.CopiedSnapshots != nil {
+						explicitCount = *msg.CopiedSnapshots
+					} else if msg.SnapshotsCopied != nil {
+						explicitCount = *msg.SnapshotsCopied
+					}
+					for _, id := range msg.SnapshotIDs {
+						addID(id)
+					}
+				}
+				if msg.NewSnapshotID != "" {
+					addID(msg.NewSnapshotID)
+				} else if msg.ToID != "" {
+					addID(msg.ToID)
+				} else if msg.SnapshotID != "" && msg.MessageType != "status" && msg.MessageType != "skipped" {
+					addID(msg.SnapshotID)
+				}
+				continue
+			}
+		}
+		lower := strings.ToLower(line)
+		if strings.Contains(lower, "skip") || strings.Contains(lower, "already exist") || strings.Contains(lower, "cached") {
+			continue
+		}
+		if m := copyOldSavedNewPattern.FindStringSubmatch(line); len(m) == 2 {
+			addID(m[1])
+			continue
+		}
+		if m := copySnapshotSavedRe.FindStringSubmatch(line); len(m) == 2 {
+			addID(m[1])
+			continue
+		}
+		if m := copySnapshotTextPattern.FindStringSubmatch(line); len(m) == 2 {
+			addID(m[1])
+		}
+	}
+	if explicitCount >= 0 {
+		summary.CopiedSnapshots = explicitCount
+	} else {
+		summary.CopiedSnapshots = len(summary.SnapshotIDs)
+	}
+	return summary
+}
+
 func repositorySecretValues(repo Repository) []string {
-	return collectSecretValues(repo.Password, repo.Env)
+	_, _, urlPass := splitRepoLocationCredentials(repo.Location)
+	return mergeSecrets(collectSecretValues(repo.Password, repo.Env), redact.ExpandedSecrets(urlPass))
 }
 
 func (r *Runner) secretValues(repo Repository) []string {
@@ -979,7 +1374,8 @@ func (r *Runner) secretValues(repo Repository) []string {
 		env = append(env, r.env...)
 	}
 	env = append(env, repo.Env...)
-	return collectSecretValues(repo.Password, env)
+	_, _, urlPass := splitRepoLocationCredentials(repo.Location)
+	return mergeSecrets(collectSecretValues(repo.Password, env), redact.ExpandedSecrets(urlPass))
 }
 
 func sanitizeError(err error, secrets ...string) error {

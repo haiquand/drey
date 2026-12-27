@@ -256,11 +256,16 @@ func validateAndOrder(mode Mode, nodes []*Node) (*Plan, error) {
 
 func validateStep(step Step) error {
 	if !step.Action.valid() {
-		return fmt.Errorf("%w: step %q action %q must be plan, backup, check, forget, approval or http",
+		return fmt.Errorf("%w: step %q action %q must be plan, backup, check, forget, approval, http or copy",
 			ErrInvalidAction, step.ID, string(step.Action))
 	}
 	if step.Action == ActionHTTP {
 		if err := (HTTPActionSpec{}).ValidateParams(step.Params); err != nil {
+			return fmt.Errorf("step %q: %w", step.ID, err)
+		}
+	}
+	if step.Action == ActionCopy {
+		if err := (CopyActionSpec{}).ValidateParams(step.Params); err != nil {
 			return fmt.Errorf("step %q: %w", step.ID, err)
 		}
 	}
@@ -274,7 +279,7 @@ func validateStep(step Step) error {
 		return fmt.Errorf("step %q: %w", step.ID, err)
 	}
 	for _, condition := range step.ContinueOn {
-		if !condition.valid() {
+		if _, ok := NormalizeContinueCondition(string(condition)); !ok {
 			return fmt.Errorf("%w: step %q has %q", ErrInvalidContinueOn, step.ID, string(condition))
 		}
 	}

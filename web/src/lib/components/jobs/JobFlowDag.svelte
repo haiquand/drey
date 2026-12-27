@@ -9,11 +9,14 @@
 	import BanIcon from '@lucide/svelte/icons/ban';
 	import SkipForwardIcon from '@lucide/svelte/icons/skip-forward';
 	import TimerIcon from '@lucide/svelte/icons/timer';
+	import ArrowRightLeftIcon from '@lucide/svelte/icons/arrow-right-left';
 	import { i18n } from '$lib/i18n/index.svelte';
 	import {
 		formatDuration,
+		isContinueOnAlways,
 		layoutJobGraph,
 		sanitizeWarningMessage,
+		stepCopySummary,
 		stepStatusKey,
 		type Job,
 		type JobStepRun
@@ -24,6 +27,7 @@
 		job: Pick<Job, 'mode' | 'definition'>;
 		steps?: JobStepRun[] | null;
 		selectedStep?: string | null;
+		repoNamesById?: Record<string, string>;
 		onSelect?: (stepId: string) => void;
 		class?: string;
 	}
@@ -32,6 +36,7 @@
 		job,
 		steps = null,
 		selectedStep = null,
+		repoNamesById = {},
 		onSelect,
 		class: className = ''
 	}: Props = $props();
@@ -233,16 +238,37 @@
 									{nodeDuration(node.id)}
 								</span>
 							</span>
-							<span class="mt-0.5 block truncate font-mono text-[11px] text-muted-foreground">
-								{step?.action ?? 'unknown'}
+							<span class="mt-0.5 flex items-center gap-1 truncate font-mono text-[11px] text-muted-foreground">
+								{#if step?.action === 'copy'}
+									<ArrowRightLeftIcon class="size-3 shrink-0" aria-hidden="true" />
+								{/if}
+								<span class="truncate">
+									{step?.action === 'copy' && stepCopySummary(step, repoNamesById)
+										? stepCopySummary(step, repoNamesById)
+										: (step?.action ?? 'unknown')}
+								</span>
 							</span>
 							{#if error}
 								<span class="mt-0.5 block truncate text-[11px] text-rose-600 dark:text-rose-400" title={error}>
 									{error}
 								</span>
 							{:else}
-								<span class="mt-0.5 block truncate text-[11px] text-muted-foreground">
-									{i18n.t(stepStatusKey(status))}
+								<span class="mt-0.5 flex items-center gap-1.5 truncate text-[11px] text-muted-foreground">
+									<span class="truncate">{i18n.t(stepStatusKey(status))}</span>
+									{#if step?.continueOn}
+										<span
+											class={cn(
+												'shrink-0 rounded-full border px-1.5 py-0 font-mono text-[9.5px] leading-4',
+												isContinueOnAlways(step)
+													? 'border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-800/70 dark:bg-amber-950/40 dark:text-amber-300'
+													: 'border-border bg-muted text-muted-foreground'
+											)}
+											title={isContinueOnAlways(step) ? i18n.t('jobs.detail.continueOnAlwaysHint') : undefined}
+											data-continue-on={step.continueOn}
+										>
+											{step.continueOn}
+										</span>
+									{/if}
 								</span>
 							{/if}
 						</span>

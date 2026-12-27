@@ -3,7 +3,7 @@
 #
 # Builds both images for the local architecture (override with PLATFORM), reports
 # image sizes (warning if drey-server exceeds SERVER_SIZE_LIMIT_MIB, default
-# 120 MiB), starts a real server container
+# 140 MiB; measured 133.5 MiB after switching to official getsops/sops/v3 SDK), starts a real server container
 # with an isolated data volume and random published port, verifies HEALTHCHECK,
 # pinned restic version, and absence of sops/age/age-keygen/git, runs an offline
 # in-container HTTPS + PAT GitOps sync smoke test against SOPS+age encrypted
@@ -47,7 +47,7 @@ VERSION="${VERSION:-0.0.0-smoke}"
 COMMIT="${COMMIT:-$(git rev-parse --short HEAD 2>/dev/null || echo smoke)}"
 SERVER_IMAGE="${SERVER_IMAGE:-drey-server:smoke}"
 AGENT_IMAGE="${AGENT_IMAGE:-drey-agent:smoke}"
-SERVER_SIZE_LIMIT_MIB="${SERVER_SIZE_LIMIT_MIB:-120}"
+SERVER_SIZE_LIMIT_MIB="${SERVER_SIZE_LIMIT_MIB:-140}"
 AGENT_SIZE_SOFT_LIMIT_MIB="${AGENT_SIZE_SOFT_LIMIT_MIB:-80}"
 
 read_dockerfile_arg() {

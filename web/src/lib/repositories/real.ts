@@ -14,6 +14,8 @@ import {
 	sanitizeRepository,
 	sanitizeToken,
 	type AgentGrantRef,
+	type CopyRepositoryRequest,
+	type CopyRepositoryResult,
 	type CreateRepositoryRequest,
 	type RepoBackupRef,
 	type RepoToken,
@@ -146,6 +148,9 @@ function createBody(input: CreateRepositoryRequest): CreateRepositoryRequest {
 		location: input.location,
 		origin: input.origin,
 		password: input.password,
+		...(input.copy_chunker_params_from
+			? { copy_chunker_params_from: input.copy_chunker_params_from }
+			: {}),
 		...(input.managed_by ? { managed_by: input.managed_by } : {})
 	};
 	if (input.type === 'rest') {
@@ -266,6 +271,38 @@ export function createOpenApiRepositoriesApi(): RepositoryApi {
 			return mapRun(data);
 		},
 
+		async copyRepository(
+			repoId: string,
+			input: CopyRepositoryRequest
+		): Promise<CopyRepositoryResult> {
+			const data = unwrap(
+				await api.POST('/api/v1/repos/{repoID}/copy', {
+					params: { path: { repoID: repoId } },
+					body: {
+						from_repo: input.from_repo.trim(),
+						...(input.tags && input.tags.length > 0 ? { tags: input.tags } : {}),
+						...(input.hosts && input.hosts.length > 0 ? { hosts: input.hosts } : {}),
+						...(input.paths && input.paths.length > 0 ? { paths: input.paths } : {}),
+						...(input.snapshot_ids && input.snapshot_ids.length > 0
+							? { snapshot_ids: input.snapshot_ids }
+							: {})
+					}
+				})
+			);
+			return {
+				id: data.id,
+				status: data.status,
+				...(typeof data.exit_code === 'number' ? { exit_code: data.exit_code } : {}),
+				...(data.error ? { error: data.error } : {}),
+				operation: data.operation,
+				started_at: data.started_at,
+				...(data.finished_at ? { finished_at: data.finished_at } : {}),
+				cancelable: Boolean(data.cancelable),
+				copied_snapshots: data.copied_snapshots,
+				...(data.snapshot_ids ? { snapshot_ids: data.snapshot_ids } : {})
+			};
+		},
+
 		async unlockRepository(
 			repoId: string,
 			removeAll = false
@@ -290,7 +327,7 @@ export function createOpenApiRepositoriesApi(): RepositoryApi {
 				})
 			);
 			const maintenanceRun = (runsData.runs ?? []).find(
-				(run) => run.operation === 'check' || run.operation === 'unlock'
+				(run) => run.operation === 'check' || run.operation === 'copy' || run.operation === 'unlock'
 			);
 			if (!maintenanceRun) {
 				return { run_id: '', available: false, content: '', size_bytes: 0 };

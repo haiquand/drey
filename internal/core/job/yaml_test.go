@@ -344,7 +344,7 @@ steps:
 func TestYAMLActionRegistryAndBackupParams(t *testing.T) {
 	registry := job.DefaultRegistry()
 	names := registry.Names()
-	wantNames := []string{"approval", "backup", "check", "forget", "http"}
+	wantNames := []string{"approval", "backup", "check", "copy", "forget", "http"}
 	if !reflect.DeepEqual(names, wantNames) {
 		t.Fatalf("default registry names = %v, want %v", names, wantNames)
 	}

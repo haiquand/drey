@@ -93,6 +93,7 @@ function draft(overrides: Partial<RepositoryDraft> = {}): RepositoryDraft {
 		restAuthEnabled: false,
 		restUsername: '',
 		restPassword: '',
+		copyChunkerParamsFrom: '',
 		managedBy: 'ui',
 		...overrides
 	};

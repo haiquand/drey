@@ -799,6 +799,46 @@ function normalizeStepDef(
 	return def;
 }
 
+export function stepCopySummary(
+	step: Pick<JobStepDef, 'action' | 'params'> | null | undefined,
+	repoNamesById?: Record<string, string>
+): string {
+	if (!step || step.action !== 'copy') return '';
+	const params = step.params ?? {};
+	const resolve = (nameKey: string, altNameKey: string, idKey: string): string => {
+		const byName = typeof params[nameKey] === 'string' ? params[nameKey].trim() : '';
+		if (byName) return byName;
+		const byAlt = typeof params[altNameKey] === 'string' ? params[altNameKey].trim() : '';
+		if (byAlt) return byAlt;
+		const byId = typeof params[idKey] === 'string' ? params[idKey].trim() : '';
+		if (!byId) return '';
+		return repoNamesById?.[byId] || byId;
+	};
+	const from = resolve('from_repo', 'from_repo_name', 'from_repo_id');
+	const to = resolve('to_repo', 'to_repo_name', 'to_repo_id');
+	if (from && to) return `${from} → ${to}`;
+	if (from) return `${from} → ?`;
+	if (to) return `? → ${to}`;
+	return '';
+}
+
+export function isContinueOnAlways(step: Pick<JobStepDef, 'continueOn'> | null | undefined): boolean {
+	if (!step?.continueOn) return false;
+	return step.continueOn
+		.split(',')
+		.map((part) => part.trim().toLowerCase())
+		.includes('always');
+}
+
+export function copiedSnapshotsCount(output: Record<string, unknown> | null | undefined): number | null {
+	if (!output || typeof output !== 'object') return null;
+	const value = output.copied_snapshots;
+	if (typeof value === 'number' && Number.isFinite(value) && value >= 0) {
+		return Math.trunc(value);
+	}
+	return null;
+}
+
 function definitionStages(definition: Record<string, unknown>): unknown[] {
 	if (!Array.isArray(definition.stages)) return [];
 	return definition.stages;

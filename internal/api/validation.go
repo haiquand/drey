@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/haiquand/drey/internal/core"
 	"github.com/haiquand/drey/internal/store"
 )
 
@@ -189,29 +190,12 @@ func validateRemoteBackupSourcePath(field, value string) (string, error) {
 	return pathpkg.Clean(value), nil
 }
 
-// validateBackupExcludes rejects control characters and empty patterns. Exclude
-// patterns are restic globs, so they are not required to be absolute paths and
-// are returned trimmed but otherwise untouched.
+// validateBackupExcludes rejects control characters, empty patterns, and
+// parent-directory segments via the shared core validator. Exclude patterns are
+// restic globs, so they are not required to be absolute paths and are returned
+// trimmed but otherwise untouched.
 func validateBackupExcludes(excludes []string) ([]string, error) {
-	cleaned := make([]string, 0, len(excludes))
-	for i, exclude := range excludes {
-		field := fmt.Sprintf("excludes[%d]", i)
-		trimmed := strings.TrimSpace(exclude)
-		if trimmed == "" {
-			return nil, fmt.Errorf("%s must not be empty", field)
-		}
-		if hasControlChars(trimmed) {
-			return nil, fmt.Errorf("%s must not contain control characters", field)
-		}
-		// Excludes are restic globs, but a parent-directory segment is never a
-		// legitimate exclusion and would otherwise slip through as an opaque
-		// pattern.
-		if hasParentSegment(trimmed) {
-			return nil, fmt.Errorf("%s must not contain \"..\" segments", field)
-		}
-		cleaned = append(cleaned, trimmed)
-	}
-	return cleaned, nil
+	return core.ValidateBackupPatternList("excludes", excludes)
 }
 
 func hasControlChars(value string) bool {

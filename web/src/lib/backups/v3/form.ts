@@ -4,12 +4,62 @@ import { validateCronExpression } from '$lib/schedule';
 import type {
 	BackupRecord,
 	BackupWriteInput,
+	CompressionMode,
 	OverlapPolicy,
 	RetentionPolicy,
 	SourceOption,
 	RepositoryOption
 } from './model';
 import { buildCanonicalYaml } from './yaml';
+
+export const RESTIC_SIZE_PATTERN = /^[0-9]+[kKmMgGtTbB]?$/;
+
+export function parseLineList(raw: string): string[] {
+	return raw
+		.split(/\r?\n/)
+		.map((line) => line.trim())
+		.filter((line) => line.length > 0);
+}
+
+export function formatLineList(values: readonly string[] | null | undefined): string {
+	return (values ?? []).join('\n');
+}
+
+export function hasParentDirSegment(value: string): boolean {
+	return value.replace(/\\/g, '/').split('/').includes('..');
+}
+
+export function hasPatternListError(raw: string): boolean {
+	const items = parseLineList(raw);
+	return items.some(
+		(item) => /[\u0000-\u001f\u007f]/.test(item) || hasParentDirSegment(item)
+	);
+}
+
+export function validateExcludeLargerThan(raw: string | null | undefined): boolean {
+	const trimmed = String(raw ?? '').trim();
+	if (!trimmed) return true;
+	return RESTIC_SIZE_PATTERN.test(trimmed);
+}
+
+export function parseNonNegativeInt(raw: string | number | null | undefined): number | 'invalid' {
+	const trimmed = String(raw ?? '').trim();
+	if (!trimmed) return 0;
+	if (!/^\d+$/.test(trimmed)) return 'invalid';
+	const value = Number(trimmed);
+	return Number.isSafeInteger(value) && value >= 0 ? value : 'invalid';
+}
+
+export function parseReadConcurrency(raw: string | number | null | undefined): number | 'invalid' {
+	const parsed = parseNonNegativeInt(raw);
+	if (parsed === 'invalid') return 'invalid';
+	return parsed <= 32 ? parsed : 'invalid';
+}
+
+export function normalizeCompressionMode(raw: string | null | undefined): CompressionMode {
+	if (raw === 'off' || raw === 'max') return raw;
+	return 'auto';
+}
 
 export interface RetentionInputFields {
 	keepLast: string;
@@ -33,6 +83,19 @@ export interface BackupDraft {
 	repo_id: string;
 	schedule: BackupScheduleDraft;
 	retention: RetentionInputFields;
+	excludesText: string;
+	iexcludesText: string;
+	excludeFilesText: string;
+	excludeIfPresentText: string;
+	excludeCaches: boolean;
+	oneFileSystem: boolean;
+	excludeLargerThan: string;
+	host: string;
+	compression: CompressionMode;
+	skipIfUnchanged: boolean;
+	limitUpload: string;
+	limitDownload: string;
+	readConcurrency: string;
 }
 
 export const RETENTION_FIELD_META: {
@@ -85,8 +148,25 @@ export function emptyDraft(defaults?: {
 			keepWeekly: '',
 			keepMonthly: '',
 			keepYearly: ''
-		}
+		},
+		excludesText: '',
+		iexcludesText: '',
+		excludeFilesText: '',
+		excludeIfPresentText: '',
+		excludeCaches: false,
+		oneFileSystem: false,
+		excludeLargerThan: '',
+		host: '',
+		compression: 'auto',
+		skipIfUnchanged: false,
+		limitUpload: '',
+		limitDownload: '',
+		readConcurrency: ''
 	};
+}
+
+function zeroableIntInput(value: number | null | undefined): string {
+	return typeof value === 'number' && Number.isFinite(value) && value > 0 ? String(value) : '';
 }
 
 function retentionInput(value: number | null | undefined): string {
@@ -113,16 +193,27 @@ export function draftFromBackup(backup: BackupRecord, defaultTimezone?: string):
 			keepWeekly: retentionInput(retention.keep_weekly),
 			keepMonthly: retentionInput(retention.keep_monthly),
 			keepYearly: retentionInput(retention.keep_yearly)
-		}
+		},
+		excludesText: formatLineList(backup.excludes),
+		iexcludesText: formatLineList(backup.iexcludes),
+		excludeFilesText: formatLineList(backup.exclude_files),
+		excludeIfPresentText: formatLineList(backup.exclude_if_present),
+		excludeCaches: Boolean(backup.exclude_caches),
+		oneFileSystem: Boolean(backup.one_file_system),
+		excludeLargerThan: backup.exclude_larger_than ?? '',
+		host: backup.host ?? '',
+		compression: normalizeCompressionMode(backup.compression),
+		skipIfUnchanged: Boolean(backup.skip_if_unchanged),
+		limitUpload: zeroableIntInput(backup.limit_upload),
+		limitDownload: zeroableIntInput(backup.limit_download),
+		readConcurrency: zeroableIntInput(backup.read_concurrency)
 	};
 }
 
 export function cloneDraft(draft: BackupDraft): BackupDraft {
 	return {
-		name: draft.name,
+		...draft,
 		tags: [...draft.tags],
-		source_id: draft.source_id,
-		repo_id: draft.repo_id,
 		schedule: { ...draft.schedule },
 		retention: { ...draft.retention }
 	};
@@ -206,12 +297,22 @@ export interface DraftValidation {
 	repoMissing: boolean;
 	tagsError: string | null;
 	invalidRetentionFields: (keyof RetentionInputFields)[];
+	excludesInvalid: boolean;
+	iexcludesInvalid: boolean;
+	excludeFilesInvalid: boolean;
+	excludeIfPresentInvalid: boolean;
+	excludeLargerThanInvalid: boolean;
+	hostInvalid: boolean;
+	limitUploadInvalid: boolean;
+	limitDownloadInvalid: boolean;
+	readConcurrencyInvalid: boolean;
 	valid: boolean;
 	warningKey:
 		| 'backups.config.action.fillRequired'
 		| 'backups.config.action.nameDuplicate'
 		| 'backups.config.action.invalidCron'
 		| 'backups.config.action.invalidRetention'
+		| 'backups.config.action.invalidOptions'
 		| 'backups.config.action.noSource'
 		| 'backups.config.action.noRepository'
 		| 'backups.config.action.ready';
@@ -238,11 +339,32 @@ export function validateDraft(
 	const { invalidFields } = parseRetention(draft.retention);
 	const invalidRetentionFields = invalidFields;
 
+	const excludesInvalid = hasPatternListError(draft.excludesText);
+	const iexcludesInvalid = hasPatternListError(draft.iexcludesText);
+	const excludeFilesInvalid = hasPatternListError(draft.excludeFilesText);
+	const excludeIfPresentInvalid = hasPatternListError(draft.excludeIfPresentText);
+	const excludeLargerThanInvalid = !validateExcludeLargerThan(draft.excludeLargerThan);
+	const hostInvalid = /[\u0000-\u001f\u007f]/.test(String(draft.host ?? ''));
+	const limitUploadInvalid = parseNonNegativeInt(draft.limitUpload) === 'invalid';
+	const limitDownloadInvalid = parseNonNegativeInt(draft.limitDownload) === 'invalid';
+	const readConcurrencyInvalid = parseReadConcurrency(draft.readConcurrency) === 'invalid';
+	const hasOptionsError =
+		excludesInvalid ||
+		iexcludesInvalid ||
+		excludeFilesInvalid ||
+		excludeIfPresentInvalid ||
+		excludeLargerThanInvalid ||
+		hostInvalid ||
+		limitUploadInvalid ||
+		limitDownloadInvalid ||
+		readConcurrencyInvalid;
+
 	let warningKey: DraftValidation['warningKey'] = 'backups.config.action.ready';
 	if (nameCode === 'required') warningKey = 'backups.config.action.fillRequired';
 	else if (nameCode === 'duplicate') warningKey = 'backups.config.action.nameDuplicate';
 	else if (cronError || timezoneError) warningKey = 'backups.config.action.invalidCron';
 	else if (invalidRetentionFields.length > 0) warningKey = 'backups.config.action.invalidRetention';
+	else if (hasOptionsError) warningKey = 'backups.config.action.invalidOptions';
 	else if (sourceMissing) warningKey = 'backups.config.action.noSource';
 	else if (repoMissing) warningKey = 'backups.config.action.noRepository';
 
@@ -253,7 +375,8 @@ export function validateDraft(
 		!sourceMissing &&
 		!repoMissing &&
 		!tagsError &&
-		invalidRetentionFields.length === 0;
+		invalidRetentionFields.length === 0 &&
+		!hasOptionsError;
 
 	return {
 		nameCode,
@@ -263,6 +386,15 @@ export function validateDraft(
 		repoMissing,
 		tagsError,
 		invalidRetentionFields,
+		excludesInvalid,
+		iexcludesInvalid,
+		excludeFilesInvalid,
+		excludeIfPresentInvalid,
+		excludeLargerThanInvalid,
+		hostInvalid,
+		limitUploadInvalid,
+		limitDownloadInvalid,
+		readConcurrencyInvalid,
 		valid,
 		warningKey: valid ? 'backups.config.action.ready' : warningKey
 	};
@@ -270,11 +402,27 @@ export function validateDraft(
 
 export function draftToWriteInput(draft: BackupDraft): BackupWriteInput {
 	const { policy } = parseRetention(draft.retention);
+	const limitUpload = parseNonNegativeInt(draft.limitUpload);
+	const limitDownload = parseNonNegativeInt(draft.limitDownload);
+	const readConcurrency = parseReadConcurrency(draft.readConcurrency);
 	return {
 		name: draft.name.trim(),
 		source_id: draft.source_id.trim(),
 		repo_id: draft.repo_id.trim(),
 		tags: draft.tags.map((tag) => tag.trim()).filter((tag) => tag.length > 0),
+		excludes: parseLineList(draft.excludesText),
+		iexcludes: parseLineList(draft.iexcludesText),
+		exclude_files: parseLineList(draft.excludeFilesText),
+		exclude_caches: Boolean(draft.excludeCaches),
+		exclude_if_present: parseLineList(draft.excludeIfPresentText),
+		exclude_larger_than: draft.excludeLargerThan.trim(),
+		one_file_system: Boolean(draft.oneFileSystem),
+		host: draft.host.trim(),
+		compression: normalizeCompressionMode(draft.compression),
+		skip_if_unchanged: Boolean(draft.skipIfUnchanged),
+		limit_upload: typeof limitUpload === 'number' ? limitUpload : 0,
+		limit_download: typeof limitDownload === 'number' ? limitDownload : 0,
+		read_concurrency: typeof readConcurrency === 'number' ? readConcurrency : 0,
 		retention: policy,
 		schedule: {
 			enabled: draft.schedule.enabled,
@@ -293,11 +441,27 @@ export function draftToCanonicalYaml(
 	const { policy } = parseRetention(draft.retention);
 	const sourceName = sources.find((source) => source.id === draft.source_id)?.name ?? '';
 	const repoName = repositories.find((repo) => repo.id === draft.repo_id)?.name ?? '';
+	const limitUpload = parseNonNegativeInt(draft.limitUpload);
+	const limitDownload = parseNonNegativeInt(draft.limitDownload);
+	const readConcurrency = parseReadConcurrency(draft.readConcurrency);
 	return buildCanonicalYaml({
 		name: draft.name,
 		source_name: sourceName,
 		repo_name: repoName,
 		tags: draft.tags,
+		excludes: parseLineList(draft.excludesText),
+		iexcludes: parseLineList(draft.iexcludesText),
+		exclude_files: parseLineList(draft.excludeFilesText),
+		exclude_caches: draft.excludeCaches,
+		exclude_if_present: parseLineList(draft.excludeIfPresentText),
+		exclude_larger_than: draft.excludeLargerThan.trim(),
+		one_file_system: draft.oneFileSystem,
+		host: draft.host.trim(),
+		compression: normalizeCompressionMode(draft.compression),
+		skip_if_unchanged: draft.skipIfUnchanged,
+		limit_upload: typeof limitUpload === 'number' ? limitUpload : 0,
+		limit_download: typeof limitDownload === 'number' ? limitDownload : 0,
+		read_concurrency: typeof readConcurrency === 'number' ? readConcurrency : 0,
 		retention: policy,
 		schedule: {
 			enabled: draft.schedule.enabled,
@@ -324,7 +488,20 @@ export function draftFingerprint(draft: BackupDraft): string {
 			timezone: draft.schedule.timezone,
 			overlapPolicy: draft.schedule.overlapPolicy
 		},
-		retention
+		retention,
+		excludesText: draft.excludesText.trim(),
+		iexcludesText: draft.iexcludesText.trim(),
+		excludeFilesText: draft.excludeFilesText.trim(),
+		excludeIfPresentText: draft.excludeIfPresentText.trim(),
+		excludeCaches: Boolean(draft.excludeCaches),
+		oneFileSystem: Boolean(draft.oneFileSystem),
+		excludeLargerThan: draft.excludeLargerThan.trim(),
+		host: draft.host.trim(),
+		compression: normalizeCompressionMode(draft.compression),
+		skipIfUnchanged: Boolean(draft.skipIfUnchanged),
+		limitUpload: String(draft.limitUpload ?? '').trim(),
+		limitDownload: String(draft.limitDownload ?? '').trim(),
+		readConcurrency: String(draft.readConcurrency ?? '').trim()
 	});
 }
 

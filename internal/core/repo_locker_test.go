@@ -152,3 +152,78 @@ func TestRepoLockerConcurrentSameRepository(t *testing.T) {
 		t.Fatalf("max concurrent holders = %d, want 1", got)
 	}
 }
+
+func TestRepoLockerAcquireManyPreventsDeadlockAndReleasesOnCancel(t *testing.T) {
+	t.Parallel()
+	locker := NewRepoLocker()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// Deduplicates identical keys without self-deadlock.
+	relSame, err := locker.AcquireMany(ctx, "repo-x", "repo-x")
+	if err != nil {
+		t.Fatalf("AcquireMany(same) error = %v", err)
+	}
+	relSame()
+
+	// Concurrent opposite-order acquisitions must never deadlock.
+	var wg sync.WaitGroup
+	for i := 0; i < 16; i++ {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 20; j++ {
+				rel, err := locker.AcquireMany(ctx, "repo-a", "repo-b")
+				if err != nil {
+					t.Errorf("AcquireMany(a,b) error = %v", err)
+					return
+				}
+				rel()
+				rel() // idempotent
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 20; j++ {
+				rel, err := locker.AcquireMany(ctx, "repo-b", "repo-a")
+				if err != nil {
+					t.Errorf("AcquireMany(b,a) error = %v", err)
+					return
+				}
+				rel()
+			}
+		}()
+	}
+	wg.Wait()
+
+	// When the second lock (repo-b) is held and ctx is canceled, repo-a must be
+	// released immediately.
+	relB, err := locker.Acquire(ctx, "repo-b")
+	if err != nil {
+		t.Fatalf("Acquire(repo-b) error = %v", err)
+	}
+	defer relB()
+
+	waitCtx, waitCancel := context.WithCancel(context.Background())
+	errCh := make(chan error, 1)
+	go func() {
+		rel, err := locker.AcquireMany(waitCtx, "repo-b", "repo-a")
+		if rel != nil {
+			rel()
+		}
+		errCh <- err
+	}()
+	time.Sleep(40 * time.Millisecond)
+	waitCancel()
+	if err := <-errCh; !errors.Is(err, context.Canceled) {
+		t.Fatalf("AcquireMany(canceled) error = %v, want context.Canceled", err)
+	}
+
+	reCtx, reCancel := context.WithTimeout(context.Background(), time.Second)
+	defer reCancel()
+	relA, err := locker.Acquire(reCtx, "repo-a")
+	if err != nil {
+		t.Fatalf("Acquire(repo-a) after failed AcquireMany error = %v", err)
+	}
+	relA()
+}

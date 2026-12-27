@@ -10,6 +10,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/haiquand/drey/internal/core"
 	"github.com/haiquand/drey/internal/core/job"
 )
 
@@ -233,6 +234,9 @@ func formatSingleEntity(kind string, entity any) ([]byte, error) {
 		if prepared.Repositories[0].Password != "" {
 			addMapKey(root, "password", stringNode(prepared.Repositories[0].Password))
 		}
+		if prepared.Repositories[0].CopyChunkerParamsFrom != "" {
+			addMapKey(root, "copy_chunker_params_from", stringNode(prepared.Repositories[0].CopyChunkerParamsFrom))
+		}
 		appendRepositoryRestFields(root, prepared.Repositories[0])
 	case EntitySources:
 		addMapKey(root, "name", stringNode(prepared.Sources[0].Name))
@@ -340,6 +344,9 @@ func encodeBundle(bundle *Bundle) ([]byte, error) {
 			if spec.Password != "" {
 				addMapKey(node, "password", stringNode(spec.Password))
 			}
+			if spec.CopyChunkerParamsFrom != "" {
+				addMapKey(node, "copy_chunker_params_from", stringNode(spec.CopyChunkerParamsFrom))
+			}
 			appendRepositoryRestFields(node, spec)
 			seq.Content = append(seq.Content, node)
 		}
@@ -412,9 +419,45 @@ func appendBackupFields(node *yaml.Node, spec BackupSpec) {
 		addMapKey(node, "source_name", stringNode(spec.SourceName))
 	} else if len(spec.Paths) > 0 {
 		addMapKey(node, "paths", blockStringListNode(spec.Paths))
-		if len(spec.Excludes) > 0 {
-			addMapKey(node, "excludes", blockStringListNode(spec.Excludes))
-		}
+	}
+	if len(spec.Excludes) > 0 {
+		addMapKey(node, "excludes", blockStringListNode(spec.Excludes))
+	}
+	if len(spec.IExcludes) > 0 {
+		addMapKey(node, "iexcludes", blockStringListNode(spec.IExcludes))
+	}
+	if len(spec.ExcludeFiles) > 0 {
+		addMapKey(node, "exclude_files", blockStringListNode(spec.ExcludeFiles))
+	}
+	if spec.ExcludeCaches {
+		addMapKey(node, "exclude_caches", boolNode(true))
+	}
+	if len(spec.ExcludeIfPresent) > 0 {
+		addMapKey(node, "exclude_if_present", blockStringListNode(spec.ExcludeIfPresent))
+	}
+	if spec.ExcludeLargerThan != "" {
+		addMapKey(node, "exclude_larger_than", stringNode(spec.ExcludeLargerThan))
+	}
+	if spec.OneFileSystem {
+		addMapKey(node, "one_file_system", boolNode(true))
+	}
+	if spec.Host != "" {
+		addMapKey(node, "host", stringNode(spec.Host))
+	}
+	if spec.Compression != "" && spec.Compression != core.DefaultCompression {
+		addMapKey(node, "compression", stringNode(spec.Compression))
+	}
+	if spec.SkipIfUnchanged {
+		addMapKey(node, "skip_if_unchanged", boolNode(true))
+	}
+	if spec.LimitUpload > 0 {
+		addMapKey(node, "limit_upload", intNode(spec.LimitUpload))
+	}
+	if spec.LimitDownload > 0 {
+		addMapKey(node, "limit_download", intNode(spec.LimitDownload))
+	}
+	if spec.ReadConcurrency > 0 {
+		addMapKey(node, "read_concurrency", intNode(spec.ReadConcurrency))
 	}
 	if spec.AgentName != "" {
 		addMapKey(node, "agent_name", stringNode(spec.AgentName))

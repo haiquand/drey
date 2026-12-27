@@ -10,7 +10,6 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
-	"github.com/haiquand/drey/internal/core"
 	"github.com/haiquand/drey/internal/core/declarative"
 	"github.com/haiquand/drey/internal/core/job"
 	"github.com/haiquand/drey/internal/store"
@@ -357,9 +356,8 @@ func (s *Server) validateBundleForPlanApply(ctx context.Context, bundle *declara
 			explicitAgentID = agent.ID
 		}
 		var (
-			sourceAgentID  string
-			backupPaths    []string
-			backupExcludes []string
+			sourceAgentID string
+			backupPaths   []string
 		)
 		if name := strings.TrimSpace(spec.SourceName); name != "" {
 			if paths, ok := sourcePathsByName[name]; ok {
@@ -371,13 +369,11 @@ func (s *Server) validateBundleForPlanApply(ctx context.Context, bundle *declara
 					return err
 				}
 				backupPaths = source.Paths
-				backupExcludes = source.Excludes
 			} else if !errors.Is(err, store.ErrNotFound) {
 				return apiError(err)
 			}
 		} else {
 			backupPaths = spec.Paths
-			backupExcludes = spec.Excludes
 		}
 		// Validate source-inherited vs explicit backup agent conflicts for BOTH
 		// plan and apply before any repository/source/hook mutations occur.
@@ -397,13 +393,13 @@ func (s *Server) validateBundleForPlanApply(ctx context.Context, bundle *declara
 		} else if !errors.Is(err, store.ErrNotFound) {
 			return apiError(err)
 		}
+		if _, err := validateBackupSpecOptions(spec); err != nil {
+			return huma.Error400BadRequest("backup " + spec.Name + ": " + err.Error())
+		}
 		if effectiveAgentID != "" {
-			// Remote backups still validate path syntax and excludes before any
-			// Stage 1 writes; only server-local containment checks are skipped.
+			// Remote backups still validate path syntax before any Stage 1
+			// writes; only server-local containment checks are skipped.
 			if _, err := validateBackupSourcesMode(backupPaths, true); err != nil {
-				return huma.Error400BadRequest("backup " + spec.Name + ": " + err.Error())
-			}
-			if _, err := validateBackupExcludes(backupExcludes); err != nil {
 				return huma.Error400BadRequest("backup " + spec.Name + ": " + err.Error())
 			}
 			continue
@@ -631,8 +627,12 @@ func (s *Server) applyDeclarativeYAML(ctx context.Context, in *applyYAMLInput) (
 		onboarding *repositoryOnboarding
 		exists     bool
 	}
-	plannedRepos := make([]plannedRepo, 0, len(bundle.Repositories))
-	for _, spec := range bundle.Repositories {
+	orderedRepoSpecs, err := declarative.SortRepositoriesByChunkerDeps(bundle.Repositories)
+	if err != nil {
+		return nil, huma.Error400BadRequest(err.Error())
+	}
+	plannedRepos := make([]plannedRepo, 0, len(orderedRepoSpecs))
+	for _, spec := range orderedRepoSpecs {
 		existing, err := existingRepositoryByName(ctx, s.store, spec.Name)
 		if err != nil {
 			return nil, apiError(err)
@@ -662,8 +662,13 @@ func (s *Server) applyDeclarativeYAML(ctx context.Context, in *applyYAMLInput) (
 	for _, planned := range plannedRepos {
 		onboarding := planned.onboarding
 		if onboarding.action == "init" {
-			if _, err := s.restic.Init(ctx, onboarding.resticTarget(), core.InitOptions{}); err != nil {
-				return nil, apiResticError(err, []byte(onboarding.password), []byte(onboarding.restAuth.password))
+			initOpts, extraSecrets, err := s.resolveInitOptions(ctx, onboarding.spec.Name, onboarding.spec.CopyChunkerParamsFrom)
+			if err != nil {
+				return nil, err
+			}
+			secrets := append([][]byte{[]byte(onboarding.password), []byte(onboarding.restAuth.password)}, extraSecrets...)
+			if _, err := s.restic.Init(ctx, onboarding.resticTarget(), initOpts); err != nil {
+				return nil, apiResticError(err, secrets...)
 			}
 		}
 		if _, err := s.materializeRepository(ctx, onboarding); err != nil {
@@ -785,8 +790,16 @@ func (s *Server) applyDeclarativeYAML(ctx context.Context, in *applyYAMLInput) (
 			}
 			if _, err := s.store.CreateBackup(ctx, store.CreateBackupParams{
 				Name: spec.Name, RepoID: params.repoID, SourceID: params.sourceID,
-				AgentID: params.agentID, Sources: params.sources, Excludes: params.excludes, Tags: spec.Tags,
-				Retention: retentionMap(spec.Retention), Schedule: backupSchedule,
+				AgentID: params.agentID, Sources: params.sources,
+				Excludes: params.excludes, IExcludes: params.iexcludes,
+				ExcludeFiles: params.excludeFiles, ExcludeCaches: params.excludeCaches,
+				ExcludeIfPresent: params.excludeIfPresent, ExcludeLargerThan: params.excludeLargerThan,
+				OneFileSystem: params.oneFileSystem, Host: params.host,
+				Compression: params.compression, SkipIfUnchanged: params.skipIfUnchanged,
+				LimitUpload: params.limitUpload, LimitDownload: params.limitDownload,
+				ReadConcurrency: params.readConcurrency,
+				Tags:            spec.Tags,
+				Retention:       retentionMap(spec.Retention), Schedule: backupSchedule,
 			}); err != nil {
 				return nil, apiError(err)
 			}
@@ -806,8 +819,16 @@ func (s *Server) applyDeclarativeYAML(ctx context.Context, in *applyYAMLInput) (
 		retention := retentionMap(spec.Retention)
 		if _, err := s.store.UpdateBackup(ctx, existing.ID, store.UpdateBackupParams{
 			Name: &name, RepoID: &params.repoID, SourceID: &params.sourceID,
-			AgentID: &params.agentID, Sources: &params.sources, Excludes: &params.excludes, Tags: &tags,
-			Retention: &retention, Schedule: backupSchedule,
+			AgentID: &params.agentID, Sources: &params.sources,
+			Excludes: &params.excludes, IExcludes: &params.iexcludes,
+			ExcludeFiles: &params.excludeFiles, ExcludeCaches: &params.excludeCaches,
+			ExcludeIfPresent: &params.excludeIfPresent, ExcludeLargerThan: &params.excludeLargerThan,
+			OneFileSystem: &params.oneFileSystem, Host: &params.host,
+			Compression: &params.compression, SkipIfUnchanged: &params.skipIfUnchanged,
+			LimitUpload: &params.limitUpload, LimitDownload: &params.limitDownload,
+			ReadConcurrency: &params.readConcurrency,
+			Tags:            &tags,
+			Retention:       &retention, Schedule: backupSchedule,
 		}); err != nil {
 			return nil, apiError(err)
 		}

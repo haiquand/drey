@@ -314,6 +314,9 @@
 	function handleOriginChange(origin: RepositoryOrigin): void {
 		if (!editable || mode !== 'new') return;
 		draft.origin = origin;
+		if (origin !== 'init') {
+			draft.copyChunkerParamsFrom = '';
+		}
 		resetPathValidation();
 		if (draft.type === 'local') {
 			draft.location = origin === 'init' && !draft.customPath ? computeAutoLocation() : '';
@@ -748,6 +751,40 @@
 										</button>
 									{/each}
 								</div>
+							</div>
+						{/if}
+
+						{#if mode === 'new' && draft.origin === 'init' && repositories.length > 0}
+							<div class="space-y-1.5" data-testid="repo-chunker-select-wrap">
+								<Label for="repo-chunker-from">{i18n.t('repositories.config.chunker.label')}</Label>
+								<Select.Root
+									type="single"
+									value={draft.copyChunkerParamsFrom || '__none__'}
+									disabled={!editable}
+									onValueChange={(value) => {
+										if (!editable) return;
+										draft.copyChunkerParamsFrom = value === '__none__' ? '' : value;
+									}}
+								>
+									<Select.Trigger id="repo-chunker-from" class="w-full max-w-md rounded-full" disabled={!editable}>
+										<span class="truncate font-mono text-xs">
+											{draft.copyChunkerParamsFrom || i18n.t('repositories.config.chunker.none')}
+										</span>
+									</Select.Trigger>
+									<Select.Content>
+										<Select.Item value="__none__" label={i18n.t('repositories.config.chunker.none')}>
+											{i18n.t('repositories.config.chunker.none')}
+										</Select.Item>
+										{#each repositories as candidate (candidate.id)}
+											<Select.Item value={candidate.name} label={candidate.name}>
+												<span class="font-mono text-xs">{candidate.name}</span>
+											</Select.Item>
+										{/each}
+									</Select.Content>
+								</Select.Root>
+								<p class="px-1 text-[11px] text-muted-foreground">
+									{i18n.t('repositories.config.chunker.hint')}
+								</p>
 							</div>
 						{/if}
 					</Card.Content>
