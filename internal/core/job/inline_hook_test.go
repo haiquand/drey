@@ -159,7 +159,7 @@ func TestInlineHTTPValidationRejectsMalformedHooksAndSteps(t *testing.T) {
 		{"header newline", "url: https://example.com/hook\n        headers:\n          X-Test: \"bad\\nvalue\""},
 		{"reserved secret header", "url: https://example.com/hook\n        secret_header: X-Secret\n        headers:\n          X-Secret: value"},
 		{"literal secret", "url: https://example.com/hook\n        secret: literal-inline-secret"},
-		{"invalid secret env", "url: https://example.com/hook\n        secret: env://DREY_MASTER_KEY"},
+		{"invalid secret env", "url: https://example.com/hook\n        secret: env://DREY_ENCRYPTION_KEY"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name+"/hook", func(t *testing.T) {
@@ -200,7 +200,7 @@ func TestInlineHTTPValidationRejectsMalformedHooksAndSteps(t *testing.T) {
 				params["http"].(map[string]any)["url"] = "https:///hook"
 			}
 			if tc.name == "invalid secret env" {
-				params["http"].(map[string]any)["secret"] = "env://DREY_MASTER_KEY"
+				params["http"].(map[string]any)["secret"] = "env://DREY_ENCRYPTION_KEY"
 			}
 			if tc.name == "ftp scheme" || tc.name == "literal secret" || tc.name == "bad method" || tc.name == "userinfo" ||
 				tc.name == "header newline" || tc.name == "reserved secret header" || tc.name == "missing host" || tc.name == "invalid secret env" {

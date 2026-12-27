@@ -285,7 +285,7 @@ func TestRedactionRedlineAtTraceAndDebug(t *testing.T) {
 		"Bearer drey_pat_authheader999",
 	}
 	raw := strings.Join([]string{
-		"DREY_MASTER_KEY=" + secrets[0],
+		"DREY_ENCRYPTION_KEY=" + secrets[0],
 		"pat=" + secrets[1],
 		"ag=" + secrets[2],
 		"rp=" + secrets[3],

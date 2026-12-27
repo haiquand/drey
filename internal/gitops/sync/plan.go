@@ -25,6 +25,10 @@ type computedPlan struct {
 	commitSHA string
 }
 
+func isCancellationError(err error) bool {
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+}
+
 // Plan pulls the configured commit, validates the entire bundle and computes a
 // structured diff against SQLite. Any validation error aborts the whole plan.
 // It accepts either a sync id string or a PlanRequest.
@@ -69,6 +73,10 @@ func (e *Engine) PlanWithRequest(ctx context.Context, req PlanRequest) (retPlan 
 		if logCfg != nil {
 			attrs = append(attrs, "sync_name", logCfg.Name)
 		}
+		if isCancellationError(retErr) {
+			e.logger.Debug("gitops plan canceled", attrs...)
+			return
+		}
 		e.logger.Error("gitops plan failed", attrs...)
 	}()
 	id := strings.TrimSpace(req.SyncID)
@@ -105,13 +113,23 @@ func (e *Engine) PlanWithRequest(ctx context.Context, req PlanRequest) (retPlan 
 			map[string]any{"status": "failed"}, message, duration)
 		if e.logger != nil {
 			loggedErr = true
-			e.logger.Error("gitops plan failed",
-				"sync_id", cfg.ID,
-				"sync_name", cfg.Name,
-				"trigger", string(trigger),
-				"duration_ms", duration,
-				"error", message,
-			)
+			if isCancellationError(planErr) {
+				e.logger.Debug("gitops plan canceled",
+					"sync_id", cfg.ID,
+					"sync_name", cfg.Name,
+					"trigger", string(trigger),
+					"duration_ms", duration,
+					"error", message,
+				)
+			} else {
+				e.logger.Error("gitops plan failed",
+					"sync_id", cfg.ID,
+					"sync_name", cfg.Name,
+					"trigger", string(trigger),
+					"duration_ms", duration,
+					"error", message,
+				)
+			}
 		}
 		return nil, combineErrors(planErr, persistErr, auditErr)
 	}
@@ -180,6 +198,10 @@ func (e *Engine) Apply(ctx context.Context, req ApplyRequest) (retRes *ApplyResu
 		if logCfg != nil {
 			attrs = append(attrs, "sync_name", logCfg.Name)
 		}
+		if isCancellationError(retErr) {
+			e.logger.Debug("gitops apply canceled", attrs...)
+			return
+		}
 		e.logger.Error("gitops apply failed", attrs...)
 	}()
 	id := strings.TrimSpace(req.SyncID)
@@ -224,13 +246,23 @@ func (e *Engine) Apply(ctx context.Context, req ApplyRequest) (retRes *ApplyResu
 			map[string]any{"status": "failed"}, message, duration)
 		if e.logger != nil {
 			loggedErr = true
-			e.logger.Error("gitops apply failed",
-				"sync_id", cfg.ID,
-				"sync_name", cfg.Name,
-				"trigger", string(trigger),
-				"duration_ms", duration,
-				"error", message,
-			)
+			if isCancellationError(planErr) {
+				e.logger.Debug("gitops apply canceled",
+					"sync_id", cfg.ID,
+					"sync_name", cfg.Name,
+					"trigger", string(trigger),
+					"duration_ms", duration,
+					"error", message,
+				)
+			} else {
+				e.logger.Error("gitops apply failed",
+					"sync_id", cfg.ID,
+					"sync_name", cfg.Name,
+					"trigger", string(trigger),
+					"duration_ms", duration,
+					"error", message,
+				)
+			}
 		}
 		return nil, combineErrors(planErr, persistErr, auditErr)
 	}
@@ -300,14 +332,25 @@ func (e *Engine) Apply(ctx context.Context, req ApplyRequest) (retRes *ApplyResu
 		auditErr := e.recordAudit(ctx, cfg, "sync.apply", trigger, req.Actor, auditStatus, detail, clean, e.timestamp().Sub(start).Milliseconds())
 		if e.logger != nil {
 			loggedErr = true
-			e.logger.Error("gitops apply failed",
-				"sync_id", cfg.ID,
-				"sync_name", cfg.Name,
-				"trigger", string(trigger),
-				"commit", plan.CommitSHA,
-				"status", syncStatus,
-				"error", clean,
-			)
+			if isCancellationError(cause) {
+				e.logger.Debug("gitops apply canceled",
+					"sync_id", cfg.ID,
+					"sync_name", cfg.Name,
+					"trigger", string(trigger),
+					"commit", plan.CommitSHA,
+					"status", syncStatus,
+					"error", clean,
+				)
+			} else {
+				e.logger.Error("gitops apply failed",
+					"sync_id", cfg.ID,
+					"sync_name", cfg.Name,
+					"trigger", string(trigger),
+					"commit", plan.CommitSHA,
+					"status", syncStatus,
+					"error", clean,
+				)
+			}
 		}
 		causeErr := wrapRedactedError(cause, clean)
 		return nil, combineErrors(causeErr, persistErr, auditErr)

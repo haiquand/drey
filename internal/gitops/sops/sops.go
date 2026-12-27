@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -42,11 +43,10 @@ var (
 // The zero value reads age identities from the process environment
 // (SOPS_AGE_KEY / SOPS_AGE_KEY_FILE) and uses os.Getenv for env:// lookups.
 //
-// Age identity lookup precedence (highest to lowest, never calls os.Setenv):
-//  1. Options.Env entry "SOPS_AGE_KEY"
-//  2. Options.Env entry "SOPS_AGE_KEY_FILE"
-//  3. Process environment variable "SOPS_AGE_KEY"
-//  4. Process environment variable "SOPS_AGE_KEY_FILE"
+// Age identity loading merges SOPS_AGE_KEY and SOPS_AGE_KEY_FILE (with
+// Options.Env overriding the matching process environment variable per source,
+// and never calling os.Setenv). SOPS_AGE_KEY_CMD and SSH keys are intentionally
+// not supported.
 type Options struct {
 	// Env provides in-process KEY=VALUE overrides (for example
 	// "SOPS_AGE_KEY=AGE-SECRET-KEY-..." or "SOPS_AGE_KEY_FILE=/path/keys.txt").
@@ -84,16 +84,28 @@ var sopsMetadataKeys = map[string]struct{}{
 	"key_groups":                {},
 }
 
-// IsSOPSYAML reports whether raw YAML contains a top-level sops mapping with
-// standard SOPS metadata. It parses YAML structurally instead of substring
-// matching and returns false for malformed or non-SOPS documents.
+// IsSOPSYAML reports whether any document in raw YAML contains a top-level sops
+// mapping with standard SOPS metadata. It parses YAML structurally across all
+// documents until io.EOF instead of substring matching, and returns false for
+// malformed or non-SOPS documents.
 func IsSOPSYAML(raw []byte) bool {
 	decoder := yaml.NewDecoder(bytes.NewReader(raw))
-	var document yaml.Node
-	if err := decoder.Decode(&document); err != nil {
-		return false
+	for {
+		var document yaml.Node
+		if err := decoder.Decode(&document); err != nil {
+			if errors.Is(err, io.EOF) {
+				return false
+			}
+			return false
+		}
+		if hasTopLevelSOPSMetadata(&document) {
+			return true
+		}
 	}
-	root := &document
+}
+
+func hasTopLevelSOPSMetadata(document *yaml.Node) bool {
+	root := document
 	if root.Kind == yaml.DocumentNode {
 		if len(root.Content) == 0 {
 			return false

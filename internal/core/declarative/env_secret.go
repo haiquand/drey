@@ -13,11 +13,11 @@ const (
 )
 
 // forbiddenEnvSecretPrefixes are denied before the allowlist is considered so
-// an env:// reference can never resolve Drey's own authority material (master
-// key, setup token, Agent credentials, legacy admin token or SOPS age keys),
-// even if a future allowlist change accidentally widens.
+// an env:// reference can never resolve Drey's own authority material
+// (encryption key, setup token, Agent credentials, legacy admin token or SOPS
+// age keys), even if a future allowlist change accidentally widens.
 var forbiddenEnvSecretPrefixes = []string{
-	"DREY_MASTER_KEY",
+	"DREY_ENCRYPTION_KEY",
 	"DREY_ADMIN_TOKEN",
 	"SOPS_AGE_KEY",
 	"DREY_SETUP_TOKEN",

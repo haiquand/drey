@@ -46,12 +46,12 @@ func TestRunServerRejectsShortSetupToken(t *testing.T) {
 	const short = "short-token"
 	root := t.TempDir()
 	err := runServer(context.Background(), nil, envMap(map[string]string{
-		secret.EnvMasterKey: testMasterKeyHex(),
-		"DREY_DATA_DIR":     filepath.Join(root, "data"),
-		"DREY_DB_PATH":      filepath.Join(root, "drey.db"),
-		"DREY_LISTEN":       "127.0.0.1:0",
-		"DREY_LOG_LEVEL":    "error",
-		"DREY_SETUP_TOKEN":  short,
+		secret.EnvEncryptionKey: testMasterKeyHex(),
+		"DREY_DATA_DIR":         filepath.Join(root, "data"),
+		"DREY_DB_PATH":          filepath.Join(root, "drey.db"),
+		"DREY_LISTEN":           "127.0.0.1:0",
+		"DREY_LOG_LEVEL":        "error",
+		"DREY_SETUP_TOKEN":      short,
 	}), nil)
 	if err == nil {
 		t.Fatal("runServer() error = nil, want short setup token rejection")

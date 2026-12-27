@@ -12,32 +12,26 @@ Drey is a self-hosted control plane for **Homelab and multi-machine [restic](htt
 
 The repository ships an out-of-the-box [`docker-compose.yml`](./docker-compose.yml) for `ghcr.io/haiquand/drey-server:latest`.
 
-1. Generate the required 32-byte master key and export it (or put it in a local `.env` file next to `docker-compose.yml`; never commit it):
-
-   ```sh
-   export DREY_MASTER_KEY="$(openssl rand -hex 32)"
-   ```
-
-   You may also set an optional first-run bootstrap gate (minimum 16 characters):
-
-   ```sh
-   export DREY_SETUP_TOKEN="$(openssl rand -hex 24)"
-   ```
-
-2. Start the server:
+1. Start the server (no pre-generated key required for a fresh install):
 
    ```sh
    docker compose up -d
    ```
 
-   The server listens on port `8000` and persists its SQLite database (`/data/data/drey.db`), managed local restic repositories (`/data/restic-repos`), and GitOps working tree state (`/data/gitops`) in the `drey-data` volume mounted at `/data`. The restic cache remains inside the container filesystem (`/root/.cache/restic`) and is not part of the volume. By default the server image starts the source directory picker at `/sources` (`DREY_DEFAULT_SOURCE_DIR=/sources`), where you can mount host backup directories read-only.
+   On first boot against a brand-new database, Drey automatically generates a 32-byte encryption key at `/data/encryption.key` (`0600`). For production deployments, supply an explicit key via `DREY_ENCRYPTION_KEY_FILE` (recommended, separate secret mount) or `DREY_ENCRYPTION_KEY` (e.g. `openssl rand -hex 32`), and optionally set a first-run bootstrap gate (minimum 16 characters):
 
-3. Open `http://<host>:8000`.
+   ```sh
+   export DREY_SETUP_TOKEN="$(openssl rand -hex 24)"
+   ```
+
+   The server listens on port `8000` and persists its SQLite database (`/data/data/drey.db`), encryption key (`/data/encryption.key`, when auto-generated), managed local restic repositories (`/data/restic-repos`), and GitOps working tree state (`/data/gitops`) in the `drey-data` volume mounted at `/data`. The restic cache remains inside the container filesystem (`/root/.cache/restic`) and is not part of the volume. By default the server image starts the source directory picker at `/sources` (`DREY_DEFAULT_SOURCE_DIR=/sources`), where you can mount host backup directories read-only.
+
+2. Open `http://<host>:8000`.
 
    - On first boot Drey redirects to `/setup`. Create the single owner account; if `DREY_SETUP_TOKEN` is set, enter the same token in the setup form.
    - After setup, sign in at `/login`. The setup endpoint is permanently closed once the owner exists.
 
-4. Upgrades and operations:
+3. Upgrades and operations:
 
    ```sh
    docker compose pull
@@ -45,7 +39,7 @@ The repository ships an out-of-the-box [`docker-compose.yml`](./docker-compose.y
    docker compose logs -f server
    ```
 
-   The server image includes its own `HEALTHCHECK` using `drey-server healthcheck`, and prints its build version via `drey-server --version` (without requiring `DREY_MASTER_KEY` or other config). Neither image installs the `curl` or `wget` packages (`curl` is installed temporarily during the build and removed with `apk del`); `alpine:3.21` ships BusyBox, whose built-in `wget` applet may still appear in `PATH`, but `HEALTHCHECK` does not depend on `curl` or `wget`. Both images contain only the Drey binary, pinned `restic` (verified by SHA-256), `tzdata`, and `ca-certificates` — `sops`, `age`, and `git` are **not** installed. SOPS+age decryption runs in-process in pure Go via the official `github.com/getsops/sops/v3` SDK, and GitOps HTTPS/PAT pulls run in-process via `go-git/v5`.
+   The server image includes its own `HEALTHCHECK` using `drey-server healthcheck`, and prints its build version via `drey-server --version` (without requiring `DREY_ENCRYPTION_KEY` or other config). Neither image installs the `curl` or `wget` packages (`curl` is installed temporarily during the build and removed with `apk del`); `alpine:3.21` ships BusyBox, whose built-in `wget` applet may still appear in `PATH`, but `HEALTHCHECK` does not depend on `curl` or `wget`. Both images contain only the Drey binary, pinned `restic` (verified by SHA-256), `tzdata`, and `ca-certificates` — `sops`, `age`, and `git` are **not** installed. SOPS+age decryption runs in-process in pure Go via the official `github.com/getsops/sops/v3` SDK, and GitOps HTTPS/PAT pulls run in-process via `go-git/v5`.
 
 ## Configuration Reference
 
@@ -53,8 +47,8 @@ The repository ships an out-of-the-box [`docker-compose.yml`](./docker-compose.y
 
 | Variable | Default | Purpose |
 | :--- | :--- | :--- |
-| `DREY_MASTER_KEY` | — (required unless `DREY_MASTER_KEY_FILE` is set) | 32-byte master key used for AES-256-GCM sealing of repository passwords, tokens, and other secrets. Accepts 64 hex characters, a base64 encoding of 32 bytes, or 32 raw bytes. Generate with `openssl rand -hex 32`. Mutually exclusive with `DREY_MASTER_KEY_FILE`. The compose placeholder `CHANGE_ME` is intentionally invalid. |
-| `DREY_MASTER_KEY_FILE` | — | Path to a file containing the master key material (for example a Docker/Kubernetes secret or systemd `LoadCredential` mount). Mutually exclusive with `DREY_MASTER_KEY`. |
+| `DREY_ENCRYPTION_KEY` | auto-generated on fresh DB | Optional 32-byte encryption key used for AES-256-GCM sealing of repository passwords, tokens, and other secrets. Accepts 64 hex characters, a base64 encoding of 32 bytes, or 32 raw bytes. Generate with `openssl rand -hex 32`. Mutually exclusive with `DREY_ENCRYPTION_KEY_FILE`. Invalid values (such as `CHANGE_ME`) fail fast without fallback. |
+| `DREY_ENCRYPTION_KEY_FILE` | — | Path to a file containing the encryption key material (for example a Docker/Kubernetes secret or systemd `LoadCredential` mount; recommended in production to separate the key from `<DREY_DATA_DIR>`). Mutually exclusive with `DREY_ENCRYPTION_KEY`. |
 | `DREY_LISTEN_ADDR` | `:8000` | HTTP listen address. Precedence: `--listen` > `DREY_LISTEN_ADDR` > legacy `DREY_LISTEN` > `:8000`. |
 | `DREY_DATA_DIR` | `/var/lib/drey` | Root directory for Drey-owned state (`data/drey.db`, `restic-repos/`, `gitops/`). The server image sets `/data`. Self-backups overlapping this directory are rejected for local sources. |
 | `DREY_DB_PATH` | `<DREY_DATA_DIR>/data/drey.db` | Optional explicit SQLite database path. |
@@ -79,6 +73,18 @@ The repository ships an out-of-the-box [`docker-compose.yml`](./docker-compose.y
 | `SOPS_AGE_KEY` | empty | Inline age private key for GitOps SOPS decryption (alternative to `SOPS_AGE_KEY_FILE`). When neither is set, the age key can be stored encrypted via Settings → Credentials. |
 
 `drey-server` also accepts CLI flags (`--listen`, `--data-dir`, `--db`, `--restic`, `--public-url`, `--allow-init-nonempty-dir`, `--log-level`, `--log-format`, `--version`) and offline subcommands (`fmt`, `lint`, `healthcheck`).
+
+#### Encryption Key Resolution Order (`v0.1.5+`)
+
+`drey-server` resolves its 32-byte AES-256-GCM encryption key in strict 3-tier order:
+
+1. **Environment / Secret file (`DREY_ENCRYPTION_KEY` or `DREY_ENCRYPTION_KEY_FILE`)**: Mutually exclusive; any invalid, unreadable, or placeholder value (e.g. `CHANGE_ME`) fails fast without falling back.
+2. **Persisted data-dir key (`<DREY_DATA_DIR>/encryption.key`)**: Loaded when neither env var is set. Invalid or unreadable files fail fast and are never overwritten. Permissions wider than `0600` (`mode & 0o077 != 0`) emit a `WARN` without blocking startup.
+3. **Auto-generation on brand-new database only**: When neither env var is set, `<DREY_DATA_DIR>/encryption.key` does not exist, and the database file does not exist yet, Drey atomically writes a new 64-character lowercase hex key (`0600`) to `<DREY_DATA_DIR>/encryption.key`. **If a database file already exists without a key, startup fails fast and never generates a new key.**
+
+Startup logs record only non-sensitive key metadata — `key_source` (`env`, `env_file`, `data_dir_file`, or `auto_generated`), `key_path` (when loaded from or generated in `<DREY_DATA_DIR>`), and the non-reversible `key_fingerprint` — never key plaintext. When using `auto_generated` or `data_dir_file`, back up `encryption.key` alongside your database and prefer `DREY_ENCRYPTION_KEY_FILE` for separate secret storage in production.
+
+> **Breaking change from `v0.1.4`**: The legacy master-key environment variables from `v0.1.4` are no longer recognized. Migrate existing deployments to `DREY_ENCRYPTION_KEY` or `DREY_ENCRYPTION_KEY_FILE`.
 
 ### `drey-agent` environment variables
 
@@ -164,21 +170,31 @@ sudo journalctl -u drey-agent -f
 
 ### Docker non-root (`user:`) deployment
 
-Both container images default to running as `root` so local backups can read host files owned by `root` out of the box. If your backup sources are readable by a dedicated UID/GID and you want to drop container privileges, set `user:` in Compose:
+Both container images default to running as `root` so local backups can read host files owned by `root` out of the box. If your backup sources are readable by a dedicated UID/GID and you want to drop container privileges, create the host key file first (otherwise Docker will create an empty directory at the bind-mount path and startup will fail):
+
+```sh
+sudo install -d -m 0750 -o 1000 -g 1000 /srv/drey /srv/drey/data
+sudo install -m 0600 -o 1000 -g 1000 /dev/null /srv/drey/encryption.key
+openssl rand -hex 32 | sudo tee /srv/drey/encryption.key >/dev/null
+```
+
+Then set `user:` in Compose:
 
 ```yaml
 services:
   server:
     user: "1000:1000"
     environment:
-      DREY_MASTER_KEY: "${DREY_MASTER_KEY:?set DREY_MASTER_KEY}"
+      # Prefer DREY_ENCRYPTION_KEY_FILE with a read-only 0600 secret mount:
+      DREY_ENCRYPTION_KEY_FILE: "/run/secrets/drey_encryption_key"
       RESTIC_CACHE_DIR: "/data/.cache/restic"
     volumes:
       - /srv/drey/data:/data
+      - /srv/drey/encryption.key:/run/secrets/drey_encryption_key:ro
       - /srv/backup-sources:/sources:ro
 ```
 
-- Ensure the host `/data` bind mount (or named volume) is owned by `1000:1000` (`chown -R 1000:1000 /srv/drey/data`) and every mounted source directory is readable by that UID/GID.
+- Ensure the host `/data` bind mount (or named volume) is owned by `1000:1000` (`chown -R 1000:1000 /srv/drey/data`), `/srv/drey/encryption.key` is `chmod 600` and readable by UID/GID `1000:1000` (`chown 1000:1000 /srv/drey/encryption.key`), and every mounted source directory is readable by that UID/GID.
 - Point `RESTIC_CACHE_DIR` (or `XDG_CACHE_HOME`) to a writable location inside `/data`, since the default `/root/.cache/restic` is not writable by non-root users.
 - Trade-off: non-root shrinks container blast radius, while default `root` is required when backing up arbitrary root-owned host paths directly.
 
@@ -254,9 +270,9 @@ Read endpoints (`GET /api/v1/jobs`, `GET /api/v1/jobs/{id}`), manual run trigger
 
 - **Authentication**: Single-owner authentication with an HttpOnly `SameSite=Lax` `drey_session` cookie. Mutating cookie-authenticated `/api/v1` requests are protected by Go's `CrossOriginProtection`. Cookie-only admin routes (password change and personal API token CRUD) reject Bearer session tokens and `drey_pat_` personal access tokens with `403`. Personal access tokens are stored hashed and are shown in plaintext once at creation.
 - **Append-only REST Server**: The restic REST backend mounted by `drey-server` is append-only. Repository tokens (`drey_rp_`) and remote Agent repository grants are always `append_only`; Agents can create snapshots but cannot delete or prune repository data through the REST backend. Run-scoped ephemeral `drey_ep_` credentials are short-lived and revoked immediately when the Agent disconnects, interrupting in-flight work.
-- **Sealed credentials at rest**: Repository passwords, Agent tokens, webhook secrets, Git provider secrets, and optional stored SOPS keys are sealed with **AES-256-GCM** under the master key from `DREY_MASTER_KEY`/`DREY_MASTER_KEY_FILE`. Plaintext secrets are never written to logs or persisted in the clear. One-time secrets (such as Agent tokens, webhook secrets, and personal access tokens) are returned in plaintext only at creation or rotation and are never returned again; all later API views expose only masked or fingerprint metadata. Repository passwords, Git provider secrets, and stored SOPS keys are never returned at all. Only a short master-key fingerprint is logged at startup.
-- **SOPS in-memory decryption**: GitOps bundles using SOPS are decrypted with the age key from `SOPS_AGE_KEY_FILE` / `SOPS_AGE_KEY` or the sealed key stored under Settings → Credentials. Decrypted documents are processed in memory for validation/planning and are not written back to the Git workspace or returned unmasked; secrets are redacted in plans, YAML previews, logs, and audit records.
-- **Sanitized DEBUG/TRACE logs**: `DREY_LOG_LEVEL=debug` or `trace` (alias `verb`; `DREY_LOG_FORMAT=text|json`) emits external command traces and transport diagnostics without ever printing environment variable values (`RESTIC_PASSWORD`, `RESTIC_REST_PASSWORD`, `SOPS_AGE_KEY`, `DREY_AGENT_TOKEN`, `DREY_MASTER_KEY`, `drey_pat_`, `drey_ag_`, `drey_ep_`, Git PATs), and credential-bearing URLs are redacted. At the default `info` level, normal HTTP requests and `/healthz` polls are silent to keep logs clean.
+- **Sealed credentials at rest**: Repository passwords, Agent tokens, webhook secrets, Git provider secrets, and optional stored SOPS keys are sealed with **AES-256-GCM** under the encryption key resolved from `DREY_ENCRYPTION_KEY`/`DREY_ENCRYPTION_KEY_FILE` or `<DREY_DATA_DIR>/encryption.key`. Plaintext secrets are never written to logs or persisted in the clear. One-time secrets (such as Agent tokens, webhook secrets, and personal access tokens) are returned in plaintext only at creation or rotation and are never returned again; all later API views expose only masked or fingerprint metadata. Repository passwords, Git provider secrets, and stored SOPS keys are never returned at all. Startup logs record only non-sensitive key metadata (`key_source`, `key_path` when applicable, and a short irreversible `key_fingerprint`), never key plaintext.
+- **SOPS in-memory decryption**: GitOps bundles using SOPS are decrypted in memory using age identities merged from `SOPS_AGE_KEY` and `SOPS_AGE_KEY_FILE` (with multi-document YAML detection) or the sealed key stored under Settings → Credentials. `SOPS_AGE_KEY_CMD` and SSH keys are not supported. Decrypted documents are not written back to the Git workspace or returned unmasked; secrets are redacted in plans, YAML previews, logs, and audit records.
+- **Sanitized DEBUG/TRACE logs**: `DREY_LOG_LEVEL=debug` or `trace` (alias `verb`; `DREY_LOG_FORMAT=text|json`) emits external command traces and transport diagnostics without ever printing environment variable values (`RESTIC_PASSWORD`, `RESTIC_REST_PASSWORD`, `SOPS_AGE_KEY`, `DREY_AGENT_TOKEN`, `DREY_ENCRYPTION_KEY`, `drey_pat_`, `drey_ag_`, `drey_ep_`, Git PATs), and credential-bearing URLs are redacted. At the default `info` level, normal HTTP requests and `/healthz` polls are silent to keep logs clean. GitOps sync cancellations and timeouts (`context.Canceled` / `context.DeadlineExceeded`) are logged at `DEBUG` rather than `ERROR`.
 - **Fail-closed defaults**: External HTTP hooks block private, loopback, and metadata/link-local targets by default (`DREY_HOOK_ALLOWED_HOSTS=external`). Local GitOps repositories are disabled unless explicitly opted in. Local repository locations are immutable after creation. Self-backups that would include Drey's own state or repository directories are rejected. Feature/audit responses mask passwords as `***`, and env secret references are restricted to the `DREY_SECRET_*` allowlist.
 
 ## Local Development and Testing

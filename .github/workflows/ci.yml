@@ -306,7 +306,7 @@ jobs:
           ./scripts/check-version-sync.sh
           bash -n scripts/docker-smoke.sh
           python3 -m json.tool renovate.json >/dev/null
-          DREY_MASTER_KEY=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef \
+          DREY_ENCRYPTION_KEY=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef \
             docker compose config >/dev/null
       - name: Run script self-tests
         if: needs.changes.outputs.scripts == 'true'

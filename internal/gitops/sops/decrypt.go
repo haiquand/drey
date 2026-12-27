@@ -131,25 +131,57 @@ func decryptYAML(ctx context.Context, raw []byte, opts Options) ([]byte, error) 
 	return out, nil
 }
 
+// loadAgeIdentities loads and merges age identities from both SOPS_AGE_KEY and
+// SOPS_AGE_KEY_FILE. Options.Env overrides the matching process environment
+// variable per source (inline key identities are tried before key-file
+// identities). SOPS_AGE_KEY_CMD and SSH keys are intentionally unsupported.
+// Any configured source that is invalid or unreadable fails closed without
+// echoing key material.
 func loadAgeIdentities(opts Options) ([]age.Identity, error) {
-	// Precedence:
-	// 1. Options.Env SOPS_AGE_KEY
-	// 2. Options.Env SOPS_AGE_KEY_FILE
-	// 3. Process env SOPS_AGE_KEY
-	// 4. Process env SOPS_AGE_KEY_FILE
-	if rawKey, ok := lookupEnvSlice(opts.Env, envAgeKey); ok {
-		return parseAgeIdentitiesString(rawKey, "Options.Env "+envAgeKey)
+	var identities []age.Identity
+
+	var (
+		inlineRaw    string
+		inlineSource string
+	)
+	if val, ok := lookupEnvSlice(opts.Env, envAgeKey); ok {
+		inlineRaw = val
+		inlineSource = "Options.Env " + envAgeKey
+	} else if val := strings.TrimSpace(os.Getenv(envAgeKey)); val != "" {
+		inlineRaw = val
+		inlineSource = envAgeKey
 	}
-	if keyFile, ok := lookupEnvSlice(opts.Env, envAgeKeyFile); ok {
-		return parseAgeIdentitiesFile(keyFile, "Options.Env "+envAgeKeyFile)
+	if inlineRaw != "" {
+		ids, err := parseAgeIdentitiesString(inlineRaw, inlineSource)
+		if err != nil {
+			return nil, err
+		}
+		identities = append(identities, ids...)
 	}
-	if rawKey := strings.TrimSpace(os.Getenv(envAgeKey)); rawKey != "" {
-		return parseAgeIdentitiesString(rawKey, envAgeKey)
+
+	var (
+		filePath   string
+		fileSource string
+	)
+	if val, ok := lookupEnvSlice(opts.Env, envAgeKeyFile); ok {
+		filePath = val
+		fileSource = "Options.Env " + envAgeKeyFile
+	} else if val := strings.TrimSpace(os.Getenv(envAgeKeyFile)); val != "" {
+		filePath = val
+		fileSource = envAgeKeyFile
 	}
-	if keyFile := strings.TrimSpace(os.Getenv(envAgeKeyFile)); keyFile != "" {
-		return parseAgeIdentitiesFile(keyFile, envAgeKeyFile)
+	if filePath != "" {
+		ids, err := parseAgeIdentitiesFile(filePath, fileSource)
+		if err != nil {
+			return nil, err
+		}
+		identities = append(identities, ids...)
 	}
-	return nil, fmt.Errorf("%w: no age private key configured (%s or %s)", ErrDecrypt, envAgeKey, envAgeKeyFile)
+
+	if len(identities) == 0 {
+		return nil, fmt.Errorf("%w: no age private key configured (%s or %s)", ErrDecrypt, envAgeKey, envAgeKeyFile)
+	}
+	return identities, nil
 }
 
 func lookupEnvSlice(entries []string, name string) (string, bool) {

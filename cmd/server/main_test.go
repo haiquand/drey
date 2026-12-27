@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -186,11 +187,11 @@ func TestRunServerCreatesDataDirectories(t *testing.T) {
 	addrCh := make(chan string, 1)
 	done := make(chan error, 1)
 	env := envMap(map[string]string{
-		secret.EnvMasterKey: testMasterKeyHex(),
-		"DREY_DATA_DIR":     dataDir,
-		"DREY_DB_PATH":      filepath.Join(root, "custom", "drey.db"),
-		"DREY_LISTEN":       "127.0.0.1:0",
-		"DREY_LOG_LEVEL":    "error",
+		secret.EnvEncryptionKey: testMasterKeyHex(),
+		"DREY_DATA_DIR":         dataDir,
+		"DREY_DB_PATH":          filepath.Join(root, "custom", "drey.db"),
+		"DREY_LISTEN":           "127.0.0.1:0",
+		"DREY_LOG_LEVEL":        "error",
 	})
 	go func() {
 		done <- runServer(ctx, nil, env, func(addr string) { addrCh <- addr })
@@ -415,16 +416,125 @@ func TestNewHandlerServesControlPlaneAndREST(t *testing.T) {
 	_ = runner
 }
 
-func TestRunRequiresMasterKey(t *testing.T) {
+func TestRunAutoGeneratesEncryptionKeyOnBrandNewDB(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	err := run(ctx, []string{"-listen", "127.0.0.1:0", "-db", filepath.Join(t.TempDir(), "drey.db")}, envMap(nil))
-	if err == nil {
-		t.Fatal("run() error = nil, want a master key error")
+
+	root := t.TempDir()
+	dataDir := filepath.Join(root, "drey-data")
+	dbPath := filepath.Join(dataDir, "data", "drey.db")
+	addrCh := make(chan string, 1)
+	done := make(chan error, 1)
+	env := envMap(map[string]string{
+		"DREY_LISTEN":    "127.0.0.1:0",
+		"DREY_DATA_DIR":  dataDir,
+		"DREY_LOG_LEVEL": "error",
+	})
+	go func() {
+		done <- runServer(ctx, nil, env, func(addr string) { addrCh <- addr })
+	}()
+	select {
+	case <-addrCh:
+	case err := <-done:
+		t.Fatalf("runServer() exited early: %v", err)
+	case <-time.After(15 * time.Second):
+		t.Fatal("timed out waiting for server to listen")
 	}
-	if !strings.Contains(err.Error(), secret.EnvMasterKey) {
-		t.Fatalf("error = %v, want it to name %s", err, secret.EnvMasterKey)
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("runServer() shutdown error = %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for shutdown")
+	}
+
+	keyPath := filepath.Join(dataDir, secret.DefaultKeyFileName)
+	raw1, err := os.ReadFile(keyPath)
+	if err != nil {
+		t.Fatalf("expected generated encryption.key: %v", err)
+	}
+	info, err := os.Stat(keyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("encryption.key perm = %04o, want 0600", perm)
+	}
+	if len(raw1) != 65 || raw1[64] != '\n' {
+		t.Fatalf("encryption.key length = %d, want 65 (64 hex + newline)", len(raw1))
+	}
+	if _, err := os.Stat(dbPath); err != nil {
+		t.Fatalf("expected database to exist at %s: %v", dbPath, err)
+	}
+
+	// Second start reuses the exact same encryption.key without rewriting it.
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	defer cancel2()
+	addrCh2 := make(chan string, 1)
+	done2 := make(chan error, 1)
+	go func() {
+		done2 <- runServer(ctx2, nil, env, func(addr string) { addrCh2 <- addr })
+	}()
+	select {
+	case <-addrCh2:
+	case err := <-done2:
+		t.Fatalf("second runServer() exited early: %v", err)
+	case <-time.After(15 * time.Second):
+		t.Fatal("timed out waiting for second server start")
+	}
+	cancel2()
+	<-done2
+
+	raw2, err := os.ReadFile(keyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(raw2) != string(raw1) {
+		t.Fatal("second start changed encryption.key")
+	}
+}
+
+func TestRunRejectsExistingDBWithoutEncryptionKey(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	dataDir := filepath.Join(root, "drey-data")
+	dbPath := filepath.Join(root, "existing.db")
+	if err := os.WriteFile(dbPath, []byte("existing-db"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := run(context.Background(), []string{"-listen", "127.0.0.1:0", "-data-dir", dataDir, "-db", dbPath}, envMap(nil))
+	if err == nil {
+		t.Fatal("run() error = nil, want existing DB missing key error")
+	}
+	if !strings.Contains(err.Error(), secret.EnvEncryptionKey) || !strings.Contains(err.Error(), secret.DefaultKeyFileName) {
+		t.Fatalf("error = %v, want it to mention %s and %s", err, secret.EnvEncryptionKey, secret.DefaultKeyFileName)
+	}
+	if _, statErr := os.Stat(filepath.Join(dataDir, secret.DefaultKeyFileName)); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("encryption.key must not be created for existing DB, stat err = %v", statErr)
+	}
+}
+
+func TestRunRejectsPlaceholderEncryptionKey(t *testing.T) {
+	t.Parallel()
+	dataDir := filepath.Join(t.TempDir(), "drey-data")
+	const placeholder = "CHANGE_ME"
+	err := run(context.Background(), []string{"-listen", "127.0.0.1:0", "-data-dir", dataDir}, envMap(map[string]string{
+		secret.EnvEncryptionKey: placeholder,
+	}))
+	if err == nil {
+		t.Fatal("run() error = nil, want placeholder key rejection")
+	}
+	if !strings.Contains(err.Error(), secret.EnvEncryptionKey) {
+		t.Fatalf("error = %v, want it to name %s", err, secret.EnvEncryptionKey)
+	}
+	if strings.Contains(err.Error(), placeholder) {
+		t.Fatalf("error leaked raw placeholder value: %v", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(dataDir, secret.DefaultKeyFileName)); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("encryption.key must not be created when env key is invalid, stat err = %v", statErr)
 	}
 }
 
@@ -434,11 +544,11 @@ func TestRunShutsDownGracefully(t *testing.T) {
 	defer cancel()
 
 	env := envMap(map[string]string{
-		secret.EnvMasterKey: testMasterKeyHex(),
-		"DREY_LISTEN":       "127.0.0.1:0",
-		"DREY_DATA_DIR":     t.TempDir(),
-		"DREY_DB_PATH":      filepath.Join(t.TempDir(), "drey.db"),
-		"DREY_LOG_LEVEL":    "error",
+		secret.EnvEncryptionKey: testMasterKeyHex(),
+		"DREY_LISTEN":           "127.0.0.1:0",
+		"DREY_DATA_DIR":         t.TempDir(),
+		"DREY_DB_PATH":          filepath.Join(t.TempDir(), "drey.db"),
+		"DREY_LOG_LEVEL":        "error",
 	})
 	addrCh := make(chan string, 1)
 	done := make(chan error, 1)
@@ -650,12 +760,12 @@ func TestRunStartupRecoveryExposedInState(t *testing.T) {
 	addrCh := make(chan string, 1)
 	done := make(chan error, 1)
 	env := envMap(map[string]string{
-		secret.EnvMasterKey: testMasterKeyHex(),
-		"DREY_LISTEN":       "127.0.0.1:0",
-		"DREY_DATA_DIR":     dataDir,
-		"DREY_DB_PATH":      dbPath,
-		"DREY_RESTIC_PATH":  "/nonexistent/restic-must-not-run",
-		"DREY_LOG_LEVEL":    "error",
+		secret.EnvEncryptionKey: testMasterKeyHex(),
+		"DREY_LISTEN":           "127.0.0.1:0",
+		"DREY_DATA_DIR":         dataDir,
+		"DREY_DB_PATH":          dbPath,
+		"DREY_RESTIC_PATH":      "/nonexistent/restic-must-not-run",
+		"DREY_LOG_LEVEL":        "error",
 	})
 	go func() {
 		done <- runServer(runCtx, nil, env, func(addr string) { addrCh <- addr })

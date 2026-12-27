@@ -2,11 +2,13 @@ package sync
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/haiquand/drey/internal/gitops/sops"
 	"github.com/haiquand/drey/internal/store"
@@ -209,6 +211,47 @@ func TestEngineLogsExactlyOneRedactedErrorAcrossAllFailurePaths(t *testing.T) {
 		}
 		if errs := countErrors(t, logs.String()); len(errs) != 0 {
 			t.Fatalf("error logs = %+v, want 0 errors for ErrApplyInProgress", errs)
+		}
+	})
+
+	t.Run("canceled and deadline exceeded plan/apply downgrade to DEBUG", func(t *testing.T) {
+		env := newSyncEnv(t)
+		env.gitRepo.commit(t, map[string]string{"bundle.yaml": "version: 1\n"})
+		cfg := env.createSync("canceled-log", nil)
+
+		for _, tc := range []struct {
+			name string
+			ctx  func() (context.Context, context.CancelFunc)
+		}{
+			{"canceled", func() (context.Context, context.CancelFunc) {
+				c, cancel := context.WithCancel(env.ctx)
+				cancel()
+				return c, cancel
+			}},
+			{"deadline_exceeded", func() (context.Context, context.CancelFunc) {
+				return context.WithDeadline(env.ctx, time.Now().Add(-time.Second))
+			}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var logs bytes.Buffer
+				logger := slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+				engine := env.newEngine(WithLogger(logger))
+				c, cancel := tc.ctx()
+				defer cancel()
+
+				if _, err := engine.PlanWithRequest(c, PlanRequest{SyncID: cfg.ID, Trigger: store.AuditTriggerPoll}); err == nil {
+					t.Fatalf("PlanWithRequest(%s) expected error", tc.name)
+				}
+				if _, err := engine.Apply(c, ApplyRequest{SyncID: cfg.ID, Trigger: store.AuditTriggerPoll}); err == nil {
+					t.Fatalf("Apply(%s) expected error", tc.name)
+				}
+				if errs := countErrors(t, logs.String()); len(errs) != 0 {
+					t.Fatalf("expected zero ERROR logs for %s, got %+v", tc.name, errs)
+				}
+				if !strings.Contains(logs.String(), `"level":"DEBUG"`) {
+					t.Fatalf("expected DEBUG log for %s, got:\n%s", tc.name, logs.String())
+				}
+			})
 		}
 	})
 }

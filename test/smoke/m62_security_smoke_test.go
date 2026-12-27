@@ -168,7 +168,7 @@ func TestM62EnvSecretAllowlistSmoke(t *testing.T) {
 	const resolvedRepoPassword = "smoke-env-resolved-repo-password-2026"
 	server := startDreyServerWithEnv(t, resticBin, "DREY_SECRET_SMOKE_REPO="+resolvedRepoPassword)
 
-	for i, rawSecret := range []string{"env://DREY_MASTER_KEY", "env://PATH"} {
+	for i, rawSecret := range []string{"env://DREY_ENCRYPTION_KEY", "env://PATH"} {
 		repoDir := filepath.Join(t.TempDir(), fmt.Sprintf("bad-env-repo-%d", i))
 		doc := fmt.Sprintf("version: 1\nname: bad-env-repo-%d\ntype: local\nlocation: %q\npassword: %q\n",
 			i, repoDir, rawSecret)
@@ -177,7 +177,7 @@ func TestM62EnvSecretAllowlistSmoke(t *testing.T) {
 			t.Fatalf("repo YAML with %s status = %d, want rejection: %s", rawSecret, res.Status, truncateBody(res.Body))
 		}
 		requireBodyContains(t, res, "DREY_SECRET_")
-		if strings.Contains(string(res.Body), "DREY_MASTER_KEY") || strings.Contains(string(res.Body), "env://PATH") {
+		if strings.Contains(string(res.Body), "DREY_ENCRYPTION_KEY") || strings.Contains(string(res.Body), "env://PATH") {
 			t.Fatalf("repo YAML error leaked forbidden env reference %q: %s", rawSecret, truncateBody(res.Body))
 		}
 	}
@@ -208,7 +208,7 @@ func TestM62EnvSecretAllowlistSmoke(t *testing.T) {
 	var backupRecord backup
 	backupRes.decode(t, &backupRecord)
 
-	for i, rawSecret := range []string{"env://DREY_MASTER_KEY", "env://PATH"} {
+	for i, rawSecret := range []string{"env://DREY_ENCRYPTION_KEY", "env://PATH"} {
 		jobDoc := fmt.Sprintf(`version: 1
 name: bad-env-job-%d
 hooks:

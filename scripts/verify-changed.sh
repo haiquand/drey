@@ -189,7 +189,7 @@ if [ "$NEED_DOCKER" -eq 1 ]; then
       python3 -c "import yaml; [yaml.safe_load(open(f)) for f in ['.github/workflows/ci.yml', '.github/workflows/release.yml']]"
     fi
     if command -v docker >/dev/null 2>&1; then
-      DREY_MASTER_KEY=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef \
+      DREY_ENCRYPTION_KEY=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef \
         docker compose config >/dev/null
     fi
   fi

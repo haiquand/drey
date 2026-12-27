@@ -100,7 +100,7 @@ func TestRunServerExposesDefaultSourceDirInState(t *testing.T) {
 	addrCh := make(chan string, 1)
 	done := make(chan error, 1)
 	env := envMap(map[string]string{
-		secret.EnvMasterKey:       testMasterKeyHex(),
+		secret.EnvEncryptionKey:   testMasterKeyHex(),
 		"DREY_DATA_DIR":           filepath.Join(root, "data"),
 		"DREY_LISTEN":             "127.0.0.1:0",
 		"DREY_DEFAULT_SOURCE_DIR": defaultSrc,
