@@ -513,22 +513,11 @@ jobs:
 		return b.String()
 	}
 
-	hookPlain := fmt.Sprintf(`version: 1
-hooks:
-  - name: %s
-    enabled: true
-    http:
-      url: "https://hooks.example.test/%s"
-      method: POST
-      secret: %q
-`, gitopsSmokeHookName, gitopsSmokeHookName, gitopsSmokeHookSecret)
-
 	initialFiles := map[string]string{
 		"secrets/credentials.sops.yaml": string(sopsFixtures.credentials),
 		"bundle/hooks.sops.yaml":        string(sopsFixtures.hooksV1),
 		"bundle/base.yaml":              baseBundle(sourceDir, true),
 	}
-	_ = hookPlain
 	commit1 := repo.commit(initialFiles)
 
 	extraEnv := []string{"SOPS_AGE_KEY=" + sopsFixtures.privateKey}
@@ -771,20 +760,10 @@ sources:
       - "*.tmp"
       - "*.bak"
 `, gitopsSmokeSourceName, updatedSourceDir)
-		hookPlainV2 := fmt.Sprintf(`version: 1
-hooks:
-  - name: %s
-    enabled: true
-    http:
-      url: "https://hooks.example.test/%s-v2"
-      method: POST
-      secret: %q
-`, gitopsSmokeHookName, gitopsSmokeHookName, gitopsSmokeHookSecretV2)
 		commit2Files := map[string]string{
 			"bundle/base.yaml":       baseV2,
 			"bundle/hooks.sops.yaml": string(sopsFixtures.hooksV2),
 		}
-		_ = hookPlainV2
 		commit2 := repo.commit(commit2Files, "bundle/conflict.yaml")
 		secrets = append(secrets, gitopsSmokeHookSecretV2)
 

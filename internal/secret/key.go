@@ -24,6 +24,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 )
 
 const (
@@ -235,13 +236,27 @@ func ResolveKey(opts ResolveOptions) (*ResolvedKey, error) {
 		return nil, err
 	}
 	if !created {
-		// Another process won the race and created keyPath first; always load
-		// and converge on the single persisted key.
-		info, statErr := os.Stat(keyPath)
-		if statErr != nil {
-			return nil, fmt.Errorf("%w: cannot stat concurrently created key file %s: %v", ErrKeyInvalid, keyPath, statErr)
+		// Another process won the race and created keyPath first; retry briefly
+		// in case a non-hardlink fallback is still flushing the file.
+		var (
+			resolved *ResolvedKey
+			readErr  error
+		)
+		for attempt := 0; attempt < 5; attempt++ {
+			if attempt > 0 {
+				time.Sleep(10 * time.Millisecond)
+			}
+			info, statErr := os.Stat(keyPath)
+			if statErr != nil {
+				readErr = fmt.Errorf("%w: cannot stat concurrently created key file %s: %v", ErrKeyInvalid, keyPath, statErr)
+				continue
+			}
+			resolved, readErr = loadDataDirKey(keyPath, info, openFile)
+			if readErr == nil {
+				return resolved, nil
+			}
 		}
-		return loadDataDirKey(keyPath, info, openFile)
+		return nil, readErr
 	}
 	return &ResolvedKey{
 		Key:    key,
@@ -272,7 +287,10 @@ func loadDataDirKey(keyPath string, info os.FileInfo, openFile keyFileOpener) (*
 
 func databaseFileExists(dbPath string) (bool, error) {
 	trimmed := strings.TrimSpace(dbPath)
-	if trimmed == "" || trimmed == ":memory:" || strings.Contains(trimmed, "mode=memory") {
+	if trimmed == "" {
+		return false, errors.New("database path must not be empty")
+	}
+	if trimmed == ":memory:" || strings.Contains(trimmed, "mode=memory") {
 		return false, nil
 	}
 	_, err := os.Stat(trimmed)

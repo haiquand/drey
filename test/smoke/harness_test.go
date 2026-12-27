@@ -136,7 +136,7 @@ func startDreyServerWithOptions(t *testing.T, resticBin string, opts serverStart
 	cmd.Dir = root
 	defaultEnv := [][2]string{
 		{"DREY_DATA_DIR", dataDir},
-		{"DREY_MASTER_KEY", smokeMasterKey},
+		{"DREY_ENCRYPTION_KEY", smokeMasterKey},
 		{"DREY_LISTEN", addr},
 		{"DREY_RESTIC_PATH", resticBin},
 		{"DREY_BROWSE_ROOTS", browseRoot},

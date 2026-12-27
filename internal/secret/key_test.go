@@ -624,6 +624,8 @@ func TestResolveKeyConcurrentAndAtomic(t *testing.T) {
 	dataDir := filepath.Join(t.TempDir(), "concurrent")
 	dbPath := filepath.Join(dataDir, "data", "drey.db")
 
+	ready := make(chan struct{}, 2)
+	release := make(chan struct{})
 	var (
 		wg      sync.WaitGroup
 		mu      sync.Mutex
@@ -638,6 +640,11 @@ func TestResolveKeyConcurrentAndAtomic(t *testing.T) {
 				DataDir: dataDir,
 				DBPath:  dbPath,
 				Getenv:  envMap(nil),
+				BeforeCommit: func(_, _ string) error {
+					ready <- struct{}{}
+					<-release
+					return nil
+				},
 			})
 			mu.Lock()
 			results = append(results, res)
@@ -645,6 +652,9 @@ func TestResolveKeyConcurrentAndAtomic(t *testing.T) {
 			mu.Unlock()
 		}()
 	}
+	<-ready
+	<-ready
+	close(release)
 	wg.Wait()
 	for i, err := range errs {
 		if err != nil {
@@ -660,6 +670,16 @@ func TestResolveKeyConcurrentAndAtomic(t *testing.T) {
 	}
 	if len(entries) != 1 || entries[0].Name() != DefaultKeyFileName {
 		t.Fatalf("unexpected files in dataDir after concurrent init: %+v", entries)
+	}
+	raw, err := os.ReadFile(filepath.Join(dataDir, DefaultKeyFileName))
+	if err != nil || len(raw) != 65 || raw[64] != '\n' {
+		t.Fatalf("final key file invalid: len=%d err=%v", len(raw), err)
+	}
+
+	// Empty DBPath must fail closed instead of auto-generating.
+	emptyDBDir := filepath.Join(t.TempDir(), "empty-db")
+	if _, err := ResolveKey(ResolveOptions{DataDir: emptyDBDir, DBPath: "", Getenv: envMap(nil)}); !errors.Is(err, ErrKeyInvalid) {
+		t.Fatalf("ResolveKey(empty DBPath) error = %v, want ErrKeyInvalid", err)
 	}
 
 	// Atomicity: failure before commit leaves no encryption.key or temp file behind.

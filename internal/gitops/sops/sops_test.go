@@ -932,4 +932,20 @@ func TestLoadAgeIdentitiesMergesInlineAndFile(t *testing.T) {
 			t.Fatalf("error leaked invalid key: %v", err)
 		}
 	})
+
+	t.Run("valid inline key with invalid or unreadable file fails closed without leaking", func(t *testing.T) {
+		clearAgeEnv(t)
+		missingFile := filepath.Join(t.TempDir(), "does-not-exist.txt")
+		opts := Options{Env: []string{
+			"SOPS_AGE_KEY=" + kp1.PrivateKey,
+			"SOPS_AGE_KEY_FILE=" + missingFile,
+		}}
+		_, err := DecryptBytesWithOptions(context.Background(), "one.sops.yaml", enc1, opts)
+		if !errors.Is(err, ErrDecrypt) {
+			t.Fatalf("expected ErrDecrypt when SOPS_AGE_KEY_FILE is missing, got %v", err)
+		}
+		if strings.Contains(err.Error(), kp1.PrivateKey) {
+			t.Fatalf("error leaked inline key: %v", err)
+		}
+	})
 }
