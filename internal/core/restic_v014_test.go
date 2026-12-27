@@ -92,20 +92,27 @@ func fakeV014Main(args []string) int {
 		if op != "init" {
 			return 44
 		}
-		if !slices.Contains(args, "--copy-chunker-params") || !slices.Contains(args, "--from-repo") {
-			fmt.Fprintln(os.Stderr, "missing chunker flags")
+		if !slices.Contains(args, "--copy-chunker-params") {
+			fmt.Fprintln(os.Stderr, "missing --copy-chunker-params flag")
 			return 44
 		}
-		fromIdx := slices.Index(args, "--from-repo")
-		if fromIdx < 0 || fromIdx+1 >= len(args) || args[fromIdx+1] != "rest:https://src.example.com/restic" {
-			fmt.Fprintf(os.Stderr, "unexpected --from-repo argv: %v\n", args)
+		if slices.Contains(args, "--from-repo") {
+			fmt.Fprintf(os.Stderr, "unexpected --from-repo in argv: %v\n", args)
 			return 46
 		}
+		if _, ok := os.LookupEnv("RESTIC_FROM_REST_USERNAME"); ok {
+			fmt.Fprintln(os.Stderr, "unexpected RESTIC_FROM_REST_USERNAME env")
+			return 45
+		}
+		if _, ok := os.LookupEnv("RESTIC_FROM_REST_PASSWORD"); ok {
+			fmt.Fprintln(os.Stderr, "unexpected RESTIC_FROM_REST_PASSWORD env")
+			return 45
+		}
+		wantFrom := "rest:https://src-user:" + fakeV014URLPass + "@src.example.com/restic"
 		if os.Getenv("RESTIC_PASSWORD") != fakeV014DestPass ||
 			os.Getenv("RESTIC_FROM_PASSWORD") != fakeV014SrcPass ||
-			os.Getenv("RESTIC_FROM_REST_USERNAME") != "src-user" ||
-			os.Getenv("RESTIC_FROM_REST_PASSWORD") != fakeV014URLPass {
-			fmt.Fprintln(os.Stderr, "missing expected RESTIC_FROM_* / RESTIC_PASSWORD env")
+			os.Getenv("RESTIC_FROM_REPOSITORY") != wantFrom {
+			fmt.Fprintln(os.Stderr, "missing expected RESTIC_FROM_REPOSITORY / RESTIC_FROM_PASSWORD / RESTIC_PASSWORD env")
 			return 45
 		}
 		fmt.Fprintf(os.Stdout, `{"message_type":"initialized","id":"repo-chunker-id","note":"%s %s %s"}`+"\n",
@@ -115,17 +122,24 @@ func fakeV014Main(args []string) int {
 		if op != "copy" {
 			return 44
 		}
-		fromIdx := slices.Index(args, "--from-repo")
-		if fromIdx < 0 || fromIdx+1 >= len(args) || args[fromIdx+1] != "rest:https://src.example.com/repo" {
-			fmt.Fprintf(os.Stderr, "unexpected --from-repo argv: %v\n", args)
+		if slices.Contains(args, "--from-repo") {
+			fmt.Fprintf(os.Stderr, "unexpected --from-repo in argv: %v\n", args)
 			return 46
 		}
+		if _, ok := os.LookupEnv("RESTIC_FROM_REST_USERNAME"); ok {
+			fmt.Fprintln(os.Stderr, "unexpected RESTIC_FROM_REST_USERNAME env")
+			return 45
+		}
+		if _, ok := os.LookupEnv("RESTIC_FROM_REST_PASSWORD"); ok {
+			fmt.Fprintln(os.Stderr, "unexpected RESTIC_FROM_REST_PASSWORD env")
+			return 45
+		}
+		wantFrom := "rest:https://src-user:" + fakeV014URLPass + "@src.example.com/repo"
 		if os.Getenv("RESTIC_PASSWORD") != fakeV014DestPass ||
 			os.Getenv("RESTIC_FROM_PASSWORD") != fakeV014SrcPass ||
 			os.Getenv("RESTIC_REST_USERNAME") != "dest-user" ||
 			os.Getenv("RESTIC_REST_PASSWORD") != fakeV014DestRESTPass ||
-			os.Getenv("RESTIC_FROM_REST_USERNAME") != "src-user" ||
-			os.Getenv("RESTIC_FROM_REST_PASSWORD") != fakeV014URLPass {
+			os.Getenv("RESTIC_FROM_REPOSITORY") != wantFrom {
 			fmt.Fprintln(os.Stderr, "copy env mismatch")
 			return 45
 		}
@@ -155,11 +169,24 @@ snapshot 5a340ff7 saved`)
 		if op != "copy" {
 			return 44
 		}
+		if slices.Contains(args, "--from-repo") {
+			fmt.Fprintf(os.Stderr, "unexpected --from-repo in argv: %v\n", args)
+			return 46
+		}
+		if _, ok := os.LookupEnv("RESTIC_FROM_REST_USERNAME"); ok {
+			fmt.Fprintln(os.Stderr, "unexpected RESTIC_FROM_REST_USERNAME env")
+			return 45
+		}
+		if _, ok := os.LookupEnv("RESTIC_FROM_REST_PASSWORD"); ok {
+			fmt.Fprintln(os.Stderr, "unexpected RESTIC_FROM_REST_PASSWORD env")
+			return 45
+		}
+		wantFrom := "rest:https://src-user:" + fakeV014URLPass + "@src.example.com/repo"
 		if os.Getenv("RESTIC_REPOSITORY") != "rest:https://dest.example.com/target" ||
 			os.Getenv("RESTIC_REST_USERNAME") != "dest-user" ||
 			os.Getenv("RESTIC_REST_PASSWORD") != fakeV014DestRESTPass ||
-			os.Getenv("RESTIC_FROM_REST_USERNAME") != "src-user" ||
-			os.Getenv("RESTIC_FROM_REST_PASSWORD") != fakeV014URLPass {
+			os.Getenv("RESTIC_FROM_REPOSITORY") != wantFrom ||
+			os.Getenv("RESTIC_FROM_PASSWORD") != fakeV014SrcPass {
 			fmt.Fprintln(os.Stderr, "target rest: env mismatch")
 			return 45
 		}
@@ -174,20 +201,21 @@ snapshot 5a340ff7 saved`)
 		return 0
 	case "rest:https://echo.example.com/repo":
 		restPass := os.Getenv("RESTIC_REST_PASSWORD")
-		fromRestPass := os.Getenv("RESTIC_FROM_REST_PASSWORD")
+		fromRepo := os.Getenv("RESTIC_FROM_REPOSITORY")
+		fromPass := os.Getenv("RESTIC_FROM_PASSWORD")
 		if op == "backup" {
 			fmt.Printf(`{"message_type":"error","error":{"message":"echo dest=%s"}}`+"\n", restPass)
 			fmt.Fprintf(os.Stderr, "backup stderr dest=%s\n", restPass)
 			return 1
 		}
 		if op == "init" {
-			fmt.Printf("init stdout dest=%s from=%s\n", restPass, fromRestPass)
-			fmt.Fprintf(os.Stderr, "init stderr dest=%s from=%s\n", restPass, fromRestPass)
+			fmt.Printf("init stdout dest=%s from_repo=%s from_pass=%s\n", restPass, fromRepo, fromPass)
+			fmt.Fprintf(os.Stderr, "init stderr dest=%s from_repo=%s from_pass=%s\n", restPass, fromRepo, fromPass)
 			return 1
 		}
 		if op == "copy" {
-			fmt.Printf("copy stdout dest=%s from=%s\n", restPass, fromRestPass)
-			fmt.Fprintf(os.Stderr, "copy stderr dest=%s from=%s\n", restPass, fromRestPass)
+			fmt.Printf("copy stdout dest=%s from_repo=%s from_pass=%s\n", restPass, fromRepo, fromPass)
+			fmt.Fprintf(os.Stderr, "copy stderr dest=%s from_repo=%s from_pass=%s\n", restPass, fromRepo, fromPass)
 			return 1
 		}
 		return 44
@@ -355,8 +383,8 @@ func TestRunnerInitCopyChunkerParamsAndDebugLogs(t *testing.T) {
 		Password: fakeV014DestPass,
 	}
 	// Use Drey's canonical rest:https://user:pass@host/path format WITHOUT
-	// explicit RESTIC_REST_* env to verify splitRepoLocationCredentials strips
-	// userinfo from argv and injects RESTIC_FROM_REST_* via env.
+	// explicit RESTIC_REST_* env to verify credentials are omitted from argv
+	// and injected via RESTIC_FROM_REPOSITORY and RESTIC_FROM_PASSWORD.
 	src := Repository{
 		Location: "rest:https://src-user:" + fakeV014URLPass + "@src.example.com/restic",
 		Password: fakeV014SrcPass,
@@ -373,7 +401,7 @@ func TestRunnerInitCopyChunkerParamsAndDebugLogs(t *testing.T) {
 		t.Fatalf("Init() = %+v", res)
 	}
 
-	for _, secret := range []string{fakeV014DestPass, fakeV014SrcPass, fakeV014URLPass, "src-user:"} {
+	for _, secret := range []string{fakeV014DestPass, fakeV014SrcPass, fakeV014URLPass, "src-user", "src.example.com"} {
 		if strings.Contains(res.Output, secret) {
 			t.Fatalf("Init output leaked %q: %s", secret, res.Output)
 		}
@@ -382,10 +410,11 @@ func TestRunnerInitCopyChunkerParamsAndDebugLogs(t *testing.T) {
 		}
 	}
 	all := logs.String()
-	for _, want := range []string{"--from-repo", "rest:https://src.example.com/restic", "--copy-chunker-params"} {
-		if !strings.Contains(all, want) {
-			t.Fatalf("Init DEBUG logs missing %q:\n%s", want, all)
-		}
+	if strings.Contains(all, "--from-repo") {
+		t.Fatalf("Init DEBUG logs unexpectedly contained --from-repo:\n%s", all)
+	}
+	if !strings.Contains(all, "--copy-chunker-params") {
+		t.Fatalf("Init DEBUG logs missing --copy-chunker-params:\n%s", all)
 	}
 }
 
@@ -433,12 +462,15 @@ func TestRunnerCopyFiltersExit3RedactionAndConcurrency(t *testing.T) {
 	}
 
 	all := logs.String()
-	for _, secret := range []string{fakeV014DestPass, fakeV014SrcPass, fakeV014DestRESTPass, fakeV014URLPass, "src-user:"} {
+	for _, secret := range []string{fakeV014DestPass, fakeV014SrcPass, fakeV014DestRESTPass, fakeV014URLPass, "src-user", "src.example.com"} {
 		if strings.Contains(all, secret) {
 			t.Fatalf("Copy DEBUG logs leaked %q:\n%s", secret, all)
 		}
 	}
-	for _, want := range []string{"copy", "--from-repo", "rest:https://src.example.com/repo", "--host", "nas-01", "--tag", "nightly", "--path", "/data", "a1b2c3d4"} {
+	if strings.Contains(all, "--from-repo") {
+		t.Fatalf("Copy DEBUG logs unexpectedly contained --from-repo:\n%s", all)
+	}
+	for _, want := range []string{"copy", "--host", "nas-01", "--tag", "nightly", "--path", "/data", "a1b2c3d4"} {
 		if !strings.Contains(all, want) {
 			t.Fatalf("Copy DEBUG logs missing %q:\n%s", want, all)
 		}
@@ -689,7 +721,7 @@ func TestTargetURLCredentialsRedactedAcrossBackupInitCopy(t *testing.T) {
 
 	checkNoLeak := func(label string, cmdResult CommandResult, runErr error) {
 		t.Helper()
-		for _, secret := range []string{destURLPass, srcURLPass, fakeV014DestPass, fakeV014SrcPass} {
+		for _, secret := range []string{destURLPass, srcURLPass, fakeV014DestPass, fakeV014SrcPass, "src-user", srcRepo.Location} {
 			if strings.Contains(cmdResult.Output, secret) {
 				t.Fatalf("%s Output leaked %q: %s", label, secret, cmdResult.Output)
 			}
@@ -720,7 +752,7 @@ func TestTargetURLCredentialsRedactedAcrossBackupInitCopy(t *testing.T) {
 		select {
 		case ev := <-sub.Events():
 			raw, _ := json.Marshal(ev)
-			for _, secret := range []string{destURLPass, srcURLPass, fakeV014DestPass, fakeV014SrcPass} {
+			for _, secret := range []string{destURLPass, srcURLPass, fakeV014DestPass, fakeV014SrcPass, "src-user", srcRepo.Location} {
 				if strings.Contains(string(raw), secret) {
 					t.Fatalf("event %s leaked %q: %s", ev.Type, secret, raw)
 				}
@@ -728,6 +760,24 @@ func TestTargetURLCredentialsRedactedAcrossBackupInitCopy(t *testing.T) {
 		default:
 			return
 		}
+	}
+}
+
+func TestWithRepoLocationCredentials(t *testing.T) {
+	t.Parallel()
+	if got := withRepoLocationCredentials("/srv/local/repo", "u", "p", true); got != "/srv/local/repo" {
+		t.Fatalf("local path mutated: %q", got)
+	}
+	if got := withRepoLocationCredentials("rest:https://src.example.com/repo", "", "", false); got != "rest:https://src.example.com/repo" {
+		t.Fatalf("unauth rest without preventEnvFallback mutated: %q", got)
+	}
+	if got := withRepoLocationCredentials("rest:https://src.example.com/repo", "", "", true); got != "rest:https://:@src.example.com/repo" {
+		t.Fatalf("unauth rest with preventEnvFallback = %q, want empty userinfo :@", got)
+	}
+	got := withRepoLocationCredentials("rest:https://src.example.com/repo", "user@dom", "p:ss/1%", false)
+	want := "rest:https://user%40dom:p%3Ass%2F1%25@src.example.com/repo"
+	if got != want {
+		t.Fatalf("escaped rest URL = %q, want %q", got, want)
 	}
 }
 
@@ -739,19 +789,23 @@ func TestBuildResticEnvNoDuplicates(t *testing.T) {
 		"RESTIC_REST_PASSWORD=base-pass",
 		"RESTIC_PASSWORD=base-repo-pass",
 		"RESTIC_REPOSITORY=base-repo",
-		"RESTIC_FROM_REST_PASSWORD=base-from-pass",
+		"RESTIC_FROM_REPOSITORY=base-from-repo",
+		"RESTIC_FROM_PASSWORD=base-from-pass",
 	}
 	extras := []string{
 		"RESTIC_REST_USERNAME=extra-user",
 		"RESTIC_REST_PASSWORD=extra-pass",
+		"RESTIC_FROM_REPOSITORY=extra-from-repo",
+		"RESTIC_FROM_PASSWORD=extra-from-pass",
 		"CUSTOM=one",
 		"CUSTOM=two",
 	}
 	forced := []string{
 		"RESTIC_REST_USERNAME=forced-user",
 		"RESTIC_REST_PASSWORD=forced-pass",
-		"RESTIC_FROM_REST_PASSWORD=forced-from-pass",
-		"RESTIC_FROM_REST_PASSWORD=forced-from-pass-final",
+		"RESTIC_FROM_REPOSITORY=rest:https://src-u:src-p@src.example.com/repo",
+		"RESTIC_FROM_REPOSITORY=rest:https://src-u:src-p-final@src.example.com/repo",
+		"RESTIC_FROM_PASSWORD=forced-from-pass-final",
 	}
 	env := buildResticEnv(base, extras, Repository{
 		Location: "rest:https://example.com/repo",
@@ -771,7 +825,8 @@ func TestBuildResticEnvNoDuplicates(t *testing.T) {
 	}
 	if seen["RESTIC_REST_USERNAME"] != "forced-user" ||
 		seen["RESTIC_REST_PASSWORD"] != "forced-pass" ||
-		seen["RESTIC_FROM_REST_PASSWORD"] != "forced-from-pass-final" ||
+		seen["RESTIC_FROM_REPOSITORY"] != "rest:https://src-u:src-p-final@src.example.com/repo" ||
+		seen["RESTIC_FROM_PASSWORD"] != "forced-from-pass-final" ||
 		seen["RESTIC_REPOSITORY"] != "rest:https://example.com/repo" ||
 		seen["RESTIC_PASSWORD"] != "repo-final-pass" ||
 		seen["CUSTOM"] != "two" {

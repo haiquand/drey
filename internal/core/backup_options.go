@@ -168,6 +168,38 @@ func fileExists(path string) bool {
 	return err == nil
 }
 
+func isRESTRepoLocation(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	return len(trimmed) >= len("rest:") && strings.EqualFold(trimmed[:len("rest:")], "rest:")
+}
+
+// withRepoLocationCredentials injects URL userinfo into a REST repository
+// location (using url.UserPassword for proper URI escaping) so source
+// credentials travel exclusively in RESTIC_FROM_REPOSITORY instead of argv.
+// When user and pass are both empty and preventEnvFallback is true, it writes
+// explicit empty userinfo (":@") so restic does not fall back to global
+// RESTIC_REST_USERNAME/RESTIC_REST_PASSWORD on an unauthenticated source repo.
+func withRepoLocationCredentials(raw, user, pass string, preventEnvFallback bool) string {
+	trimmed := strings.TrimSpace(raw)
+	if !isRESTRepoLocation(trimmed) {
+		return trimmed
+	}
+	if user == "" && pass == "" && !preventEnvFallback {
+		return trimmed
+	}
+	prefix := trimmed[:len("rest:")]
+	target := trimmed[len("rest:"):]
+	if !strings.Contains(target, "://") {
+		return trimmed
+	}
+	parsed, err := url.Parse(target)
+	if err != nil {
+		return trimmed
+	}
+	parsed.User = url.UserPassword(user, pass)
+	return prefix + parsed.String()
+}
+
 // splitRepoLocationCredentials removes any embedded URL userinfo from a
 // repository location (including Drey's canonical "rest:http(s)://..." form)
 // so credentials never appear in restic argv. Extracted username/password

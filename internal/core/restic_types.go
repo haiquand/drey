@@ -216,9 +216,10 @@ type BackupOptions struct {
 	Force             bool
 }
 
-// CopyOptions controls Runner.Copy. Source and destination credentials are
-// always passed through environment variables (RESTIC_PASSWORD,
-// RESTIC_FROM_PASSWORD, RESTIC_REST_*, RESTIC_FROM_REST_*), never argv.
+// CopyOptions controls Runner.Copy. Source repository location (including any
+// REST Basic Auth userinfo) and password are passed exclusively through
+// RESTIC_FROM_REPOSITORY and RESTIC_FROM_PASSWORD; destination credentials
+// use RESTIC_PASSWORD and RESTIC_REST_*, never argv.
 type CopyOptions struct {
 	RunID       string
 	From        Repository

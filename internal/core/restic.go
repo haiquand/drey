@@ -40,8 +40,6 @@ var protectedResticEnv = map[string]struct{}{
 	"RESTIC_FROM_PASSWORD":         {},
 	"RESTIC_FROM_PASSWORD_FILE":    {},
 	"RESTIC_FROM_PASSWORD_COMMAND": {},
-	"RESTIC_FROM_REST_USERNAME":    {},
-	"RESTIC_FROM_REST_PASSWORD":    {},
 }
 
 // Runner executes restic commands. It never uses a shell: every invocation is
@@ -86,8 +84,9 @@ func (r *Runner) EventBus() *EventBus {
 }
 
 // Init initializes a new restic repository. When opts.CopyChunkerParamsFrom is
-// set, restic init is invoked with --from-repo <sanitized> --copy-chunker-params
-// and source credentials are injected strictly through RESTIC_FROM_* env vars.
+// set, restic init is invoked with --copy-chunker-params and the source
+// repository (including any REST Basic Auth userinfo) and password are
+// injected strictly through RESTIC_FROM_REPOSITORY and RESTIC_FROM_PASSWORD.
 func (r *Runner) Init(ctx context.Context, repo Repository, opts InitOptions) (*InitResult, error) {
 	if err := validateRepository(repo); err != nil {
 		return nil, err
@@ -96,14 +95,13 @@ func (r *Runner) Init(ctx context.Context, repo Repository, opts InitOptions) (*
 	var (
 		fromEnv     []string
 		fromSecrets []string
-		fromLoc     string
 		lockRepos   = []Repository{repo}
 	)
 	if opts.CopyChunkerParamsFrom != nil {
 		if err := validateRepository(*opts.CopyChunkerParamsFrom); err != nil {
 			return nil, fmt.Errorf("init: copy_chunker_params_from: %w", err)
 		}
-		fromLoc, fromEnv, fromSecrets = prepareFromRepository(*opts.CopyChunkerParamsFrom)
+		fromEnv, fromSecrets = prepareFromRepository(*opts.CopyChunkerParamsFrom, r.hasDestRESTCredentials(repo))
 		lockRepos = append(lockRepos, *opts.CopyChunkerParamsFrom)
 	}
 
@@ -119,7 +117,7 @@ func (r *Runner) Init(ctx context.Context, repo Repository, opts InitOptions) (*
 		args = append(args, "--repository-version", opts.RepositoryVersion)
 	}
 	if opts.CopyChunkerParamsFrom != nil {
-		args = append(args, "--from-repo", fromLoc, "--copy-chunker-params")
+		args = append(args, "--copy-chunker-params")
 	}
 
 	cmd, trace := r.newCommandWithEnv(ctx, repo, args, fromEnv)
@@ -682,10 +680,11 @@ func (r *Runner) Unlock(ctx context.Context, repo Repository, opts UnlockOptions
 
 // Copy copies snapshots from opts.From to opts.To using `restic copy --json`.
 // Locks for both repositories are acquired in lexicographic order to prevent
-// deadlocks when opposite copies run concurrently. All source and destination
-// credentials are passed exclusively through environment variables
-// (RESTIC_PASSWORD, RESTIC_FROM_PASSWORD, RESTIC_REST_*, RESTIC_FROM_REST_*),
-// never argv. Exit code 3 is handled explicitly as completed_with_warnings.
+// deadlocks when opposite copies run concurrently. Source repository location
+// (including any REST Basic Auth userinfo) and password are passed exclusively
+// through RESTIC_FROM_REPOSITORY and RESTIC_FROM_PASSWORD; destination
+// credentials use RESTIC_PASSWORD and RESTIC_REST_*. Exit code 3 is handled
+// explicitly as completed_with_warnings.
 func (r *Runner) Copy(ctx context.Context, opts CopyOptions) (*CopyResult, error) {
 	if err := validateRepository(opts.From); err != nil {
 		return nil, fmt.Errorf("copy: from repository: %w", err)
@@ -697,7 +696,7 @@ func (r *Runner) Copy(ctx context.Context, opts CopyOptions) (*CopyResult, error
 		return nil, fmt.Errorf("copy: source and destination repositories must differ")
 	}
 
-	fromLoc, fromEnv, fromSecrets := prepareFromRepository(opts.From)
+	fromEnv, fromSecrets := prepareFromRepository(opts.From, r.hasDestRESTCredentials(opts.To))
 	secrets := mergeSecrets(r.secretValues(opts.To), fromSecrets)
 
 	runID, release, err := r.startRunMany(ctx, opts.To, []Repository{opts.From, opts.To}, OperationCopy, opts.RunID, true, secrets...)
@@ -706,7 +705,7 @@ func (r *Runner) Copy(ctx context.Context, opts CopyOptions) (*CopyResult, error
 	}
 	defer release()
 
-	args := []string{"copy", "--json", "--from-repo", fromLoc}
+	args := []string{"copy", "--json"}
 	args = appendFlagValues(args, "--host", opts.Hosts)
 	args = appendFlagValues(args, "--tag", opts.Tags)
 	args = appendFlagValues(args, "--path", opts.Paths)
@@ -852,6 +851,33 @@ func (r *Runner) newCommandWithEnv(ctx context.Context, repo Repository, args []
 func hasEnvKey(entries []string, key string) bool {
 	for _, entry := range entries {
 		if envKey(entry) == key {
+			return true
+		}
+	}
+	return false
+}
+
+func hasNonEmptyEnvKey(entries []string, key string) bool {
+	for i := len(entries) - 1; i >= 0; i-- {
+		k, v, ok := strings.Cut(entries[i], "=")
+		if ok && strings.TrimSpace(k) == key {
+			return v != ""
+		}
+	}
+	return false
+}
+
+func (r *Runner) hasDestRESTCredentials(dest Repository) bool {
+	_, u, p := splitRepoLocationCredentials(dest.Location)
+	if u != "" || p != "" {
+		return true
+	}
+	var runnerEnv []string
+	if r != nil {
+		runnerEnv = r.env
+	}
+	for _, list := range [][]string{dest.Env, runnerEnv, os.Environ()} {
+		if hasNonEmptyEnvKey(list, "RESTIC_REST_USERNAME") || hasNonEmptyEnvKey(list, "RESTIC_REST_PASSWORD") {
 			return true
 		}
 	}
@@ -1161,7 +1187,7 @@ func isSensitiveEnvKey(key string) bool {
 	upper := strings.ToUpper(strings.TrimSpace(key))
 	switch upper {
 	case "RESTIC_PASSWORD", "RESTIC_PASSWORD_FILE", "RESTIC_PASSWORD_COMMAND", "RESTIC_REST_PASSWORD",
-		"RESTIC_FROM_PASSWORD", "RESTIC_FROM_PASSWORD_FILE", "RESTIC_FROM_PASSWORD_COMMAND", "RESTIC_FROM_REST_PASSWORD":
+		"RESTIC_FROM_PASSWORD", "RESTIC_FROM_PASSWORD_FILE", "RESTIC_FROM_PASSWORD_COMMAND":
 		return true
 	}
 	return strings.HasSuffix(upper, "_PASSWORD") ||
@@ -1187,10 +1213,13 @@ func mergeSecrets(groups ...[]string) []string {
 	return out
 }
 
-// prepareFromRepository strips any embedded URL userinfo from src.Location so
-// credentials never appear in argv, maps source credentials to RESTIC_FROM_*
-// environment variables, and collects all secret values for redaction.
-func prepareFromRepository(src Repository) (cleanLocation string, fromEnv []string, secrets []string) {
+// prepareFromRepository builds RESTIC_FROM_REPOSITORY (carrying any source
+// REST Basic Auth userinfo with proper URI escaping) and RESTIC_FROM_PASSWORD
+// exclusively for child-process env injection so credentials never appear in
+// argv. When the source is an unauthenticated REST repository and the
+// destination carries RESTIC_REST_* credentials, explicit empty userinfo (":@")
+// is written so restic does not send destination credentials to the source.
+func prepareFromRepository(src Repository, destHasRESTCreds bool) (fromEnv []string, secrets []string) {
 	cleanLocation, urlUser, urlPass := splitRepoLocationCredentials(src.Location)
 	var restUser, restPass string
 	for _, entry := range src.Env {
@@ -1199,18 +1228,10 @@ func prepareFromRepository(src Repository) (cleanLocation string, fromEnv []stri
 			continue
 		}
 		switch strings.TrimSpace(key) {
-		case "RESTIC_FROM_REST_USERNAME":
-			restUser = value
-		case "RESTIC_FROM_REST_PASSWORD":
-			restPass = value
 		case "RESTIC_REST_USERNAME":
-			if restUser == "" {
-				restUser = value
-			}
+			restUser = value
 		case "RESTIC_REST_PASSWORD":
-			if restPass == "" {
-				restPass = value
-			}
+			restPass = value
 		}
 	}
 	if restUser == "" && urlUser != "" {
@@ -1220,18 +1241,33 @@ func prepareFromRepository(src Repository) (cleanLocation string, fromEnv []stri
 		restPass = urlPass
 	}
 
-	fromEnv = append(fromEnv, "RESTIC_FROM_PASSWORD="+src.Password)
-	if restUser != "" {
-		fromEnv = append(fromEnv, "RESTIC_FROM_REST_USERNAME="+restUser)
-	}
-	if restPass != "" {
-		fromEnv = append(fromEnv, "RESTIC_FROM_REST_PASSWORD="+restPass)
+	hasSourceCreds := restUser != "" || restPass != "" || urlUser != "" || urlPass != ""
+	fromRepoVal := withRepoLocationCredentials(cleanLocation, restUser, restPass, destHasRESTCreds && !hasSourceCreds)
+
+	fromEnv = append(fromEnv,
+		"RESTIC_FROM_REPOSITORY="+fromRepoVal,
+		"RESTIC_FROM_PASSWORD="+src.Password,
+	)
+	var extraSecrets []string
+	extraSecrets = append(extraSecrets, redact.ExpandedSecrets(urlPass, restPass)...)
+	if hasSourceCreds {
+		extraSecrets = append(extraSecrets, fromRepoVal)
+		if urlUser != "" || urlPass != "" {
+			extraSecrets = append(extraSecrets, strings.TrimSpace(src.Location))
+		}
+		if restUser != "" {
+			extraSecrets = append(extraSecrets, restUser+":")
+		}
+		if urlUser != "" {
+			extraSecrets = append(extraSecrets, urlUser+":")
+		}
+		extraSecrets = append(extraSecrets, redact.ExpandedSecrets(urlUser, restUser)...)
 	}
 	secrets = mergeSecrets(
 		collectSecretValues(src.Password, src.Env),
-		[]string{urlPass, restPass},
+		extraSecrets,
 	)
-	return cleanLocation, fromEnv, secrets
+	return fromEnv, secrets
 }
 
 var (
@@ -1329,7 +1365,7 @@ func parseCopySummary(output string, secrets ...string) *CopySummary {
 
 func repositorySecretValues(repo Repository) []string {
 	_, _, urlPass := splitRepoLocationCredentials(repo.Location)
-	return mergeSecrets(collectSecretValues(repo.Password, repo.Env), []string{urlPass})
+	return mergeSecrets(collectSecretValues(repo.Password, repo.Env), redact.ExpandedSecrets(urlPass))
 }
 
 func (r *Runner) secretValues(repo Repository) []string {
@@ -1339,7 +1375,7 @@ func (r *Runner) secretValues(repo Repository) []string {
 	}
 	env = append(env, repo.Env...)
 	_, _, urlPass := splitRepoLocationCredentials(repo.Location)
-	return mergeSecrets(collectSecretValues(repo.Password, env), []string{urlPass})
+	return mergeSecrets(collectSecretValues(repo.Password, env), redact.ExpandedSecrets(urlPass))
 }
 
 func sanitizeError(err error, secrets ...string) error {
