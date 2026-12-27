@@ -59,7 +59,6 @@ export interface JobRunState {
 	selected: JobRun | null;
 	selectedLoading: boolean;
 	canceling: boolean;
-	decidingStepId: string | null;
 	actionError: string | null;
 	notice: string | null;
 }
@@ -83,7 +82,6 @@ export function createJobRunState(): JobRunState {
 		selected: null,
 		selectedLoading: false,
 		canceling: false,
-		decidingStepId: null,
 		actionError: null,
 		notice: null
 	};
@@ -232,11 +230,6 @@ export function canCancelRun(run: JobRun | null | undefined): boolean {
 
 export function needsApproval(step: JobStepRun | null | undefined): boolean {
 	return step?.status === 'waiting_approval';
-}
-
-export function shortRunID(id: string | null | undefined): string {
-	if (!id) return '—';
-	return id.length > 12 ? id.slice(0, 8) : id;
 }
 
 export function formatTimestamp(value: string | null | undefined, now?: Date): string {
@@ -409,79 +402,6 @@ export async function cancelJobRun(
 	}
 }
 
-function updateDecidedStep(state: JobRunState, step: JobStepRun): void {
-	if (!state.selected) return;
-	const steps = state.selected.steps ?? [];
-	state.selected = {
-		...state.selected,
-		steps: steps.some((candidate) => candidate.id === step.id)
-			? steps.map((candidate) => (candidate.id === step.id ? step : candidate))
-			: [...steps, step]
-	};
-}
-
-export async function approveJobStep(
-	state: JobRunState,
-	api: JobApi,
-	runId: string,
-	stepId: string,
-	approvedBy: string
-): Promise<boolean> {
-	const actor = approvedBy.trim();
-	if (!actor) {
-		state.actionError = 'Enter who is approving this step.';
-		return false;
-	}
-	state.decidingStepId = stepId;
-	state.actionError = null;
-	state.notice = null;
-	try {
-		const step = await api.approveStep(runId, stepId, actor);
-		updateDecidedStep(state, step);
-		state.notice = `Step ${stepId} approved by ${actor}.`;
-		return true;
-	} catch (error) {
-		state.actionError = describeError(error);
-		return false;
-	} finally {
-		state.decidingStepId = null;
-	}
-}
-
-export async function rejectJobStep(
-	state: JobRunState,
-	api: JobApi,
-	runId: string,
-	stepId: string,
-	rejectedBy: string,
-	reason: string
-): Promise<boolean> {
-	const actor = rejectedBy.trim();
-	const message = reason.trim();
-	if (!actor) {
-		state.actionError = 'Enter who is rejecting this step.';
-		return false;
-	}
-	if (!message) {
-		state.actionError = 'Enter a rejection reason.';
-		return false;
-	}
-	state.decidingStepId = stepId;
-	state.actionError = null;
-	state.notice = null;
-	try {
-		const step = await api.rejectStep(runId, stepId, actor, message);
-		updateDecidedStep(state, step);
-		state.notice = `Step ${stepId} rejected by ${actor}.`;
-		return true;
-	} catch (error) {
-		state.actionError = describeError(error);
-		return false;
-	} finally {
-		state.decidingStepId = null;
-	}
-}
-
 // ---------------------------------------------------------------------------
 // Jobs Wave 3 helpers: read-only list/detail presentation, DAG layout, hooks,
 // step logs and polling. These helpers stay pure so the Svelte pages and the
@@ -537,12 +457,6 @@ export function sortJobRunsNewestFirst(runs: readonly JobRun[]): JobRun[] {
 		}
 		return (right.id ?? '').localeCompare(left.id ?? '');
 	});
-}
-
-export function latestRunForJob(runs: readonly JobRun[], jobId: string): JobRun | null {
-	const matches = (runs ?? []).filter((run) => (run.job_id ?? '') === jobId);
-	if (matches.length === 0) return null;
-	return sortJobRunsNewestFirst(matches)[0] ?? null;
 }
 
 export function latestRunMap(runs: readonly JobRun[]): Map<string, JobRun> {
@@ -999,15 +913,6 @@ export function jobFlowSummary(job: Pick<Job, 'mode' | 'definition'> | null | un
 
 export function jobStepCount(job: Pick<Job, 'definition'> | null | undefined): number {
 	return extractJobSteps(job).length;
-}
-
-export function jobMappingHint(job: Pick<Job, 'managed_by' | 'schedule'> | Pick<Job, 'managed_by'>): string {
-	const managedBy = (job.managed_by ?? '').trim();
-	return managedBy || 'ui';
-}
-
-export function jobModeLabelKey(job: Pick<Job, 'mode' | 'definition'> | null | undefined): MessageKey {
-	return buildJobGraph(job).isDag ? 'jobs.list.modeDag' : 'jobs.list.modeLinear';
 }
 
 export function jobModeShortKey(job: Pick<Job, 'mode' | 'definition'> | null | undefined): MessageKey {
@@ -1469,10 +1374,6 @@ export function formatStepRetry(def: Pick<JobStepDef, 'retry'>): string {
 	if (typeof limit === 'number') parts.push(`${limit}×`);
 	if (typeof interval === 'string') parts.push(interval);
 	return parts.length > 0 ? parts.join(' ') : '—';
-}
-
-export function stepParamsEntries(def: Pick<JobStepDef, 'params'>): [string, unknown][] {
-	return Object.entries(def.params ?? {});
 }
 
 export interface JobRunDetailPollInput {

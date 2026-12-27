@@ -60,7 +60,7 @@ async function stopServer(child: ChildProcess): Promise<void> {
 	}
 }
 
-const MASTER_KEY = '0123456789abcdef'.repeat(4);
+const ENCRYPTION_KEY = '0123456789abcdef'.repeat(4);
 
 async function launchServer(
 	envOverrides: Record<string, string> = {},
@@ -84,7 +84,7 @@ async function launchServer(
 			...process.env,
 			DREY_DATA_DIR: dataDir,
 			DREY_LISTEN: `127.0.0.1:${port}`,
-			DREY_MASTER_KEY: MASTER_KEY,
+			DREY_ENCRYPTION_KEY: ENCRYPTION_KEY,
 			DREY_RESTIC_PATH: process.env.DREY_RESTIC_PATH || 'restic',
 			// Forward-compatible Wave 2 safety defaults; ignored until then.
 			DREY_HOOK_ALLOWED_HOSTS: 'loopback',

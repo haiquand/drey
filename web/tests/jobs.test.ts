@@ -7,7 +7,6 @@ import jobFlowDagSource from '../src/lib/components/jobs/JobFlowDag.svelte?raw';
 import jobHooksStripSource from '../src/lib/components/jobs/JobHooksStrip.svelte?raw';
 import jobYamlBlockSource from '../src/lib/components/jobs/JobYamlBlock.svelte?raw';
 import {
-	approveJobStep,
 	assembleStepLogLines,
 	buildJobGraph,
 	cancelJobRun,
@@ -39,7 +38,6 @@ import {
 	outputJSON,
 	pollJobRunDetail,
 	recentRunsForDropdown,
-	rejectJobStep,
 	runBelongsToJob,
 	runJob,
 	runStatusMeta,
@@ -282,43 +280,6 @@ describe('job run detail and approvals', () => {
 		expect(await cancelJobRun(state, api, 'run-1')).toBe(false);
 		expect(state.canceling).toBe(false);
 		expect(state.actionError).toBe('already finished');
-	});
-
-	it('validates approval inputs and patches the decided step', async () => {
-		const state = createJobRunState();
-		const api = createFakeApi();
-		await loadJobRuns(state, api);
-		await selectJobRun(state, api, 'run-1');
-
-		expect(await approveJobStep(state, api, 'run-1', 'backup', '   ')).toBe(false);
-		expect(state.actionError).toContain('approving');
-		expect(await rejectJobStep(state, api, 'run-1', 'backup', 'alice', '  ')).toBe(false);
-		expect(state.actionError).toContain('reason');
-
-		expect(await approveJobStep(state, api, 'run-1', 'backup', ' alice ')).toBe(true);
-		expect(api.approveStep).toHaveBeenCalledWith('run-1', 'backup', 'alice');
-		expect(state.selected?.steps?.[0].status).toBe('completed');
-		expect(state.selected?.steps?.[0].approved_by).toBe('alice');
-		expect(state.decidingStepId).toBeNull();
-		expect(state.notice).toContain('approved');
-
-		const rejected = await rejectJobStep(state, api, 'run-1', 'backup', 'bob', 'too risky');
-		expect(rejected).toBe(true);
-		expect(api.rejectStep).toHaveBeenCalledWith('run-1', 'backup', 'bob', 'too risky');
-		expect(state.selected?.steps?.[0].status).toBe('failed');
-	});
-
-	it('keeps decidingStepId cleared when the approval API fails', async () => {
-		const state = createJobRunState();
-		const api = createFakeApi();
-		await loadJobRuns(state, api);
-		await selectJobRun(state, api, 'run-1');
-		api.approveStep = vi.fn(async () => {
-			throw new Error('approval expired');
-		});
-		expect(await approveJobStep(state, api, 'run-1', 'backup', 'alice')).toBe(false);
-		expect(state.decidingStepId).toBeNull();
-		expect(state.actionError).toBe('approval expired');
 	});
 
 	it('renders step output defensively', () => {
