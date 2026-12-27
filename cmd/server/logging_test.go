@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/haiquand/drey/internal/api"
 	"github.com/haiquand/drey/internal/logging"
@@ -214,5 +217,100 @@ func TestRunServerRejectsInvalidLogFormatWithoutLeakingMasterKey(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), key) {
 		t.Fatalf("error leaked master key")
+	}
+}
+
+// Not parallel: redirects process os.Stderr to capture runServer startup logs.
+func TestRunServerLogsKeyMetadataWithoutPlaintext(t *testing.T) {
+	captureRunLogs := func(dataDir string) string {
+		t.Helper()
+		origStderr := os.Stderr
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		os.Stderr = w
+		var buf bytes.Buffer
+		readDone := make(chan struct{})
+		go func() {
+			defer close(readDone)
+			_, _ = io.Copy(&buf, r)
+		}()
+
+		ctx, cancel := context.WithCancel(context.Background())
+		addrCh := make(chan string, 1)
+		done := make(chan error, 1)
+		go func() {
+			done <- runServer(ctx, nil, envMap(map[string]string{
+				"DREY_DATA_DIR":   dataDir,
+				"DREY_LISTEN":     "127.0.0.1:0",
+				"DREY_LOG_LEVEL":  "info",
+				"DREY_LOG_FORMAT": "json",
+			}), func(addr string) { addrCh <- addr })
+		}()
+		select {
+		case <-addrCh:
+		case runErr := <-done:
+			cancel()
+			_ = w.Close()
+			os.Stderr = origStderr
+			<-readDone
+			_ = r.Close()
+			t.Fatalf("runServer() exited early: %v", runErr)
+		case <-time.After(15 * time.Second):
+			cancel()
+			_ = w.Close()
+			os.Stderr = origStderr
+			<-readDone
+			_ = r.Close()
+			t.Fatal("timed out waiting for runServer to listen")
+		}
+		cancel()
+		if runErr := <-done; runErr != nil {
+			_ = w.Close()
+			os.Stderr = origStderr
+			<-readDone
+			_ = r.Close()
+			t.Fatalf("runServer() shutdown error = %v", runErr)
+		}
+		_ = w.Close()
+		os.Stderr = origStderr
+		<-readDone
+		_ = r.Close()
+		return buf.String()
+	}
+
+	dataDir := filepath.Join(t.TempDir(), "drey-data")
+	keyPath := filepath.Join(dataDir, secret.DefaultKeyFileName)
+
+	// 1. Fresh start auto-generates encryption.key and logs only metadata.
+	firstLogs := captureRunLogs(dataDir)
+	rawKey, err := os.ReadFile(keyPath)
+	if err != nil {
+		t.Fatalf("ReadFile(encryption.key) error = %v", err)
+	}
+	keyHex := strings.TrimSpace(string(rawKey))
+	if strings.Contains(firstLogs, keyHex) {
+		t.Fatal("first-start logs leaked plaintext encryption key")
+	}
+	if !strings.Contains(firstLogs, `"key_source":"auto_generated"`) ||
+		!strings.Contains(firstLogs, `"key_path":`) ||
+		!strings.Contains(firstLogs, `"key_fingerprint":"`) {
+		t.Fatalf("first-start logs missing expected key metadata:\n%s", firstLogs)
+	}
+
+	// 2. Permissive 0644 key file emits WARN without blocking and reuses key.
+	if err := os.Chmod(keyPath, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	secondLogs := captureRunLogs(dataDir)
+	if strings.Contains(secondLogs, keyHex) {
+		t.Fatal("restart logs leaked plaintext encryption key")
+	}
+	if !strings.Contains(secondLogs, `"level":"WARN"`) || !strings.Contains(secondLogs, "0600") {
+		t.Fatalf("expected permissive mode WARN in restart logs:\n%s", secondLogs)
+	}
+	if !strings.Contains(secondLogs, `"key_source":"data_dir_file"`) {
+		t.Fatalf("restart logs missing key_source=data_dir_file:\n%s", secondLogs)
 	}
 }

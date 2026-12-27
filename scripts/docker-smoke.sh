@@ -214,20 +214,72 @@ key_bytes="$(docker exec "$auto_server_container" wc -c /data/encryption.key | a
 docker exec "$auto_server_container" sh -c 'tr -d "\n" < /data/encryption.key | grep -Eq "^[0-9a-f]{64}$"' || \
   fail "/data/encryption.key is not 64 lowercase hex characters"
 key_sha_before="$(docker exec "$auto_server_container" sha256sum /data/encryption.key | awk '{print $1}')"
+auto_key_val="$(docker exec "$auto_server_container" cat /data/encryption.key | tr -d '\r\n')"
+[ "${#auto_key_val}" -eq 64 ] || fail "failed to read 64-hex key for log leak check"
 
 auto_logs_1="$(docker logs "$auto_server_container" 2>&1)"
 printf '%s\n' "$auto_logs_1" | grep -Fq "key_source=auto_generated" || \
   fail "first-start logs missing key_source=auto_generated"
 fp_before="$(printf '%s\n' "$auto_logs_1" | sed -n 's/.*key_fingerprint=\([0-9a-f]\{1,\}\).*/\1/p' | head -n 1)"
 [ -n "$fp_before" ] || fail "first-start logs missing key_fingerprint"
-
-# Verify out-of-the-box HTTP reachability (/api/v1/state reports needs_setup/setup state).
-if command -v curl >/dev/null 2>&1; then
-  state_code="$(curl -sS -o /dev/null -w '%{http_code}' "http://${auto_published}/api/v1/state")"
-  [ "$state_code" = "200" ] || fail "GET /api/v1/state on fresh auto-gen server returned HTTP ${state_code}, want 200"
+if printf '%s\n' "$auto_logs_1" | grep -Fq -- "$auto_key_val"; then
+  fail "first-start logs leaked plaintext encryption key"
 fi
 
-# Restart same container and verify exact key reuse.
+# Verify out-of-the-box HTTP reachability (/api/v1/state), /api/v1/auth/setup,
+# and a sealed repository password round-trip across container restart.
+if ! command -v curl >/dev/null 2>&1; then
+  fail "missing required command: curl"
+fi
+state_code="$(curl -sS -o /dev/null -w '%{http_code}' "http://${auto_published}/api/v1/state")"
+[ "$state_code" = "200" ] || fail "GET /api/v1/state on fresh auto-gen server returned HTTP ${state_code}, want 200"
+
+auto_cookies="${tmp_dir}/auto.cookies"
+auto_setup_json="${tmp_dir}/auto-setup.json"
+auto_repo_json="${tmp_dir}/auto-repo.json"
+(
+  umask 077
+  if command -v openssl >/dev/null 2>&1; then
+    auto_owner_pw="$(openssl rand -hex 16)"
+    auto_repo_pw="$(openssl rand -hex 16)"
+  else
+    auto_owner_pw="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+    auto_repo_pw="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+  fi
+  printf '{"username":"smoke-owner","password":"%s"}\n' "$auto_owner_pw" > "$auto_setup_json"
+  printf '{"name":"smoke-autogen-repo","type":"local","location":"/data/restic-repos/autogen-check","origin":"init","password":"%s"}\n' "$auto_repo_pw" > "$auto_repo_json"
+  printf '%s' "$auto_owner_pw" > "${tmp_dir}/auto-owner-pw"
+  printf '%s' "$auto_repo_pw" > "${tmp_dir}/auto-repo-pw"
+)
+auto_owner_pw="$(cat "${tmp_dir}/auto-owner-pw")"
+auto_repo_pw="$(cat "${tmp_dir}/auto-repo-pw")"
+
+setup_code="$(curl -sS -c "$auto_cookies" -H 'Content-Type: application/json' \
+  --data-binary "@${auto_setup_json}" -o "${tmp_dir}/auto-setup-resp.json" -w '%{http_code}' \
+  "http://${auto_published}/api/v1/auth/setup")"
+[ "$setup_code" = "200" ] || fail "POST /api/v1/auth/setup on auto-gen server returned HTTP ${setup_code}, want 200"
+
+create_repo_code="$(curl -sS -b "$auto_cookies" -H 'Content-Type: application/json' \
+  --data-binary "@${auto_repo_json}" -o "${tmp_dir}/auto-repo-resp.json" -w '%{http_code}' \
+  "http://${auto_published}/api/v1/repos")"
+[ "$create_repo_code" = "201" ] || fail "POST /api/v1/repos on auto-gen server returned HTTP ${create_repo_code}, want 201"
+if grep -Fq -- "$auto_repo_pw" "${tmp_dir}/auto-repo-resp.json"; then
+  fail "POST /api/v1/repos response leaked repository password"
+fi
+auto_repo_id="$(sed -n 's/.*"id":"\([^"]*\)".*/\1/p' "${tmp_dir}/auto-repo-resp.json" | head -n 1)"
+[ -n "$auto_repo_id" ] || fail "could not parse auto-gen repository id"
+
+check_before_code="$(curl -sS -b "$auto_cookies" -H 'Content-Type: application/json' \
+  -d '{"subset":"10%"}' -o "${tmp_dir}/auto-check-1.json" -w '%{http_code}' \
+  "http://${auto_published}/api/v1/repos/${auto_repo_id}/check")"
+[ "$check_before_code" = "200" ] || fail "pre-restart repo check returned HTTP ${check_before_code}, want 200"
+grep -Fq '"status":"completed"' "${tmp_dir}/auto-check-1.json" || \
+  fail "pre-restart repo check did not complete"
+if grep -Fq -- "$auto_repo_pw" "${tmp_dir}/auto-check-1.json"; then
+  fail "pre-restart repo check leaked repository password"
+fi
+
+# Restart same container and verify exact key reuse + sealed secret decryption.
 restart_since="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 docker restart "$auto_server_container" >/dev/null
 auto_ready=0
@@ -241,6 +293,9 @@ while [ "$(date +%s)" -lt "$deadline" ]; do
 done
 [ "$auto_ready" -eq 1 ] || fail "auto-gen server did not recover after restart within 90s"
 
+auto_published_after="$(docker port "$auto_server_container" 8000/tcp | head -n 1 || true)"
+[ -n "$auto_published_after" ] || fail "auto-gen server container did not publish port 8000 after restart"
+
 key_sha_after="$(docker exec "$auto_server_container" sha256sum /data/encryption.key | awk '{print $1}')"
 [ "$key_sha_before" = "$key_sha_after" ] || fail "/data/encryption.key changed across restart"
 auto_logs_2="$(docker logs --since "$restart_since" "$auto_server_container" 2>&1)"
@@ -248,7 +303,28 @@ printf '%s\n' "$auto_logs_2" | grep -Fq "key_source=data_dir_file" || \
   fail "restart logs missing key_source=data_dir_file"
 fp_after="$(printf '%s\n' "$auto_logs_2" | sed -n 's/.*key_fingerprint=\([0-9a-f]\{1,\}\).*/\1/p' | head -n 1)"
 [ "$fp_before" = "$fp_after" ] || fail "key_fingerprint changed across restart (${fp_before} != ${fp_after})"
-echo "  auto-gen OK: mode=600, bytes=65, key_source=auto_generated -> data_dir_file, fingerprint=${fp_before} (stable)"
+if printf '%s\n' "$auto_logs_2" | grep -Fq -- "$auto_key_val"; then
+  fail "restart logs leaked plaintext encryption key"
+fi
+if printf '%s\n%s\n' "$auto_logs_1" "$auto_logs_2" | grep -Fq -- "$auto_repo_pw"; then
+  fail "auto-gen container logs leaked repository password"
+fi
+if printf '%s\n%s\n' "$auto_logs_1" "$auto_logs_2" | grep -Fq -- "$auto_owner_pw"; then
+  fail "auto-gen container logs leaked owner password"
+fi
+
+check_after_code="$(curl -sS -b "$auto_cookies" -H 'Content-Type: application/json' \
+  -d '{"subset":"10%"}' -o "${tmp_dir}/auto-check-2.json" -w '%{http_code}' \
+  "http://${auto_published_after}/api/v1/repos/${auto_repo_id}/check")"
+[ "$check_after_code" = "200" ] || fail "post-restart repo check returned HTTP ${check_after_code}, want 200"
+grep -Fq '"status":"completed"' "${tmp_dir}/auto-check-2.json" || \
+  fail "post-restart repo check did not complete"
+if grep -Fq -- "$auto_repo_pw" "${tmp_dir}/auto-check-2.json"; then
+  fail "post-restart repo check leaked repository password"
+fi
+unset auto_key_val auto_owner_pw auto_repo_pw
+rm -f "${tmp_dir}/auto-owner-pw" "${tmp_dir}/auto-repo-pw" "${tmp_dir}/auto-setup.json" "${tmp_dir}/auto-repo.json" "${tmp_dir}/auto.cookies"
+echo "  auto-gen OK: mode=600, bytes=65, key_source=auto_generated -> data_dir_file, fingerprint=${fp_before} (stable), setup+sealed_roundtrip=ok, log_leak_check=ok"
 docker rm -f "$auto_server_container" >/dev/null 2>&1 || true
 docker volume rm "$auto_data_volume" >/dev/null 2>&1 || true
 
