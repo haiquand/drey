@@ -32,14 +32,21 @@ services:
       # Optional first-run setup gate (minimum 16 characters). Supply from the
       # shell/.env; never commit a real value.
       DREY_SETUP_TOKEN: "${DREY_SETUP_TOKEN:-}"
-      # Required 32-byte master key (64 hex characters or base64). Generate:
-      #   openssl rand -hex 32
-      # and set it in the shell or a local .env file. The intentionally invalid
-      # placeholder below is rejected by the server, which refuses to start
-      # until a real key is provided.
-      DREY_MASTER_KEY: "${DREY_MASTER_KEY:-CHANGE_ME}"
+      # Encryption key (optional on first start):
+      # When neither variable below is set on a brand-new database, Drey
+      # automatically generates a 0600 key at /data/encryption.key (stored
+      # alongside the database — back it up with your data volume). Existing
+      # databases without a key fail fast and refuse to start.
+      #
+      # For production, prefer separating the key from the data volume via a
+      # read-only 0600 secret file (DREY_ENCRYPTION_KEY_FILE) or an inline
+      # 32-byte key (64 hex chars or base64, e.g. `openssl rand -hex 32`):
+      # DREY_ENCRYPTION_KEY: "${DREY_ENCRYPTION_KEY}"
+      # DREY_ENCRYPTION_KEY_FILE: "/run/secrets/drey_encryption_key"
     volumes:
       - drey-data:/data
+      # Optional: mount a read-only 0600 encryption key file for production:
+      # - ./encryption.key:/run/secrets/drey_encryption_key:ro
       # Optional: mount host directories to back up under /sources (default start dir):
       # - /path/to/backup:/sources:ro
 
