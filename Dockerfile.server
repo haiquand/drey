@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
 # --- Frontend build stage ---------------------------------------------------
-FROM node:26.13.1-alpine AS web-builder
+FROM node:26.15.1-alpine AS web-builder
 WORKDIR /src
 # Keep pnpm aligned with mise.toml (pnpm = "12.29.0").
 RUN npm install --global pnpm@12.29.0
@@ -12,7 +12,7 @@ COPY internal/assets ./internal/assets
 RUN pnpm --dir web build
 
 # --- Go build stage ---------------------------------------------------------
-FROM golang:1.27.4-alpine AS go-builder
+FROM golang:1.27.5-alpine AS go-builder
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
@@ -32,7 +32,7 @@ RUN set -eu; \
       -o /out/drey-server ./cmd/server
 
 # --- Runtime stage ----------------------------------------------------------
-FROM alpine:3.21 AS runtime
+FROM alpine:3.25 AS runtime
 ARG TARGETARCH
 # renovate: datasource=github-releases depName=restic/restic
 ARG RESTIC_VERSION=0.18.1
