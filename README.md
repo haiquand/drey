@@ -170,7 +170,15 @@ sudo journalctl -u drey-agent -f
 
 ### Docker non-root (`user:`) deployment
 
-Both container images default to running as `root` so local backups can read host files owned by `root` out of the box. If your backup sources are readable by a dedicated UID/GID and you want to drop container privileges, set `user:` in Compose:
+Both container images default to running as `root` so local backups can read host files owned by `root` out of the box. If your backup sources are readable by a dedicated UID/GID and you want to drop container privileges, create the host key file first (otherwise Docker will create an empty directory at the bind-mount path and startup will fail):
+
+```sh
+sudo install -d -m 0750 -o 1000 -g 1000 /srv/drey /srv/drey/data
+sudo install -m 0600 -o 1000 -g 1000 /dev/null /srv/drey/encryption.key
+openssl rand -hex 32 | sudo tee /srv/drey/encryption.key >/dev/null
+```
+
+Then set `user:` in Compose:
 
 ```yaml
 services:

@@ -70,13 +70,19 @@ server_container="drey-smoke-server-${suffix}"
 data_volume="drey-smoke-data-${suffix}"
 tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/drey-docker-smoke.XXXXXX")"
 dockersmoke_bin="${tmp_dir}/dockersmoke"
+auto_secrets_active=0
 smoke_started=0
 
 cleanup() {
   status=$?
   if [ "$status" -ne 0 ] && docker container inspect "$auto_server_container" >/dev/null 2>&1; then
-    echo "=== drey-server auto-gen container logs (failure diagnostics) ===" >&2
-    docker logs "$auto_server_container" >&2 || true
+    if [ "$auto_secrets_active" -eq 0 ]; then
+      echo "=== drey-server auto-gen container logs (failure diagnostics) ===" >&2
+      docker logs "$auto_server_container" >&2 || true
+    else
+      auto_diag="$(docker inspect -f 'status={{.State.Status}} exit_code={{.State.ExitCode}} health={{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$auto_server_container" 2>/dev/null || echo 'inspect-unavailable')"
+      echo "docker-smoke: skipping auto-gen container log dump after secret/credential phase (${auto_diag}) to avoid echoing potential secret leaks" >&2
+    fi
   fi
   if [ "$status" -ne 0 ] && docker container inspect "$server_container" >/dev/null 2>&1; then
     if [ "$smoke_started" -eq 0 ]; then
@@ -222,9 +228,10 @@ printf '%s\n' "$auto_logs_1" | grep -Fq "key_source=auto_generated" || \
   fail "first-start logs missing key_source=auto_generated"
 fp_before="$(printf '%s\n' "$auto_logs_1" | sed -n 's/.*key_fingerprint=\([0-9a-f]\{1,\}\).*/\1/p' | head -n 1)"
 [ -n "$fp_before" ] || fail "first-start logs missing key_fingerprint"
-if printf '%s\n' "$auto_logs_1" | grep -Fq -- "$auto_key_val"; then
-  fail "first-start logs leaked plaintext encryption key"
-fi
+
+# From this point onward the container holds the auto-generated key and
+# ephemeral test credentials, so failure cleanup suppresses raw log dumps.
+auto_secrets_active=1
 
 # Verify out-of-the-box HTTP reachability (/api/v1/state), /api/v1/auth/setup,
 # and a sealed repository password round-trip across container restart.
@@ -303,15 +310,6 @@ printf '%s\n' "$auto_logs_2" | grep -Fq "key_source=data_dir_file" || \
   fail "restart logs missing key_source=data_dir_file"
 fp_after="$(printf '%s\n' "$auto_logs_2" | sed -n 's/.*key_fingerprint=\([0-9a-f]\{1,\}\).*/\1/p' | head -n 1)"
 [ "$fp_before" = "$fp_after" ] || fail "key_fingerprint changed across restart (${fp_before} != ${fp_after})"
-if printf '%s\n' "$auto_logs_2" | grep -Fq -- "$auto_key_val"; then
-  fail "restart logs leaked plaintext encryption key"
-fi
-if printf '%s\n%s\n' "$auto_logs_1" "$auto_logs_2" | grep -Fq -- "$auto_repo_pw"; then
-  fail "auto-gen container logs leaked repository password"
-fi
-if printf '%s\n%s\n' "$auto_logs_1" "$auto_logs_2" | grep -Fq -- "$auto_owner_pw"; then
-  fail "auto-gen container logs leaked owner password"
-fi
 
 check_after_code="$(curl -sS -b "$auto_cookies" -H 'Content-Type: application/json' \
   -d '{"subset":"10%"}' -o "${tmp_dir}/auto-check-2.json" -w '%{http_code}' \
@@ -322,7 +320,20 @@ grep -Fq '"status":"completed"' "${tmp_dir}/auto-check-2.json" || \
 if grep -Fq -- "$auto_repo_pw" "${tmp_dir}/auto-check-2.json"; then
   fail "post-restart repo check leaked repository password"
 fi
-unset auto_key_val auto_owner_pw auto_repo_pw
+
+# Capture full lifetime logs after all HTTP steps (setup, repo creation,
+# pre-restart check, restart, post-restart check) and assert zero leakage.
+auto_logs_final="$(docker logs "$auto_server_container" 2>&1)"
+if printf '%s\n' "$auto_logs_final" | grep -Fq -- "$auto_key_val"; then
+  fail "auto-gen container logs leaked plaintext encryption key"
+fi
+if printf '%s\n' "$auto_logs_final" | grep -Fq -- "$auto_repo_pw"; then
+  fail "auto-gen container logs leaked repository password"
+fi
+if printf '%s\n' "$auto_logs_final" | grep -Fq -- "$auto_owner_pw"; then
+  fail "auto-gen container logs leaked owner password"
+fi
+unset auto_key_val auto_owner_pw auto_repo_pw auto_logs_1 auto_logs_2 auto_logs_final
 rm -f "${tmp_dir}/auto-owner-pw" "${tmp_dir}/auto-repo-pw" "${tmp_dir}/auto-setup.json" "${tmp_dir}/auto-repo.json" "${tmp_dir}/auto.cookies"
 echo "  auto-gen OK: mode=600, bytes=65, key_source=auto_generated -> data_dir_file, fingerprint=${fp_before} (stable), setup+sealed_roundtrip=ok, log_leak_check=ok"
 docker rm -f "$auto_server_container" >/dev/null 2>&1 || true
