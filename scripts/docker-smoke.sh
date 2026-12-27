@@ -50,13 +50,13 @@ AGENT_IMAGE="${AGENT_IMAGE:-drey-agent:smoke}"
 SERVER_SIZE_LIMIT_MIB="${SERVER_SIZE_LIMIT_MIB:-140}"
 AGENT_SIZE_SOFT_LIMIT_MIB="${AGENT_SIZE_SOFT_LIMIT_MIB:-80}"
 
-read_dockerfile_arg() {
-  local file="$1" name="$2"
-  sed -n "s/^[[:space:]]*ARG[[:space:]]\{1,\}${name}=//p" "$file" | head -n 1 | tr -d '\r'
+read_dockerfile_restic_version() {
+  local file="$1"
+  sed -n 's/^[[:space:]]*FROM[[:space:]]\{1,\}restic\/restic:\([^@[:space:]]*\).*/\1/p' "$file" | head -n 1 | tr -d '\r'
 }
 
-RESTIC_VERSION="$(read_dockerfile_arg Dockerfile.server RESTIC_VERSION)"
-AGENT_RESTIC_VERSION="$(read_dockerfile_arg Dockerfile.agent RESTIC_VERSION)"
+RESTIC_VERSION="$(read_dockerfile_restic_version Dockerfile.server)"
+AGENT_RESTIC_VERSION="$(read_dockerfile_restic_version Dockerfile.agent)"
 
 [ -n "$RESTIC_VERSION" ] || fail "could not read RESTIC_VERSION from Dockerfile.server"
 [ -n "$AGENT_RESTIC_VERSION" ] || fail "could not read RESTIC_VERSION from Dockerfile.agent"

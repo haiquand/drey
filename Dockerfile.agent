@@ -19,41 +19,14 @@ RUN set -eu; \
       -ldflags="-s -w -X github.com/haiquand/drey/internal/version.Version=${VERSION} -X github.com/haiquand/drey/internal/version.Commit=${COMMIT}" \
       -o /out/drey-agent ./cmd/agent
 
+# --- Restic binary stage
+FROM restic/restic:0.20.0@sha256:93999df80d4ac6cb148e82d2ef1fe6a81996f17ff535e772723538211b31555a AS restic-bin
+
 # --- Runtime stage ----------------------------------------------------------
 FROM alpine:3.25 AS runtime
-ARG TARGETARCH
-# renovate: datasource=github-releases depName=restic/restic
-ARG RESTIC_VERSION=0.18.1
-ARG RESTIC_SHA256_AMD64=680838f19d67151adba227e1570cdd8af12c19cf1735783ed1ba928bc41f363d
-ARG RESTIC_SHA256_ARM64=87f53fddde38764095e9c058a3b31834052c37e5826d2acf34e18923c006bd45
 
-RUN set -eu; \
-    arch="${TARGETARCH:-amd64}"; \
-    case "$arch" in \
-      amd64) restic_sha="$RESTIC_SHA256_AMD64" ;; \
-      arm64) restic_sha="$RESTIC_SHA256_ARM64" ;; \
-      *) echo "unsupported TARGETARCH: $arch" >&2; exit 1 ;; \
-    esac; \
-    verify_sha256() { \
-      file="$1"; expected="$2"; \
-      actual="$(sha256sum "$file" | awk '{print $1}')"; \
-      if [ "$actual" != "$expected" ]; then \
-        echo "SHA-256 mismatch for $file: got $actual want $expected" >&2; \
-        exit 1; \
-      fi; \
-    }; \
-    apk add --no-cache ca-certificates tzdata; \
-    apk add --no-cache --virtual .fetch-deps curl bzip2; \
-    tmp="$(mktemp -d)"; \
-    trap 'rm -rf "$tmp"' EXIT; \
-    curl -fsSL -o "$tmp/restic.bz2" \
-      "https://github.com/restic/restic/releases/download/v${RESTIC_VERSION}/restic_${RESTIC_VERSION}_linux_${arch}.bz2"; \
-    verify_sha256 "$tmp/restic.bz2" "$restic_sha"; \
-    bunzip2 -c "$tmp/restic.bz2" > /usr/local/bin/restic; \
-    chmod 0755 /usr/local/bin/restic; \
-    apk del .fetch-deps; \
-    rm -rf "$tmp"
-
+RUN apk add --no-cache tzdata ca-certificates
+COPY --from=restic-bin /usr/bin/restic /usr/local/bin/restic
 COPY --from=go-builder /out/drey-agent /usr/local/bin/drey-agent
 
 ENV DREY_LOG_LEVEL=info

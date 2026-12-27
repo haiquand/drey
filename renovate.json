@@ -33,38 +33,12 @@
       "groupName": "docker dependencies"
     },
     {
-      "description": "Group pinned restic CLI updates (SHA-256 pins require manual sync)",
-      "matchManagers": ["custom.regex"],
-      "matchUpdateTypes": ["minor", "patch", "major"],
-      "groupName": "external tool dependencies",
-      "automerge": false,
-      "prBodyNotes": [
-        "Restic version bumps require updating the matching `RESTIC_SHA256_AMD64` / `RESTIC_SHA256_ARM64` pins in `Dockerfile.server` and `Dockerfile.agent`, plus `mise.toml`. Run `./scripts/check-version-sync.sh` and `make docker-smoke` before merging."
-      ]
-    }
-  ],
-  "customManagers": [
-    {
-      "customType": "regex",
-      "description": "Track restic version pinned in Dockerfiles",
-      "fileMatch": ["(^|/)Dockerfile\\.(server|agent)$"],
-      "matchStrings": [
-        "# renovate: datasource=github-releases depName=(?<depName>[^\\s]+)\\nARG [A-Z0-9_]+=(?<currentValue>[^\\s#]+)"
-      ],
-      "datasourceTemplate": "github-releases",
-      "versioningTemplate": "semver",
-      "extractVersionTemplate": "^v?(?<version>.+)$"
-    },
-    {
-      "customType": "regex",
-      "description": "Track restic version recorded in the CI workflow",
-      "fileMatch": ["^\\.github/workflows/ci\\.yml$"],
-      "matchStrings": [
-        "# renovate: datasource=github-releases depName=(?<depName>[^\\s]+)\\n\\s*[A-Z0-9_]+:\\s*['\"]?(?<currentValue>[^'\"\\s#]+)['\"]?"
-      ],
-      "datasourceTemplate": "github-releases",
-      "versioningTemplate": "semver",
-      "extractVersionTemplate": "^v?(?<version>.+)$"
+      "description": "Group restic updates across Dockerfiles, mise.toml",
+      "matchManagers": ["dockerfile", "mise"],
+      "matchPackageNames": ["restic", "restic/restic"],
+      "matchUpdateTypes": ["minor", "patch", "major", "digest"],
+      "groupName": "restic dependencies",
+      "automerge": false
     }
   ]
 }
