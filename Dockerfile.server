@@ -3,8 +3,7 @@
 # --- Frontend build stage ---------------------------------------------------
 FROM --platform=$BUILDPLATFORM node:26.15.1-alpine AS web-builder
 WORKDIR /src
-# Keep pnpm aligned with mise.toml (pnpm = "12.29.0").
-RUN npm install --global pnpm@12.29.0
+RUN npm install --global pnpm@12.31.0
 COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml ./web/
 RUN --mount=type=cache,id=pnpm-store,target=/pnpm/store \
     pnpm --dir web install --frozen-lockfile --store-dir=/pnpm/store
