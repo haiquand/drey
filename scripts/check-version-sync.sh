@@ -13,41 +13,62 @@ fail() {
 }
 
 read_mise_version() {
-  sed -n 's/^[[:space:]]*restic[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$MISE_FILE" | head -n 1 | tr -d '\r'
+  local tool="$1"
+  sed -n "s/^[[:space:]]*${tool}[[:space:]]*=[[:space:]]*\"\([^\"]*\)\".*/\1/p" "$MISE_FILE" | head -n 1 | tr -d '\r'
 }
 
-read_dockerfile_restic_version() {
+read_dockerfile_from_version() {
+  local file="$1" image="$2"
+  sed -n "s/^[[:space:]]*FROM[[:space:]]\{1,\}\(--platform=[^[:space:]]*[[:space:]]\{1,\}\)\{0,1\}${image}:\([^@[:space:]-]*\).*/\2/p" "$file" | head -n 1 | tr -d '\r'
+}
+
+read_dockerfile_pnpm_version() {
   local file="$1"
-  sed -n 's/^[[:space:]]*FROM[[:space:]]\{1,\}restic\/restic:\([^@[:space:]]*\).*/\1/p' "$file" | head -n 1 | tr -d '\r'
+  sed -n 's/.*npm install --global pnpm@\([^[:space:]]*\).*/\1/p' "$file" | head -n 1 | tr -d '\r'
 }
 
 for f in "$MISE_FILE" "$SERVER_DOCKERFILE" "$AGENT_DOCKERFILE"; do
   [ -f "$f" ] || fail "missing file: $f"
 done
 
-mise_restic="$(read_mise_version)"
-srv_restic="$(read_dockerfile_restic_version "$SERVER_DOCKERFILE")"
-agt_restic="$(read_dockerfile_restic_version "$AGENT_DOCKERFILE")"
+declare -A MISE_VERSIONS=()
+summary=()
+for tool in go node pnpm restic; do
+  ver="$(read_mise_version "$tool")"
+  [ -n "$ver" ] || fail "could not parse ${tool} from ${MISE_FILE}"
+  MISE_VERSIONS["$tool"]="$ver"
+  summary+=("${tool}=${ver}")
+done
 
-[ -n "$mise_restic" ] || fail "could not parse restic from $MISE_FILE"
-[ -n "$srv_restic" ] || fail "could not parse RESTIC_VERSION from $SERVER_DOCKERFILE"
-[ -n "$agt_restic" ] || fail "could not parse RESTIC_VERSION from $AGENT_DOCKERFILE"
+CHECK=(
+  "go|${SERVER_DOCKERFILE}|read_dockerfile_from_version|golang"
+  "go|${AGENT_DOCKERFILE}|read_dockerfile_from_version|golang"
+  "node|${SERVER_DOCKERFILE}|read_dockerfile_from_version|node"
+  "pnpm|${SERVER_DOCKERFILE}|read_dockerfile_pnpm_version"
+  "restic|${SERVER_DOCKERFILE}|read_dockerfile_from_version|restic\/restic"
+  "restic|${AGENT_DOCKERFILE}|read_dockerfile_from_version|restic\/restic"
+)
 
 status=0
-assert_eq() {
-  local label="$1" got="$2" want="$3"
-  if [ "$got" != "$want" ]; then
-    echo "check-version-sync: FAIL: $label mismatch (got '$got', want '$want')" >&2
+for spec in "${CHECK[@]}"; do
+  IFS='|' read -r tool file fn arg <<< "$spec"
+  declare -F "$fn" >/dev/null || fail "unknown extractor: ${fn}"
+
+  want="${MISE_VERSIONS[$tool]}"
+  got="$("$fn" "$file" ${arg:+"$arg"})"
+
+  if [ -z "$got" ]; then
+    echo "check-version-sync: FAIL: could not parse ${tool} from ${file}" >&2
+    status=1
+  elif [ "$got" != "$want" ]; then
+    echo "check-version-sync: FAIL: ${file} (${tool}) mismatch (got '${got}', want '${want}' from ${MISE_FILE})" >&2
     status=1
   fi
-}
-
-assert_eq "Dockerfile.server RESTIC_VERSION vs mise.toml" "$srv_restic" "$mise_restic"
-assert_eq "Dockerfile.agent RESTIC_VERSION vs mise.toml" "$agt_restic" "$mise_restic"
+done
 
 if [ "$status" -ne 0 ]; then
-  echo "check-version-sync: update versions together (and Dockerfile image digests)." >&2
+  echo "check-version-sync: update versions together across ${MISE_FILE} and Dockerfiles." >&2
   exit 1
 fi
 
-echo "check-version-sync: OK (restic=$mise_restic)"
+echo "check-version-sync: OK (${summary[*]})"

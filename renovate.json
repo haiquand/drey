@@ -33,12 +33,45 @@
       "groupName": "docker dependencies"
     },
     {
-      "description": "Group restic updates across Dockerfiles, mise.toml",
+      "description": "Group Go toolchain across mise.toml and Dockerfiles",
+      "matchManagers": ["dockerfile", "mise"],
+      "matchPackageNames": ["go", "golang"],
+      "matchUpdateTypes": ["minor", "patch", "major"],
+      "groupName": "go toolchain"
+    },
+    {
+      "description": "Group Node.js toolchain across mise.toml and Dockerfiles",
+      "matchManagers": ["dockerfile", "mise"],
+      "matchPackageNames": ["node"],
+      "matchUpdateTypes": ["minor", "patch", "major"],
+      "groupName": "node toolchain"
+    },
+    {
+      "description": "Group pnpm across mise.toml and Dockerfiles",
+      "matchManagers": ["mise", "custom.regex"],
+      "matchPackageNames": ["pnpm"],
+      "matchUpdateTypes": ["minor", "patch", "major"],
+      "groupName": "pnpm toolchain"
+    },
+    {
+      "description": "Group restic updates across mise.toml and Dockerfiles",
       "matchManagers": ["dockerfile", "mise"],
       "matchPackageNames": ["restic", "restic/restic"],
       "matchUpdateTypes": ["minor", "patch", "major", "digest"],
       "groupName": "restic dependencies",
       "automerge": false
+    }
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Track global pnpm version in Dockerfile",
+      "fileMatch": ["(^|/)Dockerfile\\.server$"],
+      "matchStrings": [
+        "npm install --global pnpm@(?<currentValue>[^\\s]+)"
+      ],
+      "depNameTemplate": "pnpm",
+      "datasourceTemplate": "npm"
     }
   ]
 }
