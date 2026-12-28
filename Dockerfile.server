@@ -1,21 +1,22 @@
 # syntax=docker/dockerfile:1
 
 # --- Frontend build stage ---------------------------------------------------
-FROM node:26.15.1-alpine AS web-builder
+FROM --platform=$BUILDPLATFORM node:26.15.1-alpine AS web-builder
 WORKDIR /src
-# Keep pnpm aligned with mise.toml (pnpm = "12.29.0").
-RUN npm install --global pnpm@12.29.0
+RUN npm install --global pnpm@12.31.0
 COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml ./web/
-RUN pnpm --dir web install --frozen-lockfile
+RUN --mount=type=cache,id=pnpm-store,target=/pnpm/store \
+    pnpm --dir web install --frozen-lockfile --store-dir=/pnpm/store
 COPY web ./web
 COPY internal/assets ./internal/assets
 RUN pnpm --dir web build
 
 # --- Go build stage ---------------------------------------------------------
-FROM golang:1.27.5-alpine AS go-builder
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine AS go-builder
 WORKDIR /src
 COPY go.mod go.sum ./
-RUN go mod download
+RUN --mount=type=cache,id=go-mod,target=/go/pkg/mod \
+    go mod download
 COPY cmd ./cmd
 COPY internal ./internal
 COPY --from=web-builder /src/internal/assets/dist ./internal/assets/dist
@@ -24,7 +25,9 @@ COPY --from=web-builder /src/internal/assets/dist ./internal/assets/dist
 ARG TARGETARCH
 ARG VERSION=0.0.0-dev
 ARG COMMIT=unknown
-RUN set -eu; \
+RUN --mount=type=cache,id=go-mod,target=/go/pkg/mod \
+    --mount=type=cache,id=go-build,target=/root/.cache/go-build \
+    set -eu; \
     arch="${TARGETARCH:-amd64}"; \
     case "$arch" in amd64|arm64) ;; *) echo "unsupported TARGETARCH: $arch" >&2; exit 1 ;; esac; \
     CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath \
