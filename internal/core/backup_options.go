@@ -41,7 +41,7 @@ func ValidateBackupOptions(opts BackupOptions) error {
 	if _, err := NormalizeExcludeLargerThan(opts.ExcludeLargerThan); err != nil {
 		return err
 	}
-	if strings.ContainsAny(opts.Host, "\r\n\x00") {
+	if hasControlChars(opts.Host) {
 		return fmt.Errorf("backup: host must not contain control characters")
 	}
 	return nil
@@ -120,22 +120,21 @@ func hasParentDirSegment(value string) bool {
 // following precedence:
 //  1. explicit backup host
 //  2. explicit agentName (for remote Agent backups)
-//  3. DREY_HOST_NAME environment variable
+//  3. configuredHost
 //  4. DefaultContainerHostName ("drey-server") inside a container
 //  5. os.Hostname() on bare metal
-func ResolveHost(explicit, agentName string) string {
+func ResolveHost(explicit, agentName, configuredHost string) string {
 	return resolveHostWith(
 		explicit,
 		agentName,
-		os.Getenv,
+		configuredHost,
 		fileExists,
 		os.Hostname,
 	)
 }
 
 func resolveHostWith(
-	explicit, agentName string,
-	getenv func(string) string,
+	explicit, agentName, configuredHost string,
 	exists func(string) bool,
 	hostname func() (string, error),
 ) string {
@@ -145,10 +144,8 @@ func resolveHostWith(
 	if v := strings.TrimSpace(agentName); v != "" {
 		return v
 	}
-	if getenv != nil {
-		if v := strings.TrimSpace(getenv(EnvHostName)); v != "" {
-			return v
-		}
+	if v := strings.TrimSpace(configuredHost); v != "" {
+		return v
 	}
 	if exists != nil && (exists("/.dockerenv") || exists("/run/.containerenv")) {
 		return DefaultContainerHostName

@@ -300,7 +300,7 @@ func (s *Server) executeBackup(ctx context.Context, runID string, repository *st
 		ExcludeIfPresent:  backup.ExcludeIfPresent,
 		ExcludeLargerThan: backup.ExcludeLargerThan,
 		OneFileSystem:     backup.OneFileSystem,
-		Host:              core.ResolveHost(backup.Host, ""),
+		Host:              core.ResolveHost(backup.Host, "", s.hostName),
 		Compression:       backup.Compression,
 		SkipIfUnchanged:   backup.SkipIfUnchanged,
 		LimitUpload:       backup.LimitUpload,

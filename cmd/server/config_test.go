@@ -137,3 +137,95 @@ func TestHealthcheckRejectsEmptyAndWhitespaceAddrFlag(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadConfigGitopsAllowLocalRepos(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		raw     string
+		unset   bool
+		want    bool
+		wantErr bool
+	}{
+		{name: "unset", unset: true, want: false},
+		{name: "empty", raw: "", want: false},
+		{name: "whitespace", raw: "   ", want: false},
+		{name: "true", raw: "true", want: true},
+		{name: "one", raw: "1", want: true},
+		{name: "true_trimmed", raw: " true ", want: true},
+		{name: "true_upper", raw: "TRUE", want: true},
+		{name: "false", raw: "false", want: false},
+		{name: "zero", raw: "0", want: false},
+		{name: "false_trimmed", raw: " false ", want: false},
+		{name: "false_upper", raw: "FALSE", want: false},
+		{name: "invalid_yes", raw: "yes", wantErr: true},
+		{name: "invalid_maybe", raw: "maybe", wantErr: true},
+		{name: "invalid_two", raw: "2", wantErr: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var env map[string]string
+			if !tc.unset {
+				env = map[string]string{EnvGitopsAllowLocalRepos: tc.raw}
+			}
+			cfg, err := loadConfigArgs(nil, envMap(env))
+
+			if tc.wantErr {
+				if err == nil || !strings.Contains(err.Error(), EnvGitopsAllowLocalRepos) {
+					t.Fatalf("err = %v, want error containing %s", err, EnvGitopsAllowLocalRepos)
+				}
+				return
+			}
+
+			if err != nil || cfg.gitopsAllowLocalRepos != tc.want {
+				t.Fatalf("got (%v, %v), want (%v, nil)", cfg.gitopsAllowLocalRepos, err, tc.want)
+			}
+		})
+	}
+
+}
+
+func TestLoadConfigHostName(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		raw     string
+		unset   bool
+		want    string
+		wantErr bool
+	}{
+		{name: "unset", unset: true, want: ""},
+		{name: "empty", raw: "", want: ""},
+		{name: "whitespace", raw: "   ", want: ""},
+		{name: "trimmed", raw: "  my-server-01  ", want: "my-server-01"},
+		{name: "control_newline", raw: "bad\nhost", wantErr: true},
+		{name: "control_cr", raw: "bad\rhost", wantErr: true},
+		{name: "control_nul", raw: "bad\x00host", wantErr: true},
+		{name: "control_soh", raw: "bad\x01host", wantErr: true},
+		{name: "control_del", raw: "bad\x7fhost", wantErr: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var env map[string]string
+			if !tc.unset {
+				env = map[string]string{EnvHostName: tc.raw}
+			}
+			cfg, err := loadConfigArgs(nil, envMap(env))
+			if tc.wantErr {
+				if err == nil || !strings.Contains(err.Error(), EnvHostName) {
+					t.Fatalf("err = %v, want error containing %s", err, EnvHostName)
+				}
+				return
+			}
+			if err != nil || cfg.hostName != tc.want {
+				t.Fatalf("got (%q, %v), want (%q, nil)", cfg.hostName, err, tc.want)
+			}
+		})
+	}
+}

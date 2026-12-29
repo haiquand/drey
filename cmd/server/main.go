@@ -263,7 +263,7 @@ func runServer(ctx context.Context, cfg config, app appEnv) error {
 		return err
 	}
 	defer hub.Close()
-	deps, err := newM3DependenciesWithRuntimeConfig(st, runner, bus, restHandler, setupToken, cfg.repoDir, cfg.allowInitNonemptyDir, cfg.gitopsOnly, cfg.defaultSourceDir, cfg.restoreUID, cfg.restoreGID, logger, hub, snapshotCache, cfg.dataDir, cfg.publicURL, cfg.hookAllowedHosts, cfg.trustedProxies, resticVersion, cfg.maxConcurrentEnv, cfg.schedulerTestTick, cfg.browseRoots...)
+	deps, err := newM3DependenciesWithRuntimeConfig(st, runner, bus, restHandler, setupToken, cfg.repoDir, cfg.allowInitNonemptyDir, cfg.gitopsOnly, cfg.gitopsAllowLocalRepos, cfg.defaultSourceDir, cfg.hostName, cfg.restoreUID, cfg.restoreGID, logger, hub, snapshotCache, cfg.dataDir, cfg.publicURL, cfg.hookAllowedHosts, cfg.trustedProxies, resticVersion, cfg.maxConcurrentEnv, cfg.schedulerTestTick, cfg.browseRoots...)
 	if err != nil {
 		return err
 	}
@@ -301,7 +301,9 @@ func runServer(ctx context.Context, cfg config, app appEnv) error {
 		"hook_allowed_hosts", string(cfg.hookAllowedHosts),
 		"allow_init_nonempty_dir", cfg.allowInitNonemptyDir,
 		"gitops_only", cfg.gitopsOnly,
+		"gitops_allow_local_repos", cfg.gitopsAllowLocalRepos,
 		"default_source_dir", cfg.defaultSourceDir,
+		"host_name", cfg.hostName,
 		"restore_chown_enabled", cfg.restoreUID != nil && cfg.restoreGID != nil,
 		"restic", cfg.resticPath,
 		"rest_prefix", restHandler.Prefix(),
@@ -311,6 +313,12 @@ func runServer(ctx context.Context, cfg config, app appEnv) error {
 		"key_fingerprint", key.Fingerprint(),
 		"setup_token_configured", setupToken != "",
 	)
+
+	if cfg.gitopsAllowLocalRepos {
+		logger.Warn("local filesystem and file:// GitOps repositories are enabled; keep disabled in production",
+			"env", EnvGitopsAllowLocalRepos,
+		)
+	}
 
 	ln, err := net.Listen("tcp", cfg.listenAddr)
 	if err != nil {

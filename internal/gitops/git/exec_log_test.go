@@ -156,7 +156,7 @@ func TestPullerDebugLogsAreSanitized(t *testing.T) {
 
 	// INFO logger and nil logger stay quiet.
 	logs.Reset()
-	infoPuller := NewPuller(dir, WithLogger(slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelInfo}))))
+	infoPuller := NewPuller(dir, WithAllowLocalRepos(true), WithLogger(slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelInfo}))))
 	if _, err := infoPuller.Sync(context.Background(), PullRequest{
 		SyncID:  "info-sync",
 		RepoURL: repo.bare,
@@ -168,7 +168,7 @@ func TestPullerDebugLogsAreSanitized(t *testing.T) {
 		t.Fatalf("INFO logger emitted git debug logs:\n%s", logs.String())
 	}
 
-	nilPuller := NewPuller(dir, WithLogger(nil))
+	nilPuller := NewPuller(dir, WithAllowLocalRepos(true), WithLogger(nil))
 	if _, err := nilPuller.Sync(context.Background(), PullRequest{
 		SyncID:  "nil-sync",
 		RepoURL: repo.bare,
