@@ -125,21 +125,22 @@ func registerServerFlags(fs *pflag.FlagSet) {
 
 // loadConfigWithFlags merges defaultConfig -> getenv -> changed flags in fs,
 // derives dependent paths, and validates all fields without touching disk.
-// Invalid ENV values fail fast and are not masked by CLI flags; errors from
-// ENV, flag, and final validation stages are aggregated via errors.Join.
+// Each stage aggregates its own errors via errors.Join and stops before the
+// next stage when any error occurs (invalid ENV fails fast before flags).
 func loadConfigWithFlags(fs *pflag.FlagSet, getenv func(string) string) (config, error) {
 	if getenv == nil {
 		getenv = os.Getenv
 	}
 
 	cfg := defaultConfig()
-	var errs []error
 
-	errs = append(errs, applyEnv(&cfg, getenv))
-	errs = append(errs, applyFlags(&cfg, fs))
-	errs = append(errs, finalizeAndValidate(&cfg))
-
-	if err := errors.Join(errs...); err != nil {
+	if err := applyEnv(&cfg, getenv); err != nil {
+		return config{}, err
+	}
+	if err := applyFlags(&cfg, fs); err != nil {
+		return config{}, err
+	}
+	if err := finalizeAndValidate(&cfg); err != nil {
 		return config{}, err
 	}
 	return cfg, nil
@@ -245,8 +246,9 @@ func applyEnv(cfg *config, getenv func(string) string) error {
 
 	setStringEnv(getenv, EnvListenAddr, &cfg.listenAddr)
 	setStringEnv(getenv, EnvDataDir, &cfg.dataDir)
-	setStringEnv(getenv, EnvDBPath, &cfg.dbPath)
 	setStringEnv(getenv, EnvResticPath, &cfg.resticPath)
+
+	errs = append(errs, setParsedEnv(getenv, EnvDBPath, &cfg.dbPath, validateDBPath))
 
 	errs = append(errs, setParsedEnv(getenv, EnvDefaultSourceDir, &cfg.defaultSourceDir, api.NormalizeDefaultSourceDir))
 	errs = append(errs, setParsedEnv(getenv, EnvLogLevel, &cfg.logLevel, logging.ParseLevel))
@@ -289,7 +291,7 @@ func applyFlags(cfg *config, fs *pflag.FlagSet) (err error) {
 
 	errs = append(errs, setStringFlag(fs, flagListenAddr, &cfg.listenAddr))
 	errs = append(errs, setStringFlag(fs, flagDataDir, &cfg.dataDir))
-	errs = append(errs, setStringFlag(fs, flagDB, &cfg.dbPath))
+	errs = append(errs, setParsedFlag(fs, flagDB, &cfg.dbPath, validateDBPath))
 	errs = append(errs, setStringFlag(fs, flagRestic, &cfg.resticPath))
 
 	errs = append(errs, setBoolFlag(fs, flagAllowInitNonemptyDir, &cfg.allowInitNonemptyDir))
@@ -311,13 +313,17 @@ func finalizeAndValidate(cfg *config) error {
 		return errors.New("restic path must not be empty")
 	}
 
-	if strings.HasPrefix(cfg.dbPath, "file:") && !isSQLiteMemoryOrURI(cfg.dbPath) {
-		return errors.New("database path must be a filesystem path or :memory:, not a file: URI")
-	}
 	if cfg.dbPath == "" {
 		cfg.dbPath = filepath.Join(cfg.dataDir, "data", "drey.db")
-	} else if !isSQLiteMemoryOrURI(cfg.dbPath) && !filepath.IsAbs(cfg.dbPath) {
-		cfg.dbPath = filepath.Join(cfg.dataDir, cfg.dbPath)
+	} else {
+		DBPath, err := validateDBPath(cfg.dbPath)
+		if err != nil {
+			return err
+		}
+		if !filepath.IsAbs(DBPath) {
+			DBPath = filepath.Join(cfg.dataDir, DBPath)
+		}
+		cfg.dbPath = DBPath
 	}
 
 	if cfg.repoDir == "" {
@@ -391,6 +397,10 @@ func parseMaxConcurrentBackupsEnv(raw string) (*int, error) {
 	return &value, nil
 }
 
-func isSQLiteMemoryOrURI(path string) bool {
-	return path == ":memory:" || strings.Contains(path, "mode=memory")
+func validateDBPath(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == ":memory:" || strings.HasPrefix(trimmed, "file:") {
+		return "", errors.New("database path must be a filesystem path (SQLite :memory: and file: URIs are not supported)")
+	}
+	return trimmed, nil
 }
