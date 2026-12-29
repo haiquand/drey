@@ -192,15 +192,21 @@ func TestLoadConfigHostName(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name  string
-		raw   string
-		unset bool
-		want  string
+		name    string
+		raw     string
+		unset   bool
+		want    string
+		wantErr bool
 	}{
 		{name: "unset", unset: true, want: ""},
 		{name: "empty", raw: "", want: ""},
 		{name: "whitespace", raw: "   ", want: ""},
 		{name: "trimmed", raw: "  my-server-01  ", want: "my-server-01"},
+		{name: "control_newline", raw: "bad\nhost", wantErr: true},
+		{name: "control_cr", raw: "bad\rhost", wantErr: true},
+		{name: "control_nul", raw: "bad\x00host", wantErr: true},
+		{name: "control_soh", raw: "bad\x01host", wantErr: true},
+		{name: "control_del", raw: "bad\x7fhost", wantErr: true},
 	}
 
 	for _, tc := range tests {
@@ -211,6 +217,12 @@ func TestLoadConfigHostName(t *testing.T) {
 				env = map[string]string{EnvHostName: tc.raw}
 			}
 			cfg, err := loadConfigArgs(nil, envMap(env))
+			if tc.wantErr {
+				if err == nil || !strings.Contains(err.Error(), EnvHostName) {
+					t.Fatalf("err = %v, want error containing %s", err, EnvHostName)
+				}
+				return
+			}
 			if err != nil || cfg.hostName != tc.want {
 				t.Fatalf("got (%q, %v), want (%q, nil)", cfg.hostName, err, tc.want)
 			}

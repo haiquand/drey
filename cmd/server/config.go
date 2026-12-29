@@ -253,8 +253,7 @@ func applyEnv(cfg *config, getenv func(string) string) error {
 	setStringEnv(getenv, EnvListenAddr, &cfg.listenAddr)
 	setStringEnv(getenv, EnvDataDir, &cfg.dataDir)
 	setStringEnv(getenv, EnvResticPath, &cfg.resticPath)
-	setStringEnv(getenv, EnvHostName, &cfg.hostName)
-
+	errs = append(errs, setParsedEnv(getenv, EnvHostName, &cfg.hostName, validateHostName))
 	errs = append(errs, setParsedEnv(getenv, EnvDBPath, &cfg.dbPath, validateDBPath))
 	errs = append(errs, setParsedEnv(getenv, EnvDefaultSourceDir, &cfg.defaultSourceDir, api.NormalizeDefaultSourceDir))
 	errs = append(errs, setParsedEnv(getenv, EnvLogLevel, &cfg.logLevel, logging.ParseLevel))
@@ -410,4 +409,13 @@ func validateDBPath(raw string) (string, error) {
 		return "", errors.New("database path must be a filesystem path (SQLite :memory: and file: URIs are not supported)")
 	}
 	return trimmed, nil
+}
+
+func validateHostName(raw string) (string, error) {
+	for i := 0; i < len(raw); i++ {
+		if raw[i] < 0x20 || raw[i] == 0x7f {
+			return "", errors.New("must not contain control characters")
+		}
+	}
+	return raw, nil
 }

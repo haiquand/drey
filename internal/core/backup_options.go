@@ -41,7 +41,7 @@ func ValidateBackupOptions(opts BackupOptions) error {
 	if _, err := NormalizeExcludeLargerThan(opts.ExcludeLargerThan); err != nil {
 		return err
 	}
-	if strings.ContainsAny(opts.Host, "\r\n\x00") {
+	if hasControlChars(opts.Host) {
 		return fmt.Errorf("backup: host must not contain control characters")
 	}
 	return nil

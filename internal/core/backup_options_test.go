@@ -51,6 +51,8 @@ func TestValidateBackupOptions(t *testing.T) {
 		{"size with spaces", BackupOptions{ExcludeLargerThan: "100 M"}},
 		{"size with shell metachar", BackupOptions{ExcludeLargerThan: "100M;id"}},
 		{"control char in host", BackupOptions{Host: "bad\nhost"}},
+		{"control char SOH in host", BackupOptions{Host: "bad\x01host"}},
+		{"control char DEL in host", BackupOptions{Host: "bad\x7fhost"}},
 	}
 	for _, tc := range invalidCases {
 		t.Run(tc.name, func(t *testing.T) {
