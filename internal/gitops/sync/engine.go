@@ -50,6 +50,7 @@ type Engine struct {
 
 	puller                  Puller
 	dataDir                 string
+	allowLocalRepos         bool
 	allowInitNonEmptyDir    bool
 	gitopsOnly              bool
 	sopsOptions             sops.Options
@@ -84,6 +85,13 @@ func WithPuller(puller Puller) Option {
 // explicit puller is supplied.
 func WithDataDir(dataDir string) Option {
 	return func(e *Engine) { e.dataDir = dataDir }
+}
+
+// WithAllowLocalRepos controls whether the default *git.Puller created when
+// WithPuller is not provided accepts local filesystem paths and file:// URLs.
+// It defaults to false (fail-closed).
+func WithAllowLocalRepos(allow bool) Option {
+	return func(e *Engine) { e.allowLocalRepos = allow }
 }
 
 // WithAllowInitNonEmptyDir controls whether non-empty non-restic repository
@@ -180,7 +188,7 @@ func NewEngine(st *store.Store, opts ...Option) (*Engine, error) {
 		}
 	}
 	if engine.puller == nil && strings.TrimSpace(engine.dataDir) != "" {
-		engine.puller = git.NewPuller(engine.dataDir, git.WithLogger(engine.logger))
+		engine.puller = git.NewPuller(engine.dataDir, git.WithLogger(engine.logger), git.WithAllowLocalRepos(engine.allowLocalRepos))
 	}
 	engine.lifecycleCtx, engine.lifecycleCancel = context.WithCancel(context.Background())
 	return engine, nil

@@ -29,12 +29,12 @@ steps:
 
 func TestFmtCommandFormatsFileAndStdin(t *testing.T) {
 	t.Parallel()
-	if err := runFmtCommand([]string{"-"}, strings.NewReader(canonicalCLIYAML), &bytes.Buffer{}); err != nil {
-		t.Fatalf("runFmtCommand(-) error = %v", err)
+	if err := runTestCmd(t.Context(), []string{"fmt", "-"}, envMap(nil), strings.NewReader(canonicalCLIYAML), &bytes.Buffer{}); err != nil {
+		t.Fatalf("fmt - error = %v", err)
 	}
 	var out bytes.Buffer
-	if err := runFmtCommand([]string{"-"}, strings.NewReader(canonicalCLIYAML), &out); err != nil {
-		t.Fatalf("runFmtCommand(-) error = %v", err)
+	if err := runTestCmd(t.Context(), []string{"fmt", "-"}, envMap(nil), strings.NewReader(canonicalCLIYAML), &out); err != nil {
+		t.Fatalf("fmt - error = %v", err)
 	}
 	if out.String() != canonicalCLIYAML {
 		t.Fatalf("fmt stdin output mismatch:\n%s", out.String())
@@ -44,8 +44,8 @@ func TestFmtCommandFormatsFileAndStdin(t *testing.T) {
 	if err := os.WriteFile(path, []byte(canonicalCLIYAML), 0o640); err != nil {
 		t.Fatalf("write fixture: %v", err)
 	}
-	if err := runFmtCommand([]string{"-w", path}, strings.NewReader(""), &bytes.Buffer{}); err != nil {
-		t.Fatalf("runFmtCommand(-w) error = %v", err)
+	if err := runTestCmd(t.Context(), []string{"fmt", "-w", path}, envMap(nil), strings.NewReader(""), &bytes.Buffer{}); err != nil {
+		t.Fatalf("fmt -w error = %v", err)
 	}
 	written, err := os.ReadFile(path)
 	if err != nil {
@@ -73,21 +73,21 @@ steps:
     with:
       script: echo hi
 `
-	if err := runFmtCommand([]string{"-"}, strings.NewReader(invalid), &bytes.Buffer{}); err == nil {
+	if err := runTestCmd(t.Context(), []string{"fmt", "-"}, envMap(nil), strings.NewReader(invalid), &bytes.Buffer{}); err == nil {
 		t.Fatal("fmt accepted an unregistered action")
 	}
-	if err := runFmtCommand([]string{"-w", "-"}, strings.NewReader(canonicalCLIYAML), &bytes.Buffer{}); err == nil {
+	if err := runTestCmd(t.Context(), []string{"fmt", "-w", "-"}, envMap(nil), strings.NewReader(canonicalCLIYAML), &bytes.Buffer{}); err == nil {
 		t.Fatal("fmt -w - should fail")
 	}
-	if err := runFmtCommand(nil, strings.NewReader(""), &bytes.Buffer{}); err == nil {
+	if err := runTestCmd(t.Context(), []string{"fmt"}, envMap(nil), strings.NewReader(""), &bytes.Buffer{}); err == nil {
 		t.Fatal("fmt without a file should fail")
 	}
 }
 
 func TestLintCommandAcceptsValidAndRejectsInvalid(t *testing.T) {
 	t.Parallel()
-	if err := runLintCommand([]string{"-"}, strings.NewReader(canonicalCLIYAML), &bytes.Buffer{}); err != nil {
-		t.Fatalf("runLintCommand(valid) error = %v", err)
+	if err := runTestCmd(t.Context(), []string{"lint", "-"}, envMap(nil), strings.NewReader(canonicalCLIYAML), &bytes.Buffer{}); err != nil {
+		t.Fatalf("lint valid error = %v", err)
 	}
 	invalidCases := map[string]string{
 		"unknown action": `version: 1
@@ -146,7 +146,7 @@ steps:
 	}
 	for name, doc := range invalidCases {
 		t.Run(name, func(t *testing.T) {
-			if err := runLintCommand([]string{"-"}, strings.NewReader(doc), &bytes.Buffer{}); err == nil {
+			if err := runTestCmd(t.Context(), []string{"lint", "-"}, envMap(nil), strings.NewReader(doc), &bytes.Buffer{}); err == nil {
 				t.Fatalf("lint accepted %s", name)
 			}
 		})
@@ -156,14 +156,14 @@ steps:
 func TestRunDispatchesCLIWithoutOpeningStore(t *testing.T) {
 	t.Parallel()
 	var out bytes.Buffer
-	if err := runWithIO(t.Context(), []string{"fmt", "-"}, envMap(nil), strings.NewReader(canonicalCLIYAML), &out); err != nil {
-		t.Fatalf("runWithIO(fmt) error = %v", err)
+	if err := runTestCmd(t.Context(), []string{"fmt", "-"}, envMap(nil), strings.NewReader(canonicalCLIYAML), &out); err != nil {
+		t.Fatalf("fmt error = %v", err)
 	}
 	if out.String() != canonicalCLIYAML {
 		t.Fatalf("dispatched fmt output mismatch:\n%s", out.String())
 	}
-	if err := runWithIO(t.Context(), []string{"lint", "-"}, envMap(nil), strings.NewReader(canonicalCLIYAML), &bytes.Buffer{}); err != nil {
-		t.Fatalf("runWithIO(lint) error = %v", err)
+	if err := runTestCmd(t.Context(), []string{"lint", "-"}, envMap(nil), strings.NewReader(canonicalCLIYAML), &bytes.Buffer{}); err != nil {
+		t.Fatalf("lint error = %v", err)
 	}
 }
 
@@ -201,12 +201,12 @@ steps:
 
 func TestCLIFmtAndLintAllBuiltInActions(t *testing.T) {
 	t.Parallel()
-	if err := runLintCommand([]string{"-"}, strings.NewReader(allActionsCLIYAML), &bytes.Buffer{}); err != nil {
-		t.Fatalf("runLintCommand(all actions) error = %v", err)
+	if err := runTestCmd(t.Context(), []string{"lint", "-"}, envMap(nil), strings.NewReader(allActionsCLIYAML), &bytes.Buffer{}); err != nil {
+		t.Fatalf("lint all actions error = %v", err)
 	}
 	var out bytes.Buffer
-	if err := runFmtCommand([]string{"-"}, strings.NewReader(allActionsCLIYAML), &out); err != nil {
-		t.Fatalf("runFmtCommand(all actions) error = %v", err)
+	if err := runTestCmd(t.Context(), []string{"fmt", "-"}, envMap(nil), strings.NewReader(allActionsCLIYAML), &out); err != nil {
+		t.Fatalf("fmt all actions error = %v", err)
 	}
 	if out.String() != allActionsCLIYAML {
 		t.Fatalf("fmt all-actions output mismatch:\n--- got ---\n%s\n--- want ---\n%s", out.String(), allActionsCLIYAML)
@@ -262,15 +262,15 @@ jobs:
 func TestLintCommandBundleStdin(t *testing.T) {
 	t.Parallel()
 	var out bytes.Buffer
-	if err := runLintCommand([]string{"-"}, strings.NewReader(cliBundleYAML), &out); err != nil {
-		t.Fatalf("runLintCommand(-, bundle) error = %v", err)
+	if err := runTestCmd(t.Context(), []string{"lint", "-"}, envMap(nil), strings.NewReader(cliBundleYAML), &out); err != nil {
+		t.Fatalf("lint -, bundle error = %v", err)
 	}
 	invalid := strings.Replace(cliBundleYAML, "source_name: photos", "source_name: missing-source", 1)
-	if err := runLintCommand([]string{"-"}, strings.NewReader(invalid), &bytes.Buffer{}); err == nil {
+	if err := runTestCmd(t.Context(), []string{"lint", "-"}, envMap(nil), strings.NewReader(invalid), &bytes.Buffer{}); err == nil {
 		t.Fatal("lint accepted bundle with missing source reference")
 	}
 	unknown := strings.Replace(cliBundleYAML, `location: /var/lib/drey/repo`, "location: /var/lib/drey/repo\n    confirm_repo_name: local-main", 1)
-	err := runLintCommand([]string{"-"}, strings.NewReader(unknown), &bytes.Buffer{})
+	err := runTestCmd(t.Context(), []string{"lint", "-"}, envMap(nil), strings.NewReader(unknown), &bytes.Buffer{})
 	if err == nil || !strings.Contains(err.Error(), "confirm_repo_name") {
 		t.Fatalf("lint unknown field error = %v", err)
 	}
@@ -323,17 +323,17 @@ jobs:
         with:
           repo_name: local-main
 `)
-	if err := runLintCommand([]string{dir}, strings.NewReader(""), &bytes.Buffer{}); err != nil {
-		t.Fatalf("runLintCommand(dir) error = %v", err)
+	if err := runTestCmd(t.Context(), []string{"lint", dir}, envMap(nil), strings.NewReader(""), &bytes.Buffer{}); err != nil {
+		t.Fatalf("lint dir error = %v", err)
 	}
 	// 0 args scans ".".
 	t.Chdir(dir)
-	if err := runLintCommand(nil, strings.NewReader(""), &bytes.Buffer{}); err != nil {
-		t.Fatalf("runLintCommand(0 args) error = %v", err)
+	if err := runTestCmd(t.Context(), []string{"lint"}, envMap(nil), strings.NewReader(""), &bytes.Buffer{}); err != nil {
+		t.Fatalf("lint 0 args error = %v", err)
 	}
 	// Explicit mixed dir + file scan paths also work.
-	if err := runLintCommand([]string{filepath.Join(dir, "shared"), filepath.Join(dir, "photos", "pipeline.yaml")}, strings.NewReader(""), &bytes.Buffer{}); err != nil {
-		t.Fatalf("runLintCommand(mixed paths) error = %v", err)
+	if err := runTestCmd(t.Context(), []string{"lint", filepath.Join(dir, "shared"), filepath.Join(dir, "photos", "pipeline.yaml")}, envMap(nil), strings.NewReader(""), &bytes.Buffer{}); err != nil {
+		t.Fatalf("lint mixed paths error = %v", err)
 	}
 	// Duplicate across files reports both file:line locations.
 	write("photos/dup.yaml", `version: 1
@@ -342,7 +342,7 @@ repositories:
     type: local
     location: /var/lib/drey/other
 `)
-	err := runLintCommand([]string{dir}, strings.NewReader(""), &bytes.Buffer{})
+	err := runTestCmd(t.Context(), []string{"lint", dir}, envMap(nil), strings.NewReader(""), &bytes.Buffer{})
 	if err == nil {
 		t.Fatal("lint accepted duplicate repository name across files")
 	}
@@ -359,24 +359,24 @@ repositories:
 func TestFmtCommandBundleAndSingleJob(t *testing.T) {
 	t.Parallel()
 	var bundleOut bytes.Buffer
-	if err := runFmtCommand([]string{"-"}, strings.NewReader(cliBundleYAML), &bundleOut); err != nil {
-		t.Fatalf("runFmtCommand(bundle stdin) error = %v", err)
+	if err := runTestCmd(t.Context(), []string{"fmt", "-"}, envMap(nil), strings.NewReader(cliBundleYAML), &bundleOut); err != nil {
+		t.Fatalf("fmt bundle stdin error = %v", err)
 	}
 	formatted := bundleOut.String()
 	if !strings.Contains(formatted, "version: 1\nrepositories:") {
 		t.Fatalf("formatted bundle missing canonical sections:\n%s", formatted)
 	}
 	var second bytes.Buffer
-	if err := runFmtCommand([]string{"-"}, strings.NewReader(formatted), &second); err != nil {
-		t.Fatalf("runFmtCommand(bundle second pass) error = %v", err)
+	if err := runTestCmd(t.Context(), []string{"fmt", "-"}, envMap(nil), strings.NewReader(formatted), &second); err != nil {
+		t.Fatalf("fmt bundle second pass error = %v", err)
 	}
 	if second.String() != formatted {
 		t.Fatalf("bundle fmt not idempotent:\n--- once ---\n%s\n--- twice ---\n%s", formatted, second.String())
 	}
 	// Single Job YAML still uses the Job renderer.
 	singleOut := bytes.Buffer{}
-	if err := runFmtCommand([]string{"-"}, strings.NewReader("version: 1\nname: legacy\nsteps:\n  - id: approve\n    uses: approval\n"), &singleOut); err != nil {
-		t.Fatalf("runFmtCommand(single job) error = %v", err)
+	if err := runTestCmd(t.Context(), []string{"fmt", "-"}, envMap(nil), strings.NewReader("version: 1\nname: legacy\nsteps:\n  - id: approve\n    uses: approval\n"), &singleOut); err != nil {
+		t.Fatalf("fmt single job error = %v", err)
 	}
 	if strings.Contains(singleOut.String(), "repositories:") || !strings.Contains(singleOut.String(), "name: legacy") {
 		t.Fatalf("single job output unexpected:\n%s", singleOut.String())
@@ -387,8 +387,8 @@ func TestFmtCommandBundleAndSingleJob(t *testing.T) {
 	if err := os.WriteFile(path, []byte(cliBundleYAML), 0o640); err != nil {
 		t.Fatalf("write fixture: %v", err)
 	}
-	if err := runFmtCommand([]string{"-w", path}, strings.NewReader(""), &bytes.Buffer{}); err != nil {
-		t.Fatalf("runFmtCommand(-w bundle) error = %v", err)
+	if err := runTestCmd(t.Context(), []string{"fmt", "-w", path}, envMap(nil), strings.NewReader(""), &bytes.Buffer{}); err != nil {
+		t.Fatalf("fmt -w bundle error = %v", err)
 	}
 	written, err := os.ReadFile(path)
 	if err != nil {
@@ -406,12 +406,12 @@ func TestFmtCommandBundleAndSingleJob(t *testing.T) {
 	}
 	// Unknown field in bundle is rejected by fmt.
 	bad := strings.Replace(cliBundleYAML, "source_name: photos", "source_name: photos\n    extra_field: nope", 1)
-	if err := runFmtCommand([]string{"-"}, strings.NewReader(bad), &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "extra_field") {
+	if err := runTestCmd(t.Context(), []string{"fmt", "-"}, envMap(nil), strings.NewReader(bad), &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "extra_field") {
 		t.Fatalf("fmt unknown field error = %v", err)
 	}
 	// Unresolved cross-file references in a full Bundle are rejected by fmt.
 	unresolved := strings.Replace(cliBundleYAML, "repo_name: local-main", "repo_name: missing-repo", 1)
-	if err := runFmtCommand([]string{"-"}, strings.NewReader(unresolved), &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "unknown repository") {
+	if err := runTestCmd(t.Context(), []string{"fmt", "-"}, envMap(nil), strings.NewReader(unresolved), &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "unknown repository") {
 		t.Fatalf("fmt unresolved reference error = %v", err)
 	}
 }
@@ -432,8 +432,8 @@ jobs:
           repo_id: repo-1
 `
 	var out bytes.Buffer
-	if err := runFmtCommand([]string{"-"}, strings.NewReader(bundle), &out); err != nil {
-		t.Fatalf("runFmtCommand(bundle ids) error = %v", err)
+	if err := runTestCmd(t.Context(), []string{"fmt", "-"}, envMap(nil), strings.NewReader(bundle), &out); err != nil {
+		t.Fatalf("fmt bundle ids error = %v", err)
 	}
 	formatted := out.String()
 	for _, want := range []string{"backup_id: bkp-1", "repo_id: repo-1"} {
@@ -442,8 +442,8 @@ jobs:
 		}
 	}
 	var second bytes.Buffer
-	if err := runFmtCommand([]string{"-"}, strings.NewReader(formatted), &second); err != nil {
-		t.Fatalf("runFmtCommand(bundle ids second pass) error = %v", err)
+	if err := runTestCmd(t.Context(), []string{"fmt", "-"}, envMap(nil), strings.NewReader(formatted), &second); err != nil {
+		t.Fatalf("fmt bundle ids second pass error = %v", err)
 	}
 	if second.String() != formatted {
 		t.Fatalf("bundle id fmt not idempotent:\n--- once ---\n%s\n--- twice ---\n%s", formatted, second.String())
@@ -478,11 +478,11 @@ steps:
 	if err := os.WriteFile(jobPath, []byte(legacy), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := runLintCommand([]string{jobPath}, strings.NewReader(""), &bytes.Buffer{}); err != nil {
-		t.Fatalf("runLintCommand(legacy job file) error = %v", err)
+	if err := runTestCmd(t.Context(), []string{"lint", jobPath}, envMap(nil), strings.NewReader(""), &bytes.Buffer{}); err != nil {
+		t.Fatalf("lint legacy job file error = %v", err)
 	}
-	if err := runLintCommand([]string{dir}, strings.NewReader(""), &bytes.Buffer{}); err != nil {
-		t.Fatalf("runLintCommand(dir with single legacy job) error = %v", err)
+	if err := runTestCmd(t.Context(), []string{"lint", dir}, envMap(nil), strings.NewReader(""), &bytes.Buffer{}); err != nil {
+		t.Fatalf("lint dir with single legacy job error = %v", err)
 	}
 	// Adding a second document turns on strict Bundle cross-reference checks.
 	if err := os.WriteFile(filepath.Join(dir, "other.yaml"), []byte(`version: 1
@@ -493,12 +493,12 @@ sources:
 `), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := runLintCommand([]string{dir}, strings.NewReader(""), &bytes.Buffer{}); err == nil {
+	if err := runTestCmd(t.Context(), []string{"lint", dir}, envMap(nil), strings.NewReader(""), &bytes.Buffer{}); err == nil {
 		t.Fatal("lint accepted multi-file scan with unresolved legacy job references")
 	}
 	// The standalone explicit file still keeps Job YAML offline semantics.
-	if err := runLintCommand([]string{jobPath}, strings.NewReader(""), &bytes.Buffer{}); err != nil {
-		t.Fatalf("runLintCommand(explicit legacy job with sibling file) error = %v", err)
+	if err := runTestCmd(t.Context(), []string{"lint", jobPath}, envMap(nil), strings.NewReader(""), &bytes.Buffer{}); err != nil {
+		t.Fatalf("lint explicit legacy job with sibling file error = %v", err)
 	}
 }
 
@@ -521,8 +521,8 @@ backups:
     agent_name: agent-beta
 `
 	for name, fn := range map[string]func() error{
-		"lint stdin": func() error { return runLintCommand([]string{"-"}, strings.NewReader(conflictBundle), &bytes.Buffer{}) },
-		"fmt stdin":  func() error { return runFmtCommand([]string{"-"}, strings.NewReader(conflictBundle), &bytes.Buffer{}) },
+		"lint stdin": func() error { return runTestCmd(t.Context(), []string{"lint", "-"}, envMap(nil), strings.NewReader(conflictBundle), &bytes.Buffer{}) },
+		"fmt stdin":  func() error { return runTestCmd(t.Context(), []string{"fmt", "-"}, envMap(nil), strings.NewReader(conflictBundle), &bytes.Buffer{}) },
 	} {
 		err := fn()
 		if err == nil {
@@ -558,15 +558,15 @@ backups:
 `), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := runLintCommand([]string{dir}, strings.NewReader(""), &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "conflicts") {
+	if err := runTestCmd(t.Context(), []string{"lint", dir}, envMap(nil), strings.NewReader(""), &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "conflicts") {
 		t.Fatalf("lint dir conflict error = %v, want conflict error", err)
 	}
 
 	matchingBundle := strings.Replace(conflictBundle, "agent_name: agent-beta", "agent_name: agent-alpha", 1)
-	if err := runLintCommand([]string{"-"}, strings.NewReader(matchingBundle), &bytes.Buffer{}); err != nil {
+	if err := runTestCmd(t.Context(), []string{"lint", "-"}, envMap(nil), strings.NewReader(matchingBundle), &bytes.Buffer{}); err != nil {
 		t.Fatalf("lint stdin matching agent_name error = %v", err)
 	}
-	if err := runFmtCommand([]string{"-"}, strings.NewReader(matchingBundle), &bytes.Buffer{}); err != nil {
+	if err := runTestCmd(t.Context(), []string{"fmt", "-"}, envMap(nil), strings.NewReader(matchingBundle), &bytes.Buffer{}); err != nil {
 		t.Fatalf("fmt stdin matching agent_name error = %v", err)
 	}
 }

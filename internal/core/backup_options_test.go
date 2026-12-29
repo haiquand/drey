@@ -51,6 +51,8 @@ func TestValidateBackupOptions(t *testing.T) {
 		{"size with spaces", BackupOptions{ExcludeLargerThan: "100 M"}},
 		{"size with shell metachar", BackupOptions{ExcludeLargerThan: "100M;id"}},
 		{"control char in host", BackupOptions{Host: "bad\nhost"}},
+		{"control char SOH in host", BackupOptions{Host: "bad\x01host"}},
+		{"control char DEL in host", BackupOptions{Host: "bad\x7fhost"}},
 	}
 	for _, tc := range invalidCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -67,14 +69,6 @@ func TestValidateBackupOptions(t *testing.T) {
 
 func TestResolveHostPrecedence(t *testing.T) {
 	t.Parallel()
-	getenv := func(v string) func(string) string {
-		return func(k string) string {
-			if k == EnvHostName {
-				return v
-			}
-			return ""
-		}
-	}
 	inContainer := func(path string) bool { return path == "/.dockerenv" }
 	inPodman := func(path string) bool { return path == "/run/.containerenv" }
 	noContainer := func(string) bool { return false }
@@ -92,7 +86,7 @@ func TestResolveHostPrecedence(t *testing.T) {
 	}{
 		{"explicit wins over all", "custom-host", "agent-a", "env-host", inContainer, hostOK, "custom-host"},
 		{"agent name wins over env and container", " ", "agent-a", "env-host", inContainer, hostOK, "agent-a"},
-		{"DREY_HOST_NAME wins over container", "", "", "env-host", inContainer, hostOK, "env-host"},
+		{"configuredHost wins over container", "", "", "env-host", inContainer, hostOK, "env-host"},
 		{"docker container defaults to drey-server", "", "", "", inContainer, hostOK, DefaultContainerHostName},
 		{"podman container defaults to drey-server", "", "", "", inPodman, hostOK, DefaultContainerHostName},
 		{"bare metal falls back to os.Hostname", "", "", "", noContainer, hostOK, "bare-metal-01"},
@@ -100,7 +94,7 @@ func TestResolveHostPrecedence(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := resolveHostWith(tc.explicit, tc.agentName, getenv(tc.envHost), tc.exists, tc.hostname); got != tc.want {
+			if got := resolveHostWith(tc.explicit, tc.agentName, tc.envHost, tc.exists, tc.hostname); got != tc.want {
 				t.Fatalf("resolveHostWith() = %q, want %q", got, tc.want)
 			}
 		})

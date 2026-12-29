@@ -345,8 +345,8 @@ func (s *Server) getGitSync(ctx context.Context, in *gitSyncIDInput) (*gitSyncOu
 
 const defaultGitSyncBranch = "main"
 
-func validateGitSyncRepoURL(raw string) (string, error) {
-	repoURL, err := git.ValidateRepoURL(raw)
+func (s *Server) validateGitSyncRepoURL(raw string) (string, error) {
+	repoURL, err := git.ValidateRepoURL(raw, s.gitOpsAllowLocalRepos)
 	if err != nil {
 		return "", huma.Error400BadRequest(err.Error())
 	}
@@ -415,7 +415,7 @@ func (s *Server) createGitSync(ctx context.Context, in *createGitSyncInput) (*gi
 	if err := validateGitSyncAuthType(authType); err != nil {
 		return nil, err
 	}
-	repoURL, err := validateGitSyncRepoURL(in.Body.RepoURL)
+	repoURL, err := s.validateGitSyncRepoURL(in.Body.RepoURL)
 	if err != nil {
 		return nil, err
 	}
@@ -503,7 +503,7 @@ func (s *Server) updateGitSync(ctx context.Context, in *updateGitSyncInput) (*gi
 	}
 	effectiveRepoURL := current.RepoURL
 	if in.Body.RepoURL != nil {
-		repoURL, err := validateGitSyncRepoURL(*in.Body.RepoURL)
+		repoURL, err := s.validateGitSyncRepoURL(*in.Body.RepoURL)
 		if err != nil {
 			return nil, err
 		}
@@ -539,7 +539,7 @@ func (s *Server) updateGitSync(ctx context.Context, in *updateGitSyncInput) (*gi
 		}
 	}
 	// Validate the effective repository URL and branch even when unchanged.
-	if _, err := validateGitSyncRepoURL(effectiveRepoURL); err != nil {
+	if _, err := s.validateGitSyncRepoURL(effectiveRepoURL); err != nil {
 		return nil, err
 	}
 	if _, err := validateGitSyncBranch(effectiveBranch); err != nil {

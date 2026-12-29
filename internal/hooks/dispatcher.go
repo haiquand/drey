@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"os"
 	"strings"
 	"sync"
 	"time"
@@ -161,14 +160,6 @@ func NewDispatcher(st Store, opts ...Option) *Dispatcher {
 	}
 	if d.now == nil {
 		d.now = time.Now
-	}
-	if !d.hostsExplicit {
-		mode, ok := AllowedHostsFromEnv(os.Getenv)
-		d.allowedHosts = mode
-		if !ok {
-			d.logger.Warn("unrecognized hook allowed-hosts policy; failing closed to external",
-				"env", EnvAllowedHosts, "fallback", string(AllowedHostsExternal))
-		}
 	}
 	d.sem = make(chan struct{}, d.maxConcurrent)
 	d.cond = sync.NewCond(&d.mu)

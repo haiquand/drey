@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
 # --- Frontend build stage ---------------------------------------------------
-FROM --platform=$BUILDPLATFORM node:26.15.1-alpine AS web-builder
+FROM --platform=$BUILDPLATFORM node:26.13.1-alpine AS web-builder
 WORKDIR /src
 RUN npm install --global pnpm@12.31.0
 COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml ./web/
@@ -58,3 +58,4 @@ VOLUME ["/data"]
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 CMD ["drey-server", "healthcheck"]
 
 ENTRYPOINT ["drey-server"]
+CMD ["server"]
