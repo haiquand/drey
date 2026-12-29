@@ -28,8 +28,7 @@ const (
 )
 
 // ParseAllowedHosts parses DREY_HOOK_ALLOWED_HOSTS. An empty value selects the
-// default "external" mode. Any unknown value fails closed to "external" and
-// reports ok=false.
+// default "external" mode. Any unknown value fails closed to "external" and error
 func ParseAllowedHosts(raw string) (mode AllowedHosts, err error) {
 	switch strings.TrimSpace(raw) {
 	case "", string(AllowedHostsExternal):
@@ -37,7 +36,7 @@ func ParseAllowedHosts(raw string) (mode AllowedHosts, err error) {
 	case string(AllowedHostsLoopback):
 		return AllowedHostsLoopback, nil
 	default:
-		return AllowedHostsExternal, fmt.Errorf("%v is not recognized; failing closed to %q", raw, AllowedHostsExternal)
+		return AllowedHostsExternal, fmt.Errorf("%q is not recognized; failing closed to %q", raw, AllowedHostsExternal)
 	}
 }
 
