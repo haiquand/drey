@@ -185,38 +185,44 @@ type Config struct {
 	ResticVersion string
 	// HookAllowedHosts is the effective DREY_HOOK_ALLOWED_HOSTS policy.
 	HookAllowedHosts hooks.AllowedHosts
+
+	// GitOpsAllowLocalRepos enables local filesystem and file:// GitOps
+	// repository URLs in sync validation (DREY_GITOPS_ALLOW_LOCAL_REPOS).
+	// Defaults to false (fail-closed).
+	GitOpsAllowLocalRepos bool
 }
 
 // Server is the control plane handler.
 type Server struct {
-	store                *store.Store
-	restic               Restic
-	events               *core.EventBus
-	invalidate           InvalidateFunc
-	jobs                 JobRuntime
-	schedules            ScheduleNotifier
-	hooks                HookTester
-	gitSyncs             GitSyncEngine
-	syncCleanup          SyncWorkspaceCleaner
-	syncs                SyncNotifier
-	publicURL            string
-	webhookDeliveries    *webhookDeliveryCache
-	webhookNow           func() time.Time
-	agents               *agenthub.Hub
-	snapshotCache        *core.SnapshotCache
-	snapshotLoads        *snapshotFlightGroup
-	repoDir              string
-	dataDir              string
-	dumpSem              chan struct{}
-	allowInitNonemptyDir bool
-	gitopsOnly           bool
-	browseRoots          []string
-	browseRootsReal      []string
-	browseRootsExplicit  bool
-	defaultSourceDir     string
-	hostName             string
-	restoreUID           *int
-	restoreGID           *int
+	store                 *store.Store
+	restic                Restic
+	events                *core.EventBus
+	invalidate            InvalidateFunc
+	jobs                  JobRuntime
+	schedules             ScheduleNotifier
+	hooks                 HookTester
+	gitSyncs              GitSyncEngine
+	syncCleanup           SyncWorkspaceCleaner
+	syncs                 SyncNotifier
+	publicURL             string
+	webhookDeliveries     *webhookDeliveryCache
+	webhookNow            func() time.Time
+	agents                *agenthub.Hub
+	snapshotCache         *core.SnapshotCache
+	snapshotLoads         *snapshotFlightGroup
+	repoDir               string
+	dataDir               string
+	dumpSem               chan struct{}
+	allowInitNonemptyDir  bool
+	gitopsOnly            bool
+	gitOpsAllowLocalRepos bool
+	browseRoots           []string
+	browseRootsReal       []string
+	browseRootsExplicit   bool
+	defaultSourceDir      string
+	hostName              string
+	restoreUID            *int
+	restoreGID            *int
 	// chownFn is injected only in tests before serving requests and is immutable
 	// at runtime.
 	chownFn              restoreChownFunc
@@ -320,49 +326,50 @@ func New(cfg Config) (*Server, error) {
 		maxConcurrentEnv = &value
 	}
 	srv := &Server{
-		store:                cfg.Store,
-		restic:               cfg.Restic,
-		events:               cfg.Events,
-		invalidate:           cfg.InvalidateRepository,
-		jobs:                 cfg.Jobs,
-		schedules:            cfg.Schedules,
-		hooks:                cfg.Hooks,
-		gitSyncs:             cfg.GitSyncs,
-		syncCleanup:          cfg.SyncWorkspaceCleaner,
-		syncs:                cfg.Syncs,
-		publicURL:            strings.TrimRight(strings.TrimSpace(cfg.PublicURL), "/"),
-		webhookDeliveries:    newWebhookDeliveryCache(webhookDeliveryTTL, webhookDeliveryMaxSize),
-		webhookNow:           time.Now,
-		agents:               cfg.AgentHub,
-		snapshotCache:        cfg.SnapshotCache,
-		snapshotLoads:        newSnapshotFlightGroup(),
-		repoDir:              cfg.RepoDir,
-		dataDir:              cfg.DataDir,
-		dumpSem:              make(chan struct{}, MaxConcurrentSnapshotDumps),
-		allowInitNonemptyDir: cfg.AllowInitNonemptyDir,
-		gitopsOnly:           cfg.GitOpsOnly,
-		browseRoots:          browseRoots,
-		browseRootsReal:      browseRootsReal,
-		browseRootsExplicit:  browseRootsExplicit,
-		defaultSourceDir:     defaultSourceDir,
-		hostName:             cfg.HostName,
-		restoreUID:           restoreUID,
-		restoreGID:           restoreGID,
-		chownFn:              defaultRestoreChown,
-		version:              cfg.Version,
-		specVersion:          cfg.SpecVersion,
-		setupTokenHash:       setupHash,
-		setupTokenConfigured: cfg.SetupToken != "",
-		trustedProxies:       append([]netip.Prefix(nil), cfg.TrustedProxies...),
-		crossOrigin:          http.NewCrossOriginProtection(),
-		loginLimiter:         newLoginRateLimiter(loginRateLimit, loginRateWindow),
-		logger:               cfg.Logger,
-		shutdownTimeout:      cfg.ShutdownTimeout,
-		backupLimiter:        core.NewBackupLimiter(limiterLimit),
-		maxConcurrentEnv:     maxConcurrentEnv,
-		resticVersion:        resticVersion,
-		startedAt:            time.Now(),
-		hookAllowedHosts:     hookMode,
+		store:                 cfg.Store,
+		restic:                cfg.Restic,
+		events:                cfg.Events,
+		invalidate:            cfg.InvalidateRepository,
+		jobs:                  cfg.Jobs,
+		schedules:             cfg.Schedules,
+		hooks:                 cfg.Hooks,
+		gitSyncs:              cfg.GitSyncs,
+		syncCleanup:           cfg.SyncWorkspaceCleaner,
+		syncs:                 cfg.Syncs,
+		publicURL:             strings.TrimRight(strings.TrimSpace(cfg.PublicURL), "/"),
+		webhookDeliveries:     newWebhookDeliveryCache(webhookDeliveryTTL, webhookDeliveryMaxSize),
+		webhookNow:            time.Now,
+		agents:                cfg.AgentHub,
+		snapshotCache:         cfg.SnapshotCache,
+		snapshotLoads:         newSnapshotFlightGroup(),
+		repoDir:               cfg.RepoDir,
+		dataDir:               cfg.DataDir,
+		dumpSem:               make(chan struct{}, MaxConcurrentSnapshotDumps),
+		allowInitNonemptyDir:  cfg.AllowInitNonemptyDir,
+		gitopsOnly:            cfg.GitOpsOnly,
+		gitOpsAllowLocalRepos: cfg.GitOpsAllowLocalRepos,
+		browseRoots:           browseRoots,
+		browseRootsReal:       browseRootsReal,
+		browseRootsExplicit:   browseRootsExplicit,
+		defaultSourceDir:      defaultSourceDir,
+		hostName:              cfg.HostName,
+		restoreUID:            restoreUID,
+		restoreGID:            restoreGID,
+		chownFn:               defaultRestoreChown,
+		version:               cfg.Version,
+		specVersion:           cfg.SpecVersion,
+		setupTokenHash:        setupHash,
+		setupTokenConfigured:  cfg.SetupToken != "",
+		trustedProxies:        append([]netip.Prefix(nil), cfg.TrustedProxies...),
+		crossOrigin:           http.NewCrossOriginProtection(),
+		loginLimiter:          newLoginRateLimiter(loginRateLimit, loginRateWindow),
+		logger:                cfg.Logger,
+		shutdownTimeout:       cfg.ShutdownTimeout,
+		backupLimiter:         core.NewBackupLimiter(limiterLimit),
+		maxConcurrentEnv:      maxConcurrentEnv,
+		resticVersion:         resticVersion,
+		startedAt:             time.Now(),
+		hookAllowedHosts:      hookMode,
 		notificationHooks: hooks.NewDispatcher(nil,
 			hooks.WithAllowedHosts(hookMode),
 			hooks.WithTimeout(10*time.Second),

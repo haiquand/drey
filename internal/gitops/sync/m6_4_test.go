@@ -267,7 +267,7 @@ func TestPlanDoesNotMarkApplyingOrQueueWebhooks(t *testing.T) {
 	env.gitRepo.commit(t, map[string]string{"bundle.yaml": renderFullBundle(params)})
 	cfg := env.createSync("prod", nil)
 	puller := &scriptedBlockingPuller{
-		base:      git.NewPuller(env.dataDir),
+		base:      git.NewPuller(env.dataDir, git.WithAllowLocalRepos(true)),
 		blockCall: 1,
 		entered:   make(chan struct{}),
 		release:   make(chan struct{}),
@@ -311,7 +311,7 @@ func TestQueuedRefreshCoalescesRacingWebhookAndConcurrentPlan(t *testing.T) {
 	releaseInit := make(chan struct{})
 	var initOnce sync.Once
 	puller := &scriptedBlockingPuller{
-		base:      git.NewPuller(env.dataDir),
+		base:      git.NewPuller(env.dataDir, git.WithAllowLocalRepos(true)),
 		blockCall: 2, // initial Apply pull is 1; queued refresh Plan pull is 2
 		entered:   make(chan struct{}),
 		release:   make(chan struct{}),
@@ -421,7 +421,7 @@ func TestQueuedRefreshWorkerStopsOnEngineClose(t *testing.T) {
 	releaseInit := make(chan struct{})
 	var initOnce sync.Once
 	puller := &scriptedBlockingPuller{
-		base:      git.NewPuller(env.dataDir),
+		base:      git.NewPuller(env.dataDir, git.WithAllowLocalRepos(true)),
 		blockCall: 2,
 		entered:   make(chan struct{}),
 		release:   make(chan struct{}),
@@ -566,7 +566,7 @@ func TestQueuedWebhookAfterRefreshPullTriggersFollowUpRefresh(t *testing.T) {
 	commit1 := env.gitRepo.commit(t, map[string]string{"bundle.yaml": renderFullBundle(params)})
 	cfg := env.createSync("prod", func(p *store.CreateGitSyncParams) { p.AutoApply = false })
 	puller := &afterPullBlockingPuller{
-		base:      git.NewPuller(env.dataDir),
+		base:      git.NewPuller(env.dataDir, git.WithAllowLocalRepos(true)),
 		blockCall: 1,
 		entered:   make(chan struct{}),
 		release:   make(chan struct{}),
@@ -640,7 +640,7 @@ func TestQueuedWebhookAfterRefreshPullTriggersFollowUpApply(t *testing.T) {
 	env.gitRepo.commit(t, map[string]string{"bundle.yaml": renderFullBundle(params)})
 	cfg := env.createSync("prod", func(p *store.CreateGitSyncParams) { p.AutoApply = true })
 	puller := &afterPullBlockingPuller{
-		base:      git.NewPuller(env.dataDir),
+		base:      git.NewPuller(env.dataDir, git.WithAllowLocalRepos(true)),
 		blockCall: 1,
 		entered:   make(chan struct{}),
 		release:   make(chan struct{}),

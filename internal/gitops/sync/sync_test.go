@@ -46,17 +46,6 @@ type syncTestRepo struct {
 	work string
 }
 
-func TestMain(m *testing.M) {
-	// All sync unit tests use local bare git repos in t.TempDir(); enabling this
-	// once in TestMain avoids per-test t.Setenv calls so tests can run in parallel.
-	// The default-reject guard subprocess sets the opt-out env marker so it
-	// still verifies the real production default.
-	if os.Getenv("DREY_TEST_SYNC_DEFAULT_LOCAL_REJECT") != "1" {
-		_ = os.Setenv("DREY_GITOPS_ALLOW_LOCAL_REPOS", "true")
-	}
-	os.Exit(m.Run())
-}
-
 func newSyncTestRepo(t *testing.T) *syncTestRepo {
 	t.Helper()
 	requireHostGit(t)
@@ -214,6 +203,7 @@ func (env *syncEnv) newEngine(opts ...Option) *Engine {
 	env.t.Helper()
 	base := []Option{
 		WithDataDir(env.dataDir),
+		WithAllowLocalRepos(true),
 		WithRepoInitializer(func(_ context.Context, repo core.Repository) error {
 			env.initCalls = append(env.initCalls, repo.Location)
 			return nil
@@ -2073,43 +2063,29 @@ func TestGitProviderAuthNoneDoesNotUseStoredProviderSecret(t *testing.T) {
 }
 
 func TestSyncEngineRejectsLocalReposByDefault(t *testing.T) {
-	if os.Getenv("DREY_TEST_SYNC_DEFAULT_LOCAL_REJECT") == "1" {
-		env := newSyncEnv(t)
-		engine := env.newEngine()
-		for _, tc := range []struct {
-			name string
-			url  string
-		}{
-			{"local path", env.gitRepo.bare},
-			{"file scheme", "file://" + env.gitRepo.bare},
-		} {
-			cfg, err := env.st.CreateGitSync(env.ctx, store.CreateGitSyncParams{
-				Name:    "reject-local-" + strings.ReplaceAll(tc.name, " ", "-"),
-				RepoURL: tc.url,
-				Branch:  "main",
-			})
-			if err != nil {
-				t.Fatalf("CreateGitSync(%s) error = %v", tc.name, err)
-			}
-			if _, err := engine.Plan(env.ctx, cfg.ID); !errors.Is(err, git.ErrUnsafeRepoURL) {
-				t.Fatalf("Plan(%s) error = %v, want git.ErrUnsafeRepoURL when %s is unset", tc.name, err, git.EnvAllowLocalRepos)
-			}
-		}
-		return
-	}
-
 	t.Parallel()
-	cmd := exec.Command(os.Args[0], "-test.run=^TestSyncEngineRejectsLocalReposByDefault$")
-	filtered := make([]string, 0, len(os.Environ())+1)
-	for _, kv := range os.Environ() {
-		if strings.HasPrefix(kv, git.EnvAllowLocalRepos+"=") || strings.HasPrefix(kv, "DREY_TEST_SYNC_DEFAULT_LOCAL_REJECT=") {
-			continue
-		}
-		filtered = append(filtered, kv)
-	}
-	cmd.Env = append(filtered, "DREY_TEST_SYNC_DEFAULT_LOCAL_REJECT=1")
-	out, err := cmd.CombinedOutput()
+	env := newSyncEnv(t)
+	engine, err := New(env.st, WithDataDir(env.dataDir))
 	if err != nil {
-		t.Fatalf("default local-repo reject subprocess failed: %v\n%s", err, out)
+		t.Fatalf("New() error = %v", err)
+	}
+	for _, tc := range []struct {
+		name string
+		url  string
+	}{
+		{"local path", env.gitRepo.bare},
+		{"file scheme", "file://" + env.gitRepo.bare},
+	} {
+		cfg, err := env.st.CreateGitSync(env.ctx, store.CreateGitSyncParams{
+			Name:    "reject-local-" + strings.ReplaceAll(tc.name, " ", "-"),
+			RepoURL: tc.url,
+			Branch:  "main",
+		})
+		if err != nil {
+			t.Fatalf("CreateGitSync(%s) error = %v", tc.name, err)
+		}
+		if _, err := engine.Plan(env.ctx, cfg.ID); !errors.Is(err, git.ErrUnsafeRepoURL) {
+			t.Fatalf("Plan(%s) error = %v, want git.ErrUnsafeRepoURL by default", tc.name, err)
+		}
 	}
 }

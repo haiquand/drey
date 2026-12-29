@@ -63,7 +63,6 @@ type testRepo struct {
 func newTestRepo(t *testing.T) *testRepo {
 	t.Helper()
 	requireHostGit(t)
-	t.Setenv(EnvAllowLocalRepos, "true")
 	root := t.TempDir()
 	bare := filepath.Join(root, "repo.git")
 	work := filepath.Join(root, "work")
@@ -208,7 +207,7 @@ func TestPullerCloneUpdateAndCleanDeletedFiles(t *testing.T) {
 		"nested/keep.yaml": "version: 1\n",
 	})
 	dataDir := t.TempDir()
-	puller := NewPuller(dataDir)
+	puller := NewPuller(dataDir, WithAllowLocalRepos(true))
 	ctx := context.Background()
 
 	result, err := puller.Sync(ctx, PullRequest{SyncID: "sync-one", RepoURL: repo.bare, Branch: "main"})
@@ -308,7 +307,7 @@ func TestPullerForcePushAndRewrittenHistory(t *testing.T) {
 				repoURL = ts.URL + "/repo.git"
 			}
 
-			puller := NewPuller(t.TempDir())
+			puller := NewPuller(t.TempDir(), WithAllowLocalRepos(!tc.https))
 			ctx := context.Background()
 			initial, err := puller.Sync(ctx, PullRequest{SyncID: "force-sync", RepoURL: repoURL, Branch: "main", PAT: pat})
 			if err != nil {
@@ -386,7 +385,7 @@ func TestPullerChangedRemoteURLReclones(t *testing.T) {
 	second := newTestRepo(t)
 	secondSHA := second.commit(t, map[string]string{"second.yaml": "version: 1\n"})
 
-	puller := NewPuller(t.TempDir())
+	puller := NewPuller(t.TempDir(), WithAllowLocalRepos(true))
 	ctx := context.Background()
 	if _, err := puller.Sync(ctx, PullRequest{SyncID: "sync-remote", RepoURL: first.bare, Branch: "main"}); err != nil {
 		t.Fatalf("Sync(first remote) error = %v", err)
@@ -409,7 +408,7 @@ func TestPullerChangedRemoteURLReclones(t *testing.T) {
 func TestPullerFileURLSchemeSupported(t *testing.T) {
 	repo := newTestRepo(t)
 	sha := repo.commit(t, map[string]string{"bundle.yaml": "version: 1\n"})
-	puller := NewPuller(t.TempDir())
+	puller := NewPuller(t.TempDir(), WithAllowLocalRepos(true))
 	result, err := puller.Sync(context.Background(), PullRequest{
 		SyncID:  "file-scheme",
 		RepoURL: "file://" + repo.bare,
@@ -425,9 +424,8 @@ func TestPullerFileURLSchemeSupported(t *testing.T) {
 }
 
 func TestPullerFailedCloneRemovesPartialWorkspace(t *testing.T) {
-	t.Setenv(EnvAllowLocalRepos, "true")
 	dataDir := t.TempDir()
-	puller := NewPuller(dataDir)
+	puller := NewPuller(dataDir, WithAllowLocalRepos(true))
 	_, err := puller.Sync(context.Background(), PullRequest{
 		SyncID:  "bad-clone",
 		RepoURL: filepath.Join(t.TempDir(), "does-not-exist.git"),
@@ -448,7 +446,7 @@ func TestPullerSymlinkRejectedFailClosed(t *testing.T) {
 		repo.commit(t, map[string]string{"bundle.yaml": "version: 1\n"})
 		repo.commitSymlink(t, "nested/escape.yaml", "/etc/passwd")
 
-		puller := NewPuller(t.TempDir())
+		puller := NewPuller(t.TempDir(), WithAllowLocalRepos(true))
 		_, err := puller.Sync(context.Background(), PullRequest{
 			SyncID:  "sym-clone",
 			RepoURL: repo.bare,
@@ -470,7 +468,7 @@ func TestPullerSymlinkRejectedFailClosed(t *testing.T) {
 		repo := newTestRepo(t)
 		repo.commit(t, map[string]string{"bundle.yaml": "version: 1\n"})
 
-		puller := NewPuller(t.TempDir())
+		puller := NewPuller(t.TempDir(), WithAllowLocalRepos(true))
 		if _, err := puller.Sync(context.Background(), PullRequest{
 			SyncID:  "sym-update",
 			RepoURL: repo.bare,
@@ -595,7 +593,7 @@ func TestPullerErrorChainAndRecloneClassification(t *testing.T) {
 func TestPullerCanceledContextStopsBeforeWorkspaceCreation(t *testing.T) {
 	repo := newTestRepo(t)
 	repo.commit(t, map[string]string{"bundle.yaml": "version: 1\n"})
-	puller := NewPuller(t.TempDir())
+	puller := NewPuller(t.TempDir(), WithAllowLocalRepos(true))
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
@@ -647,7 +645,7 @@ func TestPullerUpgradesLegacyGitCLIWorkspace(t *testing.T) {
 		"new.yaml": "version: 2\n",
 	}, "old.yaml")
 
-	puller := NewPuller(dataDir)
+	puller := NewPuller(dataDir, WithAllowLocalRepos(true))
 	res, err := puller.Sync(context.Background(), PullRequest{
 		SyncID:  "cli-upgrade",
 		RepoURL: repo.bare,
@@ -682,7 +680,7 @@ func TestPullerEndToEndTokenLeakRejectedBeforeFetch(t *testing.T) {
 	t.Cleanup(func() { client.InstallProtocol("https", githttp.DefaultClient) })
 
 	// Seed a workspace using the real local repo URL matching repoURL.
-	puller := NewPuller(t.TempDir())
+	puller := NewPuller(t.TempDir(), WithAllowLocalRepos(true))
 	initial, err := puller.Sync(context.Background(), PullRequest{
 		SyncID:  "poisoned-sync",
 		RepoURL: repo.bare,
@@ -722,7 +720,7 @@ func TestPullerEndToEndTokenLeakRejectedBeforeFetch(t *testing.T) {
 func TestPullerRejectsFlagInjectionAndUnsafeIDs(t *testing.T) {
 	repo := newTestRepo(t)
 	repo.commit(t, map[string]string{"bundle.yaml": "version: 1\n"})
-	puller := NewPuller(t.TempDir())
+	puller := NewPuller(t.TempDir(), WithAllowLocalRepos(true))
 	ctx := context.Background()
 
 	cases := []struct {
@@ -763,7 +761,7 @@ func TestPullerRejectsFlagInjectionAndUnsafeIDs(t *testing.T) {
 func TestPullerConcurrentSameSyncAndParallelDifferentSyncs(t *testing.T) {
 	repo := newTestRepo(t)
 	sha := repo.commit(t, map[string]string{"bundle.yaml": "version: 1\n"})
-	puller := NewPuller(t.TempDir())
+	puller := NewPuller(t.TempDir(), WithAllowLocalRepos(true))
 	ctx := context.Background()
 
 	const workers = 6
@@ -954,7 +952,7 @@ func TestVerifyNoTokenLeakDetectsPersistedCredentials(t *testing.T) {
 func TestPullerCleanupRemovesOnlyTargetWorkspace(t *testing.T) {
 	repo := newTestRepo(t)
 	repo.commit(t, map[string]string{"bundle.yaml": "version: 1\n"})
-	puller := NewPuller(t.TempDir())
+	puller := NewPuller(t.TempDir(), WithAllowLocalRepos(true))
 	ctx := context.Background()
 	first, err := puller.Sync(ctx, PullRequest{SyncID: "first", RepoURL: repo.bare, Branch: "main"})
 	if err != nil {
@@ -979,7 +977,7 @@ func TestPullerCleanupRemovesOnlyTargetWorkspace(t *testing.T) {
 }
 
 func TestValidateRepoURLAllowsApprovedSchemesAndRejectsRemoteHelpers(t *testing.T) {
-	t.Setenv(EnvAllowLocalRepos, "true")
+	t.Parallel()
 	for _, raw := range []string{
 		"https://[::1]/repo.git",
 		"https://example.com/repo.git",
@@ -988,8 +986,8 @@ func TestValidateRepoURLAllowsApprovedSchemesAndRejectsRemoteHelpers(t *testing.
 		"/tmp/local-repo.git",
 		"relative/local-repo.git",
 	} {
-		if got, err := validateRepoURL(raw); err != nil || got != raw {
-			t.Fatalf("validateRepoURL(%q) = %q, %v; want accepted", raw, got, err)
+		if got, err := ValidateRepoURL(raw, true); err != nil || got != raw {
+			t.Fatalf("ValidateRepoURL(%q, true) = %q, %v; want accepted", raw, got, err)
 		}
 	}
 	for _, raw := range []string{
@@ -1012,24 +1010,21 @@ func TestValidateRepoURLAllowsApprovedSchemesAndRejectsRemoteHelpers(t *testing.
 		"git://-evil/repo.git",
 		"https://%2Devil/repo.git",
 	} {
-		if _, err := validateRepoURL(raw); err == nil || !errors.Is(err, ErrUnsafeRepoURL) {
-			t.Fatalf("validateRepoURL(%q) error = %v, want ErrUnsafeRepoURL", raw, err)
+		if _, err := ValidateRepoURL(raw, true); err == nil || !errors.Is(err, ErrUnsafeRepoURL) {
+			t.Fatalf("ValidateRepoURL(%q, true) error = %v, want ErrUnsafeRepoURL", raw, err)
 		}
 	}
 }
 
-func TestLocalRepoPathsRequireExactEnvOptIn(t *testing.T) {
-	for _, value := range []string{"", "false", "1", "TRUE", "yes", " true "} {
-		t.Setenv(EnvAllowLocalRepos, value)
-		for _, raw := range []string{"/tmp/local-repo.git", "file:///tmp/repo.git", "relative/repo"} {
-			if _, err := validateRepoURL(raw); err == nil || !errors.Is(err, ErrUnsafeRepoURL) {
-				t.Fatalf("validateRepoURL(%q) with env %q error = %v, want ErrUnsafeRepoURL", raw, value, err)
-			}
+func TestLocalRepoPathsRequireExplicitOptIn(t *testing.T) {
+	t.Parallel()
+	for _, raw := range []string{"/tmp/local-repo.git", "file:///tmp/repo.git", "relative/repo"} {
+		if _, err := ValidateRepoURL(raw, false); err == nil || !errors.Is(err, ErrUnsafeRepoURL) {
+			t.Fatalf("ValidateRepoURL(%q, false) error = %v, want ErrUnsafeRepoURL", raw, err)
 		}
-	}
-	t.Setenv(EnvAllowLocalRepos, "true")
-	if _, err := validateRepoURL("/tmp/local-repo.git"); err != nil {
-		t.Fatalf("validateRepoURL(local) with exact true error = %v", err)
+		if _, err := ValidateRepoURL(raw, true); err != nil {
+			t.Fatalf("ValidateRepoURL(%q, true) error = %v", raw, err)
+		}
 	}
 }
 

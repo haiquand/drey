@@ -2,8 +2,9 @@
 // sources using github.com/go-git/go-git/v5.
 //
 // Supported transports are HTTPS (with optional PAT passed strictly in memory
-// via HTTP BasicAuth), git://, and (when DREY_GITOPS_ALLOW_LOCAL_REPOS=true)
-// local filesystem paths or file:// URLs. SSH transport is not supported.
+// via HTTP BasicAuth), git://, and (when explicitly enabled via
+// WithAllowLocalRepos / ValidateRepoURL) local filesystem paths or file:// URLs.
+// SSH transport is not supported.
 //
 // HTTPS and git:// use pure-Go in-process go-git transports with no git CLI
 // subprocess. Local filesystem paths and file:// URLs use go-git's file
@@ -44,9 +45,9 @@ import (
 	"github.com/haiquand/drey/internal/redact"
 )
 
-// EnvAllowLocalRepos gates local filesystem repository paths. Local paths are
-// denied by default and are only accepted when the environment variable is
-// exactly "true"; any other value (including "TRUE" or "1") keeps them denied.
+// EnvAllowLocalRepos is the server environment variable name that gates local
+// filesystem and file:// repository paths. Callers parse it in config and pass
+// the resulting boolean explicitly via WithAllowLocalRepos / ValidateRepoURL.
 const EnvAllowLocalRepos = "DREY_GITOPS_ALLOW_LOCAL_REPOS"
 
 const (
@@ -98,6 +99,8 @@ type Puller struct {
 	// DataDir/gitops/<sync-id>.
 	DataDir string
 
+	allowLocalRepos bool
+
 	logger *slog.Logger
 	mu     sync.Mutex
 	locks  map[string]*sync.Mutex
@@ -112,6 +115,16 @@ func WithLogger(logger *slog.Logger) PullerOption {
 	return func(p *Puller) {
 		if p != nil {
 			p.logger = logger
+		}
+	}
+}
+
+// WithAllowLocalRepos controls whether local filesystem paths and file:// URLs
+// are accepted by Puller.Sync. It defaults to false (fail-closed).
+func WithAllowLocalRepos(allow bool) PullerOption {
+	return func(p *Puller) {
+		if p != nil {
+			p.allowLocalRepos = allow
 		}
 	}
 }
@@ -161,25 +174,18 @@ func ValidateSyncID(syncID string) (string, error) {
 	return syncID, nil
 }
 
-// ValidateRepoURL validates a Git repository URL or local path. It rejects
-// flag-like values, embedded credentials, git remote-helper syntax, unsupported
-// schemes and control characters.
-func ValidateRepoURL(raw string) (string, error) {
-	return validateRepoURL(raw)
-}
-
-func localReposAllowed() bool {
-	return os.Getenv(EnvAllowLocalRepos) == "true"
-}
-
-func validateLocalRepoPath(path string) (string, error) {
-	if !localReposAllowed() {
+func validateLocalRepoPath(path string, allowLocalRepos bool) (string, error) {
+	if !allowLocalRepos {
 		return "", fmt.Errorf("%w: local repository paths are disabled; set %s=true to enable them", ErrUnsafeRepoURL, EnvAllowLocalRepos)
 	}
 	return path, nil
 }
 
-func validateRepoURL(raw string) (string, error) {
+// ValidateRepoURL validates a Git repository URL or local path. It rejects
+// flag-like values, embedded credentials, git remote-helper syntax, unsupported
+// schemes and control characters. Local filesystem paths and file:// URLs are
+// only accepted when allowLocalRepos is true.
+func ValidateRepoURL(raw string, allowLocalRepos bool) (string, error) {
 	repoURL := strings.TrimSpace(raw)
 	if repoURL == "" {
 		return "", fmt.Errorf("%w: repository url must not be empty", ErrUnsafeRepoURL)
@@ -221,7 +227,7 @@ func validateRepoURL(raw string) (string, error) {
 			if !filepath.IsAbs(parsed.Path) || strings.TrimSpace(parsed.Path) == "" {
 				return "", fmt.Errorf("%w: file repository url must use an absolute path", ErrUnsafeRepoURL)
 			}
-			return validateLocalRepoPath(repoURL)
+			return validateLocalRepoPath(repoURL, allowLocalRepos)
 		default:
 			return "", fmt.Errorf("%w: repository url scheme %q is not allowed (use https, git or a local path)", ErrUnsafeRepoURL, strings.ToLower(parsed.Scheme))
 		}
@@ -238,12 +244,12 @@ func validateRepoURL(raw string) (string, error) {
 	}
 	// Local filesystem paths are gated by DREY_GITOPS_ALLOW_LOCAL_REPOS.
 	if isWindowsAbsoluteURLPath(repoURL) {
-		return validateLocalRepoPath(repoURL)
+		return validateLocalRepoPath(repoURL, allowLocalRepos)
 	}
 	if strings.Contains(repoURL, ":") {
 		return "", fmt.Errorf("%w: repository url must use https, git or a local filesystem path", ErrUnsafeRepoURL)
 	}
-	return validateLocalRepoPath(repoURL)
+	return validateLocalRepoPath(repoURL, allowLocalRepos)
 }
 
 // hostStartsWithDash rejects host forms that normalize to an option-like value
@@ -360,7 +366,7 @@ func (p *Puller) Sync(ctx context.Context, req PullRequest) (PullResult, error) 
 	if err != nil {
 		return PullResult{}, err
 	}
-	repoURL, err := validateRepoURL(req.RepoURL)
+	repoURL, err := ValidateRepoURL(req.RepoURL, p.allowLocalRepos)
 	if err != nil {
 		return PullResult{}, err
 	}
