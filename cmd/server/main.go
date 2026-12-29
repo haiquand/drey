@@ -263,7 +263,7 @@ func runServer(ctx context.Context, cfg config, app appEnv) error {
 		return err
 	}
 	defer hub.Close()
-	deps, err := newM3DependenciesWithRuntimeConfig(st, runner, bus, restHandler, setupToken, cfg.repoDir, cfg.allowInitNonemptyDir, cfg.gitopsOnly, cfg.defaultSourceDir, cfg.restoreUID, cfg.restoreGID, logger, hub, snapshotCache, cfg.dataDir, cfg.publicURL, cfg.hookAllowedHosts, cfg.trustedProxies, resticVersion, cfg.maxConcurrentEnv, cfg.schedulerTestTick, cfg.browseRoots...)
+	deps, err := newM3DependenciesWithRuntimeConfig(st, runner, bus, restHandler, setupToken, cfg.repoDir, cfg.allowInitNonemptyDir, cfg.gitopsOnly, cfg.defaultSourceDir, cfg.hostName, cfg.restoreUID, cfg.restoreGID, logger, hub, snapshotCache, cfg.dataDir, cfg.publicURL, cfg.hookAllowedHosts, cfg.trustedProxies, resticVersion, cfg.maxConcurrentEnv, cfg.schedulerTestTick, cfg.browseRoots...)
 	if err != nil {
 		return err
 	}
@@ -302,6 +302,7 @@ func runServer(ctx context.Context, cfg config, app appEnv) error {
 		"allow_init_nonempty_dir", cfg.allowInitNonemptyDir,
 		"gitops_only", cfg.gitopsOnly,
 		"default_source_dir", cfg.defaultSourceDir,
+		"host_name", cfg.hostName,
 		"restore_chown_enabled", cfg.restoreUID != nil && cfg.restoreGID != nil,
 		"restic", cfg.resticPath,
 		"rest_prefix", restHandler.Prefix(),

@@ -83,10 +83,10 @@ func newM3DependenciesWithGitOpsSecurity(st *store.Store, runner *core.Runner, b
 }
 
 func newM3DependenciesWithGitOpsSecurityAndProxies(st *store.Store, runner *core.Runner, bus *core.EventBus, restHandler interface{ InvalidateRepository(string) }, setupToken, repoDir string, allowInitNonemptyDir bool, logger *slog.Logger, hub *agenthub.Hub, snapshotCache *core.SnapshotCache, dataDir, publicURL string, hookAllowedHosts hooks.AllowedHosts, trustedProxies []netip.Prefix, browseRoots ...string) (*m3Dependencies, error) {
-	return newM3DependenciesWithRuntimeConfig(st, runner, bus, restHandler, setupToken, repoDir, allowInitNonemptyDir, false, "", nil, nil, logger, hub, snapshotCache, dataDir, publicURL, hookAllowedHosts, trustedProxies, "", nil, 0, browseRoots...)
+	return newM3DependenciesWithRuntimeConfig(st, runner, bus, restHandler, setupToken, repoDir, allowInitNonemptyDir, false, "", "", nil, nil, logger, hub, snapshotCache, dataDir, publicURL, hookAllowedHosts, trustedProxies, "", nil, 0, browseRoots...)
 }
 
-func newM3DependenciesWithRuntimeConfig(st *store.Store, runner *core.Runner, bus *core.EventBus, restHandler interface{ InvalidateRepository(string) }, setupToken, repoDir string, allowInitNonemptyDir, gitopsOnly bool, defaultSourceDir string, restoreUID, restoreGID *int, logger *slog.Logger, hub *agenthub.Hub, snapshotCache *core.SnapshotCache, dataDir, publicURL string, hookAllowedHosts hooks.AllowedHosts, trustedProxies []netip.Prefix, resticVersion string, maxConcurrentEnv *int, schedulerTestTick time.Duration, browseRoots ...string) (*m3Dependencies, error) {
+func newM3DependenciesWithRuntimeConfig(st *store.Store, runner *core.Runner, bus *core.EventBus, restHandler interface{ InvalidateRepository(string) }, setupToken, repoDir string, allowInitNonemptyDir, gitopsOnly bool, defaultSourceDir, hostName string, restoreUID, restoreGID *int, logger *slog.Logger, hub *agenthub.Hub, snapshotCache *core.SnapshotCache, dataDir, publicURL string, hookAllowedHosts hooks.AllowedHosts, trustedProxies []netip.Prefix, resticVersion string, maxConcurrentEnv *int, schedulerTestTick time.Duration, browseRoots ...string) (*m3Dependencies, error) {
 	if snapshotCache == nil {
 		snapshotCache = core.NewSnapshotCache(core.DefaultSnapshotCacheTTL, time.Now)
 	}
@@ -98,7 +98,7 @@ func newM3DependenciesWithRuntimeConfig(st *store.Store, runner *core.Runner, bu
 	)
 	state := &jobStateAdapter{st: st}
 	approvals := job.NewApprovalManager(job.ApprovalManagerConfig{Events: bus, State: &approvalStateAdapter{st: st}})
-	localStepRunner := &jobStepRunner{st: st, runner: runner, snapshotCache: snapshotCache, logger: logger, dataDir: dataDir, repoDir: repoDir, hooks: dispatcher}
+	localStepRunner := &jobStepRunner{st: st, runner: runner, snapshotCache: snapshotCache, logger: logger, dataDir: dataDir, repoDir: repoDir, hostName: hostName, hooks: dispatcher}
 	var stepRunner job.StepRunner = localStepRunner
 	var remoteRunner *remoteJobStepRunner
 	if hub != nil {
@@ -191,6 +191,7 @@ func newM3DependenciesWithRuntimeConfig(st *store.Store, runner *core.Runner, bu
 		GitOpsOnly:              gitopsOnly,
 		BrowseRoots:             browseRoots,
 		DefaultSourceDir:        defaultSourceDir,
+		HostName:                hostName,
 		RestoreUID:              restoreUID,
 		RestoreGID:              restoreGID,
 		Version:                 versionString(),
@@ -952,6 +953,7 @@ type jobStepRunner struct {
 	logger         *slog.Logger
 	dataDir        string
 	repoDir        string
+	hostName       string
 	onRunFinalized func(*store.Run)
 }
 
@@ -1133,7 +1135,7 @@ func (r *jobStepRunner) RunStep(ctx context.Context, invocation job.StepInvocati
 			opts.ExcludeIfPresent = backup.ExcludeIfPresent
 			opts.ExcludeLargerThan = backup.ExcludeLargerThan
 			opts.OneFileSystem = backup.OneFileSystem
-			opts.Host = core.ResolveHost(backup.Host, "")
+			opts.Host = core.ResolveHost(backup.Host, "", r.hostName)
 			opts.Compression = backup.Compression
 			opts.SkipIfUnchanged = backup.SkipIfUnchanged
 			opts.LimitUpload = backup.LimitUpload
@@ -1149,7 +1151,7 @@ func (r *jobStepRunner) RunStep(ctx context.Context, invocation job.StepInvocati
 			}
 		} else {
 			opts.Paths = paramStrings(params, "paths")
-			opts.Host = core.ResolveHost("", "")
+			opts.Host = core.ResolveHost("", "", r.hostName)
 		}
 		if err := r.validateBackupSourcesNotSelf(repo, opts.Paths); err != nil {
 			return job.StepResult{Status: job.StepFailed, Error: err.Error(), Err: err}, err

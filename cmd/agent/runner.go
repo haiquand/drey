@@ -674,7 +674,7 @@ func dispatchToBackupOptions(dispatch agentproto.RunDispatchPayload, agentName s
 		ExcludeIfPresent:  append([]string(nil), dispatch.ExcludeIfPresent...),
 		ExcludeLargerThan: dispatch.ExcludeLargerThan,
 		OneFileSystem:     dispatch.OneFileSystem,
-		Host:              core.ResolveHost(dispatch.Host, agentName),
+		Host:              core.ResolveHost(dispatch.Host, agentName, ""),
 		Compression:       dispatch.Compression,
 		SkipIfUnchanged:   dispatch.SkipIfUnchanged,
 		LimitUpload:       dispatch.LimitUpload,

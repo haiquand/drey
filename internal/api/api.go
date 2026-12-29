@@ -150,6 +150,10 @@ type Config struct {
 	// when no path query parameter is given (DREY_DEFAULT_SOURCE_DIR). Empty
 	// defaults to "/".
 	DefaultSourceDir string
+	// HostName overrides automatic host derivation for local server backups
+	// (DREY_HOST_NAME). Empty falls back to drey-server in containers or
+	// os.Hostname() on bare metal.
+	HostName string
 	// RestoreUID and RestoreGID optionally set the numeric UID/GID applied
 	// recursively after a successful restore (DREY_RESTORE_UID / DREY_RESTORE_GID).
 	// Both must be set to positive integers to enable ownership updates.
@@ -210,6 +214,7 @@ type Server struct {
 	browseRootsReal      []string
 	browseRootsExplicit  bool
 	defaultSourceDir     string
+	hostName             string
 	restoreUID           *int
 	restoreGID           *int
 	// chownFn is injected only in tests before serving requests and is immutable
@@ -340,6 +345,7 @@ func New(cfg Config) (*Server, error) {
 		browseRootsReal:      browseRootsReal,
 		browseRootsExplicit:  browseRootsExplicit,
 		defaultSourceDir:     defaultSourceDir,
+		hostName:             cfg.HostName,
 		restoreUID:           restoreUID,
 		restoreGID:           restoreGID,
 		chownFn:              defaultRestoreChown,
