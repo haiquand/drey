@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"net"
@@ -12,36 +11,39 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/spf13/cobra"
 )
 
 // healthcheckTimeout bounds the single local health probe.
 const healthcheckTimeout = 5 * time.Second
 
-// runHealthcheckCommand implements `drey-server healthcheck [--addr <addr|url>]`.
-// It reads --addr, then DREY_LISTEN_ADDR, then DREY_LISTEN, falling back to
-// the default listen address. It never starts the server and never depends on
-// curl/wget.
-func runHealthcheckCommand(ctx context.Context, args []string, getenv func(string) string) error {
-	if getenv == nil {
-		getenv = func(string) string { return "" }
+func newHealthcheckCmd(deps appEnv) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:  "healthcheck",
+		Args: cobra.NoArgs,
 	}
-	rawAddr := strings.TrimSpace(getenv("DREY_LISTEN_ADDR"))
-	if rawAddr == "" {
-		rawAddr = strings.TrimSpace(getenv("DREY_LISTEN"))
+
+	var rawAddr string
+	cmd.Flags().StringVar(&rawAddr, "addr", "", "listen address or full http(s) health URL")
+	cmd.RunE = func(cmd *cobra.Command, _ []string) error {
+		if cmd.Flags().Changed("addr") && strings.TrimSpace(rawAddr) == "" {
+			return errors.New("healthcheck: --addr must not be empty")
+		}
+
+		if !cmd.Flags().Changed("addr") {
+			if deps.getenv != nil {
+				rawAddr = strings.TrimSpace(deps.getenv(EnvListenAddr))
+			}
+			if rawAddr == "" {
+				rawAddr = defaultListenAddr
+			}
+		}
+
+		return runHealthcheck(cmd.Context(), rawAddr, healthcheckTimeout)
 	}
-	if rawAddr == "" {
-		rawAddr = defaultListen
-	}
-	fs := flag.NewFlagSet("drey-server healthcheck", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
-	fs.StringVar(&rawAddr, "addr", rawAddr, "listen address or full http(s) health URL")
-	if err := fs.Parse(args); err != nil {
-		return fmt.Errorf("healthcheck: %w", err)
-	}
-	if fs.NArg() != 0 {
-		return errors.New("usage: drey-server healthcheck [--addr <addr|url>]")
-	}
-	return runHealthcheck(ctx, rawAddr, healthcheckTimeout)
+
+	return cmd
 }
 
 func runHealthcheck(ctx context.Context, rawAddr string, timeout time.Duration) error {

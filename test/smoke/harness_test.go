@@ -132,12 +132,12 @@ func startDreyServerWithOptions(t *testing.T, resticBin string, opts serverStart
 
 	addr := fmt.Sprintf("127.0.0.1:%d", freeLoopbackPort(t))
 	logs := &syncBuffer{}
-	cmd := exec.Command(bin)
+	cmd := exec.Command(bin, "server")
 	cmd.Dir = root
 	defaultEnv := [][2]string{
 		{"DREY_DATA_DIR", dataDir},
 		{"DREY_ENCRYPTION_KEY", smokeMasterKey},
-		{"DREY_LISTEN", addr},
+		{"DREY_LISTEN_ADDR", addr},
 		{"DREY_RESTIC_PATH", resticBin},
 		{"DREY_BROWSE_ROOTS", browseRoot},
 		{"DREY_LOG_LEVEL", "info"},

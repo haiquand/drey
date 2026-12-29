@@ -79,11 +79,11 @@ async function launchServer(
 	const cacheDir = path.join(tempDir, 'restic-cache');
 	const port = await freePort();
 	const baseURL = `http://127.0.0.1:${port}`;
-	const child = spawn(serverBin, [], {
+	const child = spawn(serverBin, ['server'], {
 		env: {
 			...process.env,
 			DREY_DATA_DIR: dataDir,
-			DREY_LISTEN: `127.0.0.1:${port}`,
+			DREY_LISTEN_ADDR: `127.0.0.1:${port}`,
 			DREY_ENCRYPTION_KEY: ENCRYPTION_KEY,
 			DREY_RESTIC_PATH: process.env.DREY_RESTIC_PATH || 'restic',
 			// Forward-compatible Wave 2 safety defaults; ignored until then.

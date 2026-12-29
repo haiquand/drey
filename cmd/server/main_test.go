@@ -71,15 +71,16 @@ func (stubRestic) KeyPasswd(context.Context, core.Repository, core.KeyPasswdOpti
 
 func TestLoadConfigDefaults(t *testing.T) {
 	t.Parallel()
-	cfg, err := loadConfig(nil, envMap(nil))
+	cfg, err := loadConfigArgs(nil, envMap(nil))
 	if err != nil {
-		t.Fatalf("loadConfig() error = %v", err)
+		t.Fatalf("loadConfigArgs() error = %v", err)
 	}
-	if cfg.listen != defaultListen || cfg.resticPath != defaultResticPath {
+	if cfg.listenAddr != defaultListenAddr || cfg.resticPath != defaultResticPath {
 		t.Fatalf("defaults = %+v", cfg)
 	}
-	if cfg.dataDir != defaultDataDir || cfg.dbPath != defaultDBPath {
-		t.Fatalf("data defaults = dir %q db %q, want %q/%q", cfg.dataDir, cfg.dbPath, defaultDataDir, defaultDBPath)
+	wantDB := filepath.Join(defaultDataDir, "data", "drey.db")
+	if cfg.dataDir != defaultDataDir || cfg.dbPath != wantDB {
+		t.Fatalf("data defaults = dir %q db %q, want %q/%q", cfg.dataDir, cfg.dbPath, defaultDataDir, wantDB)
 	}
 	if cfg.repoDir != filepath.Join(defaultDataDir, "restic-repos") ||
 		cfg.gitopsDir != filepath.Join(defaultDataDir, "gitops") {
@@ -93,9 +94,9 @@ func TestLoadConfigDefaults(t *testing.T) {
 func TestLoadConfigDataDirResolution(t *testing.T) {
 	t.Parallel()
 	dataDir := filepath.Join(t.TempDir(), "drey-data")
-	cfg, err := loadConfig([]string{"-data-dir", dataDir}, envMap(nil))
+	cfg, err := loadConfigArgs([]string{"--data-dir", dataDir}, envMap(nil))
 	if err != nil {
-		t.Fatalf("loadConfig() error = %v", err)
+		t.Fatalf("loadConfigArgs() error = %v", err)
 	}
 	if cfg.dataDir != dataDir {
 		t.Fatalf("dataDir = %q, want %q", cfg.dataDir, dataDir)
@@ -110,21 +111,37 @@ func TestLoadConfigDataDirResolution(t *testing.T) {
 		t.Fatalf("gitopsDir = %q, want %q", cfg.gitopsDir, want)
 	}
 
-	envCfg, err := loadConfig(nil, envMap(map[string]string{"DREY_DATA_DIR": dataDir}))
+	envCfg, err := loadConfigArgs(nil, envMap(map[string]string{"DREY_DATA_DIR": dataDir}))
 	if err != nil {
-		t.Fatalf("loadConfig(env data dir) error = %v", err)
+		t.Fatalf("loadConfigArgs(env data dir) error = %v", err)
 	}
 	if envCfg.dataDir != dataDir || envCfg.dbPath != filepath.Join(dataDir, "data", "drey.db") {
 		t.Fatalf("env data dir config = %+v", envCfg)
 	}
 
 	explicitDB := filepath.Join(t.TempDir(), "explicit.db")
-	explicit, err := loadConfig([]string{"-data-dir", dataDir, "-db", explicitDB}, envMap(nil))
+	explicit, err := loadConfigArgs([]string{"--data-dir", dataDir, "--db", explicitDB}, envMap(nil))
 	if err != nil {
-		t.Fatalf("loadConfig(explicit db) error = %v", err)
+		t.Fatalf("loadConfigArgs(explicit db) error = %v", err)
 	}
 	if explicit.dbPath != explicitDB || explicit.dataDir != dataDir {
 		t.Fatalf("explicit db config = %+v", explicit)
+	}
+
+	relDB, err := loadConfigArgs([]string{"--data-dir", dataDir}, envMap(map[string]string{"DREY_DB_PATH": "prod.db"}))
+	if err != nil {
+		t.Fatalf("loadConfigArgs(relative db) error = %v", err)
+	}
+	if want := filepath.Join(dataDir, "prod.db"); relDB.dbPath != want {
+		t.Fatalf("relative dbPath = %q, want %q", relDB.dbPath, want)
+	}
+
+	envAbsDB, err := loadConfigArgs([]string{"--data-dir", dataDir}, envMap(map[string]string{"DREY_DB_PATH": explicitDB}))
+	if err != nil {
+		t.Fatalf("loadConfigArgs(env explicit db) error = %v", err)
+	}
+	if envAbsDB.dbPath != explicitDB {
+		t.Fatalf("env explicit dbPath = %q, want %q", envAbsDB.dbPath, explicitDB)
 	}
 }
 
@@ -190,11 +207,15 @@ func TestRunServerCreatesDataDirectories(t *testing.T) {
 		secret.EnvEncryptionKey: testMasterKeyHex(),
 		"DREY_DATA_DIR":         dataDir,
 		"DREY_DB_PATH":          filepath.Join(root, "custom", "drey.db"),
-		"DREY_LISTEN":           "127.0.0.1:0",
+		"DREY_LISTEN_ADDR":      "127.0.0.1:0",
 		"DREY_LOG_LEVEL":        "error",
 	})
+	cfg, err := loadConfigArgs(nil, env)
+	if err != nil {
+		t.Fatalf("loadConfigArgs() error = %v", err)
+	}
 	go func() {
-		done <- runServer(ctx, nil, env, func(addr string) { addrCh <- addr })
+		done <- runServer(ctx, cfg, appEnv{name: "drey-server", getenv: env, onListen: func(addr string) { addrCh <- addr }})
 	}()
 	select {
 	case <-addrCh:
@@ -224,27 +245,27 @@ func TestRunServerCreatesDataDirectories(t *testing.T) {
 func TestLoadConfigEnvAndFlags(t *testing.T) {
 	t.Parallel()
 	env := envMap(map[string]string{
-		"DREY_LISTEN":      "127.0.0.1:9000",
+		"DREY_LISTEN_ADDR": "127.0.0.1:9000",
 		"DREY_DB_PATH":     "/var/lib/drey/env.db",
 		"DREY_RESTIC_PATH": "/usr/bin/restic",
 		"DREY_LOG_LEVEL":   "debug",
 	})
-	cfg, err := loadConfig([]string{"-listen", "127.0.0.1:9001", "-db", "/tmp/flag.db", "-restic", "/opt/restic", "-log-level", "warn"}, env)
+	cfg, err := loadConfigArgs([]string{"--listen-addr", "127.0.0.1:9001", "--db", "/tmp/flag.db", "--restic", "/opt/restic", "--log-level", "warn"}, env)
 	if err != nil {
-		t.Fatalf("loadConfig() error = %v", err)
+		t.Fatalf("loadConfigArgs() error = %v", err)
 	}
-	if cfg.listen != "127.0.0.1:9001" || cfg.dbPath != "/tmp/flag.db" || cfg.resticPath != "/opt/restic" {
+	if cfg.listenAddr != "127.0.0.1:9001" || cfg.dbPath != "/tmp/flag.db" || cfg.resticPath != "/opt/restic" {
 		t.Fatalf("flags must override env: %+v", cfg)
 	}
 	if cfg.logLevel != slog.LevelWarn {
 		t.Fatalf("log level = %v, want warn", cfg.logLevel)
 	}
 
-	fromEnv, err := loadConfig(nil, env)
+	fromEnv, err := loadConfigArgs(nil, env)
 	if err != nil {
-		t.Fatalf("loadConfig() error = %v", err)
+		t.Fatalf("loadConfigArgs() error = %v", err)
 	}
-	if fromEnv.listen != "127.0.0.1:9000" || fromEnv.logLevel != slog.LevelDebug {
+	if fromEnv.listenAddr != "127.0.0.1:9000" || fromEnv.logLevel != slog.LevelDebug {
 		t.Fatalf("env config = %+v", fromEnv)
 	}
 }
@@ -252,16 +273,16 @@ func TestLoadConfigEnvAndFlags(t *testing.T) {
 func TestLoadConfigInvalid(t *testing.T) {
 	t.Parallel()
 	tests := map[string][]string{
-		"unknown flag":  {"-nope"},
-		"blank listen":  {"-listen", ""},
-		"blank db":      {"-db", " "},
-		"blank restic":  {"-restic", ""},
-		"bad log level": {"-log-level", "verbose"},
+		"unknown flag":  {"--nope"},
+		"blank listen":  {"--listen-addr", ""},
+		"blank db":      {"--db", " "},
+		"blank restic":  {"--restic", ""},
+		"bad log level": {"--log-level", "verbose"},
 	}
 	for name, args := range tests {
 		t.Run(name, func(t *testing.T) {
-			if _, err := loadConfig(args, envMap(nil)); err == nil {
-				t.Fatal("loadConfig() error = nil, want error")
+			if _, err := loadConfigArgs(args, envMap(nil)); err == nil {
+				t.Fatal("loadConfigArgs() error = nil, want error")
 			}
 		})
 	}
@@ -427,12 +448,16 @@ func TestRunAutoGeneratesEncryptionKeyOnBrandNewDB(t *testing.T) {
 	addrCh := make(chan string, 1)
 	done := make(chan error, 1)
 	env := envMap(map[string]string{
-		"DREY_LISTEN":    "127.0.0.1:0",
-		"DREY_DATA_DIR":  dataDir,
-		"DREY_LOG_LEVEL": "error",
+		"DREY_LISTEN_ADDR": "127.0.0.1:0",
+		"DREY_DATA_DIR":    dataDir,
+		"DREY_LOG_LEVEL":   "error",
 	})
+	cfg, err := loadConfigArgs(nil, env)
+	if err != nil {
+		t.Fatalf("loadConfigArgs() error = %v", err)
+	}
 	go func() {
-		done <- runServer(ctx, nil, env, func(addr string) { addrCh <- addr })
+		done <- runServer(ctx, cfg, appEnv{name: "drey-server", getenv: env, onListen: func(addr string) { addrCh <- addr }})
 	}()
 	select {
 	case <-addrCh:
@@ -476,7 +501,7 @@ func TestRunAutoGeneratesEncryptionKeyOnBrandNewDB(t *testing.T) {
 	addrCh2 := make(chan string, 1)
 	done2 := make(chan error, 1)
 	go func() {
-		done2 <- runServer(ctx2, nil, env, func(addr string) { addrCh2 <- addr })
+		done2 <- runServer(ctx2, cfg, appEnv{name: "drey-server", getenv: env, onListen: func(addr string) { addrCh2 <- addr }})
 	}()
 	select {
 	case <-addrCh2:
@@ -505,9 +530,9 @@ func TestRunRejectsExistingDBWithoutEncryptionKey(t *testing.T) {
 	if err := os.WriteFile(dbPath, []byte("existing-db"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	err := run(context.Background(), []string{"-listen", "127.0.0.1:0", "-data-dir", dataDir, "-db", dbPath}, envMap(nil))
+	err := runTestCmd(context.Background(), []string{"server", "--listen-addr", "127.0.0.1:0", "--data-dir", dataDir, "--db", dbPath}, envMap(nil), strings.NewReader(""), io.Discard)
 	if err == nil {
-		t.Fatal("run() error = nil, want existing DB missing key error")
+		t.Fatal("server error = nil, want existing DB missing key error")
 	}
 	if !strings.Contains(err.Error(), secret.EnvEncryptionKey) || !strings.Contains(err.Error(), secret.DefaultKeyFileName) {
 		t.Fatalf("error = %v, want it to mention %s and %s", err, secret.EnvEncryptionKey, secret.DefaultKeyFileName)
@@ -521,11 +546,11 @@ func TestRunRejectsPlaceholderEncryptionKey(t *testing.T) {
 	t.Parallel()
 	dataDir := filepath.Join(t.TempDir(), "drey-data")
 	const placeholder = "CHANGE_ME"
-	err := run(context.Background(), []string{"-listen", "127.0.0.1:0", "-data-dir", dataDir}, envMap(map[string]string{
+	err := runTestCmd(context.Background(), []string{"server", "--listen-addr", "127.0.0.1:0", "--data-dir", dataDir}, envMap(map[string]string{
 		secret.EnvEncryptionKey: placeholder,
-	}))
+	}), strings.NewReader(""), io.Discard)
 	if err == nil {
-		t.Fatal("run() error = nil, want placeholder key rejection")
+		t.Fatal("server error = nil, want placeholder key rejection")
 	}
 	if !strings.Contains(err.Error(), secret.EnvEncryptionKey) {
 		t.Fatalf("error = %v, want it to name %s", err, secret.EnvEncryptionKey)
@@ -545,15 +570,19 @@ func TestRunShutsDownGracefully(t *testing.T) {
 
 	env := envMap(map[string]string{
 		secret.EnvEncryptionKey: testMasterKeyHex(),
-		"DREY_LISTEN":           "127.0.0.1:0",
+		"DREY_LISTEN_ADDR":      "127.0.0.1:0",
 		"DREY_DATA_DIR":         t.TempDir(),
 		"DREY_DB_PATH":          filepath.Join(t.TempDir(), "drey.db"),
 		"DREY_LOG_LEVEL":        "error",
 	})
+	cfg, err := loadConfigArgs(nil, env)
+	if err != nil {
+		t.Fatalf("loadConfigArgs() error = %v", err)
+	}
 	addrCh := make(chan string, 1)
 	done := make(chan error, 1)
 	go func() {
-		done <- runServer(ctx, nil, env, func(addr string) { addrCh <- addr })
+		done <- runServer(ctx, cfg, appEnv{name: "drey-server", getenv: env, onListen: func(addr string) { addrCh <- addr }})
 	}()
 
 	// Bind :0 and receive the actual listener address via onListen so we never
@@ -761,14 +790,18 @@ func TestRunStartupRecoveryExposedInState(t *testing.T) {
 	done := make(chan error, 1)
 	env := envMap(map[string]string{
 		secret.EnvEncryptionKey: testMasterKeyHex(),
-		"DREY_LISTEN":           "127.0.0.1:0",
+		"DREY_LISTEN_ADDR":      "127.0.0.1:0",
 		"DREY_DATA_DIR":         dataDir,
 		"DREY_DB_PATH":          dbPath,
 		"DREY_RESTIC_PATH":      "/nonexistent/restic-must-not-run",
 		"DREY_LOG_LEVEL":        "error",
 	})
+	cfg, err := loadConfigArgs(nil, env)
+	if err != nil {
+		t.Fatalf("loadConfigArgs() error = %v", err)
+	}
 	go func() {
-		done <- runServer(runCtx, nil, env, func(addr string) { addrCh <- addr })
+		done <- runServer(runCtx, cfg, appEnv{name: "drey-server", getenv: env, onListen: func(addr string) { addrCh <- addr }})
 	}()
 
 	var addr string

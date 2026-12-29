@@ -28,23 +28,22 @@ const (
 )
 
 // ParseAllowedHosts parses DREY_HOOK_ALLOWED_HOSTS. An empty value selects the
-// default "external" mode. Any unknown value fails closed to "external" and
-// reports ok=false.
-func ParseAllowedHosts(raw string) (mode AllowedHosts, ok bool) {
+// default "external" mode. Any unknown value fails closed to "external" and error
+func ParseAllowedHosts(raw string) (mode AllowedHosts, err error) {
 	switch strings.TrimSpace(raw) {
 	case "", string(AllowedHostsExternal):
-		return AllowedHostsExternal, true
+		return AllowedHostsExternal, nil
 	case string(AllowedHostsLoopback):
-		return AllowedHostsLoopback, true
+		return AllowedHostsLoopback, nil
 	default:
-		return AllowedHostsExternal, false
+		return AllowedHostsExternal, fmt.Errorf("%q is not recognized; failing closed to %q", raw, AllowedHostsExternal)
 	}
 }
 
 // AllowedHostsFromEnv resolves DREY_HOOK_ALLOWED_HOSTS using getenv (nil uses
 // os.Getenv). The boolean is false when an unknown value was configured; the
 // returned mode has already failed closed to "external".
-func AllowedHostsFromEnv(getenv func(string) string) (AllowedHosts, bool) {
+func AllowedHostsFromEnv(getenv func(string) string) (AllowedHosts, error) {
 	if getenv == nil {
 		getenv = os.Getenv
 	}

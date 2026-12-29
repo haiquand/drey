@@ -42,7 +42,7 @@ build-server:
 
 # Developer entrypoint: same server as the release build, but debug logging.
 dev-server: build-server
-	$(BIN_DIR)/drey-server --log-level debug
+	$(BIN_DIR)/drey-server server --log-level debug
 
 build-agent:
 	mkdir -p $(BIN_DIR)

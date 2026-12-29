@@ -15,42 +15,42 @@ import (
 	"time"
 )
 
-func TestParseAllowedHostsDefaultsAndFailsClosed(t *testing.T) {
+func TestParseAllowedHostsDefaultsAndRejectsUnknown(t *testing.T) {
 	cases := []struct {
-		raw  string
-		want AllowedHosts
-		ok   bool
+		raw     string
+		want    AllowedHosts
+		wantErr bool
 	}{
-		{"", AllowedHostsExternal, true},
-		{"external", AllowedHostsExternal, true},
-		{"loopback", AllowedHostsLoopback, true},
-		{" loopback ", AllowedHostsLoopback, true},
-		{"LOOPBACK", AllowedHostsExternal, false},
-		{"bogus", AllowedHostsExternal, false},
+		{"", AllowedHostsExternal, false},
+		{"external", AllowedHostsExternal, false},
+		{"loopback", AllowedHostsLoopback, false},
+		{" loopback ", AllowedHostsLoopback, false},
+		{"LOOPBACK", AllowedHostsExternal, true},
+		{"bogus", AllowedHostsExternal, true},
 	}
 	for _, tc := range cases {
-		got, ok := ParseAllowedHosts(tc.raw)
-		if got != tc.want || ok != tc.ok {
-			t.Fatalf("ParseAllowedHosts(%q) = (%q, %v), want (%q, %v)", tc.raw, got, ok, tc.want, tc.ok)
+		got, err := ParseAllowedHosts(tc.raw)
+		if got != tc.want || (err != nil) != tc.wantErr {
+			t.Fatalf("ParseAllowedHosts(%q) = (%q, %v), want (%q, wantErr=%v)", tc.raw, got, err, tc.want, tc.wantErr)
 		}
 	}
 
-	mode, ok := AllowedHostsFromEnv(func(string) string { return "" })
-	if mode != AllowedHostsExternal || !ok {
-		t.Fatalf("AllowedHostsFromEnv(unset) = %q, %v; want external/true", mode, ok)
+	mode, err := AllowedHostsFromEnv(func(string) string { return "" })
+	if mode != AllowedHostsExternal || err != nil {
+		t.Fatalf("AllowedHostsFromEnv(unset) = %q, %v; want external/nil", mode, err)
 	}
-	mode, ok = AllowedHostsFromEnv(func(key string) string {
+	mode, err = AllowedHostsFromEnv(func(key string) string {
 		if key == EnvAllowedHosts {
 			return "loopback"
 		}
 		return ""
 	})
-	if mode != AllowedHostsLoopback || !ok {
-		t.Fatalf("AllowedHostsFromEnv(loopback) = %q, %v", mode, ok)
+	if mode != AllowedHostsLoopback || err != nil {
+		t.Fatalf("AllowedHostsFromEnv(loopback) = %q, %v", mode, err)
 	}
-	mode, ok = AllowedHostsFromEnv(func(string) string { return "unknown" })
-	if mode != AllowedHostsExternal || ok {
-		t.Fatalf("AllowedHostsFromEnv(unknown) = %q, %v; want fail-closed external/false", mode, ok)
+	mode, err = AllowedHostsFromEnv(func(string) string { return "unknown" })
+	if mode != AllowedHostsExternal || err == nil {
+		t.Fatalf("AllowedHostsFromEnv(unknown) = %q, %v; want external/error", mode, err)
 	}
 }
 
@@ -251,5 +251,20 @@ func TestDrainResponseBodyCapsAt4096(t *testing.T) {
 	defer func() { _ = d.Close() }()
 	if _, err := d.TestConfig(context.Background(), Config{URL: server.URL, Method: MethodGet}, nil); err != nil {
 		t.Fatalf("large response TestConfig() error = %v", err)
+	}
+}
+
+func TestDispatcherIgnoresAmbientHookAllowedHostsEnv(t *testing.T) {
+	t.Setenv(EnvAllowedHosts, string(AllowedHostsLoopback))
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+
+	d := NewDispatcher(nil, WithTimeout(time.Second))
+	defer func() { _ = d.Close() }()
+	if _, err := d.TestConfig(context.Background(), Config{URL: server.URL, Method: MethodPost}, nil); err == nil || !errors.Is(err, ErrBlockedHost) {
+		t.Fatalf("NewDispatcher without WithAllowedHosts obeyed ambient %s: error = %v, want ErrBlockedHost", EnvAllowedHosts, err)
 	}
 }
