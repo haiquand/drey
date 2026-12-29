@@ -51,7 +51,7 @@ The repository ships an out-of-the-box [`docker-compose.yml`](./docker-compose.y
 | `DREY_ENCRYPTION_KEY_FILE` | — | Path to a file containing the encryption key material (for example a Docker/Kubernetes secret or systemd `LoadCredential` mount; recommended in production to separate the key from `<DREY_DATA_DIR>`). Mutually exclusive with `DREY_ENCRYPTION_KEY`. |
 | `DREY_LISTEN_ADDR` | `:8000` | HTTP listen address. Precedence: `--listen-addr` > `DREY_LISTEN_ADDR` > `:8000`. |
 | `DREY_DATA_DIR` | `/var/lib/drey` | Root directory for Drey-owned state (`data/drey.db`, `restic-repos/`, `gitops/`). The server image sets `/data`. Self-backups overlapping this directory are rejected for local sources. |
-| `DREY_DB_PATH` | `<DREY_DATA_DIR>/data/drey.db` | Optional explicit SQLite database path. |
+| `DREY_DB_PATH` | `<DREY_DATA_DIR>/data/drey.db` | Optional explicit SQLite database path. Absolute paths and `:memory:` / `mode=memory` are kept as-is; relative paths are resolved under `DREY_DATA_DIR`. Non-memory `file:` URIs are rejected. |
 | `DREY_LOG_LEVEL` | `info` | `error`, `warn`, `info`, `debug`, or `trace` (alias `verb`, mapped to `slog.LevelDebug - 4`). Default `info` logs only key business and lifecycle events (no normal `2xx`/`3xx` HTTP or `/healthz` spam). `debug` adds routine HTTP requests (`/api/v1/*`, `/hooks/*`, `/rest/*`, doc routes), sanitized `exec.start`/`exec.done` metadata for `restic`, and structured `git.clone`/`git.fetch`/`git.reset` and `sops.decrypt` events. `trace` (`verb`) adds `/healthz`, static/SPA assets, WSS ping/pong heartbeats, and SSE broadcast details. |
 | `DREY_LOG_FORMAT` | `text` | Log output format: `text` (`slog.NewTextHandler`, default) or `json` (`slog.NewJSONHandler`). |
 | `TZ` | Host/container local timezone | Default timezone for schedules and UI display. The image ships `tzdata`; the compose example sets `Asia/Shanghai`. |
@@ -64,7 +64,7 @@ The repository ships an out-of-the-box [`docker-compose.yml`](./docker-compose.y
 | `DREY_GITOPS_ONLY` | `false` | Set to `true` to enable strict GitOps-only mode (exposed in `GET /api/v1/state` as `gitops_only`). Rejects direct UI/API writes to `repositories`, `sources`, `backups`, and declarative `POST /api/v1/yaml/apply` bundles with `403 Forbidden` (`gitops_only_mode`), while keeping reads, manual runs, maintenance, snapshots, GitOps sync, auth, settings, and agents allowed. Conflict-free GitOps syncs auto-apply without manual confirmation while still enforcing safety guardrails (such as `DREY_ALLOW_INIT_NONEMPTY_DIR`). |
 | `DREY_PUBLIC_URL` | empty | Optional `http://` or `https://` base URL advertised to remote Agents for built-in REST repositories and webhook URLs. |
 | `DREY_TRUSTED_PROXIES` | loopback only | Comma-separated IPs/CIDRs allowed to assert `X-Forwarded-Proto` (for Secure cookies behind a reverse proxy). |
-| `DREY_HOOK_ALLOWED_HOSTS` | `external` | Hook egress policy: `external` blocks private/loopback/link-local targets; `loopback` additionally permits loopback targets. Metadata/link-local addresses are always blocked. |
+| `DREY_HOOK_ALLOWED_HOSTS` | `external` | Hook egress policy: `external` blocks private/loopback/link-local targets; `loopback` additionally permits loopback targets. Unknown values fail startup (fail-fast). Metadata/link-local addresses are always blocked. |
 | `DREY_GITOPS_ALLOW_LOCAL_REPOS` | disabled | Set to exactly `true` to allow local filesystem/`file://` GitOps repository URLs. Keep disabled in production. Local/`file://` pulls rely on host `git-upload-pack` and are therefore unavailable inside container images (which do not include `git`); `https://` + PAT is pure Go. |
 | `DREY_ALLOW_INIT_NONEMPTY_DIR` | `false` | When `true`, declarative restic initialization in a non-empty directory is allowed only after exact repository-name confirmation (`confirm_repo_name`). Remains enforced in both default and `DREY_GITOPS_ONLY=true` modes. |
 | `DREY_RESTIC_PATH` | `restic` | Path or name of the `restic` executable on the server host. |
@@ -229,7 +229,7 @@ AmbientCapabilities=CAP_DAC_READ_SEARCH
 CapabilityBoundingSet=CAP_DAC_READ_SEARCH
 NoNewPrivileges=true
 EnvironmentFile=/etc/drey/server.env
-ExecStart=/usr/local/bin/drey-server
+ExecStart=/usr/local/bin/drey-server server
 ```
 
 Make sure the `drey` user still owns its state directory (for `drey-server`, `DREY_DATA_DIR`). For `drey-agent`, keep its token file readable only by `drey` (`chmod 600` and `chown drey:drey`).

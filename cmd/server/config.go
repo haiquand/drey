@@ -125,29 +125,24 @@ func registerServerFlags(fs *pflag.FlagSet) {
 
 // loadConfigWithFlags merges defaultConfig -> getenv -> changed flags in fs,
 // derives dependent paths, and validates all fields without touching disk.
+// Invalid ENV values fail fast and are not masked by CLI flags; errors from
+// ENV, flag, and final validation stages are aggregated via errors.Join.
 func loadConfigWithFlags(fs *pflag.FlagSet, getenv func(string) string) (config, error) {
 	if getenv == nil {
 		getenv = os.Getenv
 	}
 
 	cfg := defaultConfig()
+	var errs []error
 
-	err := applyEnv(&cfg, getenv)
-	if err != nil {
+	errs = append(errs, applyEnv(&cfg, getenv))
+	errs = append(errs, applyFlags(&cfg, fs))
+	errs = append(errs, finalizeAndValidate(&cfg))
+
+	if err := errors.Join(errs...); err != nil {
 		return config{}, err
 	}
-
-	err = applyFlags(&cfg, fs)
-	if err != nil {
-		return config{}, err
-	}
-
-	err = finalizeAndValidate(&cfg)
-	if err != nil {
-		return config{}, err
-	}
-
-	return cfg, err
+	return cfg, nil
 }
 
 // loadConfigArgs parses args using a fresh silent FlagSet and calls loadConfigWithFlags.
@@ -207,9 +202,14 @@ func setParsedFlag[T any](fs *pflag.FlagSet, name string, dst *T, parse func(str
 		return err
 	}
 
-	v, err := parse(strings.TrimSpace(raw))
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return fmt.Errorf("--%s must not be empty", name)
+	}
+
+	v, err := parse(trimmed)
 	if err != nil {
-		return fmt.Errorf("%s %w", name, err)
+		return fmt.Errorf("--%s %w", name, err)
 	}
 
 	*dst = v
@@ -302,13 +302,6 @@ func applyFlags(cfg *config, fs *pflag.FlagSet) (err error) {
 }
 
 func finalizeAndValidate(cfg *config) error {
-	// 1. if !dbExplicit { cfg.dbPath = filepath.Join(cfg.dataDir, "data", "drey.db") }
-	// 2. cfg.repoDir = filepath.Join(cfg.dataDir, "restic-repos")
-	// 3. cfg.gitopsDir = filepath.Join(cfg.dataDir, "gitops")
-	// 4. logging.ParseLevel(rawLevel) / logging.ParseFormat(rawFormat)
-	// 5. 校验 listen, dataDir, dbPath, resticPath 非空
-	// 6. normalizePublicURL(cfg.publicURL)
-
 	switch {
 	case strings.TrimSpace(cfg.listenAddr) == "":
 		return errors.New("listen address must not be empty")
@@ -318,6 +311,9 @@ func finalizeAndValidate(cfg *config) error {
 		return errors.New("restic path must not be empty")
 	}
 
+	if strings.HasPrefix(cfg.dbPath, "file:") && !isSQLiteMemoryOrURI(cfg.dbPath) {
+		return errors.New("database path must be a filesystem path or :memory:, not a file: URI")
+	}
 	if cfg.dbPath == "" {
 		cfg.dbPath = filepath.Join(cfg.dataDir, "data", "drey.db")
 	} else if !isSQLiteMemoryOrURI(cfg.dbPath) && !filepath.IsAbs(cfg.dbPath) {
@@ -355,7 +351,7 @@ func normalizePublicURL(raw string) (string, error) {
 	}
 	parsed, err := url.Parse(raw)
 	if err != nil {
-		return "", fmt.Errorf("is not a valid URL: %v", err)
+		return "", errors.New("is not a valid URL")
 	}
 	if parsed.Scheme != "http" && parsed.Scheme != "https" {
 		return "", errors.New("must be an http:// or https:// URL")
@@ -396,5 +392,5 @@ func parseMaxConcurrentBackupsEnv(raw string) (*int, error) {
 }
 
 func isSQLiteMemoryOrURI(path string) bool {
-	return path == ":memory:" || strings.Contains(path, "mode=memory") || strings.HasPrefix(path, "file:")
+	return path == ":memory:" || strings.Contains(path, "mode=memory")
 }

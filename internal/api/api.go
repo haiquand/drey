@@ -36,9 +36,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
-	"os"
 	"runtime"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -285,16 +283,6 @@ func New(cfg Config) (*Server, error) {
 	for _, prefix := range cfg.TrustedProxies {
 		if !prefix.IsValid() {
 			return nil, fmt.Errorf("api: invalid trusted proxy prefix %q", prefix.String())
-		}
-	}
-	if cfg.MaxConcurrentBackupsEnv == nil {
-		if raw := strings.TrimSpace(os.Getenv("DREY_MAX_CONCURRENT_BACKUPS")); raw != "" {
-			value, parseErr := strconv.Atoi(raw)
-			if parseErr != nil || value < store.MinMaxConcurrentBackups || value > store.MaxMaxConcurrentBackups {
-				return nil, fmt.Errorf("DREY_MAX_CONCURRENT_BACKUPS must be an integer between %d and %d, got %q",
-					store.MinMaxConcurrentBackups, store.MaxMaxConcurrentBackups, raw)
-			}
-			cfg.MaxConcurrentBackupsEnv = &value
 		}
 	}
 	baseCtx, cancel := context.WithCancel(context.Background())

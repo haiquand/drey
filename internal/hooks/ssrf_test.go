@@ -253,3 +253,18 @@ func TestDrainResponseBodyCapsAt4096(t *testing.T) {
 		t.Fatalf("large response TestConfig() error = %v", err)
 	}
 }
+
+func TestDispatcherIgnoresAmbientHookAllowedHostsEnv(t *testing.T) {
+	t.Setenv(EnvAllowedHosts, string(AllowedHostsLoopback))
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+
+	d := NewDispatcher(nil, WithTimeout(time.Second))
+	defer func() { _ = d.Close() }()
+	if _, err := d.TestConfig(context.Background(), Config{URL: server.URL, Method: MethodPost}, nil); err == nil || !errors.Is(err, ErrBlockedHost) {
+		t.Fatalf("NewDispatcher without WithAllowedHosts obeyed ambient %s: error = %v, want ErrBlockedHost", EnvAllowedHosts, err)
+	}
+}
