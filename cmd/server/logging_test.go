@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -220,23 +219,11 @@ func TestRunServerRejectsInvalidLogFormatWithoutLeakingMasterKey(t *testing.T) {
 	}
 }
 
-// Not parallel: redirects process os.Stderr to capture runServer startup logs.
 func TestRunServerLogsKeyMetadataWithoutPlaintext(t *testing.T) {
+	t.Parallel()
 	captureRunLogs := func(dataDir string) string {
 		t.Helper()
-		origStderr := os.Stderr
-		r, w, err := os.Pipe()
-		if err != nil {
-			t.Fatal(err)
-		}
-		os.Stderr = w
 		var buf bytes.Buffer
-		readDone := make(chan struct{})
-		go func() {
-			defer close(readDone)
-			_, _ = io.Copy(&buf, r)
-		}()
-
 		ctx, cancel := context.WithCancel(context.Background())
 		addrCh := make(chan string, 1)
 		done := make(chan error, 1)
@@ -249,44 +236,30 @@ func TestRunServerLogsKeyMetadataWithoutPlaintext(t *testing.T) {
 		cfg, cfgErr := loadConfigArgs(nil, env)
 		if cfgErr != nil {
 			cancel()
-			_ = w.Close()
-			os.Stderr = origStderr
-			<-readDone
-			_ = r.Close()
 			t.Fatalf("loadConfigArgs() error = %v", cfgErr)
 		}
 		go func() {
-			done <- runServer(ctx, cfg, appEnv{name: "drey-server", getenv: env, onListen: func(addr string) { addrCh <- addr }})
+			done <- runServer(ctx, cfg, appEnv{
+				name:     "drey-server",
+				getenv:   env,
+				stderr:   &buf,
+				onListen: func(addr string) { addrCh <- addr },
+			})
 		}()
 		select {
 		case <-addrCh:
 		case runErr := <-done:
 			cancel()
-			_ = w.Close()
-			os.Stderr = origStderr
-			<-readDone
-			_ = r.Close()
 			t.Fatalf("runServer() exited early: %v", runErr)
 		case <-time.After(15 * time.Second):
 			cancel()
-			_ = w.Close()
-			os.Stderr = origStderr
-			<-readDone
-			_ = r.Close()
+			<-done
 			t.Fatal("timed out waiting for runServer to listen")
 		}
 		cancel()
 		if runErr := <-done; runErr != nil {
-			_ = w.Close()
-			os.Stderr = origStderr
-			<-readDone
-			_ = r.Close()
 			t.Fatalf("runServer() shutdown error = %v", runErr)
 		}
-		_ = w.Close()
-		os.Stderr = origStderr
-		<-readDone
-		_ = r.Close()
 		return buf.String()
 	}
 
