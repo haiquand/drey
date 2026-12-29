@@ -16,19 +16,15 @@ package main
 import (
 	"context"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
-	"net/netip"
-	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -37,7 +33,6 @@ import (
 	"github.com/haiquand/drey/internal/api"
 	"github.com/haiquand/drey/internal/assets"
 	"github.com/haiquand/drey/internal/core"
-	"github.com/haiquand/drey/internal/hooks"
 	"github.com/haiquand/drey/internal/logging"
 	"github.com/haiquand/drey/internal/restserver"
 	"github.com/haiquand/drey/internal/secret"
@@ -45,215 +40,33 @@ import (
 	"github.com/haiquand/drey/internal/version"
 )
 
-const (
-	// defaultListen is the control-plane HTTP listen address. It can be
-	// overridden with --listen, DREY_LISTEN_ADDR (preferred) or DREY_LISTEN.
-	defaultListen = ":8000"
-	// defaultDataDir is the root for Drey-owned state. It can be overridden with
-	// DREY_DATA_DIR / --data-dir.
-	defaultDataDir = "/var/lib/drey"
-	// defaultDBPath is <DATA_DIR>/data/drey.db, overridable with DREY_DB_PATH / --db.
-	defaultDBPath = defaultDataDir + "/data/drey.db"
-	// defaultRepoDir is where Drey initialises managed local restic repositories.
-	defaultRepoDir = defaultDataDir + "/restic-repos"
-	// defaultGitopsDir is reserved for the GitOps sync working tree.
-	defaultGitopsDir = defaultDataDir + "/gitops"
-
-	defaultResticPath = "restic"
-	defaultLogLevel   = logging.DefaultLevel
-	defaultLogFormat  = logging.DefaultFormat
-	// defaultShutdownTimeout bounds the graceful shutdown drain.
-	defaultShutdownTimeout = 20 * time.Second
-	// readHeaderTimeout caps how long a client may take to send headers.
-	readHeaderTimeout = 10 * time.Second
-)
+type appEnv struct {
+	name     string
+	getenv   func(string) string
+	stdin    io.Reader
+	stdout   io.Writer
+	stderr   io.Writer
+	onListen func(addr string)
+}
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := run(ctx, os.Args[1:], os.Getenv); err != nil {
-		fmt.Fprintln(os.Stderr, "drey-server:", err)
+
+	deps := appEnv{
+		name:     filepath.Base(os.Args[0]),
+		getenv:   os.Getenv,
+		stdin:    os.Stdin,
+		stdout:   os.Stdout,
+		stderr:   os.Stderr,
+		onListen: nil,
+	}
+	cmd := NewRootCmd(deps)
+
+	if err := cmd.ExecuteContext(ctx); err != nil {
+		fmt.Fprintf(os.Stderr, "%s: %v\n", deps.name, err)
 		os.Exit(1)
 	}
-}
-
-// config is the resolved server configuration. Environment variables provide the
-// defaults; command line flags override them.
-type config struct {
-	listen               string
-	dataDir              string
-	dbPath               string
-	repoDir              string
-	gitopsDir            string
-	resticPath           string
-	browseRoots          []string
-	defaultSourceDir     string
-	restoreUID           *int
-	restoreGID           *int
-	allowInitNonemptyDir bool
-	gitopsOnly           bool
-	logLevel             slog.Level
-	logFormat            logging.Format
-	shutdownTimeout      time.Duration
-	publicURL            string
-	trustedProxies       []netip.Prefix
-	hookAllowedHosts     hooks.AllowedHosts
-	hookAllowedHostWarn  string
-	maxConcurrentEnv     *int
-	schedulerTestTick    time.Duration
-}
-
-func loadConfig(args []string, getenv func(string) string) (config, error) {
-	if getenv == nil {
-		getenv = os.Getenv
-	}
-	cfg := config{
-		listen:           defaultListen,
-		dataDir:          defaultDataDir,
-		dbPath:           defaultDBPath,
-		resticPath:       defaultResticPath,
-		logLevel:         slog.LevelInfo,
-		logFormat:        logging.FormatText,
-		shutdownTimeout:  defaultShutdownTimeout,
-		hookAllowedHosts: hooks.AllowedHostsExternal,
-	}
-	dataDirEnv := strings.TrimSpace(getenv("DREY_DATA_DIR"))
-	if dataDirEnv != "" {
-		cfg.dataDir = dataDirEnv
-	}
-	dbPathEnv := strings.TrimSpace(getenv("DREY_DB_PATH"))
-	if dbPathEnv != "" {
-		cfg.dbPath = dbPathEnv
-	}
-	// Listen address precedence: --listen flag > DREY_LISTEN_ADDR >
-	// DREY_LISTEN (legacy compatibility) > :8000.
-	if value := strings.TrimSpace(getenv("DREY_LISTEN_ADDR")); value != "" {
-		cfg.listen = value
-	} else if value := strings.TrimSpace(getenv("DREY_LISTEN")); value != "" {
-		cfg.listen = value
-	}
-	if value := strings.TrimSpace(getenv("DREY_RESTIC_PATH")); value != "" {
-		cfg.resticPath = value
-	}
-	publicURL, err := normalizePublicURL(getenv("DREY_PUBLIC_URL"))
-	if err != nil {
-		return config{}, err
-	}
-	cfg.publicURL = publicURL
-	cfg.browseRoots = parseBrowseRoots(getenv("DREY_BROWSE_ROOTS"))
-	defaultSourceDir, err := api.NormalizeDefaultSourceDir(getenv(api.EnvDefaultSourceDir))
-	if err != nil {
-		return config{}, err
-	}
-	cfg.defaultSourceDir = defaultSourceDir
-	restoreUID, restoreGID, err := api.ParseRestoreOwnerEnv(getenv)
-	if err != nil {
-		return config{}, err
-	}
-	cfg.restoreUID = restoreUID
-	cfg.restoreGID = restoreGID
-	allowInitNonemptyDir, err := parseBoolEnv("DREY_ALLOW_INIT_NONEMPTY_DIR", getenv("DREY_ALLOW_INIT_NONEMPTY_DIR"))
-	if err != nil {
-		return config{}, err
-	}
-	cfg.allowInitNonemptyDir = allowInitNonemptyDir
-	gitopsOnly, err := parseBoolEnv(api.EnvGitOpsOnly, getenv(api.EnvGitOpsOnly))
-	if err != nil {
-		return config{}, err
-	}
-	cfg.gitopsOnly = gitopsOnly
-	trustedProxies, err := api.LoadTrustedProxiesFromEnv(getenv)
-	if err != nil {
-		return config{}, err
-	}
-	cfg.trustedProxies = trustedProxies
-	maxConcurrentEnv, err := parseMaxConcurrentBackupsEnv(getenv("DREY_MAX_CONCURRENT_BACKUPS"))
-	if err != nil {
-		return config{}, err
-	}
-	cfg.maxConcurrentEnv = maxConcurrentEnv
-	// Test-only scheduler acceleration is only honored when both the explicit
-	// DREY_TEST_MODE=1 guard and a valid tick interval are present. A stray
-	// tick env var alone has no effect in production.
-	if strings.TrimSpace(getenv("DREY_TEST_MODE")) == "1" {
-		if raw := strings.TrimSpace(getenv("DREY_SCHEDULER_TEST_TICK_INTERVAL")); raw != "" {
-			parsed, parseErr := time.ParseDuration(raw)
-			if parseErr != nil || parsed <= 0 {
-				return config{}, fmt.Errorf("DREY_SCHEDULER_TEST_TICK_INTERVAL must be a positive duration, got %q", raw)
-			}
-			cfg.schedulerTestTick = parsed
-		}
-	}
-	if raw := strings.TrimSpace(getenv(hooks.EnvAllowedHosts)); raw != "" {
-		mode, ok := hooks.ParseAllowedHosts(raw)
-		cfg.hookAllowedHosts = mode
-		if !ok {
-			cfg.hookAllowedHostWarn = fmt.Sprintf("%s=%q is not recognized; failing closed to %q", hooks.EnvAllowedHosts, raw, hooks.AllowedHostsExternal)
-		}
-	}
-	logLevel := strings.TrimSpace(getenv(logging.EnvLevel))
-	if logLevel == "" {
-		logLevel = defaultLogLevel
-	}
-	logFormat := strings.TrimSpace(getenv(logging.EnvFormat))
-	if logFormat == "" {
-		logFormat = defaultLogFormat
-	}
-
-	fs := flag.NewFlagSet("drey-server", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
-	fs.StringVar(&cfg.listen, "listen", cfg.listen, "address the HTTP server listens on")
-	fs.StringVar(&cfg.dataDir, "data-dir", cfg.dataDir, "root directory for Drey state (default "+defaultDataDir+")")
-	fs.StringVar(&cfg.dbPath, "db", cfg.dbPath, "path of the SQLite database (default <data-dir>/data/drey.db)")
-	fs.StringVar(&cfg.resticPath, "restic", cfg.resticPath, "restic binary to execute")
-	fs.StringVar(&cfg.publicURL, "public-url", cfg.publicURL, "public base URL advertised to remote Agents for built-in REST repositories")
-	fs.BoolVar(&cfg.allowInitNonemptyDir, "allow-init-nonempty-dir", cfg.allowInitNonemptyDir,
-		"allow declarative restic init in a non-empty non-repository directory after confirm_repo_name")
-	fs.StringVar(&logLevel, "log-level", logLevel, "log level (trace, verb, debug, info, warn, error)")
-	fs.StringVar(&logFormat, "log-format", logFormat, "log format (text, json)")
-	if err := fs.Parse(args); err != nil {
-		return config{}, fmt.Errorf("parse flags: %w", err)
-	}
-
-	dbExplicit := dbPathEnv != ""
-	fs.Visit(func(f *flag.Flag) {
-		if f.Name == "db" {
-			dbExplicit = true
-		}
-	})
-	if !dbExplicit {
-		cfg.dbPath = filepath.Join(cfg.dataDir, "data", "drey.db")
-	}
-	cfg.repoDir = filepath.Join(cfg.dataDir, "restic-repos")
-	cfg.gitopsDir = filepath.Join(cfg.dataDir, "gitops")
-
-	level, err := parseLogLevel(logLevel)
-	if err != nil {
-		return config{}, err
-	}
-	cfg.logLevel = level
-	format, err := parseLogFormat(logFormat)
-	if err != nil {
-		return config{}, err
-	}
-	cfg.logFormat = format
-
-	switch {
-	case strings.TrimSpace(cfg.listen) == "":
-		return config{}, errors.New("listen address must not be empty")
-	case strings.TrimSpace(cfg.dataDir) == "":
-		return config{}, errors.New("data directory must not be empty")
-	case strings.TrimSpace(cfg.dbPath) == "":
-		return config{}, errors.New("database path must not be empty")
-	case strings.TrimSpace(cfg.resticPath) == "":
-		return config{}, errors.New("restic path must not be empty")
-	}
-	publicURL, err = normalizePublicURL(cfg.publicURL)
-	if err != nil {
-		return config{}, err
-	}
-	cfg.publicURL = publicURL
-	return cfg, nil
 }
 
 // probeResticVersion runs `restic version` once at startup with a bounded
@@ -274,32 +87,6 @@ func probeResticVersion(parent context.Context, resticPath string) string {
 		return "unknown"
 	}
 	return firstLine
-}
-
-// normalizePublicURL validates the optional base URL advertised to remote
-// Agents. An empty value selects relative /rest/<repo>/ URLs.
-func normalizePublicURL(raw string) (string, error) {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return "", nil
-	}
-	if strings.HasPrefix(trimmed, "rest:") {
-		trimmed = strings.TrimPrefix(trimmed, "rest:")
-	}
-	parsed, err := url.Parse(trimmed)
-	if err != nil {
-		return "", fmt.Errorf("DREY_PUBLIC_URL is not a valid URL: %v", err)
-	}
-	if parsed.Scheme != "http" && parsed.Scheme != "https" {
-		return "", errors.New("DREY_PUBLIC_URL must be an http:// or https:// URL")
-	}
-	if parsed.Host == "" {
-		return "", errors.New("DREY_PUBLIC_URL must include a host")
-	}
-	if parsed.User != nil {
-		return "", errors.New("DREY_PUBLIC_URL must not embed credentials")
-	}
-	return strings.TrimRight(trimmed, "/"), nil
 }
 
 // ensureDataDirs creates every directory Drey owns under the configured data
@@ -351,56 +138,6 @@ func ensureDBDir(path string) error {
 	return nil
 }
 
-// parseBrowseRoots parses DREY_BROWSE_ROOTS using comma separation and the
-// platform list separator (filepath.SplitList), accepting either style.
-func parseBrowseRoots(raw string) []string {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return nil
-	}
-	var roots []string
-	for _, part := range strings.Split(raw, ",") {
-		for _, item := range filepath.SplitList(part) {
-			if trimmed := strings.TrimSpace(item); trimmed != "" {
-				roots = append(roots, trimmed)
-			}
-		}
-	}
-	return roots
-}
-
-func parseMaxConcurrentBackupsEnv(raw string) (*int, error) {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return nil, nil
-	}
-	value, err := strconv.Atoi(trimmed)
-	if err != nil || value < 1 || value > 16 {
-		return nil, fmt.Errorf("DREY_MAX_CONCURRENT_BACKUPS must be an integer between 1 and 16, got %q", raw)
-	}
-	return &value, nil
-}
-
-func parseBoolEnv(name, raw string) (bool, error) {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return false, nil
-	}
-	value, err := strconv.ParseBool(raw)
-	if err != nil {
-		return false, fmt.Errorf("%s must be a boolean (true/false/1/0), got %q", name, raw)
-	}
-	return value, nil
-}
-
-func parseLogLevel(value string) (slog.Level, error) {
-	return logging.ParseLevel(value)
-}
-
-func parseLogFormat(value string) (logging.Format, error) {
-	return logging.ParseFormat(value)
-}
-
 // newMux mounts the restic REST backend under /rest/, the control plane API
 // under its reserved prefixes, and the embedded SPA at the root. API and REST
 // requests never fall through to index.html.
@@ -430,47 +167,13 @@ func newHandler(st *store.Store, runner *core.Runner, bus *core.EventBus, restHa
 	return newMux(deps.apiServer.Router(), restHandler, assets.Handler()), deps.apiServer, nil
 }
 
-// run dispatches offline CLI subcommands (fmt/lint) or starts the server and
-// blocks until ctx is canceled or the listener fails.
-func run(ctx context.Context, args []string, getenv func(string) string) error {
-	return runWithIO(ctx, args, getenv, os.Stdin, os.Stdout)
-}
-
-func runWithIO(ctx context.Context, args []string, getenv func(string) string, stdin io.Reader, stdout io.Writer) error {
-	if len(args) > 0 && (args[0] == "--version" || args[0] == "-version") {
-		if len(args) != 1 {
-			return errors.New("usage: drey-server --version")
-		}
-		_, err := fmt.Fprintln(stdout, version.Info("drey-server"))
-		return err
-	}
-	if len(args) > 0 && isCLISubcommand(args[0]) {
-		switch args[0] {
-		case "fmt":
-			return runFmtCommand(args[1:], stdin, stdout)
-		case "lint":
-			return runLintCommand(args[1:], stdin, stdout)
-		case "healthcheck":
-			return runHealthcheckCommand(ctx, args[1:], getenv)
-		}
-	}
-	return runServer(ctx, args, getenv, nil)
-}
-
-func runServer(ctx context.Context, args []string, getenv func(string) string, onListen func(addr string)) error {
-	cfg, err := loadConfig(args, getenv)
-	if err != nil {
-		return err
-	}
+func runServer(ctx context.Context, cfg config, app appEnv) error {
 	logger := logging.NewLogger(os.Stderr, cfg.logLevel, cfg.logFormat)
-	if cfg.hookAllowedHostWarn != "" {
-		logger.Warn(cfg.hookAllowedHostWarn)
-	}
 
 	resolvedKey, err := secret.ResolveKey(secret.ResolveOptions{
 		DataDir: cfg.dataDir,
 		DBPath:  cfg.dbPath,
-		Getenv:  getenv,
+		Getenv:  app.getenv,
 	})
 	if err != nil {
 		// Errors name the variable/path and reason only, never key material.
@@ -516,7 +219,7 @@ func runServer(ctx context.Context, args []string, getenv func(string) string, o
 
 	// Optional first-run setup gate. Only whether it is configured is logged,
 	// never the token itself.
-	setupToken, err := api.LoadSetupTokenFromEnv(getenv)
+	setupToken, err := api.LoadSetupTokenFromEnv(app.getenv)
 	if err != nil {
 		return err
 	}
@@ -582,7 +285,7 @@ func runServer(ctx context.Context, args []string, getenv func(string) string, o
 	handler := newMux(apiServer.Router(), accessLog(restHandler), accessLog(assets.Handler()))
 
 	server := &http.Server{
-		Addr:              cfg.listen,
+		Addr:              cfg.listenAddr,
 		Handler:           handler,
 		ReadHeaderTimeout: readHeaderTimeout,
 	}
@@ -590,7 +293,7 @@ func runServer(ctx context.Context, args []string, getenv func(string) string, o
 	logger.Info("drey-server starting",
 		"component", "drey-server",
 		"version", version.Version,
-		"listen", cfg.listen,
+		"listen", cfg.listenAddr,
 		"data_dir", cfg.dataDir,
 		"db", cfg.dbPath,
 		"repo_dir", cfg.repoDir,
@@ -609,12 +312,12 @@ func runServer(ctx context.Context, args []string, getenv func(string) string, o
 		"setup_token_configured", setupToken != "",
 	)
 
-	ln, err := net.Listen("tcp", cfg.listen)
+	ln, err := net.Listen("tcp", cfg.listenAddr)
 	if err != nil {
-		return fmt.Errorf("listen on %s: %w", cfg.listen, err)
+		return fmt.Errorf("listen on %s: %w", cfg.listenAddr, err)
 	}
-	if onListen != nil {
-		onListen(ln.Addr().String())
+	if app.onListen != nil {
+		app.onListen(ln.Addr().String())
 	}
 
 	serveErr := make(chan error, 1)
@@ -652,6 +355,6 @@ func runServer(ctx context.Context, args []string, getenv func(string) string, o
 		if errors.Is(err, http.ErrServerClosed) {
 			return nil
 		}
-		return fmt.Errorf("listen on %s: %w", cfg.listen, err)
+		return fmt.Errorf("listen on %s: %w", cfg.listenAddr, err)
 	}
 }

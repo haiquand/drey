@@ -311,13 +311,6 @@ func New(cfg Config) (*Server, error) {
 			}
 		}
 	}
-	if hookMode != hooks.AllowedHostsExternal && hookMode != hooks.AllowedHostsLoopback {
-		if envMode, ok := hooks.AllowedHostsFromEnv(nil); ok {
-			hookMode = envMode
-		} else {
-			hookMode = hooks.AllowedHostsExternal
-		}
-	}
 	limiterLimit := 0
 	if cfg.MaxConcurrentBackupsEnv != nil {
 		limiterLimit = *cfg.MaxConcurrentBackupsEnv
