@@ -168,7 +168,7 @@ func newHandler(st *store.Store, runner *core.Runner, bus *core.EventBus, restHa
 }
 
 func runServer(ctx context.Context, cfg config, app appEnv) error {
-	logger := logging.NewLogger(os.Stderr, cfg.logLevel, cfg.logFormat)
+	logger := logging.NewLogger(app.stderr, cfg.logLevel, cfg.logFormat)
 
 	resolvedKey, err := secret.ResolveKey(secret.ResolveOptions{
 		DataDir: cfg.dataDir,
