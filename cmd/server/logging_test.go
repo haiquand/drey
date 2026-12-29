@@ -33,9 +33,9 @@ func TestLoadConfigLogLevelAndFormat(t *testing.T) {
 		"error":   slog.LevelError,
 	}
 	for raw, want := range cases {
-		cfg, err := loadConfig(nil, envMap(map[string]string{"DREY_LOG_LEVEL": raw}))
+		cfg, err := loadConfigArgs(nil, envMap(map[string]string{"DREY_LOG_LEVEL": raw}))
 		if err != nil {
-			t.Fatalf("loadConfig(DREY_LOG_LEVEL=%q) error = %v", raw, err)
+			t.Fatalf("loadConfigArgs(DREY_LOG_LEVEL=%q) error = %v", raw, err)
 		}
 		if cfg.logLevel != want {
 			t.Fatalf("DREY_LOG_LEVEL=%q got %v, want %v", raw, cfg.logLevel, want)
@@ -50,9 +50,9 @@ func TestLoadConfigLogLevelAndFormat(t *testing.T) {
 		" Json ": logging.FormatJSON,
 	}
 	for raw, want := range formatCases {
-		cfg, err := loadConfig(nil, envMap(map[string]string{"DREY_LOG_FORMAT": raw}))
+		cfg, err := loadConfigArgs(nil, envMap(map[string]string{"DREY_LOG_FORMAT": raw}))
 		if err != nil {
-			t.Fatalf("loadConfig(DREY_LOG_FORMAT=%q) error = %v", raw, err)
+			t.Fatalf("loadConfigArgs(DREY_LOG_FORMAT=%q) error = %v", raw, err)
 		}
 		if cfg.logFormat != want {
 			t.Fatalf("DREY_LOG_FORMAT=%q got %q, want %q", raw, cfg.logFormat, want)
@@ -60,12 +60,12 @@ func TestLoadConfigLogLevelAndFormat(t *testing.T) {
 	}
 
 	// Flags override environment.
-	cfg, err := loadConfig([]string{"--log-level", "verb", "--log-format", "json"}, envMap(map[string]string{
+	cfg, err := loadConfigArgs([]string{"--log-level", "verb", "--log-format", "json"}, envMap(map[string]string{
 		"DREY_LOG_LEVEL":  "error",
 		"DREY_LOG_FORMAT": "text",
 	}))
 	if err != nil {
-		t.Fatalf("loadConfig(flags) error = %v", err)
+		t.Fatalf("loadConfigArgs(flags) error = %v", err)
 	}
 	if cfg.logLevel != logging.LevelTrace || cfg.logFormat != logging.FormatJSON {
 		t.Fatalf("flag override got level=%v format=%q, want trace/json", cfg.logLevel, cfg.logFormat)
@@ -83,7 +83,7 @@ func TestLoadConfigLogLevelAndFormat(t *testing.T) {
 		{"invalid format flag", nil, []string{"--log-format", "xml"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := loadConfig(tc.args, envMap(tc.env)); err == nil {
+			if _, err := loadConfigArgs(tc.args, envMap(tc.env)); err == nil {
 				t.Fatalf("%s: expected error, got nil", tc.name)
 			}
 		})
@@ -206,14 +206,14 @@ func TestRunServerRejectsInvalidLogFormatWithoutLeakingMasterKey(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	key := testMasterKeyHex()
-	err := runServer(context.Background(), nil, envMap(map[string]string{
+	_, err := loadConfigArgs(nil, envMap(map[string]string{
 		secret.EnvEncryptionKey: key,
 		"DREY_DATA_DIR":         filepath.Join(root, "data"),
-		"DREY_LISTEN":           "127.0.0.1:0",
+		"DREY_LISTEN_ADDR":      "127.0.0.1:0",
 		"DREY_LOG_FORMAT":       "invalid-format",
-	}), nil)
+	}))
 	if err == nil || !strings.Contains(err.Error(), "log format") {
-		t.Fatalf("runServer(invalid format) error = %v, want log format error", err)
+		t.Fatalf("loadConfigArgs(invalid format) error = %v, want log format error", err)
 	}
 	if strings.Contains(err.Error(), key) {
 		t.Fatalf("error leaked master key")
@@ -240,13 +240,23 @@ func TestRunServerLogsKeyMetadataWithoutPlaintext(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		addrCh := make(chan string, 1)
 		done := make(chan error, 1)
+		env := envMap(map[string]string{
+			"DREY_DATA_DIR":    dataDir,
+			"DREY_LISTEN_ADDR": "127.0.0.1:0",
+			"DREY_LOG_LEVEL":   "info",
+			"DREY_LOG_FORMAT":  "json",
+		})
+		cfg, cfgErr := loadConfigArgs(nil, env)
+		if cfgErr != nil {
+			cancel()
+			_ = w.Close()
+			os.Stderr = origStderr
+			<-readDone
+			_ = r.Close()
+			t.Fatalf("loadConfigArgs() error = %v", cfgErr)
+		}
 		go func() {
-			done <- runServer(ctx, nil, envMap(map[string]string{
-				"DREY_DATA_DIR":   dataDir,
-				"DREY_LISTEN":     "127.0.0.1:0",
-				"DREY_LOG_LEVEL":  "info",
-				"DREY_LOG_FORMAT": "json",
-			}), func(addr string) { addrCh <- addr })
+			done <- runServer(ctx, cfg, appEnv{name: "drey-server", getenv: env, onListen: func(addr string) { addrCh <- addr }})
 		}()
 		select {
 		case <-addrCh:

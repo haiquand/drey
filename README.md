@@ -49,7 +49,7 @@ The repository ships an out-of-the-box [`docker-compose.yml`](./docker-compose.y
 | :--- | :--- | :--- |
 | `DREY_ENCRYPTION_KEY` | auto-generated on fresh DB | Optional 32-byte encryption key used for AES-256-GCM sealing of repository passwords, tokens, and other secrets. Accepts 64 hex characters, a base64 encoding of 32 bytes, or 32 raw bytes. Generate with `openssl rand -hex 32`. Mutually exclusive with `DREY_ENCRYPTION_KEY_FILE`. Invalid values (such as `CHANGE_ME`) fail fast without fallback. |
 | `DREY_ENCRYPTION_KEY_FILE` | — | Path to a file containing the encryption key material (for example a Docker/Kubernetes secret or systemd `LoadCredential` mount; recommended in production to separate the key from `<DREY_DATA_DIR>`). Mutually exclusive with `DREY_ENCRYPTION_KEY`. |
-| `DREY_LISTEN_ADDR` | `:8000` | HTTP listen address. Precedence: `--listen` > `DREY_LISTEN_ADDR` > legacy `DREY_LISTEN` > `:8000`. |
+| `DREY_LISTEN_ADDR` | `:8000` | HTTP listen address. Precedence: `--listen-addr` > `DREY_LISTEN_ADDR` > `:8000`. |
 | `DREY_DATA_DIR` | `/var/lib/drey` | Root directory for Drey-owned state (`data/drey.db`, `restic-repos/`, `gitops/`). The server image sets `/data`. Self-backups overlapping this directory are rejected for local sources. |
 | `DREY_DB_PATH` | `<DREY_DATA_DIR>/data/drey.db` | Optional explicit SQLite database path. |
 | `DREY_LOG_LEVEL` | `info` | `error`, `warn`, `info`, `debug`, or `trace` (alias `verb`, mapped to `slog.LevelDebug - 4`). Default `info` logs only key business and lifecycle events (no normal `2xx`/`3xx` HTTP or `/healthz` spam). `debug` adds routine HTTP requests (`/api/v1/*`, `/hooks/*`, `/rest/*`, doc routes), sanitized `exec.start`/`exec.done` metadata for `restic`, and structured `git.clone`/`git.fetch`/`git.reset` and `sops.decrypt` events. `trace` (`verb`) adds `/healthz`, static/SPA assets, WSS ping/pong heartbeats, and SSE broadcast details. |
@@ -72,7 +72,7 @@ The repository ships an out-of-the-box [`docker-compose.yml`](./docker-compose.y
 | `SOPS_AGE_KEY_FILE` | empty | Path to an age private key file for GitOps SOPS decryption. |
 | `SOPS_AGE_KEY` | empty | Inline age private key for GitOps SOPS decryption (alternative to `SOPS_AGE_KEY_FILE`). When neither is set, the age key can be stored encrypted via Settings → Credentials. |
 
-`drey-server` also accepts CLI flags (`--listen`, `--data-dir`, `--db`, `--restic`, `--public-url`, `--allow-init-nonempty-dir`, `--log-level`, `--log-format`, `--version`) and offline subcommands (`fmt`, `lint`, `healthcheck`).
+`drey-server server` also accepts CLI flags (`--listen-addr`, `--data-dir`, `--db`, `--restic`, `--public-url`, `--allow-init-nonempty-dir`, `--log-level`, `--log-format`), and the root command provides `--version` / `-v` plus offline subcommands (`fmt`, `lint`, `healthcheck`, `version`).
 
 #### Encryption Key Resolution Order (`v0.1.5+`)
 

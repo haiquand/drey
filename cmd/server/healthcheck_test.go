@@ -16,47 +16,49 @@ import (
 	"github.com/haiquand/drey/internal/version"
 )
 
+func runTestCmd(ctx context.Context, args []string, getenv func(string) string, stdin io.Reader, stdout io.Writer) error {
+	cmd := NewRootCmd(appEnv{
+		name:   "drey-server",
+		getenv: getenv,
+		stdin:  stdin,
+		stdout: stdout,
+		stderr: io.Discard,
+	})
+	cmd.SetArgs(args)
+	return cmd.ExecuteContext(ctx)
+}
+
 func TestDefaultListenAndEnvPrecedence(t *testing.T) {
 	t.Parallel()
-	if defaultListen != ":8000" {
-		t.Fatalf("defaultListen = %q, want :8000", defaultListen)
+	if defaultListenAddr != ":8000" {
+		t.Fatalf("defaultListenAddr = %q, want :8000", defaultListenAddr)
 	}
-	cfg, err := loadConfig(nil, envMap(nil))
+	cfg, err := loadConfigArgs(nil, envMap(nil))
 	if err != nil {
-		t.Fatalf("loadConfig() error = %v", err)
+		t.Fatalf("loadConfigArgs() error = %v", err)
 	}
-	if cfg.listen != ":8000" {
-		t.Fatalf("default listen = %q, want :8000", cfg.listen)
+	if cfg.listenAddr != ":8000" {
+		t.Fatalf("default listenAddr = %q, want :8000", cfg.listenAddr)
 	}
 
-	legacy, err := loadConfig(nil, envMap(map[string]string{"DREY_LISTEN": "127.0.0.1:9001"}))
-	if err != nil {
-		t.Fatalf("loadConfig(DREY_LISTEN) error = %v", err)
-	}
-	if legacy.listen != "127.0.0.1:9001" {
-		t.Fatalf("legacy listen = %q, want 127.0.0.1:9001", legacy.listen)
-	}
-
-	both, err := loadConfig(nil, envMap(map[string]string{
+	envCfg, err := loadConfigArgs(nil, envMap(map[string]string{
 		"DREY_LISTEN_ADDR": "127.0.0.1:9002",
-		"DREY_LISTEN":      "127.0.0.1:9001",
 	}))
 	if err != nil {
-		t.Fatalf("loadConfig(both env) error = %v", err)
+		t.Fatalf("loadConfigArgs(env) error = %v", err)
 	}
-	if both.listen != "127.0.0.1:9002" {
-		t.Fatalf("listen with both env = %q, want DREY_LISTEN_ADDR 127.0.0.1:9002", both.listen)
+	if envCfg.listenAddr != "127.0.0.1:9002" {
+		t.Fatalf("listenAddr with env = %q, want DREY_LISTEN_ADDR 127.0.0.1:9002", envCfg.listenAddr)
 	}
 
-	flagWins, err := loadConfig([]string{"-listen", "127.0.0.1:9003"}, envMap(map[string]string{
+	flagWins, err := loadConfigArgs([]string{"--listen-addr", "127.0.0.1:9003"}, envMap(map[string]string{
 		"DREY_LISTEN_ADDR": "127.0.0.1:9002",
-		"DREY_LISTEN":      "127.0.0.1:9001",
 	}))
 	if err != nil {
-		t.Fatalf("loadConfig(flag) error = %v", err)
+		t.Fatalf("loadConfigArgs(flag) error = %v", err)
 	}
-	if flagWins.listen != "127.0.0.1:9003" {
-		t.Fatalf("listen with flag = %q, want 127.0.0.1:9003", flagWins.listen)
+	if flagWins.listenAddr != "127.0.0.1:9003" {
+		t.Fatalf("listenAddr with flag = %q, want 127.0.0.1:9003", flagWins.listenAddr)
 	}
 }
 
@@ -127,8 +129,8 @@ func TestHealthcheckCommandSuccessAndDispatch(t *testing.T) {
 		t.Fatalf("runHealthcheck(success) error = %v", err)
 	}
 	var out bytes.Buffer
-	if err := runWithIO(context.Background(), []string{"healthcheck", "--addr", server.URL + "/healthz"}, envMap(nil), strings.NewReader(""), &out); err != nil {
-		t.Fatalf("runWithIO(healthcheck) error = %v", err)
+	if err := runTestCmd(context.Background(), []string{"healthcheck", "--addr", server.URL + "/healthz"}, envMap(nil), strings.NewReader(""), &out); err != nil {
+		t.Fatalf("healthcheck error = %v", err)
 	}
 
 	parsed, err := url.Parse(server.URL)
@@ -136,15 +138,10 @@ func TestHealthcheckCommandSuccessAndDispatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	host := parsed.Host
-	if err := runWithIO(context.Background(), []string{"healthcheck"}, envMap(map[string]string{
+	if err := runTestCmd(context.Background(), []string{"healthcheck"}, envMap(map[string]string{
 		"DREY_LISTEN_ADDR": host,
 	}), strings.NewReader(""), &out); err != nil {
-		t.Fatalf("runWithIO(healthcheck DREY_LISTEN_ADDR) error = %v", err)
-	}
-	if err := runWithIO(context.Background(), []string{"healthcheck"}, envMap(map[string]string{
-		"DREY_LISTEN": host,
-	}), strings.NewReader(""), &out); err != nil {
-		t.Fatalf("runWithIO(healthcheck DREY_LISTEN fallback) error = %v", err)
+		t.Fatalf("healthcheck DREY_LISTEN_ADDR error = %v", err)
 	}
 }
 
@@ -161,15 +158,8 @@ func TestHealthcheckAddressPrecedence(t *testing.T) {
 	okHost := strings.TrimPrefix(okServer.URL, "http://")
 	failHost := strings.TrimPrefix(failServer.URL, "http://")
 
-	// DREY_LISTEN_ADDR wins over legacy DREY_LISTEN.
-	if err := runWithIO(context.Background(), []string{"healthcheck"}, envMap(map[string]string{
-		"DREY_LISTEN_ADDR": okHost,
-		"DREY_LISTEN":      failHost,
-	}), strings.NewReader(""), io.Discard); err != nil {
-		t.Fatalf("healthcheck env precedence error = %v", err)
-	}
 	// --addr flag wins over env.
-	if err := runWithIO(context.Background(), []string{"healthcheck", "--addr", okHost}, envMap(map[string]string{
+	if err := runTestCmd(context.Background(), []string{"healthcheck", "--addr", okHost}, envMap(map[string]string{
 		"DREY_LISTEN_ADDR": failHost,
 	}), strings.NewReader(""), io.Discard); err != nil {
 		t.Fatalf("healthcheck flag precedence error = %v", err)
@@ -186,7 +176,7 @@ func TestHealthcheckFailureNon200TimeoutAndNoSecretLeak(t *testing.T) {
 
 	const secretToken = "drey_ag_health_secret_token"
 	const repoPass = "health-restic-secret-password"
-	err := runWithIO(context.Background(), []string{"healthcheck", "--addr", failServer.URL + "/healthz"}, envMap(map[string]string{
+	err := runTestCmd(context.Background(), []string{"healthcheck", "--addr", failServer.URL + "/healthz"}, envMap(map[string]string{
 		"DREY_AGENT_TOKEN":     secretToken,
 		"RESTIC_PASSWORD":      repoPass,
 		"RESTIC_REST_PASSWORD": "health-rest-secret",
@@ -221,8 +211,8 @@ func TestHealthcheckFailureNon200TimeoutAndNoSecretLeak(t *testing.T) {
 	}
 
 	// Invalid listen env must fail cleanly without echoing the invalid value.
-	err = runWithIO(context.Background(), []string{"healthcheck"}, envMap(map[string]string{
-		"DREY_LISTEN": secretToken,
+	err = runTestCmd(context.Background(), []string{"healthcheck"}, envMap(map[string]string{
+		"DREY_LISTEN_ADDR": secretToken,
 	}), strings.NewReader(""), io.Discard)
 	if err == nil {
 		t.Fatal("healthcheck with invalid address should fail")
@@ -260,19 +250,19 @@ func TestHealthcheckDoesNotFollowRedirects(t *testing.T) {
 func TestServerVersionFlag(t *testing.T) {
 	t.Parallel()
 	want := version.Info("drey-server") + "\n"
-	for _, flagArg := range []string{"--version", "-version"} {
+	for _, args := range [][]string{{"--version"}, {"-v"}, {"version"}} {
 		var out bytes.Buffer
-		err := runWithIO(context.Background(), []string{flagArg}, envMap(map[string]string{
+		err := runTestCmd(context.Background(), args, envMap(map[string]string{
 			"DREY_PUBLIC_URL": "not-a-valid-url",
 		}), strings.NewReader(""), &out)
 		if err != nil {
-			t.Fatalf("runWithIO(%q) error = %v", flagArg, err)
+			t.Fatalf("runTestCmd(%v) error = %v", args, err)
 		}
 		if out.String() != want {
-			t.Fatalf("runWithIO(%q) = %q, want %q", flagArg, out.String(), want)
+			t.Fatalf("runTestCmd(%v) = %q, want %q", args, out.String(), want)
 		}
 	}
-	if err := runWithIO(context.Background(), []string{"--version", "extra"}, envMap(nil), strings.NewReader(""), io.Discard); err == nil {
-		t.Fatal("runWithIO(--version extra) error = nil, want usage error")
+	if err := runTestCmd(context.Background(), []string{"--version", "extra"}, envMap(nil), strings.NewReader(""), io.Discard); err == nil {
+		t.Fatal("runTestCmd(--version extra) error = nil, want usage error")
 	}
 }

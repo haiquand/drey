@@ -19,8 +19,6 @@ import (
 	"github.com/spf13/pflag"
 )
 
-//TODO(deprecate): DREY_LISTEN
-
 const (
 	EnvDataDir              = "DREY_DATA_DIR"
 	EnvDBPath               = "DREY_DB_PATH"
@@ -352,8 +350,8 @@ func parseBool(raw string) (bool, error) {
 // normalizePublicURL validates the optional base URL advertised to remote
 // Agents. An empty value selects relative /rest/<repo>/ URLs.
 func normalizePublicURL(raw string) (string, error) {
-	if strings.HasPrefix(raw, "rest:") {
-		raw = strings.TrimPrefix(raw, "rest:")
+	if after, ok := strings.CutPrefix(raw, "rest:"); ok {
+		raw = after
 	}
 	parsed, err := url.Parse(raw)
 	if err != nil {
