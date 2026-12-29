@@ -14,25 +14,29 @@ import (
 	"time"
 
 	"github.com/haiquand/drey/internal/api"
+	"github.com/haiquand/drey/internal/core"
+	"github.com/haiquand/drey/internal/gitops/git"
 	"github.com/haiquand/drey/internal/hooks"
 	"github.com/haiquand/drey/internal/logging"
 	"github.com/spf13/pflag"
 )
 
 const (
-	EnvDataDir              = "DREY_DATA_DIR"
-	EnvDBPath               = "DREY_DB_PATH"
-	EnvListenAddr           = "DREY_LISTEN_ADDR"
-	EnvResticPath           = "DREY_RESTIC_PATH"
-	EnvLogLevel             = logging.EnvLevel
-	EnvLogFormat            = logging.EnvFormat
-	EnvPublicURL            = "DREY_PUBLIC_URL"
-	EnvBrowseRoots          = "DREY_BROWSE_ROOTS"
-	EnvDefaultSourceDir     = api.EnvDefaultSourceDir
-	EnvTrustedProxies       = api.EnvTrustedProxies
-	EnvAllowInitNonemptyDir = "DREY_ALLOW_INIT_NONEMPTY_DIR"
-	EnvGitopsOnly           = api.EnvGitOpsOnly
-	EnvAllowedHosts         = hooks.EnvAllowedHosts
+	EnvDataDir               = "DREY_DATA_DIR"
+	EnvDBPath                = "DREY_DB_PATH"
+	EnvListenAddr            = "DREY_LISTEN_ADDR"
+	EnvResticPath            = "DREY_RESTIC_PATH"
+	EnvHostName              = core.EnvHostName
+	EnvLogLevel              = logging.EnvLevel
+	EnvLogFormat             = logging.EnvFormat
+	EnvPublicURL             = "DREY_PUBLIC_URL"
+	EnvBrowseRoots           = "DREY_BROWSE_ROOTS"
+	EnvDefaultSourceDir      = api.EnvDefaultSourceDir
+	EnvTrustedProxies        = api.EnvTrustedProxies
+	EnvAllowInitNonemptyDir  = "DREY_ALLOW_INIT_NONEMPTY_DIR"
+	EnvGitopsOnly            = api.EnvGitOpsOnly
+	EnvGitopsAllowLocalRepos = git.EnvAllowLocalRepos
+	EnvAllowedHosts          = hooks.EnvAllowedHosts
 
 	EnvRestoreUID = api.EnvRestoreUID
 	EnvRestoreGID = api.EnvRestoreGID
@@ -72,6 +76,7 @@ type config struct {
 	dbPath     string
 	resticPath string
 
+	hostName         string
 	publicURL        string
 	trustedProxies   []netip.Prefix
 	hookAllowedHosts hooks.AllowedHosts
@@ -82,8 +87,9 @@ type config struct {
 	restoreUID *int
 	restoreGID *int
 
-	allowInitNonemptyDir bool
-	gitopsOnly           bool
+	allowInitNonemptyDir  bool
+	gitopsOnly            bool
+	gitopsAllowLocalRepos bool
 
 	logLevel  slog.Level
 	logFormat logging.Format
@@ -247,9 +253,9 @@ func applyEnv(cfg *config, getenv func(string) string) error {
 	setStringEnv(getenv, EnvListenAddr, &cfg.listenAddr)
 	setStringEnv(getenv, EnvDataDir, &cfg.dataDir)
 	setStringEnv(getenv, EnvResticPath, &cfg.resticPath)
+	setStringEnv(getenv, EnvHostName, &cfg.hostName)
 
 	errs = append(errs, setParsedEnv(getenv, EnvDBPath, &cfg.dbPath, validateDBPath))
-
 	errs = append(errs, setParsedEnv(getenv, EnvDefaultSourceDir, &cfg.defaultSourceDir, api.NormalizeDefaultSourceDir))
 	errs = append(errs, setParsedEnv(getenv, EnvLogLevel, &cfg.logLevel, logging.ParseLevel))
 	errs = append(errs, setParsedEnv(getenv, EnvLogFormat, &cfg.logFormat, logging.ParseFormat))
@@ -257,6 +263,7 @@ func applyEnv(cfg *config, getenv func(string) string) error {
 	errs = append(errs, setParsedEnv(getenv, EnvBrowseRoots, &cfg.browseRoots, parseBrowseRoots))
 	errs = append(errs, setParsedEnv(getenv, EnvAllowInitNonemptyDir, &cfg.allowInitNonemptyDir, parseBool))
 	errs = append(errs, setParsedEnv(getenv, EnvGitopsOnly, &cfg.gitopsOnly, parseBool))
+	errs = append(errs, setParsedEnv(getenv, EnvGitopsAllowLocalRepos, &cfg.gitopsAllowLocalRepos, parseBool))
 	errs = append(errs, setParsedEnv(getenv, EnvTrustedProxies, &cfg.trustedProxies, api.ParseTrustedProxies))
 	errs = append(errs, setParsedEnv(getenv, EnvAllowedHosts, &cfg.hookAllowedHosts, hooks.ParseAllowedHosts))
 	errs = append(errs, setParsedEnv(getenv, EnvMaxConcurrentEnv, &cfg.maxConcurrentEnv, parseMaxConcurrentBackupsEnv))
